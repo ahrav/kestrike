@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-held-write-extent-refuses-reservation",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-held-write-extent-refuses-reservation",
+      "--job",
+      "workspace",
+      "--record",
+      "held-write-extent-refuses-reservation"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/write_tests.rs": "c1c252438c30aeff330329b16f1c83f5660c76b34f7966dea8a9e290f824d219",
+      "crates/kestrike/src/storage/volume/write.rs": "36668c298fb7100eee51c3d8f8255a1c870ef6575a691038ab4dccd506e58d33"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "held-write-extent-refuses-reservation: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_ends ... ok; storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_until_its_held_write_fails ... ok; storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_with_no_failed_write_is_refused_until_its_held_write_ends ... ok; storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_through_late_sibling_terminals ... ok; storage::volume::write_tests::a_reservation_for_the_units_of_an_ended_fill_is_refused_through_terminals_behind_a_service ... ok; storage::volume::write_tests::a_reservation_is_refused_through_late_sibling_terminals_that_one_poll_applies ... ok; storage::volume::write_tests::a_reservation_is_refused_through_terminals_that_one_poll_applies_behind_a_service ... ok; storage::write_right_interval_tests::an_aborted_fill_keeps_its_extent_while_a_second_interval_command_is_in_flight ... ok; control storage::volume::write_tests::negative_control_a_count_planted_to_zero_under_the_held_write_fails_the_no_overlap_judgment ... ok; control storage::volume::write_tests::negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_overlap_judgment ... ok; control storage::volume::write_tests::negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recovery_judgment ... ok; control storage::volume::write_tests::negative_control_a_stale_pair_for_the_ended_fill_s_key_fails_the_snapshot ... ok; control storage::volume::write_tests::negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_judgment ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:59:49Z",
+    "seconds": 27.326,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}

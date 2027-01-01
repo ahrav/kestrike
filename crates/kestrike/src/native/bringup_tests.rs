@@ -109,7 +109,8 @@ pub(super) const UP: [Stage; 16] = [
 /// start that claimed no function, which each start of this file's own
 /// process is unless its case claims one. For a start whose case claimed
 /// its network function the stage asks the claim's own stop in that
-/// stop's place, and speaks of that function alone.
+/// stop's place, with the function's reset behind it, and speaks of that
+/// function alone.
 const DOWN: [(ReleaseStage, Stage); 12] = [
     (ReleaseStage::PortBack, Stage::Burst),
     (ReleaseStage::CallerStop, Stage::CallerAttach),
@@ -297,7 +298,7 @@ impl Steps {
         self.clears.load(Ordering::SeqCst)
     }
 
-    /// The release steps recorded where a start first asked the stages to show the scripted function's bus mastering off: zero for an ask ahead of everything the release gives back. `None` where no start asked.
+    /// The release steps recorded ahead of the first ask of the stages to show the scripted function stopped, its bus mastering off and no request of its own pending: `Some(0)` where no release step was recorded ahead of that ask. The count holds each recorded step, a refused one among them, and not what the release gave back. `None` where no start asked.
     pub(super) fn asked_at(&self) -> Option<usize> {
         self.asked.load(Ordering::SeqCst).checked_sub(1)
     }
@@ -337,6 +338,8 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// The effective receive ring the scripted port reports, where a case sets one. Unset, the port reports a ring of zero, under which no reserve that holds a client's batch lies below the ring plus that batch.
+    pub(super) ring: Cell<Option<u16>>,
     pub(super) lending: Cell<Option<(u32, usize, Duration)>>,
     /// Each case can override `(payload pool descriptor count, transport batch size)` as a pair.
     pub(super) counts: Cell<Option<(u32, usize)>>,
@@ -888,6 +891,10 @@ impl Stages<TestPlatform> for Scripted {
         // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
         let receive = Some(std::ptr::NonNull::dangling());
         let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
+        let port = match self.script.ring.get() {
+            Some(ring) => port.ringed(ring),
+            None => port,
+        };
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
@@ -1421,6 +1428,11 @@ impl Stages<TestPlatform> for Scripted {
             self.script.counted.behind.store(behind, Ordering::SeqCst);
         }
         stopped
+    }
+
+    fn reset_function(&mut self) -> std::io::Result<()> {
+        // The script's card stands for the device registers of the port at the recorded address, as it does for the stop of a start that claimed nothing.
+        self.custody.reset(|_| Ok(Rc::clone(&self.script.card)))
     }
 }
 
@@ -2330,13 +2342,17 @@ fn a_refused_registration_stops_the_function_the_probe_enabled() {
 /// end with the arena's one unmap, and the function's bus mastering reads
 /// off. The script's stop of the allowed functions is not called:
 /// under a claim the stage speaks of the network function
-/// alone.
+/// alone. On no arm does the script's card record a release stage that
+/// gave memory back while the device could write: the function's reset,
+/// read back, stands behind the ask and ahead of each such stage.
 ///
 /// The case rejects a release that makes no stop under a claim, which
 /// names no port's stop and leaves the register as the probe left it; one
 /// that asks behind the undo, the environment's finish or the arena's
 /// release, or on one arm alone; one that names the stage with no ask;
-/// and one that runs its stop of the allowed functions under a claim.
+/// one that runs its stop of the allowed functions under a claim; and one
+/// that takes the clear of bus mastering for the function's stop and
+/// undoes, finishes and unmaps over a device that was not reset.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2371,6 +2387,7 @@ fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_
             ],
         ),
     ];
+    let mut given = Vec::new();
     for (stage, release) in arms {
         let mut process = Process::new();
         Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
@@ -2400,7 +2417,12 @@ fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_
         assert!(!allowed, "{stage:?}: no stop of the allowed functions");
         assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+        given.push((stage, process.script.card.given()));
     }
+    assert!(
+        given.iter().all(|(_, given)| given.is_empty()),
+        "each arm with the release stages that gave memory back while the device could write: {given:?}"
+    );
 }
 
 /// A caller's attach refused behind the registration: the start stops the
@@ -2477,7 +2499,9 @@ fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_st
 /// The script is called for nothing behind that call, so nothing is undone
 /// or finished: the arena makes no
 /// unmap call and stays mapped, the teardown watchdog stays unarmed, and
-/// nothing asks for containment. The function's bus mastering reads
+/// nothing asks for containment. The script's card records no release
+/// stage that gave memory back while the device could write. The function's
+/// bus mastering reads
 /// enabled, which is what the hold answers.
 fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>, stop: Step) {
     let arms = [
@@ -2507,6 +2531,8 @@ fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>,
         assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
         assert_eq!(process.stages.armed, 0, "{stage:?}: no teardown watchdog");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+        let given = process.script.card.given();
+        assert_eq!(given, [], "{stage:?}: given back under a live queue");
     }
 }
 

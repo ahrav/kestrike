@@ -144,7 +144,10 @@ int main(void)
 	client.fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client.fetch_window = 64;
 	/*
-	 * At least `fetch_window`, at most the receive buffers less `reserve`.
+	 * At least `fetch_window` as the library holds it, to 1 through 4096,
+	 * which leaves this 64 as written, and for the clients together at
+	 * most the receive buffers less `reserve`: the checks at load hold
+	 * both.
 	 * A get in flight holds one window of boxes, 32 toward an owner that
 	 * advertises 32, so these 64 carry two gets at once. A program that
 	 * keeps `slots` gets in flight states 32 boxes for each slot, as the

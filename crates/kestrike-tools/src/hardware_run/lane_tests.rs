@@ -680,8 +680,11 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
         (ObserverError::Node(io()), true),
         (ObserverError::Write(io()), true),
         (
-            ObserverError::Written(Box::new(ObserverError::Lock(io()))),
-            true,
+            ObserverError::Written {
+                event: Object::new(),
+                error: Box::new(ObserverError::Lock(io())),
+            },
+            false,
         ),
         (
             ObserverError::Interrupted(Interrupted(crate::host_stop::Signal::Terminate)),
@@ -715,6 +718,43 @@ fn each_kind_of_observer_error_is_a_recorded_failure_or_an_error_of_the_case() {
     ];
     for (error, recorded) in kinds {
         assert_eq!(super::failure(&error), recorded, "{error:?}");
+    }
+}
+
+/// The lane's reading of an append's result takes one failure for the event it recorded: the
+/// append whose unlock or close failed behind the write of its whole line, which gives the
+/// event that the observer's variant holds. An append that returned stays as it returned, with
+/// its event or with none, and every other failure stays the failure it is, by its variant and
+/// its words: a failed write, behind which a part of the line may stand, and a failed lock,
+/// which is also the step that failed behind the whole line. A reading that takes a failed
+/// write for a recorded event, or that takes the whole line's variant by the step it holds,
+/// gives another result here.
+#[test]
+fn an_append_s_result_reads_as_its_event_behind_its_whole_line_and_as_itself_otherwise() {
+    let io = || io::Error::from_raw_os_error(libc::EIO);
+    let event = || {
+        let mut event = Object::new();
+        event.insert("kind", Value::String(Text::from("exit")));
+        event
+    };
+    for step in [ObserverError::Lock(io()), ObserverError::Write(io())] {
+        let written = ObserverError::Written {
+            event: event(),
+            error: Box::new(step),
+        };
+        assert_eq!(super::recorded(Err(written)).ok(), Some(Some(event())));
+    }
+    assert_eq!(super::recorded(Ok(Some(event()))).ok(), Some(Some(event())));
+    assert_eq!(super::recorded(Ok(None)).ok(), Some(None));
+    for failed in [ObserverError::Write(io()), ObserverError::Lock(io())] {
+        let (kind, said) = (std::mem::discriminant(&failed), failed.to_string());
+        match super::recorded(Err(failed)) {
+            Err(kept) => assert_eq!(
+                (std::mem::discriminant(&kept), kept.to_string()),
+                (kind, said)
+            ),
+            Ok(event) => panic!("{said} reads as the event {event:?}"),
+        }
     }
 }
 

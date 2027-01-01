@@ -2390,9 +2390,11 @@ fn an_interrupted_unlock_is_made_again() {
 /// it is the call's error, [`ObserverError::Lock`] with the unlock's error number. Behind an
 /// append's write it is that error under [`ObserverError::Written`], written by the same words,
 /// and the append's whole line stands in the log; the scripted unlock saw the log at
-/// its final length, so the write came first. Behind a read of bytes outside UTF-8 and on an
+/// its final length, so the write came first. The variant holds the event of that line: the
+/// line is that event as the append writes one. Behind a read of bytes outside UTF-8 and on an
 /// append's error the first error stands. An append that returns the lock error itself behind
-/// its write does not tell its caller that the line stands.
+/// its write does not tell its caller that the line stands, and one whose variant holds
+/// another event than the line's hands its caller an event that the log does not hold.
 #[test]
 fn a_failed_unlock_is_the_lock_error_behind_a_read_and_behind_a_write() {
     let scratch = Scratch::new("observer-failed-unlock");
@@ -2423,15 +2425,17 @@ fn a_failed_unlock_is_the_lock_error_behind_a_read_and_behind_a_write() {
             ObserverError::Lock(error) => error.raw_os_error(),
             other => panic!("{episode}: the unlock's error, not {other:?}"),
         };
+        let mut carried = None;
         let ended = match ended {
             Err(error @ ObserverError::Lock(_)) => {
                 assert_eq!(errno(&error), Some(libc::ENOLCK), "{episode}");
                 assert_eq!(error.to_string(), said);
                 "lock".to_owned()
             }
-            Err(ObserverError::Written(error)) => {
+            Err(ObserverError::Written { event, error }) => {
                 assert_eq!(errno(&error), Some(libc::ENOLCK), "{episode}");
-                assert_eq!(ObserverError::Written(error).to_string(), said);
+                carried = Some(json::line_sorted(&Value::Object(event.clone())));
+                assert_eq!(ObserverError::Written { event, error }.to_string(), said);
                 "written".to_owned()
             }
             other => ending(Ok(other)),
@@ -2443,7 +2447,9 @@ fn a_failed_unlock_is_the_lock_error_behind_a_read_and_behind_a_write() {
         let added = after.strip_prefix(bytes).expect("the earlier bytes stand");
         if append && expected == "written" {
             let line = added.strip_suffix(b"\n").expect("the line ends");
-            let event = json::parse(std::str::from_utf8(line).expect("UTF-8")).expect("JSON");
+            let line = std::str::from_utf8(line).expect("UTF-8");
+            assert_eq!(carried.as_deref(), Some(line), "{episode}");
+            let event = json::parse(line).expect("JSON");
             assert_eq!(ordinals(&[event]), ["2"]);
         } else {
             assert_eq!(added, b"", "{episode}");

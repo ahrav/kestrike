@@ -303,7 +303,8 @@ pub(in crate::quint_check) fn command_failure(
 /// under a named invariant records the script's argv, and a family whose argv drops the step
 /// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
 /// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
-/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step.
+/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step. The
+/// family `join` refuses it, since its name is that of no projection's replay.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -333,6 +334,9 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
             let named = (&declared.invariant, &declared.temporal, &declared.step);
             let want = match named {
+                (None, None, None) if family == "join" => {
+                    Err(Refusal("stray: names no replay of a projection".into()))
+                }
                 (None, None, None) => own,
                 _ => Err(Refusal(
                     "stray: a replay of committed traces checks no invariant, temporal property or step"
@@ -440,7 +444,7 @@ fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fa
 /// One row for each coverage case of `added_cases.json`, in that document's order, but for the
 /// cases of [`STEPPED`] and the replay, which stand behind them: the case, a recorded case with the
 /// same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
-const ADDED: [[&str; 4]; 17] = [
+const ADDED: [[&str; 4]; 22] = [
     [
         "coverage-run-repeatRestsOnAcknowledgedWrite",
         "coverage-run-fencedBeforeFirstFill",
@@ -542,6 +546,36 @@ const ADDED: [[&str; 4]; 17] = [
         "coverage-run-fencedBeforeFirstFill",
         "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
         "054e8a6a368321af036dfe096f0f4184bf4177cffb2bbaadee7b3b4b0ec85ff9",
+    ],
+    [
+        "coverage-run-invalidateOverAConditionReread",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "44d02c5cb71f47ca0e869dc135c85e328ac72ea5d4f3e5d4d95da9ed3d0d5ab0",
+    ],
+    [
+        "coverage-run-invalidateOverARejectionReread",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "ed8af9f4f9f28f6e7ba5c7b1729af38f3d9adb128924968b64bae6dc39684dd2",
+    ],
+    [
+        "coverage-run-secondEntryBehindAnUnknownWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "a4111d938d2e05d6090b0b81ee38829e8d25a8b0b860c33bc89bdae00066ad81",
+    ],
+    [
+        "coverage-run-secondEntryAloneBehindAnUnknownWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "3fb1aaee9a56f42fe313fa0904bdbf7505c008d9260b1e7ce0ee4fcd989307c8",
+    ],
+    [
+        "coverage-mutant-invalidate-past-the-reread",
+        "coverage-mutant-fence-unconditional",
+        "e56e8c718692ac8d3e026b469d364452bc1fcee84f3bf732e215dddc50895d6f",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
     ],
 ];
 
@@ -744,9 +778,9 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
 #[test]
 fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
     let steps = [
-        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17, 20, 14,
+        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17, 20, 14, 17, 13, 19, 18,
     ];
-    assert_eq!(steps.iter().sum::<usize>(), 249);
+    assert_eq!(steps.iter().sum::<usize>(), 316);
     let replay = replay();
     let declared = DISPATCH.replay_steps(&replay).unwrap().unwrap();
     assert_eq!(declared, steps.map(Integer::from));
@@ -779,7 +813,11 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
     let first = "successorRefusesAckedFill";
-    bound(&replay(), (first, "coverage", "coverage.qnt"));
+    bound(
+        &replay(),
+        (first, "coverage", "coverage.qnt"),
+        &["coverage.qnt", "case.qnt"],
+    );
 }
 
 #[test]
