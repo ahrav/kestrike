@@ -2169,6 +2169,16 @@ struct History {
 /// ahead of the store's answer. The start is the generation's second, so a page that the first start's fence
 /// wrote reads a session below its own.
 fn history(formats: &[u16], single: bool, rule: impl Fn(&Asked) -> Vec<Say> + 'static) -> History {
+    history_at(formats, single, WIDE_CALL_US, rule)
+}
+
+/// [`history`] at a double whose every call takes `call_us`.
+fn history_at(
+    formats: &[u16],
+    single: bool,
+    call_us: u64,
+    rule: impl Fn(&Asked) -> Vec<Say> + 'static,
+) -> History {
     let store = blank_in(formats);
     let pages = formats.len() as u16;
     let offered = Rc::new(RefCell::new(Vec::new()));
@@ -2190,6 +2200,7 @@ fn history(formats: &[u16], single: bool, rule: impl Fn(&Asked) -> Vec<Say> + 's
     };
     let wide = Wide {
         single,
+        call_us,
         ..Wide::ruled(&store, watched)
     };
     let run = started_over(wide, &record_of(pages), 1);
@@ -2841,6 +2852,80 @@ fn behind_each_gain_under_the_whole_read_the_format_1_pages_a_pass_read_come_fir
     assert_eq!(run.reads, [5, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 2, 2, 1]);
     assert_eq!(run.waits, [FENCE_PACE_US as usize; 10]);
     assert_eq!(history.committed, [2; 5]);
+}
+
+/// A pass that fenced a page and narrowed the limit leaves the choice behind the last stalled page. Four format-2
+/// pages; another writer rewrites a page ahead of some of the fence's writes, which then fail their condition. In
+/// the first call pages 0 and 1 fail it and pages 2 and 3 are throttled, so the limit is two. The second call
+/// offers pages 0 and 1, both fail their condition, and the choice stands behind page 1. The third offers pages 2
+/// and 3: page 2 commits and page 3 is throttled, so one write of two answered and the limit narrows to one. The
+/// place still stands behind page 1, so the fourth call offers page 3, the next unfenced page behind it, and the
+/// fifth pages 0 and 1. A loop that gave up its place behind a pass that fenced a page and narrowed the limit
+/// would offer page 0 in the fourth call.
+#[test]
+fn a_gain_that_narrows_the_limit_leaves_the_choice_behind_the_last_stalled_page() {
+    let history = history(&[2; 4], false, |asked| {
+        let pages = asked.pages.iter();
+        pages
+            .map(|&page| match (asked.write, asked.earlier, page) {
+                (true, 0, 0 | 1) | (true, 1, _) => Say::Taken,
+                (true, 0, _) | (true, 2, 3) => Say::Held,
+                _ => Say::Table,
+            })
+            .collect()
+    });
+    let run = &history.run;
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
+    let offered: [&[u16]; 5] = [&[0, 1, 2, 3], &[0, 1], &[2, 3], &[3], &[0, 1]];
+    assert_eq!(history.offered, offered);
+    assert_eq!(run.waits, [FENCE_PACE_US as usize; 3]);
+    // Pages 0 and 1: their making, two rewrites by the other writer and their fence.
+    assert_eq!(history.committed, [4, 4, 2, 2]);
+}
+
+/// A throttle that lifts for every page together can still end the start unresolved, at one call time for every
+/// call. Seventeen empty pages, page 0 alone in format 1, sixteen a call and 65 ms a call; every read returns.
+/// The store throttles every write that begins before 29.990 s and takes every write from then on, and of the
+/// throttled writes it commits one, the write of one page that begins at 587 ms, whichever page that is. The
+/// first pass takes four calls and the wait of 1 ms, 261 ms, and the whole read begins. Each pass behind it
+/// reads seventeen pages in two calls and writes one page, 196 ms with its wait, so its write begins at
+/// 391 ms + 196 ms · k. The first offers page 0, which stalls, so the second offers page 1 at 587 ms: that write
+/// commits and is throttled, page 1 stands unfenced in format 2 under the tenure's fence, and page 0 stays in
+/// format 1. The passes go on round the seventeen pages, each a read of all of them. The last write before the
+/// lift begins at 29.987 s (k = 151), and the wait behind it ends at 30.053 s, past the span with no page
+/// fenced: the start ends unresolved at page 0. A loop that offered the lowest page in every pass offers page 0
+/// at 587 ms; that page then stands in format 2, the next pass ends the whole read, the passes behind it read one
+/// page in one call, 131 ms a pass, and the write that begins at 29.996 s is taken: that start ends fenced. So
+/// two starts at one call time differ in the calls of a pass, and the round pays here as it pays where a round
+/// is longer than the span.
+#[test]
+fn a_throttle_that_lifts_for_every_page_together_can_still_end_the_start_unresolved() {
+    const CALL_US: u64 = 65_000;
+    let mut formats = [2; 17];
+    formats[0] = 1;
+    let history = history_at(&formats, false, CALL_US, |asked| {
+        let lifted = asked.now >= 29_990_000;
+        let kept = asked.pages.len() == 1 && asked.now == 587_000;
+        let say = match (asked.write, lifted, kept) {
+            (true, false, true) => Say::Kept,
+            (true, false, false) => Say::Held,
+            _ => Say::Table,
+        };
+        vec![say; asked.pages.len()]
+    });
+    let run = &history.run;
+    assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 0 }));
+    let every: Vec<u16> = (0..17).collect();
+    let offered = [vec![every[..16].to_vec(), vec![16]], in_turn(&every, 152)].concat();
+    assert_eq!(history.offered, offered);
+    assert_eq!(run.reads, [16, 1].repeat(153));
+    assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 153]);
+    assert_eq!(run.elapsed_us, 30_053_000);
+    assert!(history.tabled.is_empty(), "{:?}", history.tabled);
+    // Page 1: its making and the throttled write that committed.
+    let mut committed = vec![1; 17];
+    committed[1] = 2;
+    assert_eq!(history.committed, committed);
 }
 
 /// A round longer than the span ends the start before a page's second turn. 2,400 format-2 pages at 10 ms a call;
