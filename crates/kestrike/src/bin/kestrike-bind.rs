@@ -3014,7 +3014,9 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
         Err(BindError::Identity(
             IdentityError::NotFound
             | IdentityError::Namespaces(0)
-            | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
+            | IdentityError::Unverifiable(
+                "rings-listing" | "processes-listing" | "rings-moving" | "processes-moving",
+            ),
         )) if arguments.earlier_boot => AGAIN,
         Err(BindError::EarlierKept { error, .. } | BindError::Lock(error))
             if arguments.earlier_boot && unwritable(error) =>
@@ -9965,11 +9967,12 @@ mod tests {
             identity(IdentityError::Namespaces(0)),
             identity(IdentityError::Unverifiable("rings-listing")),
             identity(IdentityError::Unverifiable("processes-listing")),
+            identity(IdentityError::Unverifiable("rings-moving")),
+            identity(IdentityError::Unverifiable("processes-moving")),
         ];
         let stopped = [
             identity(IdentityError::Duplicate),
             identity(IdentityError::Namespaces(2)),
-            identity(IdentityError::Unverifiable("rings-moving")),
             identity(IdentityError::Unverifiable("loops")),
             identity(IdentityError::InUse("nvme1n1".to_owned())),
             Err(BindError::Eni(EniError::NotFound)),
