@@ -81,10 +81,13 @@
  * The step `put` is a caller that puts again, as the hosted program's is:
  * behind an attempt that ended otherwise than published, stopped or contained
  * it rests REST_US and submits the same key, version and bytes as a new
- * write, by this program's decision and never by the library's, while that
- * leaves time ahead of the step's deadline, and so it does behind an attempt
- * that ended published under a session it did not read, until one attempt
- * ends published with one session at both of the step's reads of it.
+ * write, by this program's decision and never by the library's, and so it
+ * does behind an attempt that ended published under a session it did not
+ * read, until one attempt ends published with one session at both of the
+ * step's reads of it. The step's deadline bounds the submit of a further
+ * attempt and not the step's return: the step reads the clock ahead of the
+ * rest and again behind it, and submits only where the first read stands
+ * more than the rest ahead of the deadline and the second still ahead of it.
  * It puts again behind a failed put of each status alike, those
  * that no new put clears among them, and with no reconciliation of an
  * attempt that ended unknown, which the header has a caller make first: this
@@ -95,21 +98,23 @@
  * no pattern for a service. Its reply states the count of its attempts as
  * `attempts` and, where no attempt ended published, as `refused` the owner's
  * status of the latest attempt that ended failed with one, also where a later
- * attempt ended otherwise at the step's limit. An attempt that ended
- * published stands ahead of each later one that did not: the put's fact then
- * names the last such attempt's ending, and the reply reads `ok` with no
- * `refused`. Where no attempt ended published, the put's fact names the last
- * attempt's ending and `refused` the status of that attempt or of an earlier
- * one, so a failed reply of more than one attempt does not say that the
- * object is unpublished: an attempt that ended unknown may have published.
+ * attempt ended otherwise at the step's limit. The put's fact and its time
+ * are of the last attempt that ended published and, where none did, of the
+ * last attempt; where one did, the reply reads `ok` with no `refused`, also
+ * where a later attempt ended stopped or contained, so an `ok` does not say
+ * that the runtime still serves. Where no attempt ended published,
+ * `refused` is the status of the last attempt or of an earlier one. Neither
+ * an attempt that ended unknown nor a failed reply says that the object is
+ * unpublished: an attempt that ended unknown may have published.
  * For a put it published the service reads the completion's deciding
  * endpoint and that endpoint's row, ahead of the submit of the request that
  * published and behind its completion, and states the session only where
  * both reads hold the same one. A put whose two reads do not hold the same
- * active session is put again, so the service states a put with no session
- * only where the step ended ahead of an attempt that published with one
- * session at both reads: at an attempt that ended stopped or contained or
- * had no completion, or at the step's limit.
+ * count of activations and the same active session is put again, so the
+ * service states a put with no session only where the step ended ahead of
+ * an attempt that published with one session at both reads: at an attempt
+ * that ended stopped or contained or had no completion, or where the clock
+ * gave no leave for a further attempt.
  *
  * The answer of `status` holds the facts of the steps the start answered and,
  * beside them, by the facts' keys in their byte order, what the hosted
@@ -190,7 +195,7 @@ static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
 #define VERSION 1
 /* How long a step waits ahead of a request it submits again. */
 #define AGAIN_US 1000
-/* How long a `put` rests ahead of the new write behind an attempt that did not publish. */
+/* How long a `put` rests between one attempt and the next. */
 #define REST_US 5000
 
 /* SHA-256 (FIPS 180-4), for the digest a get's fact carries. */
@@ -452,8 +457,11 @@ static int32_t lent_put(kestrike_handle_token handle, const uint8_t *key, const 
  * Waits `wait_us`, which is below a second, ahead of a request that is
  * submitted again, AGAIN_US for one that did not start and REST_US for a
  * put's new write, and returns whether that leaves time ahead of
- * `deadline_us`: a wait that ran late gives no leave to submit at or behind
- * the deadline.
+ * `deadline_us`. It reads the clock twice: ahead of the wait, where it
+ * returns at once with no leave unless the clock stands more than `wait_us`
+ * ahead of the deadline, and behind the wait, since a wait that ran late
+ * gives no leave to submit at or behind the deadline. So the deadline bounds
+ * the submit that follows and not the time at which the caller returns.
  */
 static int again(kestrike_handle_token handle, uint64_t deadline_us, uint64_t wait_us)
 {
@@ -549,7 +557,7 @@ static void settled(kestrike_handle_token handle, struct object object, int put,
 			return;
 		} else {
 			completed(&taken.completion, object, stream, ended);
-			/* A completion the library did not release reads as none: the step fails. */
+			/* A completion the library did not release reads as none, as a request with no completion. */
 			if (kestrike_completion_release(handle, submitted.ticket) != KESTRIKE_OK)
 				*ended = (struct ended){ .digest = "-" };
 		}
@@ -762,35 +770,42 @@ static struct publisher published_by(const struct ended *ended, const struct row
 
 /*
  * The step `put`: puts `object` through `settled`, and rests REST_US and
- * puts it again, the same key, version and bytes under the step's one
- * deadline, behind each attempt that ended otherwise than published, stopped
- * or contained and behind each attempt that ended published under a session
- * that `published_by` did not read, while that leaves time ahead of
- * `deadline_us`. THE WORDS HOLD NO REQUEST LOGIC: a runtime that stopped or
- * was contained takes no further request; behind every other ending this
- * program, the library's caller, decides on a new write, and the library
- * sends no put again. A request with no completion, as a submit the table
- * refused for another cause than a full table, ends the step.
+ * puts it again, the same key, version and bytes, behind each attempt that
+ * ended otherwise than published, stopped or contained and behind each
+ * attempt that ended published under a session that `published_by` did not
+ * read, where `again` gives leave. THE WORDS HOLD NO REQUEST LOGIC: a runtime
+ * that stopped or was contained takes no further request; behind every
+ * other ending this program, the library's caller, decides on a new write,
+ * and the library sends no put again.
+ *
+ * The step returns at once behind an attempt that ended published with its
+ * session read, behind one that ended stopped or contained, and behind a
+ * request with no completion, as a submit the table refused for another
+ * cause than a full table. Behind every other attempt `again` reads the
+ * clock ahead of the rest and behind it, and the step returns unless both
+ * reads leave time ahead of `deadline_us`. The deadline so bounds the submit
+ * of each further attempt; nothing here bounds the time at which the step
+ * returns.
  *
  * A put that is kept with no session read shows its start no owner change
  * at its endpoint (`keep`), and the step `get` behind an owner that was
  * started again cold there then fails on that owner's misses. So the step
  * puts the object again until one attempt holds one session at both of its
- * reads, and states that attempt's owner, which answered that attempt's
- * request. The further attempt is a new write of the same object by the
- * exercise's one writer, and it need not publish.
+ * reads, and states the endpoint that decided that attempt and the session
+ * of its row. The start sees a change there only against a put before it
+ * whose session was read and differs. The further attempt is a new write of
+ * the same object by the exercise's one writer, and it need not publish.
  *
  * Returns the ending of the last attempt that ended published, where one
- * did, with the owner that published it in `by`, and else the last attempt's
+ * did, with that attempt's owner in `by`, and else the last attempt's
  * ending: an attempt that published stands ahead of each later one that did
- * not. The owner in `by` holds no session where the step ended ahead of an
- * attempt that published with one session at both reads: at an attempt that
- * ended stopped or contained or had no completion, and where `again` gave no
- * leave for a further one, as at the step's limit, which leaves no time once
- * a rest of REST_US would reach it. Counts the attempts, each one call of
- * `settled`, in `attempts`, and leaves in `refused` the owner's status of
- * the latest attempt that ended failed with one, or -1 where none did; the
- * step states it beside no put that published.
+ * not, one that ended stopped or contained among them. The owner in `by`
+ * holds no session where the step ended ahead of an attempt that published
+ * with one session at both reads. Counts the attempts, each one call of
+ * `settled`, in `attempts`, which stands at UINT32_MAX from that count on,
+ * and leaves in `refused` the owner's status of the latest attempt that
+ * ended failed with one, or -1 where none did; the step states it beside no
+ * put that published.
  */
 static struct ended put_again(kestrike_handle_token handle, struct object object,
 			      uint64_t deadline_us, struct publisher *by, uint32_t *attempts,

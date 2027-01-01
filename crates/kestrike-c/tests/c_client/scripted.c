@@ -50,8 +50,10 @@
  * and its bytes, and a get returns the bytes of its key or ends missing. Its
  * clock stands at a number of microseconds and moves at two places alone: by
  * OWNER_STEP_US at each put and each get that is submitted, between the
- * request's first attempt and its end, and by the time asked at each
- * `nanosleep` of the service, which so takes none of the host's time. So a
+ * request's first attempt and its end, and by as much again at a put whose
+ * ending is `slow`; and by the time asked at each `nanosleep` of the
+ * service, and by the act `late`'s time more at the one wait that act
+ * names, which so takes none of the host's time. So a
  * case works each time of a reply from the count of the requests and of the
  * waits. The owner holds one request at a time: a case runs the service's
  * threaded step with one thread. The first peer's client holds the first
@@ -76,16 +78,29 @@
  * - `cold`: the owner at the serving endpoint keeps none of the objects it
  *   held, as one that was started again over an empty store, and keeps
  *   what is put from here on. Its row stands as it stood: the act `moved`
- *   beside it activates the successor's session inside the next put that
+ *   beside it activates a session at the endpoint behind the next put that
  *   publishes.
  * - `moved`: a session is activated at the serving endpoint between the
- *   submit of the next put that publishes and its completion's read.
+ *   submit of the next put that publishes and its completion's read. The
+ *   owner keeps the object and ends the put published ahead of that
+ *   session, so the act shows a service two reads of the row that differ
+ *   around a put and not which of the two sessions' owners published it.
+ *   Named twice in one file, it holds for the next two such puts.
+ * - `same`: each put that is submitted from here on, until the next acts'
+ *   file is taken, holds what the first of them held: the key, the version,
+ *   which is 1, the two lengths and the loan's bytes. A put that differs
+ *   ends the process behind a word on the error stream.
+ * - `late:<microseconds>`: the next wait the service asks ends that much
+ *   later than it asked, as a sleep that ran late, and the owner lends
+ *   nothing behind that wait until the next acts' file is taken: a lend
+ *   there ends the process behind a word on the error stream.
  * - `puts:<endings>`: the endings of the puts from here on, a comma apart,
  *   one for each put that is submitted and the last one for every put behind
  *   the list: `failed`, `unstated`, for a put that ends failed and states no
  *   status, `unknown`, `unavailable`, `stopped`, `contained`,
- *   `refused`, for a submit that gives no ticket, or `published`, which is
- *   the owner's own answer.
+ *   `refused`, for a submit that gives no ticket, `published`, which is
+ *   the owner's own answer, or `slow`, for a put the owner publishes in
+ *   two steps of its clock.
  * - `gets:<endings>`: the endings of the gets from here on, in the same
  *   form: `missing`, `unavailable`, or `read`, which is the owner's own
  *   answer.
@@ -196,8 +211,12 @@ static void told(const kestrike_config *config)
  * stands ends the process. `acts` is the acts' file, null with no script;
  * `row` holds the rows of the start's `peers` peers and `serving` the
  * endpoint that serves; `gone` marks an act the next request meets, `moving`
- * the act `moved`, and `puts` and `gets` hold the lists of the acts of those
- * names, of which `putting` and `getting` are the next request's endings;
+ * counts the acts `moved` that no put has met, and `puts` and `gets` hold
+ * the lists of the acts of those names, of which `putting` and `getting` are
+ * the next request's endings; `same` marks the act of that name, 1 until a
+ * put is submitted behind it and 2 from there on, and `first` holds what
+ * that put held; `late_us` is the time of the act `late` until a wait takes
+ * it, and `woke_late` marks that wait's end;
  * `refusals` counts the puts that ended failed with a status; `lent` holds
  * the bytes of the loan under way; and `standing` marks the request that
  * stands, whose completion is `completion`.
@@ -206,9 +225,9 @@ static struct {
 	const char *acts, *putting, *getting;
 	char puts[64], gets[64];
 	uint32_t peers, serving, lent_len;
-	int gone, moving, standing;
+	int gone, moving, standing, same, woke_late;
 	uint16_t refusals;
-	uint64_t now_us;
+	uint64_t now_us, late_us;
 	kestrike_peer_row row[2];
 	struct {
 		uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
@@ -217,8 +236,21 @@ static struct {
 	} object[OWNER_OBJECTS];
 	unsigned objects;
 	uint8_t lent[OWNER_ROOM];
+	struct {
+		uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
+		uint64_t version;
+		uint32_t metadata, body, lent_len;
+		uint8_t lent[OWNER_ROOM];
+	} first;
 	kestrike_completion completion;
 } owner;
+
+/* Ends the process behind `word` on the error stream: a service did what the acts rule out. */
+static void owner_ended(const char *word)
+{
+	dprintf(STDERR_FILENO, "scripted: %s\n", word);
+	abort();
+}
 
 /*
  * Activates a session at endpoint `at`: one activation more, an owner boot
@@ -291,6 +323,8 @@ static void owner_acted(void)
 
 	if (file == NULL)
 		return;
+	owner.same = 0;
+	owner.woke_late = 0;
 	while (fscanf(file, "%63s", word) == 1) {
 		kestrike_peer_row *row = &owner.row[owner.serving];
 		uint8_t boot = row->owner_nonce[15];
@@ -315,7 +349,11 @@ static void owner_acted(void)
 		} else if (strcmp(word, "cold") == 0) {
 			owner.objects = 0;
 		} else if (strcmp(word, "moved") == 0) {
-			owner.moving = 1;
+			owner.moving++;
+		} else if (strcmp(word, "same") == 0) {
+			owner.same = 1;
+		} else if (strncmp(word, "late:", 5) == 0) {
+			owner.late_us = strtoull(word + 5, NULL, 10);
 		} else if (strncmp(word, "puts:", 5) == 0) {
 			owner.putting = strcpy(owner.puts, word + 5);
 		} else if (strncmp(word, "gets:", 5) == 0) {
@@ -329,16 +367,18 @@ static void owner_acted(void)
 }
 
 /*
- * Two endings of the act `puts` that are no outcome: a put whose submit is
- * refused, and a put that ends failed with no status of the owner.
+ * Three endings of the act `puts` that are no outcome: a put whose submit is
+ * refused, a put that ends failed with no status of the owner, and a put
+ * the owner publishes in two steps of its clock.
  */
 #define OWNER_SUBMIT_REFUSED 255
 #define OWNER_FAILED_UNSTATED 254
+#define OWNER_PUBLISHED_SLOW 253
 
 /*
  * The ending an act's list gives the request under way, where `next` is the
  * list's next word: that word, and the last one again behind the list's end.
- * It is an outcome of the header, one of the two endings above, or 0 for the
+ * It is an outcome of the header, one of the three endings above, or 0 for the
  * owner's own answer, which is also the ending where no such act was taken.
  * A word that names no ending ends the process.
  */
@@ -347,8 +387,9 @@ static uint8_t owner_ending(const char **next)
 	static const struct {
 		const char *name;
 		uint8_t ending;
-	} ENDING[10] = {
+	} ENDING[11] = {
 		{ "published", 0 },
+		{ "slow", OWNER_PUBLISHED_SLOW },
 		{ "read", 0 },
 		{ "failed", KESTRIKE_OUTCOME_FAILED },
 		{ "unstated", OWNER_FAILED_UNSTATED },
@@ -369,7 +410,7 @@ static uint8_t owner_ending(const char **next)
 	length = end == NULL ? strlen(word) : (size_t)(end - word);
 	if (end != NULL)
 		*next = end + 1;
-	for (at = 0; at < 10; at++)
+	for (at = 0; at < 11; at++)
 		if (strlen(ENDING[at].name) == length && strncmp(word, ENDING[at].name, length) == 0)
 			return ENDING[at].ending;
 	abort();
@@ -591,13 +632,18 @@ int32_t kestrike_get(kestrike_handle_token handle, const uint8_t *key,
 	return KESTRIKE_OK;
 }
 
-/* A lend of THE SCRIPTED OWNER: the one loan, whose bytes a write fills. */
+/*
+ * A lend of THE SCRIPTED OWNER: the one loan, whose bytes a write fills.
+ * Behind a wait that the act `late` ended late it ends the process.
+ */
 int32_t kestrike_lend(kestrike_handle_token handle,
 		      kestrike_lend_result *result)
 {
 	(void)handle;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
+	if (owner.woke_late)
+		owner_ended("a lend behind a wait that ended late");
 	owner.lent_len = 0;
 	result->loan.slot = 0;
 	result->loan.generation = 1;
@@ -622,17 +668,46 @@ int32_t kestrike_lent_write(kestrike_handle_token handle,
 }
 
 /*
+ * Holds `put` to the act `same`: the first put submitted behind the act is
+ * kept, its key, version, lengths and the loan's bytes, and each later one
+ * is held to it. A put of another version than 1, and a later put that
+ * differs from the first in one of them, ends the process.
+ */
+static void owner_same(const kestrike_put *put)
+{
+	if (put->version != 1)
+		owner_ended("a put of another version than 1 under the act same");
+	if (owner.same == 1) {
+		owner.same = 2;
+		memcpy(owner.first.key, put->key, sizeof owner.first.key);
+		owner.first.version = put->version;
+		owner.first.metadata = put->metadata_len;
+		owner.first.body = put->body_len;
+		owner.first.lent_len = owner.lent_len;
+		memcpy(owner.first.lent, owner.lent, owner.lent_len);
+	} else if (memcmp(owner.first.key, put->key, sizeof owner.first.key) != 0 ||
+		   owner.first.version != put->version || owner.first.metadata != put->metadata_len ||
+		   owner.first.body != put->body_len || owner.first.lent_len != owner.lent_len ||
+		   memcmp(owner.first.lent, owner.lent, owner.lent_len) != 0) {
+		owner_ended("a put that differs from the first one under the act same");
+	}
+}
+
+/*
  * A put of THE SCRIPTED OWNER: unknown where it meets an owner that is gone,
  * else ended as the act `puts` says. A submit that is refused gives no
  * ticket and the cause of an invalid put. A put that ends failed states the
  * owner's status, OWNER_REFUSAL and one more for each put that stated one
- * before it, and none under the ending `unstated`. Behind a put that ends
+ * before it, and none under the ending `unstated`. A put that ends unknown
+ * names no deciding endpoint, as one that no reply of an owner decided.
+ * Behind a put that ends
  * unavailable a session is activated at the serving endpoint, as where an
  * owner's session comes up while a put waits. The owner's own answer is
  * published: it keeps the loan's bytes under the put's key, in the place of
- * any it kept there, and under the act `moved` a session is activated at the
+ * any it kept there, in one step of its clock, or in two under the ending
+ * `slow`, and under the act `moved` a session is activated at the
  * serving endpoint behind the publication. An object beyond OWNER_OBJECTS
- * ends the process.
+ * ends the process, and so does a put that the act `same` rules out.
  */
 int32_t kestrike_lent_put(kestrike_handle_token handle,
 			  kestrike_loan_token loan, const kestrike_put *put,
@@ -642,15 +717,21 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 	kestrike_peer_row *row;
 	uint8_t ending, boot;
 	unsigned at;
+	int slow;
 
 	(void)handle;
 	(void)loan;
 	if (owner.acts == NULL)
 		return KESTRIKE_REFUSED;
+	if (owner.same)
+		owner_same(put);
 	row = &owner.row[owner.serving];
 	boot = (uint8_t)(row->owner_nonce[15] + 1);
 	ending = owner.gone ? KESTRIKE_OUTCOME_UNKNOWN : owner_ending(&owner.putting);
 	owner.gone = 0;
+	slow = ending == OWNER_PUBLISHED_SLOW;
+	if (slow)
+		ending = 0;
 	at = owner_found(put->key);
 	if (ending == OWNER_SUBMIT_REFUSED) {
 		result->ticket_present = KESTRIKE_ABSENT;
@@ -662,6 +743,10 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 		if (ending == KESTRIKE_OUTCOME_FAILED) {
 			completion->status_present = KESTRIKE_PRESENT;
 			completion->status = OWNER_REFUSAL + owner.refusals++;
+		}
+		if (ending == KESTRIKE_OUTCOME_UNKNOWN) {
+			completion->endpoint_present = KESTRIKE_ABSENT;
+			completion->endpoint = 0;
 		}
 		if (ending == KESTRIKE_OUTCOME_OWNER_UNAVAILABLE)
 			owner_session(owner.serving, boot, row->tenure_generation,
@@ -675,9 +760,13 @@ int32_t kestrike_lent_put(kestrike_handle_token handle,
 		owner.object[at].metadata = put->metadata_len;
 		owner.object[at].body = put->body_len;
 		memcpy(owner.object[at].bytes, owner.lent, owner.lent_len);
-		(void)owner_submitted(KESTRIKE_OUTCOME_PUBLISHED, result);
+		completion = owner_submitted(KESTRIKE_OUTCOME_PUBLISHED, result);
+		if (slow) {
+			owner.now_us += OWNER_STEP_US;
+			completion->end_us = owner.now_us;
+		}
 		if (owner.moving) {
-			owner.moving = 0;
+			owner.moving--;
 			owner_session(owner.serving, boot, row->tenure_generation,
 				      row->tenure_epoch + 1);
 		}
@@ -728,7 +817,8 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
 /*
  * The C library's `nanosleep`, which the service calls for its wait ahead of
  * a request it submits again. Under THE SCRIPTED OWNER the wait takes none
- * of the host's time: it moves the owner's clock on by the time asked, so a
+ * of the host's time: it moves the owner's clock on by the time asked, and
+ * by the act `late`'s time more at the one wait behind that act, so a
  * case reads from a reply's times and counts how long the service waited.
  */
 int nanosleep(const struct timespec *wait, struct timespec *left)
@@ -741,6 +831,11 @@ int nanosleep(const struct timespec *wait, struct timespec *left)
 		return failed == 0 ? 0 : -1;
 	}
 	owner.now_us += (uint64_t)wait->tv_sec * 1000000 + (uint64_t)wait->tv_nsec / 1000;
+	if (owner.late_us > 0) {
+		owner.now_us += owner.late_us;
+		owner.late_us = 0;
+		owner.woke_late = 1;
+	}
 	return 0;
 }
 

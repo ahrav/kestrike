@@ -17,7 +17,7 @@
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
 //! stand-in's script gives. The exercise's case, the sessions' case, the
-//! put's case and the unread session's case run
+//! put's case, the unread session's case and the late wake's case run
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
 //! exercise's case has the hosted program's `check requests` read the
@@ -1599,8 +1599,8 @@ mod program {
     /// one the owner holds. A put at another endpoint than the put before
     /// it shows a change though its own session was not read alike twice:
     /// behind a takeover under the act `moved`, and under a limit of 12 ms,
-    /// which leaves no rest behind its two attempts' ends 1 and 7 ms into
-    /// the step, the status states that put
+    /// which leaves no rest behind its second attempt, whose end stands
+    /// 7 ms into the step, the status states that put
     /// with no session, the get behind it passes every miss of what stood
     /// ahead of it, and `first_hit_us` is 20,000. A put whose submit is
     /// refused then takes that figure out of the status, as a put that
@@ -1832,7 +1832,9 @@ mod program {
     /// with no session read, and the step puts it again to its limit: under
     /// 18 ms its attempts end 1, 7 and 13 ms into the step, a fourth would
     /// begin at the limit itself, and the reply counts `attempts=3`. The
-    /// status states that put's endpoint and no session.
+    /// status states that put's endpoint and no session. That the owner
+    /// publishes under a row with no session is the script's: the engine's
+    /// client refuses a put while it holds no active session.
     ///
     /// The case rejects a put that ends at its first failure or submits a
     /// further attempt at its limit or past it, a put that does not rest
@@ -1896,34 +1898,49 @@ mod program {
     }
 
     /// A put that was published under a session the step did not read is
-    /// put again, and an attempt that published stands ahead of each later
-    /// one that did not, over the stand-in's scripted owner in one `serve`
-    /// of two peers, each reply written by hand as in the exercise's case.
+    /// put again, and the last attempt that ended published stands ahead
+    /// of each later one that did not, over the stand-in's scripted owner
+    /// in one `serve` of two peers, each reply written by hand as in the
+    /// exercise's case.
     ///
-    /// The road: the fill and a first put; the owner at endpoint 0 is
-    /// started again over an empty store, and its successor's session is
-    /// activated between the second put's read of the rows ahead of its
-    /// submit and that put's completion. The stand-in's acts `cold` and
-    /// `moved` give the two together. The successor publishes the put, and
-    /// the step's two reads of the row differ: the read ahead holds boot 1
-    /// of the owner boot nonce at the tenure 1.8, the read behind boot 2
-    /// at 1.9. The limit of 1 s leaves time, so the step rests 5 ms and
-    /// puts the object again; the second attempt holds the successor's
-    /// session at both reads, and the reply counts `attempts=2`. The start
-    /// so sees the owner change. The `get` behind the put passes the
-    /// successor's five misses, of the fill set and of the first put, and
-    /// reads the second put's object whole. The status states the
-    /// successor for that put and `first_hit_us=13000`: the two attempts
-    /// of 1 ms, the rest of 5 ms between them, and six gets of 1 ms up to
-    /// the first that reads an object.
+    /// The road: the fill and a first put; then the owner at endpoint 0
+    /// keeps none of its objects, and a session is activated there between
+    /// the second put's read of the rows ahead of its submit and its read
+    /// behind the completion. The stand-in's acts `cold` and `moved` give
+    /// the two together. The stand-in keeps the object and ends the put
+    /// published ahead of the new session, so the case holds two reads
+    /// around a published put that differ, boot 1 of the owner boot nonce
+    /// at the tenure 1.8 ahead and boot 2 at 1.9 behind, and not which of
+    /// the two sessions' owners published. The limit of 1 s leaves time,
+    /// so the step rests 5 ms and puts the object again; the second
+    /// attempt holds one session at both reads, and the reply counts
+    /// `attempts=2`. Under the act `same` the stand-in holds the second
+    /// submit to the first: one key, version 1, the same two lengths and
+    /// the same bytes. The put before it stated another session at that
+    /// endpoint, so the start sees an owner change. The `get` behind the
+    /// put passes five misses, of the fill set and of the first put, and
+    /// reads the second put's object whole. The status states the later
+    /// session for that put and `first_hit_us=13000`: the two attempts of
+    /// 1 ms, the rest of 5 ms between them, and six gets of 1 ms up to the
+    /// first that reads an object.
     ///
     /// Then the third put, under a limit of 18 ms. Under `moved` its first
     /// attempt is published with no session read, and the act `puts` ends
     /// its second attempt failed with the owner's status 25 and each later
-    /// one unknown. The attempts end 1, 7 and 13 ms into the step, and a
-    /// fourth would begin at the limit itself. The reply is the published
-    /// attempt's: `ok` with `Published`, `attempts=3` and no `refused`, and
-    /// the status states that put's endpoint and no session.
+    /// one unknown, which names no deciding endpoint. The attempts end 1,
+    /// 7 and 13 ms into the step, and a fourth would begin at the limit
+    /// itself. The reply is the published attempt's: `ok` with
+    /// `Published`, `attempts=3` and no `refused`, and the status states
+    /// that attempt's endpoint, which the last attempt did not name, and
+    /// no session.
+    ///
+    /// The fourth put, under 1 s. Two acts `moved` leave each of its first
+    /// two attempts published with no session read, the first in 1 ms and
+    /// the second, under the ending `slow`, in 2 ms, and its third submit
+    /// is refused, which ends the step with time left. The reply holds the
+    /// second publication's time, `us=2000`, and `attempts=3`, and the
+    /// status that put's endpoint and no session. Under `same` the three
+    /// submits hold one key, version, lengths and bytes.
     ///
     /// The case rejects a `put` that returns at its first attempt that
     /// ended published, whatever it read of that attempt's session: its
@@ -1932,8 +1949,12 @@ mod program {
     /// the five misses. It rejects as well a put that returns its last
     /// attempt's ending where an earlier attempt published, one that
     /// states a `refused` beside a put that published, one that loses the
-    /// published attempt's owner behind a later attempt, and one that
-    /// states the session of the row behind the completion alone.
+    /// published attempt's owner behind a later attempt, one that states
+    /// the session of the row behind the completion alone, one that notes
+    /// that an attempt published and takes the endpoint or the time of its
+    /// last attempt, one that keeps its first published attempt in the
+    /// place of its latest, and one that puts another object or another
+    /// version at a further attempt.
     #[test]
     fn a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands()
      {
@@ -1957,7 +1978,7 @@ mod program {
                 &put(0, 1000),
                 "ok put=100.9:Published us=1000 attempts=1".to_owned(),
             ),
-            said("!cold moved", String::new()),
+            said("!cold moved same", String::new()),
             said(
                 &put(1, 1000),
                 "ok put=101.9:Published us=1000 attempts=2".to_owned(),
@@ -1983,6 +2004,74 @@ mod program {
                 "status",
                 format!(
                     "ok {stored} get={cold} put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{successor}:1.9,102.9:0:-:- peers={},{}",
+                    serving(0, 3, 3, 1, 10),
+                    idle()
+                ),
+            ),
+            said(
+                "!moved moved same puts:published,slow,refused",
+                String::new(),
+            ),
+            said(
+                &put(3, 1000),
+                "ok put=103.9:Published us=2000 attempts=3".to_owned(),
+            ),
+            said(
+                "status",
+                format!(
+                    "ok {stored} get={cold} put=100.9:Published,101.9:Published,102.9:Published,103.9:Published session=102.9:0:-:-,103.9:0:-:- peers={},{}",
+                    serving(0, 5, 5, 1, 12),
+                    idle()
+                ),
+            ),
+        ];
+        replied(&scene, &script);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The step's limit bounds the submit of a further attempt and not the
+    /// step's return: a put whose rest ends behind its limit ends at one
+    /// attempt, and nothing more is lent, over the stand-in's scripted
+    /// owner in one `serve` of two peers, each reply written by hand from
+    /// the owner's clock.
+    ///
+    /// Two puts stand under one limit of 8 ms, each under the act `moved`,
+    /// so the first attempt of each ends 1 ms into its step, published with
+    /// no session read, and the rest of 5 ms fits ahead of the limit. The
+    /// first put's rest ends when it was asked to, 6 ms in: the step puts
+    /// again, its second attempt holds one session at both reads, and the
+    /// reply counts `attempts=2`. Under the act `late` the second put's
+    /// rest ends 3 ms late, 9 ms into the step and past the limit. The step
+    /// reads the clock again behind the rest and submits nothing: the reply
+    /// is the one attempt's, `attempts=1`, the status states that put with
+    /// no session, and the stand-in, which ends the process at a lend
+    /// behind that wait, saw none.
+    ///
+    /// The case rejects a put that submits a further attempt behind a rest
+    /// that ended at its limit or past it, as one that reads the clock
+    /// ahead of the rest alone, and a put that makes no further attempt
+    /// under a limit that its rest fits in.
+    #[test]
+    fn a_wake_behind_the_limit_ends_the_put_at_one_attempt_and_no_further_lend_is_made() {
+        let scene = Scene::made();
+        let put = |place: u8| format!("put --seed 7 --cycle 2 --place {place} --limit-ms 8");
+        let said = |line: &str, reply: String| (line.to_owned(), reply);
+        let script = [
+            said("!moved", String::new()),
+            said(
+                &put(0),
+                "ok put=100.9:Published us=1000 attempts=2".to_owned(),
+            ),
+            said("!moved late:3000", String::new()),
+            said(
+                &put(1),
+                "ok put=101.9:Published us=1000 attempts=1".to_owned(),
+            ),
+            said(
+                "status",
+                format!(
+                    "ok put=100.9:Published,101.9:Published session=100.9:0:{}:1.9,101.9:0:-:- peers={},{}",
+                    nonce(0, 2),
                     serving(0, 3, 3, 1, 10),
                     idle()
                 ),

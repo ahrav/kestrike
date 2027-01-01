@@ -11290,7 +11290,8 @@
             "program::the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both",
             "program::a_put_states_no_session_it_did_not_read_twice_and_a_get_passes_no_miss_from_the_change_on",
             "program::a_put_puts_again_to_its_limit_and_ends_at_once_where_it_is_refused_stopped_or_contained",
-            "program::a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands"
+            "program::a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands",
+            "program::a_wake_behind_the_limit_ends_the_put_at_one_attempt_and_no_further_lend_is_made"
           ]
         },
         "header": {
