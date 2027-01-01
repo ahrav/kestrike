@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -569,7 +569,10 @@ shows only as its row, `Unobserved` with the blocker `StoreUnavailable` (`ShardV
 `failover/zone_loop/observe.rs`). Read it on a
 document whose `holds.warm_up` reads false: the hold is the zone's, and while it reads true the plan takes no
 step at all, a reservation and a designation included (`plan` in `failover/zone_loop/plan.rs`), so no role is
-proven under it for any candidate, with a live attach or without one. Wait for it to clear by the
+proven under it for any candidate, with a live attach or without one. On this tree it does not clear in a run
+whose every admitted directory listed a host of the zone ([the rule](README.md#rules-every-runbook-follows)): stop
+here, leave the old host as it is and escalate to `{escalation_owner}`. Where the service reads host reports, wait
+for it to clear by the
 `warm-up-unended` row of the control-plane guide ([RB-route-control-plane](RB-route-control-plane.md)). Read the
 list again right before the edit, on the latest document of the running reconciler, which item 9 of the list
 tells from an earlier run's, and under the directory lock: the loop keeps enrolling
