@@ -32,6 +32,22 @@ sentences that quote it": the unit's line `OOMPolicy=continue` and the
 runbook's sentence that quotes it stand in no row of the word table. The
 entry keeps its words, and the table gets a change of its own.
 
+A second entry promised what the tree does not keep, the entry of
+2026-12-21 that opens "The record write for a caller that replaces the
+file it read publishes by an exchange". Of a log that a crash leaves at
+the watermark's displaced name it said that the reload removes it only
+where the record meets its every mark, "so no mark is lost". The reload
+removes such a log where `Watermark::covers` passes it (`FileLog::clears`
+of `crates/kestrike/src/storage/store/watermark.rs`), and `covers`
+compares a mark's version, value and adopted checkpoint and not the
+checkpoint presence the client last observed, which a log of format 3
+stores. A displaced log that alone holds an observed presence is removed
+with it. This clause does not keep its words, since a reader who acts on
+them loses what they promise: the entry now says what the removal
+compares and what it can lose. The removal gets a change of its own,
+which holds it back unless the live log accounts for each observation of
+the displaced one.
+
 Reason: as for the first reading, a clause that says more than the code
 misleads the reader who acts on it, and an entry is dated and is not
 written anew. A word narrowed in place leaves no mark on the page, so
