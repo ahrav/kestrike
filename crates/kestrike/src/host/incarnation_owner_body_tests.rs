@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -28,6 +29,9 @@ const DEADLINE: Duration = Duration::from_secs(600);
 const S: u64 = 1_000_000;
 const STEP_US: u64 = S / 10;
 const OWNERS: usize = 2;
+/// What `Range::read` holds for a range whose owner has read no value of the clock since the lend of its seat.
+/// The clock begins at 0 and steps by `STEP_US`, so every value it takes differs from this one.
+const UNREAD: u64 = u64::MAX;
 const STALL: Duration = Duration::from_millis(5);
 const GAP: Duration = Duration::from_millis(100);
 const FORMAT: FormatId = FormatId([0x44; 16]);
@@ -122,14 +126,23 @@ struct Carried(World);
 // it starts the range's next incarnation.
 unsafe impl Send for Carried {}
 
+/// The loop's receiver of `Start::proof`, and the sender of the receiver that the body holds in its place.
+type Relay = (Receiver<DeviceStopped>, Sender<DeviceStopped>);
+
 #[derive(Default)]
 struct Range {
     lent: AtomicBool,
     tenures: AtomicU64,
     left: Mutex<Option<(DeviceLease, RangeTenure)>>,
     world: Mutex<Option<Carried>>,
+    /// From the lend of the range's seat to `Rig::ended`, or to the drop of a seat that no body entered with.
     runs: AtomicBool,
-    read: AtomicBool,
+    /// The clock value that the range's owner read last, and `UNREAD` from the lend of its seat to its first read.
+    read: AtomicU64,
+    /// `Rig::place`, the first call of a body, ran for the seat that is out.
+    entered: AtomicBool,
+    /// Set by `relayed` where the body's thread begins, and cleared where `Sim::park` reads the loop's join of it.
+    relay: Mutex<Option<Relay>>,
     turns: AtomicU32,
     window_ends: AtomicU64,
     reported: AtomicU64,
@@ -138,6 +151,35 @@ struct Range {
     acts: Mutex<VecDeque<Act>>,
     word: AtomicBool,
     cell: StatusCell,
+}
+
+impl Range {
+    /// Keeps `loops`, the receiver of a `Start::proof`, and returns the receiver that the body takes in its place.
+    /// The body drops its receiver at its return, ahead of the loop's join, so the range keeps the loop's: the loop
+    /// drops that channel's sender where it joins the body's thread.
+    fn relayed(&self, loops: Receiver<DeviceStopped>) -> Receiver<DeviceStopped> {
+        let (hand, proof) = mpsc::channel();
+        *self.relay.lock().unwrap() = Some((loops, hand));
+        proof
+    }
+
+    /// Hands each proof that the loop sent on to the body, and returns whether the loop has yet to join the
+    /// body's thread. A range that keeps no relay has none to wait for.
+    fn unjoined(&self) -> bool {
+        let mut relay = self.relay.lock().unwrap();
+        let joined = relay.as_ref().is_none_or(|(loops, body)| {
+            loop {
+                match loops.try_recv() {
+                    Ok(proof) => _ = body.send(proof),
+                    Err(end) => break end == TryRecvError::Disconnected,
+                }
+            }
+        });
+        if joined {
+            *relay = None;
+        }
+        !joined
+    }
 }
 
 type StuckEnd = (usize, Vec<Stuck>, Option<String>);
@@ -295,23 +337,27 @@ impl Sim {
         self.lines.lock().unwrap().iter().filter(placed).count()
     }
 
+    /// Reads the clock for `owner` and waits for its next step, `STALL` of the wall clock at the longest.
     fn read(&self, owner: usize) {
-        let from = self.clock.load(Ordering::Acquire);
-        let began = Instant::now();
-        loop {
-            self.ranges[owner].read.store(true, Ordering::Release);
+        let (from, began) = (self.clock.load(Ordering::Acquire), Instant::now());
+        self.ranges[owner].read.store(from, Ordering::Release);
+        while self.clock.load(Ordering::Acquire) == from && began.elapsed() < STALL {
             std::thread::yield_now();
-            let stepped = self.clock.load(Ordering::Acquire) != from;
-            if stepped || began.elapsed() >= STALL {
-                break;
-            }
         }
     }
 
+    /// Steps the clock by `STEP_US` where no range is behind. A range that runs is behind while the value it read
+    /// last is not the clock's, and `park` leaves every read in place: the reads of one value count until the clock
+    /// steps. A range that ended is behind while the loop has yet to join its thread, which `Range::unjoined` reads.
     fn park(&self) {
+        let now = self.clock.load(Ordering::Acquire);
         let behind = |range: &&Range| {
             let runs = range.runs.load(Ordering::Acquire);
-            runs && !range.read.swap(false, Ordering::AcqRel)
+            let unjoined = range.unjoined();
+            match runs {
+                true => range.read.load(Ordering::Acquire) != now,
+                false => unjoined,
+            }
         };
         if self.ranges.iter().filter(behind).count() == 0 {
             self.clock.fetch_add(STEP_US, Ordering::AcqRel);
@@ -341,9 +387,12 @@ impl Drop for Seat<'_> {
             arena,
             locked: self.sim.locked(self.range),
         });
-        self.sim.ranges[self.range]
-            .lent
-            .store(false, Ordering::Release);
+        let range = &self.sim.ranges[self.range];
+        // The loop drops the seat of a start whose thread it could not spawn: no body reads the clock for it.
+        if !range.entered.load(Ordering::Acquire) {
+            range.runs.store(false, Ordering::Release);
+        }
+        range.lent.store(false, Ordering::Release);
     }
 }
 
@@ -358,7 +407,8 @@ impl<'s> Holding for Holder<'s> {
         let closing = sim.closing.load(Ordering::Acquire);
         let free = !closing && !held.lent.swap(true, Ordering::AcqRel);
         free.then(|| {
-            held.read.store(false, Ordering::Release);
+            held.read.store(UNREAD, Ordering::Release);
+            held.entered.store(false, Ordering::Release);
             held.runs.store(true, Ordering::Release);
             Seat {
                 sim,
@@ -501,6 +551,7 @@ impl<'s> owner_body::Owner for Rig<'s> {
     type Refusal = String;
 
     fn place(&self, owner: usize, kept: Kept) -> Result<Place<'s>, String> {
+        self.0.ranges[owner].entered.store(true, Ordering::Release);
         self.refuses(owner, Step::Place)?;
         self.0.places.fetch_add(1, Ordering::AcqRel);
         self.0.log(Line::Placed { owner, kept });
@@ -603,6 +654,8 @@ impl<'s> owner_body::Owner for Rig<'s> {
             undone: end.undo.is_none(),
         });
         self.0.ranges[owner].ends.fetch_add(1, Ordering::AcqRel);
+        // The body reads the clock no more. Where its thread keeps a relay, `Sim::park` holds the clock for it
+        // from here to the loop's join.
         self.0.ranges[owner].runs.store(false, Ordering::Release);
     }
 
@@ -690,9 +743,10 @@ fn tenure<'s>(
         assert!(!strikes, "planted in a turn of owner {owner}");
         let silent = matches!(act, Act::SilentFromTurn(from) if turn.get() >= from && beside);
         if let Some(status) = last.get().filter(|_| !silent) {
-            report.status(&status);
+            // The loop dates a status by the turn that first reads it, which is no earlier than this reading.
             let now = sim.clock.load(Ordering::Acquire);
             range.reported.store(now, Ordering::Release);
+            report.status(&status);
         }
         None
     };
@@ -851,7 +905,10 @@ fn policy() -> Policy {
 
 fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let rig = Rig(sim);
-    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start, &|| false);
+    let body = |mut start: owners::Start<'_, Seat<'s>, Entry>| {
+        start.proof = sim.ranges[start.owner].relayed(start.proof);
+        owner_body::body(&rig, start, &|| false)
+    };
     let ran = looped(sim, script, |owners| {
         owners::run(owners, &body).expect("a time namespace the cores admit")
     });
@@ -1535,6 +1592,99 @@ fn twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their
         assert!(gap <= GAP, "the sibling's longest gap: {gap:?}");
         settled(&sim, &lines);
     });
+}
+
+/// `Sim::park` with no loop. The first `park` takes no step, since range 1 has read nothing, and it leaves range
+/// 0's read in place: the second `park` steps on the two reads of 0.
+#[test]
+fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_between_the_reads() {
+    let sim = Sim::new(0);
+    let now = || sim.clock.load(Ordering::Acquire);
+    let mut holder = Holder(&sim);
+    let _seats = [holder.lend(0), holder.lend(1)];
+    sim.read(0);
+    sim.park();
+    assert_eq!(now(), 0, "range 1 has yet to read the clock");
+    sim.read(1);
+    sim.park();
+    assert_eq!(
+        now(),
+        STEP_US,
+        "each range read 0, with a park between the two reads"
+    );
+}
+
+/// The loop drops the seat of a start whose thread it could not spawn, and no body reads the clock for that seat:
+/// its drop takes the range out of the clock's count. A body drops its seat ahead of its end, and its range stays
+/// in the count until `Rig::ended`.
+#[test]
+fn a_seat_dropped_with_no_body_leaves_the_clock_s_count_and_one_whose_body_entered_stays_in_it() {
+    let sim = Sim::new(0);
+    let now = || sim.clock.load(Ordering::Acquire);
+    let (mut holder, rig) = (Holder(&sim), Rig(&sim));
+    let unspawned = holder.lend(0);
+    sim.park();
+    assert_eq!(now(), 0, "a seat that is out holds the clock");
+    drop(unspawned);
+    sim.park();
+    assert_eq!(now(), STEP_US, "no thread reads for the dropped seat");
+    let entered = holder.lend(1);
+    let place = owner_body::Owner::place(&rig, 1, Kept::default());
+    drop(entered);
+    sim.park();
+    assert_eq!(
+        now(),
+        STEP_US,
+        "a body that entered holds the clock behind its seat's drop"
+    );
+    drop(place);
+    owner_body::Owner::ended(&rig, 1, End::default());
+    sim.park();
+    assert_eq!(
+        now(),
+        2 * STEP_US,
+        "the body ended with no relay to wait on"
+    );
+}
+
+/// A range whose thread keeps a relay holds the clock from its end to the loop's join, whatever it read before
+/// its end. `park` reads the join as the drop of the loop's sender and hands each proof of the loop's on to the
+/// body meanwhile, which waits for one in its teardown.
+#[test]
+fn an_ended_range_holds_the_clock_until_the_loop_drops_its_sender_and_its_body_gets_each_proof() {
+    let sim = Sim::new(0);
+    let now = || sim.clock.load(Ordering::Acquire);
+    let (loops, proof) = mpsc::channel();
+    let seat = Holder(&sim).lend(0).expect("a free range");
+    let at = RangeTenure {
+        range: 0,
+        tenure: seat.tenure,
+    };
+    let body = sim.ranges[0].relayed(proof);
+    sim.read(0);
+    owner_body::Owner::ended(&Rig(&sim), 0, End::default());
+    sim.park();
+    assert_eq!(
+        now(),
+        0,
+        "the range read 0 and ended, and the loop has yet to join"
+    );
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let lease = registration_tests::ready(&env, &arena).range_attached(at);
+    loops.send(lease.drained(at)).unwrap();
+    sim.park();
+    assert!(
+        body.try_recv().is_ok(),
+        "the body gets the proof the loop sent"
+    );
+    assert_eq!(now(), 0, "a proof is no join");
+    drop(loops);
+    sim.park();
+    assert_eq!(
+        now(),
+        STEP_US,
+        "the loop dropped its sender where it joined"
+    );
 }
 
 impl Sim {
