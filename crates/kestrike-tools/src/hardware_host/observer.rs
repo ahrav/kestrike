@@ -105,10 +105,14 @@ pub enum ObserverError {
     Write(io::Error),
     /// The unlock or the close failed behind an append's write, which took every byte of the
     /// event's line with its line feed. It says nothing of a sync, or of what stood in the log
-    /// ahead of the line. It holds the failed step's error,
-    /// [`ObserverError::Lock`] for the unlock and [`ObserverError::Write`] for the close, and is
-    /// written by that error's words.
-    Written(Box<ObserverError>),
+    /// ahead of the line. It holds the event of that line, as the append returns it where no
+    /// step fails, so a caller that takes the line for the event it recorded has the event
+    /// with no read of the log, and the failed step's error, [`ObserverError::Lock`] for the
+    /// unlock and [`ObserverError::Write`] for the close. It is written by that error's words.
+    Written {
+        event: Object,
+        error: Box<ObserverError>,
+    },
     /// A field nests arrays and objects so deep that the event's line would pass [`json::MAX_DEPTH`],
     /// which a read refuses; nothing is written.
     Depth {
@@ -174,7 +178,7 @@ impl fmt::Display for ObserverError {
             }
             Self::Node(error) => write!(f, "{NODE} cannot be read: {error}"),
             Self::Write(error) => write!(f, "the observer log cannot be written: {error}"),
-            Self::Written(error) => write!(f, "{error}"),
+            Self::Written { error, .. } => write!(f, "{error}"),
             Self::Depth { key } => write!(
                 f,
                 "the observer event's field {} would nest the event's line past {} levels",
@@ -331,9 +335,9 @@ impl Observer {
     /// [`ObserverError::Undecodable`], [`ObserverError::Unterminated`], [`ObserverError::Line`] for
     /// the first nonblank line that is no
     /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind a
-    /// write that took the whole line: over [`ObserverError::Lock`] for a failed
-    /// unlock, which returns ahead of the close, and over [`ObserverError::Write`] for a failed
-    /// close.
+    /// write that took the whole line, with the event of that line: over
+    /// [`ObserverError::Lock`] for a failed unlock, which returns ahead of the close, and over
+    /// [`ObserverError::Write`] for a failed close.
     ///
     /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
     /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
@@ -511,11 +515,17 @@ impl Observer {
         // line.
         record.read().map_err(ObserverError::Interrupted)?;
         Write::write_all(&mut &file, line.as_bytes()).map_err(ObserverError::Write)?;
-        let written = |error| ObserverError::Written(Box::new(error));
-        let unlocked = held.release();
-        unlocked.map_err(|error| written(ObserverError::Lock(error)))?;
-        close(file).map_err(|error| written(ObserverError::Write(error)))?;
-        Ok(Some(event))
+        let ended = match held.release() {
+            Ok(()) => close(file).map_err(ObserverError::Write),
+            Err(error) => Err(ObserverError::Lock(error)),
+        };
+        match ended {
+            Ok(()) => Ok(Some(event)),
+            Err(error) => Err(ObserverError::Written {
+                event,
+                error: Box::new(error),
+            }),
+        }
     }
 
     /// `frontier` maps each other role of this profile among `earlier` to its last ordinal. For an

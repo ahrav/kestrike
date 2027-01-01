@@ -3495,6 +3495,7 @@ fn report_grants_no_authority() {
             roll_due: Some(false),
             roll_active: Some(false),
             spent: false,
+            unanswered: Some(0),
         };
         for cycle in 0..64 {
             let at = cycle * PERIOD.get();

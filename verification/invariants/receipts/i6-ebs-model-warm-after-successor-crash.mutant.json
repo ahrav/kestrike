@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i6-ebs-model-warm-after-successor-crash",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i6-ebs-model-warm-after-successor-crash",
+      "--job",
+      "quint",
+      "--record",
+      "preserve-takeover-chain-model"
+    ],
+    "inputs": {
+      "quint/preserve.qnt": "0606b312adf2d103d7e63a3fc59e60ec485c47dfd95847884810502925ecd266"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "control preserve-mutant-total-eviction-behind-a-fenced-crash: violation LossIsFaultLocal"
+  },
+  "run": {
+    "started": "2026-12-31T21:00:21Z",
+    "seconds": 26.485,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "aa68e309ed36f26e94871ce8173a72575ef558006d14a80374fb8230403c8e84"
+  }
+}

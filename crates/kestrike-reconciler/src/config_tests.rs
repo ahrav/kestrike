@@ -1,7 +1,9 @@
 use std::fs;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
 
 use kestrike::failover::arbiter::Partition;
+use kestrike::failover::bounds::BoundsError;
 use kestrike::failover::records::Host;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
@@ -23,6 +25,39 @@ type Edit<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
 fn refusal(scratch: &Scratch, edit: impl FnOnce(&mut serde_json::Value)) -> ConfigError {
     let path = scratch.config(edit);
     load(&path).err().expect("the configuration is refused")
+}
+
+/// The refusals that `load` and `target`, the loader of `check`, give for the configuration at `path`.
+fn refusals(path: &Path) -> [ConfigError; 2] {
+    [
+        load(path).err().expect("the configuration is refused"),
+        target(path).expect_err("the configuration is refused"),
+    ]
+}
+
+/// The string the cases below plant in a configuration file.
+const MARK: &str = "zq7-marked-by-the-case";
+/// The number they plant: above `u16`'s range and inside `u32`'s, so `format`, the owners' `window` and
+/// `detach_settle_us` take it as a value, `zone` refuses it at the parse and `pages` by its own rule.
+const NUMBER: u32 = 3_062_911_577;
+
+/// The kinds a parse refusal states for a value that the parser's own text would quote.
+const WRONG: &str = "a value of the wrong type";
+const RANGE: &str = "a value its field does not take";
+const UNKNOWN: &str = "an unknown field";
+
+/// Whether `error` is a parse refusal whose text is `kind`, the one line the fixture writes and a column of
+/// `token` in the configuration `scratch` holds, from the token's first character to the one behind its last,
+/// and nothing more.
+fn names(scratch: &Scratch, error: &ConfigError, kind: &str, token: &str) -> bool {
+    let file = fs::read_to_string(scratch.path().join("config.json")).unwrap();
+    let first = file.find(token).expect("the file holds the token") + 1;
+    let text = error.to_string();
+    let column: Option<usize> = text
+        .strip_prefix(&format!("configuration file: {kind} at line 1 column "))
+        .and_then(|column| column.parse().ok());
+    matches!(error, ConfigError::Syntax(_))
+        && column.is_some_and(|column| (first..=first + token.len()).contains(&column))
 }
 
 /// The fixture names no timer, so each takes its owner default, and no cap, so the census cap is the directory's
@@ -147,9 +182,9 @@ fn a_file_whose_owner_window_reaches_its_settle_time_is_refused_and_one_microsec
     assert_eq!(
         error.as_deref(),
         Some(
-            "zone configuration refused: WindowSettle { window: 193500000, detach_settle_us: 306500000 }: \
-             `owner.window`, 193500000, times 1226000 must be below `detach_settle_us`, 306500000, times 774000: \
-             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+            "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
+             `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
+             `owner.window` with it"
         ),
         "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
          237,231,000,000,000 each"
@@ -416,7 +451,8 @@ fn a_directory_record_written_as_an_array_is_refused() {
 }
 
 /// Each nested record of the configuration is refused when written as an array of its values in field order, as a
-/// directory record is, and loads when written as an object.
+/// directory record is, and loads when written as an object. The refusal's place is the record's name: the
+/// parser stops at the colon ahead of the array.
 #[test]
 fn a_configuration_record_written_as_an_array_is_refused() {
     let scratch = Scratch::new("array-config-records");
@@ -447,7 +483,7 @@ fn a_configuration_record_written_as_an_array_is_refused() {
             config[record] = serde_json::Value::Array(values.collect());
         });
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
+            names(&scratch, &error, WRONG, &format!("\"{record}\":")),
             "{record}: {error:?}"
         );
     }
@@ -522,65 +558,216 @@ fn a_directory_of_no_shard_is_refused_by_its_list_where_the_configuration_states
     assert_eq!(load(&path).unwrap().shards, 0);
 }
 
-/// A parse error of the configuration file prints no value of the file: a marker string in the place of
-/// `format`, of a number, of a number outside its field's range and of a record reads as the error's kind with
-/// its line and column, through `load` and through `target`, the loader of `check`. An unknown field keeps
-/// the name the file gives it.
+/// NO-FILE-VALUE for the parse and for the format probe ahead of it: a value that the parser refuses reaches no
+/// refusal's text, through `load` and through `target`, the loader of `check`. Each refusal reads as the kind
+/// of its fault with its line and a column of the refused token: a marked string where a number, a record's
+/// field, a record or the `format` stands, and a number that its field does not take.
 #[test]
 fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
-    const MARKER: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
     let scratch = Scratch::new("no-value");
-    let wrong = "configuration file: a value of the wrong type at line 1 column ";
-    let range = "configuration file: a value its field does not take at line 1 column ";
-    for (field, value, kind) in [
-        ("format", json!(MARKER), wrong),
-        ("zone", json!(MARKER), wrong),
-        ("owner", json!(MARKER), wrong),
-        ("pages", json!(-1), range),
-        ("pages", json!(1.5), wrong),
-        ("zone", json!(70_000), range),
-    ] {
-        let path = scratch.config(|config| config[field] = value.clone());
-        let loaded = load(&path).err().expect("the configuration is refused");
-        let targeted = target(&path).expect_err("the configuration is refused");
-        for text in [loaded.to_string(), targeted.to_string()] {
-            assert!(text.starts_with(kind), "{field}: {text}");
-            let place = text.strip_prefix(kind).unwrap();
-            assert!(
-                place.bytes().all(|byte| byte.is_ascii_digit()),
-                "{field}: {text}"
-            );
-            assert!(!text.contains(MARKER), "{field}: {text}");
+    let number = NUMBER.to_string();
+    let edits: [(&str, &str, &str, Edit<'_>); 9] = [
+        (
+            "a string where a number stands",
+            WRONG,
+            MARK,
+            Box::new(|c| c["pages"] = json!(MARK)),
+        ),
+        (
+            "a string where the zone's number stands",
+            WRONG,
+            MARK,
+            Box::new(|c| c["zone"] = json!(MARK)),
+        ),
+        (
+            "a string in a record's field",
+            WRONG,
+            MARK,
+            Box::new(|c| c["owner"]["window"] = json!(MARK)),
+        ),
+        (
+            "a string where a record stands",
+            WRONG,
+            MARK,
+            Box::new(|c| c["owner"] = json!(MARK)),
+        ),
+        (
+            "a string as the format",
+            WRONG,
+            MARK,
+            Box::new(|c| c["format"] = json!(MARK)),
+        ),
+        (
+            "a number above its field's range",
+            RANGE,
+            &number,
+            Box::new(|c| c["zone"] = json!(NUMBER)),
+        ),
+        (
+            "a zone above its field's range",
+            RANGE,
+            "\"zone\":70000",
+            Box::new(|c| c["zone"] = json!(70_000)),
+        ),
+        (
+            "a number below 0 where a count stands",
+            RANGE,
+            "\"pages\":-1",
+            Box::new(|c| c["pages"] = json!(-1)),
+        ),
+        (
+            "a number with a fraction where a count stands",
+            WRONG,
+            "\"pages\":1.5",
+            Box::new(|c| c["pages"] = json!(1.5)),
+        ),
+    ];
+    for (place, kind, token, edit) in edits {
+        let path = scratch.config(|config| edit(config));
+        for error in refusals(&path) {
+            assert!(names(&scratch, &error, kind, token), "{place}: {error:?}");
         }
     }
-    let unknown = refusal(&scratch, |config| config[MARKER] = json!(1));
-    assert!(
-        unknown.to_string().starts_with(&format!(
-            "configuration file: unknown field `{MARKER}`, expected one of "
-        )),
-        "{unknown}"
-    );
-    let forged = format!("x\ntick=1 zone=1 {MARKER}");
+}
+
+/// An unknown field keeps the name the file gives it, at the top and in a record, through `load` and through
+/// `target`: a repair goes by that name. A name that holds a control character, or that takes the text past
+/// 4,096 bytes, is not printed. Its refusal reads as an unknown field at a column of the name and nothing
+/// more, so no name splits the line, forges a line of a tick or outgrows a journal entry. Each file is read
+/// by both loaders ahead of the next file's write.
+#[test]
+fn an_unknown_field_is_named_where_its_name_prints_and_placed_where_it_does_not() {
+    let scratch = Scratch::new("unknown-names");
+    let forged = format!("x\ntick=1 zone=1 {MARK}");
     let long = "x".repeat(8192);
-    for name in [forged.as_str(), "x\u{1b}[2K", long.as_str()] {
-        for nested in [false, true] {
-            let path = scratch.config(|config| {
-                let holder = if nested { &mut config["owner"] } else { config };
-                holder[name] = json!(1);
-            });
-            let loaded = load(&path).err().expect("the configuration is refused");
-            let targeted = target(&path).expect_err("the configuration is refused");
-            for text in [loaded.to_string(), targeted.to_string()] {
-                let place = "configuration file: an unknown field at line 1 column ";
-                let column =
-                    (text.strip_prefix(place)).unwrap_or_else(|| panic!("{nested}: {text:?}"));
+    type Put = fn(&mut serde_json::Value, &str);
+    let places: [(&str, Put); 2] = [
+        ("the top", |config, name| config[name] = json!(1)),
+        ("a record", |config, name| config["owner"][name] = json!(1)),
+    ];
+    for (place, put) in places {
+        let path = scratch.config(|config| put(config, MARK));
+        let named = format!("configuration file: unknown field `{MARK}`, expected one of `");
+        for error in refusals(&path) {
+            assert!(error.to_string().starts_with(&named), "{place}: {error}");
+        }
+        for name in [forged.as_str(), "x\u{1b}[2K", long.as_str()] {
+            let path = scratch.config(|config| put(config, name));
+            let token = serde_json::to_string(name).unwrap();
+            for error in refusals(&path) {
                 assert!(
-                    !column.is_empty() && column.bytes().all(|byte| byte.is_ascii_digit()),
-                    "{nested}: {text:?}"
+                    names(&scratch, &error, UNKNOWN, &token),
+                    "{place}: {error:?}"
                 );
             }
         }
     }
+}
+
+/// A file that holds one bare value fails the format probe, which reads it ahead of the parse. The place is
+/// the end of that value: the closing quote of the string, two columns behind the mark's length, and the
+/// tenth digit of the number.
+#[test]
+fn a_file_that_is_no_object_is_refused_at_the_format_probe_by_its_kind_and_the_end_of_its_value() {
+    let scratch = Scratch::new("no-value-bare");
+    let path = scratch.config(|_| {});
+    let files = [
+        ("a bare string", format!("\"{MARK}\""), MARK.len() + 2),
+        ("a bare number", NUMBER.to_string(), 10),
+    ];
+    for (place, file, column) in files {
+        scratch.write("config.json", &file);
+        let line = format!("configuration file: {WRONG} at line 1 column {column}");
+        for error in refusals(&path) {
+            assert_eq!(error.to_string(), line, "{place}");
+        }
+    }
+}
+
+/// NO-FILE-VALUE for three refusals whose refused fields hold the planted number: a `format` of that number, a
+/// window too short, where the owners' window and report deadline hold it, and a window that reaches its
+/// settle time, where the owners' window and `detach_settle_us` hold it. The format's line is the fixed
+/// sentence `configuration file: a format other than 2`, from `load` and from `target`, and holds no number of
+/// the file. Each window's line is the name of its check and the requirement of that check by the fields'
+/// names. The line of the short window holds neither the planted number nor the bound summed from it, twice
+/// that number plus the fixture's clock error of 5. The line of the settle time holds the build's two factors,
+/// 1226000 and 774000, and not the planted number.
+///
+/// Each row matches the typed error ahead of its text, so a loader that keeps the lines and loses the
+/// variant's values fails. `Format` holds the planted number. The windows' values are written out by hand:
+/// `WindowTooShort` holds the planted window, 3,062,911,577, and the bound 6,125,823,159, which is
+/// 3,062,911,577 + 3,062,911,577 + 5: the planted deadline, the larger beside the fixture's report period of
+/// 20, plus that deadline, plus the fixture's clock error. `WindowSettle` holds the planted window and the
+/// planted settle time.
+#[test]
+fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
+    let scratch = Scratch::new("no-value-numbers");
+    let number = u64::from(NUMBER);
+    type Typed = fn(&ConfigError) -> bool;
+    let rows: [(&str, Typed, &[u64], Edit<'_>); 3] = [
+        (
+            "configuration file: a format other than 2",
+            |error| matches!(error, ConfigError::Format(NUMBER)),
+            &[number],
+            Box::new(|c| c["format"] = json!(number)),
+        ),
+        (
+            "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of \
+             `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+             `owner.clock_error`",
+            |error| {
+                matches!(
+                    error,
+                    ConfigError::Zone(ConfigRefusal::Bounds(BoundsError::WindowTooShort {
+                        window: 3_062_911_577,
+                        needed_above: 6_125_823_159,
+                    }))
+                )
+            },
+            &[number, 2 * number + 5],
+            Box::new(|c| {
+                c["owner"]["window"] = json!(number);
+                c["owner"]["report_deadline"] = json!(number);
+            }),
+        ),
+        (
+            "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
+             `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
+             `owner.window` with it",
+            |error| {
+                matches!(
+                    error,
+                    ConfigError::Zone(ConfigRefusal::WindowSettle {
+                        window: 3_062_911_577,
+                        detach_settle_us: 3_062_911_577,
+                    })
+                )
+            },
+            &[number],
+            Box::new(|c| {
+                c["owner"]["window"] = json!(number);
+                c["detach_settle_us"] = json!(number);
+            }),
+        ),
+    ];
+    for (line, typed, planted, edit) in rows {
+        let error = refusal(&scratch, |config| edit(config));
+        assert!(typed(&error), "{line}: {error:?}");
+        let text = error.to_string();
+        for number in planted {
+            assert!(
+                !text.contains(&number.to_string()),
+                "{line}: the refusal's text holds {number}"
+            );
+        }
+        assert_eq!(text, line);
+    }
+    let path = scratch.config(|config| config["format"] = json!(number));
+    let targeted = target(&path).expect_err("the configuration is refused");
+    assert_eq!(
+        targeted.to_string(),
+        "configuration file: a format other than 2"
+    );
 }
 
 #[test]
@@ -589,7 +776,7 @@ fn a_null_optional_limit_is_refused() {
     for field in ["population_cap", "host_hold", "tick_us"] {
         let error = refusal(&scratch, |config| config[field] = serde_json::Value::Null);
         assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.starts_with("a value of the wrong type at line 1 column ")),
+            names(&scratch, &error, WRONG, &format!("\"{field}\":null")),
             "{field}: {error:?}"
         );
     }

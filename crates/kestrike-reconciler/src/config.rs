@@ -10,6 +10,17 @@
 //! reads only, `verdict`, `sealed` and `report`, load the same files through [`load_unguarded`]: a [`Service`]
 //! keeps the writer and the status key, which `sealed` verifies a status under, and the directory file's path,
 //! which `report` reads again for a host's report key, since a `Service` keeps no key of the directory.
+//!
+//! NO-FILE-VALUE: three refusals of the configuration file print no value that the file gives. A parse error
+//! reads as `file::shape`'s text: the kind of a fault with its line and column, or the parser's text for a
+//! syntax error and for a field it names. A `format` other than [`FORMAT`] reads as one of two fixed
+//! sentences: the one of format 1, which a way back goes by, or a format other than [`FORMAT`], with the
+//! file's number left out. A refused zone value reads as the name of its check and the requirement of that
+//! check, neither with a number of the file. The rule covers no other text of a line. A printable name of an
+//! unknown member is the file's (`file::shape`), the line of an input in the state directory names the
+//! `state` path ([`ConfigError::InState`]), the lines on the directory file and on the status key file name
+//! the paths the configuration gives, and [`ConfigError::DirectoryZone`] prints both zone numbers. So the
+//! opening words of a line do not show that the rest of it is free of the file's text.
 
 use std::fmt;
 use std::num::NonZeroU16;
@@ -216,6 +227,9 @@ pub enum ConfigError {
     /// A JSON parse or shape error in `file::shape`'s text: the line, the column and, for an unknown, missing or
     /// repeated field, its name, and no value of the file.
     Syntax(String),
+    /// The file's `format`, another number than [`FORMAT`]. The refusal's text names the format this build
+    /// reads and leaves the file's number out, but for a file of format 1, whose fixed sentence a way back
+    /// goes by.
     Format(u32),
     /// The named field's value fails the rule that stands behind it, a text of the schema.
     Value(&'static str, &'static str),
@@ -229,6 +243,8 @@ pub enum ConfigError {
         config: Zone,
         directory: Zone,
     },
+    /// The first check of the zone's values that failed. The refusal's text is the name of the check and its
+    /// requirement, and leaves out the numbers a variant carries.
     Zone(ConfigRefusal),
     StatusKey(PathBuf, FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
@@ -279,14 +295,14 @@ impl fmt::Display for ConfigError {
         match self {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
-            Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")?;
+            Self::Format(format) => match format {
                 // Format 1 includes the `replacement` field.
-                match format {
-                    1 => f.write_str(", which states no `replacement`"),
-                    _ => Ok(()),
-                }
-            }
+                1 => write!(
+                    f,
+                    "configuration file: format 1, expected {FORMAT}, which states no `replacement`"
+                ),
+                _ => write!(f, "configuration file: a format other than {FORMAT}"),
+            },
             Self::Value(field, rule) => write!(f, "configuration field {field:?}: {rule}"),
             Self::Directory(path, error) => named(f, "directory file", path, error),
             Self::Shardless(path) => named(f, "directory file", path, &SHARDLESS),
@@ -301,11 +317,15 @@ impl fmt::Display for ConfigError {
                 directory.0,
                 config.0
             ),
-            Self::Zone(refusal @ ConfigRefusal::Bounds(error)) => {
-                write!(f, "zone configuration refused: {refusal:?}: ")?;
-                owner(f, error)
+            Self::Zone(refusal) => {
+                f.write_str("zone configuration refused: ")?;
+                kind(refusal, f)?;
+                f.write_str(": ")?;
+                match refusal {
+                    ConfigRefusal::Bounds(error) => owner(f, refusal, error),
+                    _ => write!(f, "{refusal}"),
+                }
             }
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}: {refusal}"),
             Self::StatusKey(path, error) => named(f, "status key file", path, error),
             Self::StatusKeyDigits(path) => write!(
                 f,
@@ -340,8 +360,10 @@ const UNBROKEN: &str = "expected a path with no control character";
 const SHARDLESS: &str = "`shards` lists no shard, and a configuration with no `population_cap` takes the count \
                          of `shards` as its census cap, which must be above 0";
 
-/// The requirement of the owners' bounds that `error` names, each member as the file spells it under `owner`.
-fn owner(f: &mut fmt::Formatter<'_>, error: &BoundsError) -> fmt::Result {
+/// The requirement of the owners' bounds that `error` names, each member as the file spells it under `owner`
+/// and with no number of the file: a member that is 0 and a sum past 64 bits read this function's words, and
+/// the window that is too short reads the relation that the `Display` of `refusal` states.
+fn owner(f: &mut fmt::Formatter<'_>, refusal: &ConfigRefusal, error: &BoundsError) -> fmt::Result {
     const SUM: &str = "the larger of `owner.report_period` and `owner.report_deadline`, plus \
                        `owner.report_deadline` and `owner.clock_error`";
     match *error {
@@ -356,13 +378,44 @@ fn owner(f: &mut fmt::Formatter<'_>, error: &BoundsError) -> fmt::Result {
             write!(f, "`owner.{member}` must be above 0")
         }
         BoundsError::Overflow => write!(f, "{SUM}, must fit 64 bits"),
-        BoundsError::WindowTooShort {
-            window,
-            needed_above,
-        } => write!(
-            f,
-            "`owner.window`, {window}, must be above {needed_above}: {SUM}"
-        ),
+        BoundsError::WindowTooShort { .. } => write!(f, "{refusal}"),
+    }
+}
+
+/// Writes the name of `refusal`'s check: the names of its variants and none of the numbers a variant carries.
+/// The `Debug` text of the two window refusals prints the window the file gave and the bound or the settle
+/// time beside it; every other variant holds names alone and prints as its `Debug` text. The match names
+/// every variant, so a new one does not compile until it is placed.
+fn kind(refusal: &ConfigRefusal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match refusal {
+        ConfigRefusal::Bounds(BoundsError::WindowTooShort { .. }) => {
+            f.write_str("Bounds(WindowTooShort)")
+        }
+        ConfigRefusal::WindowSettle { .. } => f.write_str("WindowSettle"),
+        ConfigRefusal::Bounds(BoundsError::Zero(_) | BoundsError::Overflow)
+        | ConfigRefusal::Name
+        | ConfigRefusal::Directory
+        | ConfigRefusal::Zero(_)
+        | ConfigRefusal::PairCap
+        | ConfigRefusal::FreshPeriods
+        | ConfigRefusal::SilentPeriods
+        | ConfigRefusal::LossTicks
+        | ConfigRefusal::TickFloor
+        | ConfigRefusal::Tick
+        | ConfigRefusal::ReportPeriod
+        | ConfigRefusal::Dwell(_)
+        | ConfigRefusal::AttachStuck
+        | ConfigRefusal::DetachSettle
+        | ConfigRefusal::EnrollStuck
+        | ConfigRefusal::FenceBound
+        | ConfigRefusal::DebtMax
+        | ConfigRefusal::Backoff
+        | ConfigRefusal::CreateAttempts
+        | ConfigRefusal::HostHold
+        | ConfigRefusal::PopulationCap
+        | ConfigRefusal::Calls
+        | ConfigRefusal::Overflow
+        | ConfigRefusal::Silence => write!(f, "{refusal:?}"),
     }
 }
 
