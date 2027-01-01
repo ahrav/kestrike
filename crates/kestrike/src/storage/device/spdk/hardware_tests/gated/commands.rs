@@ -2490,3 +2490,15 @@ fn handoff_resolve() {
 fn handoff_stop() {
     commands::run(super::handoff::commands::stop_command);
 }
+
+#[test]
+#[ignore = "needs a cell: root, the disposable EBS volume and the state directory of a cycle whose gated start was stopped or killed, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_DAMAGE of the gated guide's damage section; the step damage of the damage exercise runs it ahead of the next gated start of the cycle"]
+fn damage() {
+    commands::run(super::damage::damage_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the disposable EBS volume that the last gated start of the cycle serves behind the step damage, its state directory, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_DAMAGE of the gated guide's damage section; the step check of the damage exercise runs it"]
+fn damage_check() {
+    commands::run(super::damage::check_command);
+}

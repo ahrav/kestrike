@@ -15,6 +15,8 @@
 //!   here names the request driver, its transport or an engine's client. The volume's
 //!   statistics page is no call of a cache: the adapter asks it of a child of the program,
 //!   which runs the command the settings file names, and reads the seam's clock for the wait.
+//!   Neither is the stop request: the adapter and the program read it of the library's guard
+//!   of the process's stop signals, which the program holds around its client.
 //! - A CLIENT AND NO OWNER: the program starts one hosted client through the library's own
 //!   start, as a service does, and starts no owner and names no gate. Ahead of that start it
 //!   makes the two children of `page_command`, where the settings file names one, and it
@@ -39,6 +41,14 @@ mod client;
 mod closed;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/content.rs"]
 mod content;
+// The driver calls one method of the determinism lint's list, `std::thread::Builder::spawn`, for
+// the thread that writes the lines of the load's progress, so that no turn of the load waits for
+// the write of a line. The expectation stands at the declaration and so covers the
+// whole file in this program.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the writer of the load's progress is a thread of a measuring program on a host, which no simulated code runs"
+)]
 #[path = "../../../kestrike-tools/src/tools/measure_drive/driver.rs"]
 mod driver;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/plan.rs"]
