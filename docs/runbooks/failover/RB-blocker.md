@@ -836,7 +836,8 @@ of the gate made the reading of condition 6 before the committed bump: after thi
 A restart parked as `Exit::Refused` on a coverage fence of store class `codec` or `absent` waits on role reads. It
 does not retry the fence while parked. Its `Starting` status has no own entry, and the park begins without an entry
 for this refusal. A park with no status publishes nothing unless its first role read takes the parked status for a
-volume record that names another shard; that entry does not report the coverage refusal. The refusal supplies no
+volume record that names another shard. That status carries no entry, and the agent seals none for it, so no report
+tells the coverage refusal. The refusal supplies no
 `hold-store` page. If the agent's last accepted sync lists this shard and volume as owned, `producer.missing` counts
 it in a sealed report with no matching producer entry. An entry in phase `standby`, a final held diagnostic, or an
 entry with no tenure in a phase other than `standby`, `parked` or `held` does not count as a producer. The count
