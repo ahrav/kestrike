@@ -1473,7 +1473,9 @@ impl Scratch {
 /// `selected` makes its root there for either refused directory, and so do `Scratch::new` and the simulator
 /// that `Sim::shaped` builds in a child whose temporary directory is the first of them; with no home the
 /// selection refuses, and `selected` panics with that refusal, as `Scratch::new` does, called alone and by the
-/// simulator, in a child whose home is relative. Each child's reports are compared whole, so a child that
+/// simulator, in a child whose home is relative. The home is a private directory of the case's own, and the
+/// caller's `HOME` where the rule refuses that one, as it does below a sticky temporary directory; the first child
+/// is given the home that the case took. Each child's reports are compared whole, so a child that
 /// reports a root beside a refusal fails the case. Throughout, the first refused directory holds no entry and
 /// keeps its pinned modification time, which an entry made there and removed would move.
 #[test]
@@ -1506,9 +1508,6 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
         }
         return;
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let home = home.filter(|home| home.is_absolute());
-    let home = home.expect("premise: HOME names an absolute directory");
     let owner = super::super::commands_tests::euid();
     let own = Scratch::new();
     let refused = own.path().join("refused");
@@ -1523,8 +1522,15 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
     let below = open.join("private");
     private(&below);
+    let mut home = own.path().join("home");
+    private(&home);
+    if crate::scratch::select(&refused, Some(&home), owner).is_err() {
+        let called = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let called = called.filter(|home| home.is_absolute());
+        home = called.expect("premise: HOME names an absolute directory");
+    }
     crate::scratch::select(&refused, Some(&home), owner)
-        .expect("premise: the rule admits the fallback under HOME");
+        .expect("premise: the rule admits the fallback under the home");
     let fallback = std::fs::canonicalize(home.join(crate::scratch::HOME_BASE)).unwrap();
     let refusal = crate::scratch::select(&refused, None, owner)
         .expect_err("premise: with no home the selection refuses the directory");
@@ -1547,7 +1553,7 @@ fn the_fixture_makes_no_entry_in_a_refused_temporary_directory_and_takes_the_hom
         told.into_iter().filter(made).collect::<Vec<_>>()
     };
     assert_eq!(
-        told(&[("TMPDIR", text)]),
+        told(&[("TMPDIR", text), ("HOME", home.as_os_str())]),
         vec![format!("{UNDER}{fallback:?}"); 2],
         "a child's `Scratch::new` and its simulator make their roots under the home fallback"
     );

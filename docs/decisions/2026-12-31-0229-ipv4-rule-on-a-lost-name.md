@@ -48,24 +48,37 @@ and the check of a line's words against the ENI's names and addresses
 (`names_device`). The IPv4 rules are therefore listed twice. That cost
 is accepted: the lookup model reads words, and moving it to the JSON
 form is a rewrite for one process a run. The two listings are two
-processes at two instants. No judgment rests on their agreement, and
-each judgment reads one of them. A rule that arrives between them is,
-to each judgment, a rule that came ahead of its listing or behind it.
+processes at two instants. No judgment of what a bind admits rests on
+their agreement, and each such judgment reads one of them. A rule that
+arrives between them is, to each judgment, a rule that came ahead of its
+listing or behind it. The class of rules that the operator reads does
+compare the two: a rule of the JSON listing that a listed printed line
+shows stands in the class as that line alone (`shows`).
 
 The cost: a host that holds such a rule for any device binds no ENI
 until the rule is removed or a device carries the name again; the
-capture cannot tell whose device the name was. The operator reads
+capture cannot tell whose device the name was, and a name on another
+device than the one the rule was made for passes the capture while the
+rule stays attached to the first (the limits below). The operator reads
 `rules` and finds the rule in the class of rules. The owner of the
-host's network configuration removes the rule by its words or gives a
-device the name. Where the rule was made for the ENI to be bound, the
+host's network configuration gives the name back to the device the rule
+was made for, or removes the rule and, where the host still needs it,
+makes it again by a name that device holds. Where the rule was made for
+the ENI to be bound, the
 removal alone lets its bind pass: a rule by a name that the ENI holds
 names the ENI and refuses its bind as well. Under the runbook of a
 bind the operator on call
 removes no rule and escalates. Of two IPv4 rules at one priority
 that print the same source, destination, `iif` and `oif`, the class
-can show one alone, and the next bind then shows the other. A capture
-starts one `ip` process more a run, two a capture at the least, beside
-the three processes a run of the printed IPv4 listings. Four further
+can show one alone, and the next bind then shows the other. The match
+of a rule to a line is one of words, so a line whose name holds white
+space shows a rule by a shorter name too: beside a listed line with
+`iif up ens6`, a rule at that priority and source whose `iif` is `up`
+is left out of the class, which still reads whole. A capture whose read
+settles starts one `ip` process more a run, and so two at the least,
+beside the three processes a run of the printed IPv4 listings; a
+capture that refuses ahead of its feed, as for a device under a master,
+has started one. Four further
 costs come with listing every link on every host:
 
 - A bind whose check refuses ahead of its feed awaits three killed
@@ -85,8 +98,11 @@ The rule's limits: a rule whose name another device holds by now is
 admitted, also where the kernel still has it attached to the ENI, since
 no listing shows the index a rule is attached to. In the run above,
 with the name on a second device, a lookup by the first device still
-took the rule's table and a lookup by the second did not. A rule with
-the kernel's mark is admitted. In the same run a renamed device that
+took the rule's table and a lookup by the second did not. A selector
+with the kernel's mark passes this attachment check, and no more than
+that: the rule's other selector is judged by its own name and mark, and
+a marked name that is a name of the ENI refuses as every rule that
+names the ENI does. In the same run a renamed device that
 took the name back as an alternative name got no rule back: the listing
 kept the mark, and a lookup by the device missed the rule's table.
 
