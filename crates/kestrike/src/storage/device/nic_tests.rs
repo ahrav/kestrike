@@ -711,9 +711,9 @@ struct Raw {
     incarnation: u64,
 }
 
-/// Over seeded histories of acquire, post, receive completion, storage custody, detach, device holds, out-of-order and stale returns, handle drops and hand-offs of a handle to the device, every pool's census, report and free stack match an independent per-buffer oracle after every call; every partition, and a handle shared with device references, is reached in each history.
-#[test]
-fn seeded_histories_conserve_every_partition() {
+/// Drives seeded histories in which `end` ends each handle that no hand-off takes, and holds every pool's census, free
+/// stack and report to the oracle after every call.
+fn seeded_histories_match_the_oracle(end: fn(Buffer<'_>, &BufferArena<TestPlatform>)) {
     for seed in 0..32 {
         let arena = arena();
         let pools = arena.pools();
@@ -830,7 +830,7 @@ fn seeded_histories_conserve_every_partition() {
                 _ if !handles.is_empty() => {
                     let handle = handles.swap_remove(rng.below(handles.len() as u64) as usize);
                     if rng.below(2) == 0 {
-                        drop(handle);
+                        end(handle, &arena);
                     } else {
                         match handle.into_device() {
                             Ok((kind, index, incarnation)) => raws.push(Raw {
@@ -899,6 +899,16 @@ fn seeded_histories_conserve_every_partition() {
                     expected,
                     "seed {seed} step {step} {kind:?}"
                 );
+                // The free stack holds exactly the buffers no holder names, each once.
+                let mut stack = pools.free_stack(kind);
+                stack.sort_unstable();
+                let free: Vec<u32> = (0..4)
+                    .filter(|&index| oracle[at][index as usize] == Custody::Free)
+                    .collect();
+                assert_eq!(
+                    stack, free,
+                    "the free stack holds each buffer without a holder once: seed {seed} step {step} {kind:?}"
+                );
                 let report = arena.report(kind);
                 assert_eq!(
                     [
@@ -914,13 +924,6 @@ fn seeded_histories_conserve_every_partition() {
                     "seed {seed} step {step} {kind:?}"
                 );
                 assert_eq!(report.mismatched, mismatched[at]);
-                // The free stack holds exactly the buffers no holder names, each once.
-                let mut stack = pools.free_stack(kind);
-                stack.sort_unstable();
-                let free: Vec<u32> = (0..4)
-                    .filter(|&index| oracle[at][index as usize] == Custody::Free)
-                    .collect();
-                assert_eq!(stack, free, "seed {seed} step {step} {kind:?}");
             }
         }
         assert_eq!(reached, [true; 7], "seed {seed} reaches every partition");
@@ -943,6 +946,25 @@ fn seeded_histories_conserve_every_partition() {
         }
         assert!(arena.release().is_ok(), "seed {seed}");
     }
+}
+
+/// Over seeded histories of acquire, post, receive completion, storage custody, detach, device holds, out-of-order and stale returns, handle drops and hand-offs of a handle to the device, every pool's census, report and free stack match an independent per-buffer oracle after every call; every partition, and a handle shared with device references, is reached in each history.
+#[test]
+fn seeded_histories_conserve_every_partition() {
+    seeded_histories_match_the_oracle(|handle, _| drop(handle));
+}
+
+/// The planted end of a handle pushes its buffer on the free stack while a device still reads it.
+#[test]
+#[should_panic(expected = "the free stack holds each buffer without a holder once")]
+fn negative_control_a_handle_that_frees_a_device_held_buffer_fails_the_oracle() {
+    seeded_histories_match_the_oracle(|handle, arena| {
+        let (kind, index, held) = (handle.kind(), handle.identity().0, handle.device_held());
+        drop(handle);
+        if held {
+            arena.pools().push_free(kind, index);
+        }
+    });
 }
 
 fn held_kind(held: &super::pool::Held<'_>, arena: &BufferArena<TestPlatform>) -> PoolKind {

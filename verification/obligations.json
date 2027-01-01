@@ -5189,9 +5189,21 @@
         "storage::device::spdk::reservation_tests::medium_admission_opens_an_authority_disk_after_the_reservation_gate_alone",
         "storage::device::spdk::reservation_tests::a_volume_over_an_authority_disk_opens_through_its_own_gate_pass"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: a controller of another serial is refused and stays attached. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, storage::device::spdk::attach_tests::each_attach_refusal_detaches_the_controller_and_frees_its_address passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/attach_tests.rs:401: `order.last() == Some(&Call::Detach)` read `Some(Registers)` for `Some(Detach)` on `scripted:serial`.",
-      "reference": "scripted Native call order"
+      "controls": [
+        {
+          "test": "storage::device::spdk::attach_tests::negative_control_an_attach_held_to_the_serial_it_reads_passes_another_controller",
+          "violation": "the attach refuses the scripted controller"
+        },
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_an_acquire_under_another_key",
+          "violation": "a command under another pair than the persisted one refuses with no reservation call: Acquire"
+        },
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_an_authority_runs_the_canary_ahead_of_the_gate",
+          "violation": "the canary under an authority refuses, got"
+        }
+      ],
+      "reference": "scripted Native call order; one disposable source patch, which no commit keeps: a controller of another serial is refused and stays attached. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, storage::device::spdk::attach_tests::each_attach_refusal_detaches_the_controller_and_frees_its_address passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/attach_tests.rs:401: `order.last() == Some(&Call::Detach)` read `Some(Registers)` for `Some(Detach)` on `scripted:serial`"
     },
     {
       "id": "attach-shape-follows-the-kind-held-to-the-grant",
@@ -8404,9 +8416,17 @@
         "net::upload_tests::a_cancel_keeps_a_device_held_source_and_its_bytes_until_the_device_returns_them",
         "net::upload_tests::close_returns_the_transport_with_device_references_held"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the upload frees its source slot at the receipt, while the device still holds it. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, net::upload_tests::a_slot_frees_only_after_both_its_receipt_and_its_device_return passed unpatched and failed with the patch at crates/kestrike/src/net/upload_tests.rs:2488: `receipt alone leaves the device reference` read zero held sources for one.",
-      "reference": "the per-buffer oracle the seeded history rebuilds from the test's own holders, and the upload oracle's byte and custody judgment"
+      "controls": [
+        {
+          "test": "storage::device::nic_tests::negative_control_a_handle_that_frees_a_device_held_buffer_fails_the_oracle",
+          "violation": "the free stack holds each buffer without a holder once"
+        },
+        {
+          "test": "net::upload_tests::early_slot_reuse_fails_the_oracle",
+          "violation": "Err(Breach::Altered(_))"
+        }
+      ],
+      "reference": "the per-buffer oracle the seeded history rebuilds from the test's own holders, and the upload oracle's byte and custody judgment; one disposable source patch, which no commit keeps: the upload frees its source slot at the receipt, while the device still holds it. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, net::upload_tests::a_slot_frees_only_after_both_its_receipt_and_its_device_return passed unpatched and failed with the patch at crates/kestrike/src/net/upload_tests.rs:2488: `receipt alone leaves the device reference` read zero held sources for one"
     },
     {
       "id": "census-pending-count-exempts-the-standby-role-verified",
@@ -14235,9 +14255,17 @@
         "storage::volume::write_join_tests::a_failed_terminal_fails_every_member_of_its_command",
         "storage::device::spdk::hardware_tests::cell::measure_tests::a_load_whose_segments_wait_together_records_more_members_than_payload_commands"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: successful writes return without crediting their completed units. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::sequence_write_tests::a_multi_extent_put_publishes_once_and_reads_back_exactly passed unpatched and failed with the patch at crates/kestrike/src/storage/sequence_write_tests.rs:185: `fill.is_ready(&dev.volume)` read false after the two-extent stream.",
-      "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count and the table's pending count"
+      "controls": [
+        {
+          "test": "storage::sequence_write_tests::negative_control_a_failed_write_credited_as_written_makes_the_fill_ready",
+          "violation": "extent 0: a fill with a failed write is ready to publish"
+        },
+        {
+          "test": "storage::sequence_write_tests::negative_control_a_first_write_counted_twice_completes_the_fill",
+          "violation": "a duplicate stands in for no missing write"
+        }
+      ],
+      "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count and the table's pending count; one disposable source patch, which no commit keeps: successful writes return without crediting their completed units. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::sequence_write_tests::a_multi_extent_put_publishes_once_and_reads_back_exactly passed unpatched and failed with the patch at crates/kestrike/src/storage/sequence_write_tests.rs:185: `fill.is_ready(&dev.volume)` read false after the two-extent stream"
     },
     {
       "id": "final-nonunknown-upload-outcomes-ignore-late-terminals",
@@ -17690,9 +17718,17 @@
         "failover::detect::tests::publishes_nomination_only",
         "failover::report::headroom::tests::an_occupied_attachment_slot_refuses_a_new_attach"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: an absent recovery count is presented as a known zero. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, failover::report::headroom::tests::a_full_or_missing_recovery_gauge_refuses_headroom passed unpatched and failed with the patch at crates/kestrike/src/failover/report/headroom_tests.rs:41: `built(None).recovery == Gauge::Unavailable` read `Known { used: 0, limit: 1 }` for `Unavailable`.",
-      "reference": "the standby census fixtures and the detector's scripted heartbeats and probe replies; the control runs inside its witness as an in-test computation: a source that reads a missing recovery input as a known zero admits the candidate; no production caller samples the headroom or reads the census on this revision"
+      "controls": [
+        {
+          "test": "failover::report::headroom::tests::a_full_or_missing_recovery_gauge_refuses_headroom",
+          "violation": "the planted source admits a host with unknown recovery headroom"
+        },
+        {
+          "test": "failover::detect::tests::negative_control_a_detector_that_does_not_suspect_itself_publishes",
+          "violation": "threshold 3: a detector publishes both targets, and none while it suspects itself"
+        }
+      ],
+      "reference": "the standby census fixtures and the detector's scripted heartbeats and probe replies; the headroom control runs inside its witness as an in-test computation: a source that reads a missing recovery input as a known zero admits the candidate; the self-suspicion control is a test of its own, whose detector stands at a threshold of three; no production caller samples the headroom or reads the census on this revision"
     },
     {
       "id": "host-report-authenticated-bounded-and-authority-free",
@@ -23438,8 +23474,20 @@
         "failover::report::observed::tests::the_retention_account_s_disputed_counts_stop_at_65_534",
         "failover::report::observed::tests::the_retention_account_reads_the_omitted_and_the_expired_entries_apart_and_expired_stops_at_4_294_967_294"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the owner copies `roll_due` into `roll_active`. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, net::owner_entry_tests::the_roll_flags_come_from_the_driver_alone passed unpatched and failed with the patch at crates/kestrike/src/net/owner_entry_tests.rs:380: `left == right` read `(Some(true), Some(true), Some(false))` for `(Some(true), Some(false), Some(false))`.",
+      "controls": [
+        {
+          "test": "net::owner_entry_tests::negative_control_missing_capture_counts_read_as_zero_fail_the_empty_part",
+          "violation": "an empty part reads every field of the driver unavailable, never zero"
+        },
+        {
+          "test": "net::owner_entry_tests::negative_control_a_withdrawal_read_as_the_watermark_raises_one_alone",
+          "violation": "the withdrawal alone raises no watermark"
+        },
+        {
+          "test": "net::owner_entry_tests::negative_control_a_roll_flag_filled_from_another_fails_the_row_that_sets_that_one",
+          "violation": "roll_due, roll_active and publication_due each read the driver's flag of that name"
+        }
+      ],
       "reference": "the owner scene of the put tests and the restart scene over the simulated device and the store double, the takeover history's world over the reservation double, the authority's reservation double and the warm load fixtures; the net::owner_entry_tests rows assert the builder: the driver part with each part missing, the watermark beside the withdrawal, the roll flags, the quarantine gauge, the registrants and hold of a tenure with no reserving gate Report as literal values, served and read_defects, the attach gauge, the invalidation and coverage gauges, the unavailable suffix of a cold tenure, an open log's backlog, idle and with one block pending, no retention account and no load refusal on a cold attach, and the recovery times of an owner closed before its first poll, unavailable where its recovery report stamps a load time, beside those of an owner polled first; the net::takeover_history_tests rows assert the builder over warm takeovers: the retention account of a load that commits, of a load over one damaged row unit and of a load refused for a damaged certified suffix block, that load's refusal beside metadata unloadable, the sole registrant with no hold, and the not-holder judgment with its hold and the unheld withdrawal after a Report that shows nobody holding; the rows that set one of roll_due, roll_active and publication_due alone fail a builder that fills one field from another flag, and the host::duties::status_tests rows, which build the entry over Duties::observed, fail duties that read the handoff bit as the publication bit, that drop the capture's owed publication, that drop the sampled bit or that report a known value while they hold neither; no case runs the host agent, and the host::duties::status_tests rows give each status's entry that status's phase and exit label as Agent::seal does; the builder rows reach no collided or metadata-failed load, no load that awaits its commit or that a withdrawal stopped there, no milestone out of the recorder's order and no superseded or pending hold, which the source witnesses assert at Volume::warm_decided, RecoveryTimes::of and the authority's report; the pre-stage refusal witness is warm::read_tests' oversized manifest, refused Unloadable(Limits) before its stage with no account decided; the serving duties build the entry of each status they publish and no owner process ships on this tree, so a pass establishes the entry builder for the fields its rows assert, the source reads and the publication the duties report over the module fixtures, not a deployed owner's report"
     },
     {
@@ -27111,8 +27159,28 @@
         "failover::report::status::tests::the_gate_state_seals_only_beside_a_reason_it_can_carry",
         "failover::rollout::tests::landed::the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_what_it_wrote"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the status reader's length limit is one byte too long. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, failover::report::status::tests::a_status_outside_its_length_bounds_refuses_before_the_key passed unpatched and failed with the patch at crates/kestrike/src/failover/report/status_tests.rs:1750: `the length check runs before the key lookup`: the key callback ran where the oversized input must return `Length` first.",
+      "controls": [
+        {
+          "test": "failover::report::status::tests::negative_control_a_status_at_the_length_bound_reaches_the_key_lookup",
+          "violation": "the length check runs before the key lookup"
+        },
+        {
+          "test": "failover::report::status::tests::negative_control_a_status_sealed_under_the_host_report_key_verifies_under_it",
+          "violation": "a host report key verifies no status"
+        },
+        {
+          "test": "failover::report::status::tests::each_fixture_reads_its_view_through_the_wire_tables",
+          "violation": "a swapped wire entry fails"
+        },
+        {
+          "test": "failover::report::tests::no_production_source_outside_the_status_module_reads_a_status",
+          "violation": "control: {reader}"
+        },
+        {
+          "test": "failover::rollout::tests::landed::a_refused_step_with_no_recorded_break_is_reported",
+          "violation": "is refused with no break that holds its two rows"
+        }
+      ],
       "reference": "failover/report/status_contract.json and failover/report/contract.json; the reconciler binary builds each tick's part with ZoneLoop::tick and seals it with StatusWriter::seal, and production code reads the seal stamp of a status (StatusKey::sealed_at) and one zone's part (StatusKey::sealed_part) and nothing else of one, so this record credits the codec and the two functions, and the word that prints a part stands under a-operator-viewers-read-and-write-nothing"
     },
     {
@@ -28921,8 +28989,16 @@
         "storage::volume::single_reach_gate_tests::a_single_reach_gate_passes_the_pending_value_the_authority_holds",
         "storage::volume::single_reach_gate_tests::a_pending_value_of_the_other_basis_ends_unfenced_unsupported_on_either_driver"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: a restart drops its pending fencing-boundary value. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, failover::restart::tests::fb_value_passes_the_attach_gate_without_a_gate_command passed unpatched and failed with the patch at crates/kestrike/src/failover/restart_tests.rs:2146: `(volume.authority_state(), volume.authority_withdrawal())` read `(PreBoundary, None)` for `(Recovering, None)`.",
+      "controls": [
+        {
+          "test": "failover::restart::tests::negative_control_a_restart_whose_fb_value_is_dropped_sends_the_gate_its_commands",
+          "violation": "no Register, Acquire or Preempt-and-Abort at the gate"
+        },
+        {
+          "test": "storage::volume::attach::tests::negative_control_a_gate_that_passes_any_pending_value_opens_a_driver_without_reservations",
+          "violation": "a driver that states neither statement refuses Unsupported"
+        }
+      ],
       "reference": "ServingAuthority::restarted and fence.rs gate_step and single_reach_arm"
     },
     {
@@ -30165,8 +30241,16 @@
       "tests": [
         "storage::device::spdk::reservation_tests::persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the disk admits a self-preempt whose issuer pair is not its authority's. On Linux aarch64 at e60de7c02c2cf4c87b4d7282b346257c72a9ae64, storage::device::spdk::reservation_tests::persisted_key_admits_acquire_and_preempt_while_foreign_keys_refuse passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/reservation_tests.rs:3236: `result.unwrap_err()` read `Ok(())` for the refusal `NotVerified`.",
+      "controls": [
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_self_preempt",
+          "violation": "a command under another pair than the persisted one refuses with no reservation call: PreemptAndAbort"
+        },
+        {
+          "test": "storage::device::spdk::reservation_tests::negative_control_a_driver_without_the_persisted_pair_sends_another_pairs_lineage_preempt",
+          "violation": "a command under another pair than the persisted one refuses with no reservation call: PreemptLineage"
+        }
+      ],
       "reference": "storage/device/reservation.rs SelfPreempt and LineagePreempt, storage/device/spdk/disk.rs submit_reservation, and failover/takeover.rs Takeover::run"
     },
     {
@@ -32501,9 +32585,13 @@
       "tests": [
         "storage::device::spdk::disk_tests::a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the driver leaves an inline-staged callback record present after a proven stop. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::device::spdk::disk_tests::a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/disk_tests.rs:3101: `the proven stop leaves no record accepted or staged` read `(0, 1, Some(true))` for `(0, 0, Some(true))`.",
-      "reference": "the Scripted fixture's native call log and callback origin log, and the driver witness's accepted and staged counts, the accepted count read before the later submits"
+      "controls": [
+        {
+          "test": "storage::device::spdk::disk_tests::negative_control_a_driver_that_reads_no_loss_reuses_the_record_of_the_refused_submit",
+          "violation": "(Read, -22): submit 1 after the refused one reaches no native call"
+        }
+      ],
+      "reference": "the Scripted fixture's native call log and callback origin log, and the driver witness's accepted and staged counts, the accepted count read before the later submits; one disposable source patch, which no commit keeps: the driver leaves an inline-staged callback record present after a proven stop. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::device::spdk::disk_tests::a_terminal_staged_inside_a_refused_submit_is_held_until_the_proven_stop passed unpatched and failed with the patch at crates/kestrike/src/storage/device/spdk/disk_tests.rs:3101: `the proven stop leaves no record accepted or staged` read `(0, 1, Some(true))` for `(0, 0, Some(true))`"
     },
     {
       "id": "stale-attempt-on-a-reused-extent-serves-no-byte",

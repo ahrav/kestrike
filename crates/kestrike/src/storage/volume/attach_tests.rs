@@ -997,17 +997,32 @@ fn a_failed_report_a_deposing_report_and_a_lost_device_end_the_gate() {
 /// A driver without reservation commands ends the attach `Unfenced(Unsupported)` with no medium command once the test-build pass-through is off.
 #[test]
 fn a_driver_without_reservations_refuses_unsupported() {
-    refuses_unsupported(crate::storage::ServingAuthority::fixture());
+    refuses_unsupported(crate::storage::ServingAuthority::fixture(), false);
 }
 
 #[test]
 fn a_restart_value_over_a_driver_without_reservations_refuses_unsupported() {
-    let mut authority = crate::storage::ServingAuthority::fixture();
-    authority.pending_fence = Some(super::super::fence::Fenced::assumed());
-    refuses_unsupported(authority);
+    refuses_unsupported(restart_value(), false);
 }
 
-fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
+/// The planted gate is the test build's pass-through left on, which passes a pending value on a driver that states neither
+/// reservation limits nor single reach.
+#[test]
+#[should_panic(expected = "a driver that states neither statement refuses Unsupported")]
+fn negative_control_a_gate_that_passes_any_pending_value_opens_a_driver_without_reservations() {
+    refuses_unsupported(restart_value(), true);
+}
+
+/// An authority that holds a restart's value for the gate.
+fn restart_value() -> crate::storage::ServingAuthority {
+    let mut authority = crate::storage::ServingAuthority::fixture();
+    authority.pending_fence = Some(super::super::fence::Fenced::assumed());
+    authority
+}
+
+/// Attaches under `authority` over a driver that states neither reservation limits nor single reach, with the test build's
+/// pass-through of the gate on where `ungated`.
+fn refuses_unsupported(authority: crate::storage::ServingAuthority, ungated: bool) {
     use super::super::super::readiness::State;
     use super::super::GateRefusal;
     use super::super::fence::UNGATED;
@@ -1019,7 +1034,7 @@ fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
         }
     }
     let _ungated = Ungated;
-    UNGATED.set(false);
+    UNGATED.set(ungated);
     let arena = arena();
     let storage = plain(2);
     let (disk, control) = super::super::super::volume_fixture::device_with(
@@ -1030,7 +1045,8 @@ fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
     ticks(&mut volume, &control, 8);
     assert_eq!(
         volume.metadata_outcome(),
-        MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+        MetadataOutcome::Unfenced(GateRefusal::Unsupported),
+        "a driver that states neither statement refuses Unsupported"
     );
     assert_eq!(medium(&control), 0);
     assert_eq!(volume.readiness(), State::Withheld);
