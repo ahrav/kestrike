@@ -35,10 +35,15 @@ Why a get that is let go with no CANCEL leaves both ends whole:
   later request. The fetch core reads the transport's taking from its `send`
   in `FetchCore::poll`, and from the client's report, `FetchCore::taken`,
   behind the staging hand-out the client calls, `FetchCore::stage`. In every
-  other end the slot keeps the hit's reply record and its schedule as they
-  stand, for as long as the session lasts: a final ACK that still waits
-  leaves at its time, one that left goes again only in answer to a further
-  frame of the hit, and the session's end forgets the record. The namespace
+  other end of a later GET the slot keeps the hit's reply record and its
+  schedule as they stand until the engine next forgets its slots' records,
+  which `FetchCore::end_session` does for every slot of every peer at the end
+  of any one session, as it did before this change: a final ACK that still
+  waits leaves at its time, and one that left goes again only in answer to a
+  further frame of the hit. A later upload is not held to this: its first
+  frame drops the receipt where it reaches a send call, also one the
+  transport refuses (`UploadCore::handed` in
+  `crates/kestrike/src/net/upload.rs`). The namespace
   writes an ended get's identity over the slot's GET record and drops a
   receipt kept beside the earlier one in the same step (`Wires::leave` in
   `crates/kestrike/src/net/client_namespace.rs`), so the identity a slot
@@ -49,8 +54,9 @@ Why a get that is let go with no CANCEL leaves both ends whole:
   ends by its own frames: its CANCEL, which was handed to a send before the
   slot was released, or the final ACK of the slot's kept record. Where that
   frame was lost it ends by the client's answer to its next DATA frame, by the
-  slot's next request that reaches the owner, or by the owner's own deadline
-  for it.
+  slot's next request that reaches the owner, or at the owner by itself: by
+  the owner's retries running out with no answer, which ends it ahead of its
+  deadline, or by that deadline.
 
 What counts as a GET that stands with the transport: `Fetch::gets` counts the
 GET frames the poll handed to its send, less those put back. A datagram that
@@ -77,6 +83,13 @@ best effort": the close hands the transport the CANCEL of each undecided get
 of which a GET stands with the transport, and none for a get with no GET out.
 The offer stays best effort, and the rest of that entry stands.
 
+It amends one more sentence of that second entry, which says that the close
+"receives nothing, waits for no reply and offers no CANCEL twice". The close
+consumes no frame twice. It can offer a CANCEL more than once: a CANCEL that
+stood behind the datagrams a send call took, or behind the leading datagram
+of a send call the transport failed, is offered again in the same pass, and
+it stays due where that next call is refused.
+
 Reason: an ended get keeps its request, and with it its entry of the hosted
 client's table, until its CANCEL was handed to a send. A client whose
 transport took no frame kept one entry for each get that ended meanwhile,
@@ -93,7 +106,9 @@ frame not encoded or sealed; and at a proven stop of the runtime. A send the
 transport refuses leaves it due, and so does a failed call in which it stood
 behind the leading datagram: that frame is offered again, and it is put back
 where the next call is refused. So the hold lasts for as long as the
-transport takes no frame. An entry that came back does not show that the
+transport refuses each send of the CANCEL, taking nothing with no error, and
+nothing else discharges it; a send call that fails discharges the CANCEL that
+leads it. An entry that came back does not show that the
 owner was told. The text of `Counters::entries_in_use` and of `Handle` says so
 (`crates/kestrike/src/native/hosted/handle.rs`), with the hosted client's
 guide and the C interface's guide. Two other forms were read and not taken. A
@@ -109,8 +124,10 @@ deadline whatever the transport took (`UploadCore::cancel` and
 
 The Quint window model (`quint/window.qnt`) is left as it is. It sets a CANCEL
 due for every cancel and every deadline of a request, and its `close` retires
-a request only behind that CANCEL, so it holds no step in which a request
-with no GET out retires with no CANCEL. Its poll drops the slot's kept record
+such a request only behind that CANCEL, so it holds no step in which a request
+that a caller's cancel or its deadline ended with no GET out retires with no
+CANCEL; a request that its session's end decided retires with none in the
+model, as in the code. Its poll drops the slot's kept record
 where the transport takes the next GET, also where the link then holds that
 GET back (`pollHeld`), and keeps it behind a poll the transport refuses, as
 the code does. It holds no frame staged ahead of the transport's verdict and

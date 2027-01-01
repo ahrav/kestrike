@@ -1,6 +1,6 @@
 //! Gets that ended while the driver's transport took no frame, over the simulated link: what each leaves in the table.
 //!
-//! A get that reached no owner leaves nothing: no GET frame of it stands with the transport, so the engine owes no CANCEL for it and lets its request go in the turn that ends it. A get of which a GET frame stands with the transport keeps its request, and with it its entry, while its CANCEL is due: until a send of the transport took that CANCEL or failed. Each case turns the polling thread by the gate's steps, so its turns are counted and none runs between two of its readings.
+//! A get that reached no owner leaves nothing: no GET frame of it stands with the transport, so the engine owes no CANCEL for it and lets its request go in the turn that ends it. A get of which a GET frame stands with the transport keeps its request, and with it its entry, while its CANCEL is due: until a send of the transport took that CANCEL, or a send call failed that it led. Each case turns the polling thread by the gate's steps, so its turns are counted and none runs between two of its readings.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
