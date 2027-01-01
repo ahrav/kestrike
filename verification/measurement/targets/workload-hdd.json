@@ -115,7 +115,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs",
-   "sha256": "63c3381e3dc176793df32a7e86b78f974918a138691a9326136f5974ea6319c1"
+   "sha256": "8045575334d5937b533d3cb83b3ccf897bb219a02be42d4bb6ae4362d1d24637"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs",
@@ -219,7 +219,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/proof.rs",
-   "sha256": "306e7192382dc19f3fe720fce4747467e21d17af20b6104d8c2c48f3e6a160e7"
+   "sha256": "244b2a9e0849aa6d506e9966099444da18670e925fd2dc3914486795dd4c2d75"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/boundary.rs",

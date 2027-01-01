@@ -45,15 +45,19 @@ the cache's own owner.
   no wipe's to clear, and the cell answers it with a reboot or with a `start` whose owner makes the proof of a
   quiet controller. "The crash exercise's cases" states that proof, and a `stop` that ends with 0 follows it.
   A mark of this boot that a removal left at an aside name, `cell-unstopped.<pid>.aside`, is no wipe's to
-  clear either, and the cell answers it with a reboot: the owner's proof lifts the mark at its own name alone.
+  clear either, and the cell answers it with a reboot: the owner's proof lifts the mark at its own name alone,
+  and the owner makes no proof beside an aside entry that the cell's check refuses.
   The cell's own check of the custody mark, which its commands make ahead of a bind, a release and a tenure,
   reads the entry at the mark's own name, `cell-unstopped`, and then asks the judgment of an owner's
   admission, which judges each entry at an aside name and the entry at the mark's own name by one rule. An
   entry at either kind of name that holds this boot's id or no
   boot's id, or that does not read as a regular file, refuses the command, and the line names an entry at an
-  aside name by its path. So a later `start` refuses beside the aside entry ahead of its bind, and a `start`
+  aside name by its path, also where the mark's own name holds a mark of this boot beside it. So a later
+  `start` refuses beside the aside entry ahead of its bind, and a `start`
   that takes up a standing binding carries a mark of this boot at an aside name to its owner as it carries
-  one at the mark's own name: the owner's proof lifts nothing there, and the tenure is refused. A mark of an
+  one at the mark's own name: the owner's read of the mark refuses there ahead of its proof, by the line that
+  names the aside entry. It does not touch the controller, lifts no mark, the one at the mark's own
+  name included, and starts no environment, and the tenure is refused. A mark of an
   earlier boot at an aside name refuses no command and stays where it stands until a `wipe` removes it.
   No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a

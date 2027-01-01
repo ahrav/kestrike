@@ -4536,6 +4536,14 @@ fn a_stop_mark_is_removed_only_between_two_boot_ids_of_the_written_form() {
 
 /// The name that a removal of the process 41 renames the stop mark to.
 const ASIDE: &str = "cell-unstopped.41.aside";
+
+/// A name that a removal of another process than this one renames the stop mark to. A removal of this process
+/// takes its entry to this process's own name of that form and is refused beside an entry there, so an entry
+/// planted at this name stands in no removal's way.
+pub(crate) fn aside_of_another() -> String {
+    let other = if std::process::id() == 41 { 42 } else { 41 };
+    format!("cell-unstopped.{other}.aside")
+}
 /// The well-formed id of an earlier boot than [`LATER`].
 const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
