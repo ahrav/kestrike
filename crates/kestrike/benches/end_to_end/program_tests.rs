@@ -38,7 +38,8 @@ use super::page_tests::{
 };
 use super::plan::Plan;
 use super::program::{
-    Behind, Order, Running, Unstarted, behind, closed, entered, order, ran, run, sentence, started,
+    Behind, Order, Running, Unstarted, behind, closed, entered, order, printed, ran, run, sentence,
+    started,
 };
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
@@ -165,12 +166,7 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
     let dir = scratch("activation");
     let samples = dir.0.join("samples");
     let double = serving(&[Some(false), Some(false), Some(true)]);
-    let ended = ran(
-        double.clone(),
-        &ordered(false, &samples),
-        None,
-        &mut Vec::new(),
-    );
+    let (_, ended) = ran(double.clone(), &ordered(false, &samples), None);
     assert_eq!(ended, (0, None));
     let calls = double.0.borrow().calls.clone();
     let rows = [Some(false), Some(false), Some(true)].map(Call::Active);
@@ -183,11 +179,10 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
     let absent = "the handle's counters hold no peer row";
     for (rows, seen) in [(Some(false), none), (None, absent)] {
         let double = serving(&[rows]);
-        let mut out = Vec::new();
-        let ended = ran(double.clone(), &ordered(false, &samples), None, &mut out);
+        let (lines, ended) = ran(double.clone(), &ordered(false, &samples), None);
         let said = format!("{seen} inside start_wait_us, so no request was submitted");
         assert_eq!(ended, (2, Some(said)));
-        assert!(!samples.exists() && out.is_empty());
+        assert!(!samples.exists() && lines.is_empty());
         let calls = double.0.borrow().calls.clone();
         assert!(calls.len() > 1 && calls.iter().all(|call| *call == Call::Active(rows)));
     }
@@ -219,17 +214,16 @@ fn a_session_first_shown_at_or_behind_the_wait_s_bound_starts_no_run() {
         Some(true),
     ];
     let double = serving(&rows);
-    let mut out = Vec::new();
-    let ended = ran(double.clone(), &ordered(false, &samples), None, &mut out);
+    let (lines, ended) = ran(double.clone(), &ordered(false, &samples), None);
     assert_eq!(ended, (2, Some(said.to_owned())));
-    assert!(!samples.exists() && out.is_empty());
+    assert!(!samples.exists() && lines.is_empty());
     assert_eq!(double.0.borrow().calls, rows.map(Call::Active));
 
     for (wait_us, status) in [(250, 2), (251, 0)] {
         let mut order = ordered(false, &samples);
         order.settings.start_wait_us = wait_us;
         let double = serving(&[Some(true)]);
-        let ended = ran(double.clone(), &order, None, &mut Vec::new());
+        let (_, ended) = ran(double.clone(), &order, None);
         let reason = (status == 2).then(|| said.to_owned());
         assert_eq!(ended, (status, reason), "a wait of {wait_us}");
         assert_eq!(samples.exists(), status == 0, "a wait of {wait_us}");
@@ -256,12 +250,9 @@ fn a_session_first_shown_at_or_behind_the_wait_s_bound_starts_no_run() {
 fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let dir = scratch("closed");
     let samples = dir.0.join("samples");
-    let mut out = Vec::new();
     let double = serving(&[Some(true)]);
-    assert_eq!(
-        ran(double, &ordered(false, &samples), None, &mut out),
-        (0, None)
-    );
+    let (lines, ended) = ran(double, &ordered(false, &samples), None);
+    assert_eq!(ended, (0, None));
     let bytes = fs::read(&samples).expect("the run created its samples file");
     if let Some(keep) = std::env::var_os("KESTRIKE_END_TO_END_KEEP") {
         let copy = OpenOptions::new().write(true).create_new(true).open(keep);
@@ -275,7 +266,7 @@ fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let printed = format!(
         "statuses load {{}}\nstatuses steady {{}}\nstatuses saturation {{}}\nsamples_sha256 {digest}\n"
     );
-    assert_eq!(String::from_utf8(out).as_deref(), Ok(&printed[..]));
+    assert_eq!(lines, printed);
 
     let file = String::from_utf8(bytes).expect("a samples file is text");
     let header = file.lines().next().expect("the header");
@@ -570,18 +561,17 @@ fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
             script.insert(9, [Step::Store, failed(Some(5))].into());
             script.insert(10, [Step::Store, failed(None)].into());
         }
-        let mut out = Vec::new();
         // Four digests of their own digits, so the header shows each in its own place.
         let mut order = ordered(load, &samples);
         order.patches = Patches {
             client: pair(DIGESTS[0], DIGESTS[1]),
             owner: Some(pair(DIGESTS[2], DIGESTS[3])),
         };
-        let ended = ran(double, &order, None, &mut out);
+        let (lines, ended) = ran(double, &order, None);
         let said = "the run stopped in read_back at the GET of key 8: miss".to_owned();
         assert_eq!(ended, (status, Some(said)));
         let printed = "statuses load {}\nstatuses steady {\"none\":1,\"5\":1}\n";
-        assert_eq!(String::from_utf8(out).as_deref(), Ok(printed));
+        assert_eq!(lines, printed);
         let file = fs::read_to_string(&samples).expect("the run created its samples file");
         let (client, owner) = (
             stated(DIGESTS[0], DIGESTS[1]),
@@ -618,7 +608,8 @@ impl io::Write for Shut {
 /// Status 1 is every other end. Under `load` a read-back that is a hit of other bytes stays at
 /// 1: the fill of key 8 is published and stores nothing, so its read-back is a complete get of
 /// no byte, which differs from the key's content at offset 0. And a run whose lines the output
-/// does not take ends at 1 with the output's word, though its samples file closed. A program
+/// does not take ends at 1 with the output's word, though its samples file closed and the run
+/// itself ended at 0. A program
 /// that ended every stop under `load` at 0, every stop of the read-back, or that dropped the
 /// result of the lines' write, fails.
 #[test]
@@ -629,19 +620,15 @@ fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
     let published = Step::End((Outcome::Published, None, Some(0), None));
     let empty = Step::End((Outcome::Complete, None, Some(0), None));
     (double.0.borrow_mut().script).insert(8, [Step::Store, published, empty].into());
-    let ended = ran(double, &ordered(true, &samples), None, &mut Vec::new());
+    let (_, ended) = ran(double, &ordered(true, &samples), None);
     let said = "the run stopped in read_back at the GET of key 8: differs at offset 0";
     assert_eq!(ended, (1, Some(said.to_owned())));
     fs::remove_file(&samples).expect("the run created its samples file");
 
-    let ended = ran(
-        serving(&[Some(true)]),
-        &ordered(false, &samples),
-        None,
-        &mut Shut,
-    );
+    let (lines, ended) = ran(serving(&[Some(true)]), &ordered(false, &samples), None);
+    assert_eq!(ended, (0, None));
     let said = "a line is not written whole: shut".to_owned();
-    assert_eq!(ended, (1, Some(said)));
+    assert_eq!(printed(&lines, ended, &mut Shut), (1, Some(said)));
 }
 
 /// A run's sentence that the error stream does not take leaves no status 0. Under `load` a
@@ -845,12 +832,7 @@ fn a_fault_of_a_file_the_settings_name_is_told_by_its_setting_and_never_by_its_p
     let refused = format!("the file of the setting plan: {reason}");
     sentences.push((read(&own), refused));
     let samples = Path::new(key).join("samples");
-    let (status, said) = ran(
-        serving(&[Some(true)]),
-        &ordered(false, &samples),
-        None,
-        &mut Vec::new(),
-    );
+    let (_, (status, said)) = ran(serving(&[Some(true)]), &ordered(false, &samples), None);
     assert_eq!(status, 2);
     let uncreated = format!("the file of the setting samples is not created: {absent}");
     sentences.push((said, uncreated));
@@ -939,7 +921,7 @@ fn without_page_command_a_run_writes_the_bytes_it_wrote_ahead_of_the_setting() {
     let dir = scratch("unasked");
     let samples = dir.0.join("samples");
     let double = serving(&[Some(true)]);
-    let ended = ran(double, &ordered(false, &samples), None, &mut Vec::new());
+    let (_, ended) = ran(double, &ordered(false, &samples), None);
     assert_eq!(ended, (0, None));
     let file = fs::read_to_string(&samples).expect("the run created its samples file");
     assert_eq!(digest(&file), UNASKED_SHA256);
@@ -1104,16 +1086,12 @@ fn asked(
     double: Double,
     load: bool,
 ) -> (Ended, String, String) {
-    let (samples, mut out) = (dir.0.join("samples"), Vec::new());
+    let samples = dir.0.join("samples");
     held(&double, command);
-    let ended = ran(double, &ordered(load, &samples), Some(children), &mut out);
+    let (lines, ended) = ran(double, &ordered(load, &samples), Some(children));
     assert!(gone(&born), "{born:?}");
     let file = fs::read_to_string(&samples).unwrap_or_default();
-    (
-        ended,
-        String::from_utf8(out).expect("the lines are text"),
-        file,
-    )
+    (ended, lines, file)
 }
 
 /// A run's exit status with its sentence, as the program's `Ended`.
@@ -1528,6 +1506,25 @@ fn recorded() {
     panic!("premise: the handler takes the signal");
 }
 
+/// Writes the fixture's plan and tape into `room`, with a settings file that names them and
+/// the samples file `samples` of `room`, and gives the words of a run of `word` over that
+/// settings file.
+fn worded(room: &Path, word: &str) -> [OsString; 2] {
+    let path = |name: &str| room.join(name).display().to_string();
+    let (plan, tape) = (path("plan"), path("tape"));
+    let (settings, samples) = (path("settings"), path("samples"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        "samples" => (name, &samples[..]),
+        _ => (name, value),
+    });
+    fs::write(&settings, text(&lines)).expect("the settings file");
+    [word, &settings].map(OsString::from)
+}
+
 /// A client that started, for the cases of a stop signal: the double, whose stop appends
 /// one line to the file `marker`, so a case reads from outside the process how often the
 /// client was stopped. Where `late` names a signal, the stop first sends the process that
@@ -1574,18 +1571,7 @@ fn stopped(row: &str, room: &Path) -> ! {
     let [place, signal, word] = row.split(' ').collect::<Vec<&str>>()[..] else {
         panic!("a row of three words: {row}");
     };
-    let path = |name: &str| room.join(name).display().to_string();
-    let (plan, taped) = (path("plan"), path("tape"));
-    let (settings, samples) = (path("settings"), path("samples"));
-    fs::write(&plan, PLAN).expect("the plan's file");
-    fs::write(&taped, TAPE).expect("the tape's file");
-    let lines = LINES.map(|(name, value)| match name {
-        "plan" => (name, &plan[..]),
-        "tape" => (name, &taped[..]),
-        "samples" => (name, &samples[..]),
-        _ => (name, value),
-    });
-    fs::write(&settings, text(&lines)).expect("the settings file");
+    let words = worded(room, word);
     let double = match place {
         "wait" => serving(&[Some(false)]),
         "ignored" => serving(&[Some(false), Some(true)]),
@@ -1620,7 +1606,6 @@ fn stopped(row: &str, room: &Path) -> ! {
         marker: room.join("marker"),
         late: (place == "late").then(|| signal.to_owned()),
     };
-    let words = [word, &settings].map(OsString::from);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ended = run(
         &words,
@@ -1810,6 +1795,223 @@ fn a_run_whose_guard_of_the_stop_signals_is_refused_starts_nothing_and_ends_at_s
     let said = "kestrike-end-to-end: the stop signals: refused\n";
     assert_eq!(String::from_utf8(err).as_deref(), Ok(said));
     assert!(out.is_empty() && living(&dir.0).is_empty() && runs(&command).is_empty());
+}
+
+/// How the stop of a case's client ends, behind the double's own stop.
+#[derive(Clone, Copy)]
+enum Stops {
+    /// With the double's report of a release that ran whole.
+    Released,
+    /// With a report that holds no release, as a stop gives on a containment's notice.
+    Unreleased,
+    /// By a panic that unwinds.
+    Unwinds,
+}
+
+/// A client that started, for the case of the report's place: the double, whose stop marks it
+/// stopped and then ends as `stops` says.
+struct Ending {
+    double: Double,
+    stops: Stops,
+}
+
+impl Running for Ending {
+    type Handle = Double;
+
+    fn handle(&self) -> Double {
+        self.double.clone()
+    }
+
+    fn stop(self) -> StopReport {
+        let released = self.double.stop();
+        match self.stops {
+            Stops::Released => released,
+            Stops::Unreleased => StopReport {
+                outcome: Outcome::Contained,
+                release: None,
+            },
+            Stops::Unwinds => panic!("the stop unwinds"),
+        }
+    }
+}
+
+/// A stream that keeps each byte it is given and records, at its first write, whether the
+/// double reads stopped and whether the process ignores `SIGXFSZ`, the signal of a write at
+/// the file size limit, as the system's status of the writing thread lists it.
+struct Watched {
+    double: Double,
+    first: Option<(bool, bool)>,
+    bytes: Vec<u8>,
+}
+
+impl Watched {
+    fn over(double: &Double) -> Watched {
+        Watched {
+            double: double.clone(),
+            first: None,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// The bytes the stream took, as text.
+    fn text(&self) -> String {
+        String::from_utf8(self.bytes.clone()).expect("the stream's bytes are text")
+    }
+}
+
+impl io::Write for Watched {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.first.is_none() {
+            let status = fs::read_to_string("/proc/thread-self/status");
+            let status = status.expect("premise: the thread's status reads");
+            let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+            let ignored = ignored.expect("premise: the status lists the ignored signals");
+            let ignored = u64::from_str_radix(ignored.trim(), 16);
+            let ignored = ignored.expect("premise: a mask of hexadecimal digits");
+            let ignores = ignored & (1 << (libc::SIGXFSZ - 1)) != 0;
+            self.first = Some((self.double.0.borrow().stopped, ignores));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A double that serves the fixture's tape and whose read-back of key 8, the tape's first new
+/// key, misses: under `load` the run over it ends at status 0 with the driver's sentence,
+/// behind the `statuses` lines of the load and of the steady phase.
+fn missing_a_read_back() -> Double {
+    let double = serving(&[Some(true)]);
+    let missing = Step::End((Outcome::Missing, None, Some(0), None));
+    (double.0.borrow_mut().script).insert(8, [Step::Store, Step::Store, missing].into());
+    double
+}
+
+/// The program's body over `double` in `room`, for a run of `word` whose client's stop ends
+/// as `stops` says: what the body returned, and `None` where it unwound, and its two streams.
+fn reported(
+    room: &Path,
+    double: Double,
+    word: &str,
+    stops: Stops,
+) -> (Option<Behind>, Watched, Watched) {
+    let words = worded(room, word);
+    let (mut out, mut err) = (Watched::over(&double), Watched::over(&double));
+    let client = Ending { double, stops };
+    let body = || {
+        run(
+            &words,
+            |_, _, _| panic!("the words hold no version word"),
+            || Ok(true),
+            || Ok(()),
+            |_| Ok(client),
+            &mut out,
+            &mut err,
+        )
+    };
+    let ended = catch_unwind(AssertUnwindSafe(body)).ok();
+    (ended, out, err)
+}
+
+/// The sentence of a `load` run over [`missing_a_read_back`] and the lines it prints.
+const MISSED: &str =
+    "kestrike-end-to-end: the run stopped in read_back at the GET of key 8: miss\n";
+const BEGAN: &str = "statuses load {}\nstatuses steady {}\n";
+
+/// The child of the case below, for a stop whose report holds no release: the program's body
+/// under `load` over [`missing_a_read_back`] in `room`. It leaves the bytes of the body's two
+/// streams in the files `out` and `err` and what each stream recorded at its first write in
+/// the file `first`, and ends at status 3 where the body stays behind the sentence of a stop
+/// that returned on a containment's notice, and at status 4 otherwise.
+fn unreleased(room: &Path) -> ! {
+    let (ended, out, err) = reported(room, missing_a_read_back(), "load", Stops::Unreleased);
+    fs::write(room.join("out"), &out.bytes).expect("the lines' file");
+    fs::write(room.join("err"), &err.bytes).expect("the sentence's file");
+    let first = format!("{:?} {:?}", out.first, err.first);
+    fs::write(room.join("first"), first).expect("the first writes' file");
+    let notice = "the hosted client's stop returned on a containment's notice: ";
+    match ended {
+        Some(Behind::Stays(why)) if why.starts_with(notice) => std::process::exit(3),
+        _ => std::process::exit(4),
+    }
+}
+
+/// THE STOP STANDS AHEAD OF THE REPORT: behind a client that started, the body stops the
+/// client ahead of every byte of the run's lines and of its sentence. Each stream of a row
+/// records at its first write whether the double reads stopped, and each stream that takes a
+/// byte reads that it does. A wait that finds no session ends at status 2 with its sentence
+/// and no line; a run that closes ends at status 0 with its three `statuses` lines and its
+/// digest and no sentence. A stop that unwinds leaves the lines and the sentence of its run
+/// on the streams, and the unwind then goes on through the body. A stop whose report holds
+/// no release is a child, this executable started again on this case alone with `SIGXFSZ` at
+/// its default action: the body stays there, behind the run's lines and its sentence, and
+/// each stream reads at its first write that the process ignores `SIGXFSZ`, which the
+/// library's call of the three signals of a refused write set.
+///
+/// A body that wrote the run's report ahead of its client's stop reads the double as not
+/// stopped at each first write. One that dropped the report behind a stop that unwound or
+/// that reported no release leaves a stream empty, and one that wrote behind a report with no
+/// release ahead of the library's call reads `SIGXFSZ` at its default action.
+#[test]
+fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence() {
+    const CASE: &str =
+        "the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence";
+    if let Some(room) = std::env::var_os(ROOM) {
+        unreleased(Path::new(&room));
+    }
+    // What a stream took: what it recorded of the double's stop at its first write, and its
+    // text.
+    let took = |stream: &Watched| (stream.first.map(|(stopped, _)| stopped), stream.text());
+    let rows = [
+        (
+            "unseen",
+            serving(&[Some(false)]),
+            "measure",
+            Stops::Released,
+        ),
+        (
+            "closing",
+            serving(&[Some(true)]),
+            "measure",
+            Stops::Released,
+        ),
+        ("unwinding", missing_a_read_back(), "load", Stops::Unwinds),
+    ];
+    // What each row's body returned and its two streams took, and the row's samples file.
+    let (mut left, mut files) = (Vec::new(), Vec::new());
+    for (row, double, word, stops) in rows {
+        let dir = scratch(row);
+        let (ended, out, err) = reported(&dir.0, double, word, stops);
+        left.push((row, ended, took(&out), took(&err)));
+        files.push(fs::read(dir.0.join("samples")).unwrap_or_default());
+    }
+    let unseen = "kestrike-end-to-end: no peer row of the handle's counters shows an active \
+                  session inside start_wait_us, so no request was submitted\n";
+    let digest: String = (Sha256::digest(&files[1]).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let closed = format!("{BEGAN}statuses saturation {{}}\nsamples_sha256 {digest}\n");
+    let (stopped, untouched) = (Some(true), (None, String::new()));
+    let (ends, said) = (Behind::Ends, |text: &str| (stopped, text.to_owned()));
+    let stated = [
+        ("unseen", Some(ends(2)), untouched.clone(), said(unseen)),
+        ("closing", Some(ends(0)), said(&closed), untouched),
+        ("unwinding", None, said(BEGAN), said(MISSED)),
+    ];
+    assert_eq!(left, stated);
+
+    let dir = scratch("unreleased");
+    let ended = again(CASE, &["--default-signal=XFSZ"], "", &dir.0);
+    let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
+    assert_eq!(ended, (Some(3), None), "{}", left("stdout"));
+    let first = "Some((true, true)) Some((true, true))";
+    assert_eq!(
+        [left("out"), left("err"), left("first")],
+        [BEGAN, MISSED, first]
+    );
 }
 
 /// The ignored arm of the case below, in a process that was started with `SIGCHLD` ignored,

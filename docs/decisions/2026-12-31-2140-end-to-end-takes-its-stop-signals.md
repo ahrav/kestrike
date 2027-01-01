@@ -17,10 +17,13 @@ sentence:
   with neither last line, and the program prints no digest.
 
 Behind each the program stops the client it started, in ordinary code, so the
-release runs and the stop lifts the mark of the boot. A guard that is refused
-ends the run at status 2 with `the stop signals: ` and the system's word, and
-starts nothing. A signal behind the driver's return is not read and changes
-no status.
+release runs and the stop lifts the mark of the boot. The stop stands ahead
+of the run's report: the program writes the run's lines and its sentence only
+behind the stop's return, so a stream that takes no byte holds a program
+whose client is stopped, and never one with its device and its port. A guard
+that is refused ends the run at status 2 with `the stop signals: ` and the
+system's word, and starts nothing. A signal behind the driver's return is not
+read and changes no status.
 
 **Three parts.**
 
@@ -39,7 +42,11 @@ no status.
 - The program (`crates/kestrike/benches/end_to_end/program.rs`) takes the
   guard in `run`, behind its entry and ahead of its starts, reads the record
   there and at each pass of the wait in `ran`, and its adapter answers the
-  driver's ask with the record (`adapter.rs`).
+  driver's ask with the record (`adapter.rs`). `ran` forms the run's lines
+  and writes none. `run` stops the client and then writes the run's report:
+  behind a stop whose report holds no release only behind the library's call
+  that sets the three signals of a refused write ignored, and in the stop's
+  frame where the stop unwinds, ahead of the unwind's way on.
 
 **Reason.** By the hosted client's contract
 (`docs/agents/hosted-client.md`) nothing stops the runtime for a service: a
@@ -85,14 +92,25 @@ contained from outside, which stands.
 is read at the wait's first pass, behind a start that ran whole. No read
 stands inside an ask of `page_command`, which can hold the driver for its
 wait of 20 seconds, or inside a phase's bound, which can hold it for
-`port_wait_us`. A signal ahead of the guard, or behind the return of the
+`port_wait_us`. The driver writes a line of the load's progress on standard
+error behind each 65,536 fills that ended, with a plain write: a standard
+error that takes no byte holds the load at that line, ahead of the driver's
+next ask, so a signal in that state reaches no stop until the stream takes
+the line. The run's report is written behind the client's stop and
+under the guard: a stream that takes no byte holds the program in that write,
+with its client stopped, and `SIGTERM` sets the record there and ends
+nothing. A signal ahead of the guard, or behind the return of the
 program's body and ahead of the process's end, meets the action the program
 was started with. The cases start the test executable again as a child that
 sends itself the signal, over the cases' double: `SIGTERM`, `SIGINT` and
 `SIGHUP` in the wait, `SIGTERM` in a turn of the load under `measure` and of
 the read-back under `load`, ahead of the starts and inside the client's
-stop, and a `SIGINT` in a child that was started with it ignored. No run on
-a device stands behind this entry, and no run under a service manager.
+stop, and a `SIGINT` in a child that was started with it ignored. One case
+holds the stop ahead of the report over the double, whose streams read at
+their first write whether the client is stopped: behind a stop that reported
+a release, behind one that unwound and, in a child, behind one that reported
+none. No run on a device stands behind this entry, and no run under a service
+manager.
 
 This adds to the entry of 2026-12-29 in [Decisions](../DECISIONS.md) that
 opens "The measuring driver asks its client for the volume's statistics page":
