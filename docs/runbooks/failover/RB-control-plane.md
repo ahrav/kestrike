@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 115 |
+| Revision | 116 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published; and except where a hold stands, or the unit's lock is not taken, behind a repair that step 3 made: that path ends at its escalation with the repair as made, no start of that step behind it and the unit as found. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2113,8 +2113,9 @@
   `is-enabled` and `is-active` words as read, the time of that read and the escalation to `{escalation_owner}`;
   where a hold stood or the lock was
   not taken, each repair that this step made earlier and the words that neither a repair nor a start followed;
-  where the file could not be read, the words that step R1's disposition of the unit is unknown, the exit
-  status, or for a unit that runs both words as read and the time of that read, and the escalation; for each intended start subject to the table check, each run to be checked and
+  where the file could not be read, the words that step R1's disposition of the unit is unknown, both words as
+  read with the time of that read, the exit status where the unit has one to show, and the escalation; for each
+  intended start subject to the table check, each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the reason and the escalation,
   to the store contact for a different returned ID and to the service contact for an unread or unidentified check.

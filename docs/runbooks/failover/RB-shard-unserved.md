@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 57 |
 | Status | DRAFT |
 | Outcome | Each shard past the unserved bound has the runbook of its cause open, or is escalated with its records retained. This procedure changes nothing. |
 | Applies to / excludes | A shard whose record stands and whose owner has served nothing for longer than the bound, whatever its class. Excludes a shard whose clock stands still, and a shard whose record stands in a store that no reconciler reads, as a lab owner's file store in its state directory is: no `status.json` holds a row of it, and the owner's word `status` is its read ([RB-activation](RB-activation.md)). Six inputs stop it: a warm-up (`warm-up-unended`), a directory that the loop did not admit (`sources-unread`), a zone with no fresh host report (`host-silent`), an unread record (`store-unread`), which is the zone's census for every shard of the zone and for one shard its own record, its active volume's, its spare's, its replacement receipt or that receipt's volume, a failed read of its owner's report, and a refused report of its owner (`report-forged` for its tag, `report-schema` for its schema). The third and the fourth do not stop it for a shard whose own record reads and names an owner whose host is gone. No other row names two of them: a failed read of the owner's report while the last report is still fresh, and a report refused for another reason than those two. |
@@ -213,7 +213,10 @@ shard, and hears nothing of it while its clock stands still.
   The owner's unit repeats `the host reports <bytes> bytes of memory, fewer than the <bytes> bytes the budgets of its owners admit`
   on its error stream, or the older `MemAvailable` line: the host's memory does not hold its owners. Move or stop one owner
   that the line names, or place this one on another host ([RB-activation](RB-activation.md), step 9); the `MemAvailable`
-  line names no owner, so read the host's running owners with `kestrike-inspect owners`. Or the unit repeats
+  line names no owner, so read the host's running owners with `kestrike-inspect owners`. There a process that serves
+  several ranges of one drive shows one line for each range, named by its directory `owner.<k>`, and one for the thread
+  that holds the drive, named by the configuration: that last one is no owner that moves by itself, and a stop of the
+  process ends each of its ranges. Or the unit repeats
   `this start's permitted processors number <n> and the host's running owners leave <n> of them free`, a line that
   ends with each running owner and its processor: none of the processors this owner is permitted is free. The act is
   the same: move or stop one owner that the line names, or place this one on another host. Or the unit repeats

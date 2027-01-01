@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 104 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -282,7 +282,13 @@
   - The reconciler's: `client` reads `ClientWithdrawn`, or the unit stopped on exit 3. Read its alarm in the last
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
     (`journalctl -u kestrike-reconciler -n 50`), since `status.json` can hold an earlier tick. `Regression`,
-    `Checkpoint` or `Namespace`: go to [the restore section](#store-restore). `Log`: first read the unit's
+    `Checkpoint` or `Namespace`: issue no start, and first make the readings that the branch for exit 3 of
+    [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) makes for these labels. Where
+    they show another table, another state path or a record of a later format than the stopped build reads, the
+    unit stays stopped, the case goes to the contact that the branch names, and the label opens no restore. Where
+    they were made and show none of the three, go to [the restore section](#store-restore). Where one was not made
+    or failed, the unit stays stopped and the label opens no restore: escalate to `{escalation_store}` with the
+    label, what was read and what was not. `Log`: first read the unit's
     holds and its two words, as the case for a unit that a hold of step R1 holds reads them, in this
     Deviation's branch for a unit that does not run. For a unit that no hold holds, follow
     [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for exit 3. Every other unit
@@ -703,11 +709,15 @@ them.
   `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A `regression` or `checkpoint` that G1
   kept from the matched firing or a field read meets the withdrawal condition for a client shown to name
   `{store_table}`, even if the current field no longer shows it; so does a `Namespace` observation for that client.
-  Opening the section is not itself that showing. A client that withdrew under `Log` alone does not meet it, and
-  neither does the reconciler's own client where
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) read another table,
-  another state path or a record of a later format than the stopped build reads. Where none holds and a `withdrawn-regression` page opened this section, go to step
-  R3.
+  Opening the section is not itself that showing. A client that withdrew under `Log` alone does not meet it. The
+  reconciler's own client, by its journal line or by a label that G1 kept, meets it only where the readings of
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) were made and show
+  none of three: another table, another state path, or a record of a later format than the stopped build reads.
+  Where one of the three is shown, follow that branch's escalation and stop no unit on this label. Where a reading
+  was not made or failed, this is not shown: make the reading first, and without it stop no unit
+  on this label and escalate to `{escalation_store}` with the label, its source and what was read. The other
+  grounds stand as they are: a planned restore, a zone taken out of service and a host owner's client that
+  withdrew. Where none holds and a `withdrawn-regression` page opened this section, go to step R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a
   line of their hold files names as the host of a takeover, as the Action's last paragraph lists them. For a zone
