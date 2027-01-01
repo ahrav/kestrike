@@ -67,7 +67,7 @@ cp TREE/$HT/io2_journal/tenure_form.start.rs TREE/$HT/io2_journal/tenure_form.rs
 sed -i 's/^mod gated;$/mod gated;\nmod io2;\nmod io2_ceiling;\nmod io2_journal;/' TREE/$HT.rs
 ```
 
-The lay changes no production file and no sealed file of that tree. The start forms differ from the compiled forms in the calls that the two trees spell differently; a case of each pair holds the two files to the same function names and signatures, and compares no bodies.
+Laying the modules over that tree changes no production file and no sealed file of it. The start forms differ from the compiled forms in the calls that the two trees spell differently; a case of each pair holds the two files to the same function names and signatures, and compares no bodies.
 
 Five cases of the module read otherwise over that tree than over this one. What each bears on:
 

@@ -1,10 +1,10 @@
 //! The ignored case `measure` of the journal tenure: one run on a bound Multi-Attach io2 volume, with the rows of its load and of its two spans and a `RECORD` that states what each row stands on. The run is `run::measured` over the bound volume's stand: a zeroing of the plan's prefix, the cold open with its log, the closed-loop load, the span "journal" with no pass in flight, the span "journal-capture" under one paced pass, the pass's end and the shut.
 //!
-//! - WORDS-AHEAD-OF-THE-DEVICE: the case reads the io2 case's variables by that case's readers, and refuses by their names, ahead of the cell's input check and so ahead of every read of the state directory and of the device, a step gate, a targets file, each variable of the cell that its run gives no meaning and an admitted serial of another form ([`words`]). No row of this run is a target of the kind yet, so a targets file has no meaning here.
+//! - WORDS-AHEAD-OF-THE-DEVICE: the case reads the io2 case's variables by that case's readers. It refuses a step gate, a targets file, each variable of the cell that its run gives no meaning and an admitted serial of another form, each by its variable's name ([`words`]), ahead of the cell's input check and so ahead of every read of the state directory and of the device. No row of this run is a target of the kind, so a targets file has no meaning here.
 //! - CONDITIONS-AHEAD-OF-THE-PRINT: a row is printed only where its stretch's own conditions hold ([`Measured::withheld`]), the run's end is clean, and the judge printed each line of the row's group ([`lines`]). A group that is withheld states one word of why in `RECORD`, and the other groups are printed all the same.
-//! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines and the member `journal_run` ([`recorded`]).
+//! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines, its verdict, its judge's refusal and the member `journal_run` ([`recorded`]).
 //!
-//! The io2 case's admission holds more than this one: it pins the identity claim and the three output names under its admission's lock, compares each input with the reserved entries by device and inode, asks a busy release again and repairs a record whose lines were not delivered. Those items are private to the module `io2`, and this case takes the cell's admission under the io2 case's guard of the state directory instead, with the checks its own items state.
+//! The case takes the cell's admission under the io2 case's guard of the state directory, with the checks its own items state. It does not pin the identity claim or its output names under the admission's lock, compare an input with the reserved entries by device and inode, ask a busy release again or repair a record whose lines were not delivered: the io2 case's items for those are private to that module.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ pub(super) fn words(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Option<Str
     tenure_form::serial_named(var)
 }
 
-/// `var` with the admitted serial served as [`words`] read it, its absence included, so the cell's input check reads the variable as the case did and every other variable from the caller: the io2 case's reader of the same name, which is private to that module.
+/// `var` with the admitted serial served as [`words`] read it, its absence included, so the cell's input check reads the variable as the case did and every other variable from the caller. The io2 case's reader of the same name is private to that module, so this module holds its own.
 fn serial_reader<'a>(
     var: &'a dyn Fn(&str) -> Option<OsString>,
     serial: Option<&'a str>,
@@ -348,11 +348,13 @@ log open and no fill refused. The lines of the span journal: no poll of the span
 released, the log read open at the span's two ends, no fill was refused, and the log's records rose by the
 span's acknowledged fills. The lines of the span journal-capture: the same, but the pass stood in flight for
 95 percent of the span or more and read released at no poll, and ran intact to its end. A group that is
-withheld states one word in RECORD, and the other groups are printed: cut, unrun, samples, flight, released,
-share, records, pass, end, unjudged, judge or lines. A cut of the tenure outside its stretches, and an end that
-is not clean (a failed release or teardown step, an unproven stop, a passed limit), withholds every line.
-The run exits 0 where it printed a line and 1 where it printed none; exit 2 with this text for a refused
-variable. RECORD states the cell's members of the build, the inputs and the workload, exit, cut, measures and
+withheld states one word in RECORD: cut, unrun, samples, flight, released, share, records, pass, end,
+unjudged, judge or lines. The other groups are printed. A cut of the tenure outside its stretches and an end
+that is not clean (a failed release or teardown step, an unproven stop, a passed limit) withhold every line.
+The run exits 0 where it printed a line and 1 where it printed none. It exits 2 with this text where it is
+refused ahead of its bind: for a refused variable, a process that is not root in the host's PID namespace and
+a refused admission.
+RECORD states the cell's members of the build, the inputs and the workload, exit, cut, measures and
 judge, and under journal_run: rows, for each group whether it was printed, the word that withheld it and the
 ids printed; samples_sha256 of both files; session and log_open; stretches, for the load and each span that
 closed its length, its rows by outcome, its acknowledged fills, the journal records appended and the blocks
@@ -390,7 +392,7 @@ pub(super) fn reserved(
     (given.iter()).find_map(|(name, path)| path.is_some_and(taken).then_some(*name))
 }
 
-/// Removes the second samples file that an earlier run left in the held state directory `held`, where a regular file stands at its name; an entry there that is no regular file is another writer's and refuses the run. The io2 case's removal of the same name, which is private to that module.
+/// Removes the second samples file that an earlier run left in the held state directory `held`, where a regular file stands at its name; an entry there that is no regular file is another writer's and refuses the run. The io2 case's removal of that file is private to that module, so this module holds its own.
 pub(super) fn stale(held: &Path) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("{CAPTURE_SAMPLES}: {:?}", error.kind());
     match std::fs::symlink_metadata(held.join(CAPTURE_SAMPLES)) {
@@ -401,7 +403,7 @@ pub(super) fn stale(held: &Path) -> Result<(), String> {
     }
 }
 
-/// Seals a copy of a whole samples file and publishes the file as `name` in the directory the owner lock `lock` holds: the sealed copy, which the file's judge reads and whose digest `RECORD` states, where both succeeded. A file with a phase open is neither sealed nor published.
+/// Seals a copy of a whole samples file and publishes the file as `name` in the directory the owner lock `lock` holds: the sealed copy, which the file's judge reads and whose digest `RECORD` states, where both succeeded and the copy's digest is the text's. A file with a phase open is neither sealed nor published.
 fn published(lock: &OwnerLock, name: &str, samples: &Samples) -> Option<Pinned> {
     let text = samples.whole().then(|| samples.text())?;
     let copy = Pinned::of(text.as_bytes()).ok()?;

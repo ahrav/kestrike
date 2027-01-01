@@ -27,7 +27,7 @@ use super::run::Rows;
 const CUT: &str = "judged:cut";
 /// The reason of a run whose capture span's lines alone were withheld, under the 95 percent rule or for released time.
 const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
-/// The reason of every other run that printed a group of its rows short.
+/// The reason of every other run that withheld a group of its rows.
 const LINES: &str = "judged:lines";
 
 /// The members of the cell's record that a run of exit 0 states as null.
@@ -59,8 +59,8 @@ two readings of the log, whose log reads fewer at its close than at its opening 
 sealed, whose rows are not the mix that a stretch which closed held (a get or a fill refused or failed, a hit
 in the load, another count of completed rows than the load's acknowledged fills, or than a span's hits and two
 rows for each acknowledged fill), whose microseconds in flight and released pass its length, or whose most
-unwritten blocks lie below either of its two readings; and a measures that is another number than the ids its
-three groups state;
+unwritten blocks lie below either of its two readings; and a member measures that differs from the count of
+the ids its three groups state;
 where a group is named withheld beside a printed line, or is stated as printed with a word of why not, as
 withheld with none, or as printed beside other ids than its rows';
 where a group is stated as printed and the numbers of its stretch do not let it stand: no stretch of its name,
@@ -194,7 +194,7 @@ fn named_in(rows: Rows) -> (&'static str, &'static str) {
     }
 }
 
-/// One group of the record's `rows`, held to the record's own numbers: whether it is stated as printed, with the word that withheld it and the count of the ids it states. A group is stated as printed with no word and the ids of its rows, each once, or as withheld with a word and no id. A printed group's stretch lets it stand by the numbers ([`read`]), the record states that the tenure's log read open, and its samples file states a digest; a group withheld with a word that the numbers give reads that word by them, and one withheld as `cut` stands beside a cut of the record. A stretch of the record states the log's reading at both of its ends, and the measure case cuts a stretch whose log reads not open at either, so the two readings are that condition of the stretch's rows.
+/// One group of the record's `rows`, held to the record's own numbers: whether it is stated as printed, with the word that withheld it and the count of the ids it states. A group is stated as printed with no word and the ids of its rows, each once, or as withheld with a word and no id. A printed group's stretch lets it stand by the numbers ([`read`]), the record states that the tenure's log read open, and its samples file states a digest; a group withheld with a word that the numbers give reads that word by them, and one withheld as `cut` stands beside a cut of the record. A stretch of the record states the log's reading at both of its ends, and the measure case cuts a stretch whose log reads not open at either, so a stretch that states both readings met the open-log condition of its rows.
 fn group(
     record: &Value,
     (rows, kind): (Rows, &str),
