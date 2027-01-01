@@ -2180,12 +2180,13 @@ fn carried_once(heard: &Heard, count: u32) -> Result<Vec<usize>, String> {
 }
 
 /// The first report sealed at or behind each tenure's end carries a known zero under another tenure, its
-/// successor's. A run that sealed no report behind an end, or whose report there states no count, fails here.
+/// successor's. A run that sealed no report behind an end, or whose report there states no count or names no
+/// tenure, fails here.
 fn successors_read_zero(heard: &Heard) -> Result<(), String> {
     for (end, tenure) in &heard.ends {
         let next = heard.reports.iter().find(|(at, _)| at >= end);
         match next {
-            Some((_, Some((named, Some(0))))) if named != tenure => {}
+            Some((_, Some((Some(named), Some(0))))) if tenure.as_ref() != Some(named) => {}
             other => {
                 return Err(format!(
                     "behind the end of the tenure {tenure:?} at {end} us the next report holds {other:?}"
