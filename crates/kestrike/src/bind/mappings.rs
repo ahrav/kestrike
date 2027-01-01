@@ -68,6 +68,8 @@ use super::wc::{WcManifest, WcModule, sha256};
 use crate::net::MAX_PEERS;
 
 mod named;
+#[cfg(test)]
+mod unowned_tests;
 
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
