@@ -105,16 +105,21 @@ fn delivery(line: &Line, deadline_us: u64) -> Delivery {
     }
 }
 
-/// The stretch in which the Report at `at` can have given the owner a window, or `None` for one that can have given none. It begins at the earliest push and ends the window's length behind the latest submission. An unread push stands behind the pickup, or else behind the submission. An unread submission stands ahead of the line's other readings and of the next Report's submission that a reading shows. A Report whose earliest push lies more than the deadline behind its latest submission was late.
-fn reach(lines: &[Line], at: usize, (window_us, deadline_us): (u64, u64)) -> Option<(u64, u64)> {
-    let line = &lines[at];
-    let from = (line.handed_us.or(line.ended_us)).or(line.submitted_us);
-    let from = from.unwrap_or(0);
-    let next = lines[at + 1..].iter().find_map(|line| line.submitted_us);
-    let bounds = [line.ended_us, line.handed_us, next].into_iter().flatten();
-    let latest = line.submitted_us.or(bounds.min()).unwrap_or(u64::MAX);
-    let given = line.handed && from.saturating_sub(latest) <= deadline_us;
-    given.then(|| (from, latest.saturating_add(window_us)))
+/// The earliest push and the latest submission that the readings leave each Report, in the order of submission. An unread push stands behind the line's pickup, or else behind its submission, or else behind the last submission read ahead of it. An earlier Report's push is no bound, since a later Report can end first. An unread submission stands ahead of each reading of its own line and of each line behind it, also where those lines are themselves unread. A Report whose earliest push lies more than the deadline behind its latest submission was late.
+fn bounds(lines: &[Line]) -> Vec<(u64, u64)> {
+    let mut ahead = 0;
+    let pushed = lines.iter().map(|line| {
+        ahead = line.submitted_us.unwrap_or(ahead);
+        (line.handed_us.or(line.ended_us)).unwrap_or(ahead)
+    });
+    let mut bounds: Vec<(u64, u64)> = pushed.map(|push| (push, 0)).collect();
+    let mut behind = u64::MAX;
+    for (line, (_, latest)) in lines.iter().zip(&mut bounds).rev() {
+        let read = [line.submitted_us, line.ended_us, line.handed_us];
+        behind = read.into_iter().flatten().fold(behind, u64::min);
+        *latest = line.submitted_us.unwrap_or(behind);
+    }
+    bounds
 }
 
 /// The microseconds of `from..to` that lie in the stretches `away`.
@@ -124,11 +129,11 @@ fn away_in(away: &[(u64, u64)], from: u64, to: u64) -> u64 {
         .sum()
 }
 
-/// An admission needs a Report that can cover it ([`reach`]), wherever it stands in the history. The computed end counts from the submission of the last Report that two readings show in time ahead of the first late one. The return is the first push of a Report in time that was submitted behind that late one. These give a finding each: a Report at an unread time, since it can have been late; one that the plan held and that never came; and in [`History::One`] a late one that the plan did not choose.
+/// An admission needs a Report that can cover it, wherever it stands in the history: one that the owner received, whose [`bounds`] leave it in time, from its earliest push to the window's length behind its latest submission. The computed end counts from the submission of the last Report that two readings show in time ahead of the first late one. The return is the first push of a Report in time that was submitted behind that late one. These give a finding each: a Report at an unread time, with what its bounds show of it; one that the plan held and that never came; and in [`History::One`] a late one that the plan did not choose.
 ///
 /// `away` holds the stretches in which the owner picked no completion. An owner that waits for a `Report` picks completions in every turn, so a request's time in such a stretch is no wait for a `Report`, and neither the deadline nor [`ROAD_US`] counts it.
 ///
-/// Limits: a Report's submission is dated behind the driver's take of it, so a window reads longer by that time. A Report that the plan chose and whose submission is unread has no release, so one that never came is not named. A refusal is held against the stretch from the computed end to the return alone, so one in another gap gives a finding, also where no Report covered it. A caller that runs again for want of the history's shape throws the findings of that run away.
+/// Limits: a Report's submission is dated behind the driver's take of it, so a window reads longer by that time. A Report that the plan chose and whose submission is unread has no release, so one that never came is not named. A refusal is held against the stretch from the computed end to the return alone, so one in another gap gives a finding, also where no Report covered it. The return can come ahead of the last late push, so an admission behind it shows no service behind that push. Two readings that are equal at the return count as ahead of it, so an admission that ends in the microsecond of the return is no recovery. An answer in the microsecond in which the window closes counts as ahead of the close, so a refusal there gives a finding where it can have been right. A caller that runs again for want of the history's shape throws the findings of that run away.
 pub(crate) fn judged(
     history: History,
     (requests, away): (&[Asked], &[(u64, u64)]),
@@ -154,11 +159,19 @@ pub(crate) fn judged(
         .min_by_key(|&(.., handed)| handed);
     let back = returned.map_or(u64::MAX, |(.., handed)| handed);
     let mut findings = Vec::new();
-    for line in lines.iter().filter(|line| of(line) == Delivery::Unread) {
-        findings.push(format!(
-            "Report {} reached the owner at an unread time, so no reading shows whether it was late",
-            line.number
-        ));
+    let bounds = bounds(lines);
+    let can_be_in_time = |&(push, latest): &(u64, u64)| push.saturating_sub(latest) <= deadline_us;
+    let bounded = || lines.iter().zip(&bounds);
+    for (line, bounds) in bounded().filter(|(line, _)| of(line) == Delivery::Unread) {
+        let number = line.number;
+        findings.push(match can_be_in_time(bounds) {
+            true => format!(
+                "Report {number} reached the owner at an unread time, so no reading shows whether it was late"
+            ),
+            false => format!(
+                "Report {number} reached the owner, its time is unread, and it cannot have come in time"
+            ),
+        });
     }
     let held = |line: &&Line| line.release_us.is_some() && of(line) == Delivery::Outstanding;
     for line in lines.iter().filter(held) {
@@ -192,8 +205,9 @@ pub(crate) fn judged(
         ));
     }
     let closed = history == History::Past && end < back;
-    let reaches: Vec<(u64, u64)> = (0..lines.len())
-        .filter_map(|at| reach(lines, at, (window_us, deadline_us)))
+    let reaches: Vec<(u64, u64)> = bounded()
+        .filter(|(line, bounds)| line.handed && can_be_in_time(bounds))
+        .map(|(_, &(push, latest))| (push, latest.saturating_add(window_us)))
         .collect();
     let mut more = 0_u64;
     let mut found = |findings: &mut Vec<String>, what: &str, asked: &Asked| {

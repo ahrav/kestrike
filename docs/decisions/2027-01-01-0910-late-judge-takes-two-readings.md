@@ -10,16 +10,22 @@ in time covers from its push to the window's length behind its submission.
 - A Report that the wrapper planned to hold and never handed on is no late
   Report. It gives a finding.
 - A Report that the owner received with one of the two times unread is
-  neither late nor in time, and gives a finding. Its other readings and
-  the next Report's submission bound what it can have covered: a window
-  ends at the latest its length behind the submission, and a Report whose
-  pickup lies more than the deadline behind it gave none.
+  neither late nor in time, and gives a finding. The other readings of the
+  record bound what it can have covered: it was submitted ahead of each
+  reading of its own line and of each line behind it, and it was pushed
+  behind its own readings, or else behind the last submission read ahead of
+  it. A window ends at the latest its length behind the submission. Where
+  the earliest push lies more than the deadline behind the latest
+  submission, the Report gave no window, and the finding says that it cannot
+  have come in time.
 - A history of one late Report asks for the one that the plan chose.
 - An answer whose bytes fail their check is no refusal. It gives a finding
   in a closed window as well.
 
-A run whose one finding is an unread time shows nothing and is run again.
-Every other finding stands beside it and is looked into.
+On an otherwise judgeable history, a run whose one finding is an unread time
+that leaves the Report late or in time shows nothing and is run again. An
+unread time that cannot have been in time is looked into, as every other
+finding is.
 
 Reason: the judge took a release that the plan gave a Report for its late
 delivery, so a history whose owner received every Report in time passed.
@@ -44,10 +50,11 @@ the ring; it was none, so a full table with a list in it read below the full
 load.
 
 The returned owner's record (`gated/returned.rs`) states a Report whose
-time is unread as ended, with its status and its bytes, and fails on the
-order of its instants where the boot time is the unread one. It stated such
-a Report as pending. Its reader takes the status `unsent`, which its writer
-states for a command that the driver took in part.
+time is unread as ended, with its status and its bytes. Where a write is
+recorded and the boot time is the unread one, it fails on the order of the
+two. Where no write is, it fails on the command and on the missing write. It
+stated such a Report as pending. Its reader takes the status `unsent`, which
+its writer states for a command that the driver took in part.
 
 Limits of the late judge:
 
@@ -65,9 +72,15 @@ Limits of the late judge:
 - A refusal is held against the stretch from the computed end to the first
   return alone. One in another gap gives a finding, also where no Report
   covered it.
-- The cases run a history again where a run did not take its shape, and throw
-  away what that run found. That is none of the runs again that a person
-  makes behind an unread time.
+- The return can come ahead of the last late push, so an admission behind it
+  shows no service behind that push. Two readings that are equal at the
+  return count as ahead of it. An answer in the microsecond in which the
+  window closes counts as ahead of the close, so a refusal there gives a
+  finding where it can have been right.
+- The cases run a history again only where a run did not take its shape, the
+  owner picked no completion for more than half the deadline, and runs are
+  left. They throw away what that run found. That is none of the runs again
+  that a person makes behind an unread time.
 
 The ring's form does not say of an entry that its pick unwound. The
 returned owner's record states the Report's instant twice, and its judge

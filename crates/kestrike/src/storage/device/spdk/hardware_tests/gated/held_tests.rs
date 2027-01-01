@@ -66,9 +66,22 @@ fn came_about(history: History, judged: &Judged) -> bool {
     }
 }
 
+fn late_up_to_the_first_in_time(judged: &Judged, lines: &[Line], deadline_us: u64) -> bool {
+    let late = |line: &Line| judged.late.contains(&line.number);
+    let in_time = |line: &Line| {
+        let read = line.submitted_us.zip(line.handed_us);
+        read.is_some_and(|(submitted, handed)| handed.saturating_sub(submitted) <= deadline_us)
+    };
+    let mut behind = lines
+        .iter()
+        .skip_while(|line| !late(line))
+        .skip_while(|line| late(line));
+    behind.next().is_some_and(in_time)
+}
+
 const RUNS: u32 = 8;
 
-fn history(history: History, run: Held, load_us: u64) -> (Judged, String) {
+fn history(history: History, run: Held, load_us: u64) -> (Judged, Vec<Line>, String) {
     let plan = Plan::new(FROM, EACH_US, run).unwrap();
     let judged = (1..=RUNS).find_map(|at| {
         let (asked, kept, tenured) = served(plan, load_us);
@@ -86,14 +99,14 @@ fn history(history: History, run: Held, load_us: u64) -> (Judged, String) {
             stated(&judged, &lines, DEADLINE_US),
             asked.len()
         );
-        Some((judged, text))
+        Some((judged, lines, text))
     });
     judged.expect("the last run is judged")
 }
 
 #[test]
 fn one_report_held_past_its_deadline_refuses_and_keeps_no_request() {
-    let (judged, text) = history(History::One, Held::One, 3_000_000);
+    let (judged, _, text) = history(History::One, Held::One, 3_000_000);
     assert!(
         judged.findings.is_empty(),
         "an owner that closes its window on one late Report fails here: {text}"
@@ -104,7 +117,7 @@ fn one_report_held_past_its_deadline_refuses_and_keeps_no_request() {
 
 #[test]
 fn a_run_of_late_reports_that_ends_before_the_window_s_end_refuses_and_keeps_no_request() {
-    let (judged, text) = history(History::Short, Held::Until(9_500_000), 12_500_000);
+    let (judged, _, text) = history(History::Short, Held::Until(9_500_000), 12_500_000);
     assert!(
         judged.findings.is_empty(),
         "an owner whose window is 9 s fails here: {text}"
@@ -121,14 +134,17 @@ fn a_run_of_late_reports_that_ends_before_the_window_s_end_refuses_and_keeps_no_
 #[test]
 fn a_run_of_late_reports_past_the_window_s_end_admits_nothing_there_and_serves_again_on_a_report_in_time()
  {
-    let (judged, text) = history(History::Past, Held::Until(13_000_000), 16_000_000);
+    let (judged, lines, text) = history(History::Past, Held::Until(13_000_000), 16_000_000);
     assert!(
         judged.findings.is_empty(),
         "an owner that renews its window on a late Report fails here: {text}"
     );
-    let (number, _, delivered) = judged.first_timely_behind.expect(&text);
+    let (_, _, delivered) = judged.first_timely_behind.expect(&text);
     assert!(delivered >= judged.end_us + 2_900_000, "{text}");
-    assert!(judged.late.contains(&(number - 1)), "{text}");
+    assert!(
+        late_up_to_the_first_in_time(&judged, &lines, DEADLINE_US),
+        "{text}"
+    );
     assert!(judged.last_admission.is_some(), "{text}");
     let (_, first) = judged.first_behind.expect(&text);
     assert!(first > delivered, "{text}");
@@ -381,10 +397,12 @@ fn a_hit_in_a_gap_ahead_of_the_last_report_in_time_is_found_where_no_earlier_rep
     }
 }
 
-/// What a Report at an unread time can have covered, by its other readings. Picked up 150 ms behind its submission it was
-/// late whenever its push came, and at 100 ms it can have been in time. With no reading at all it was submitted ahead of
-/// Report 3, so its window ends at 10,200 at the latest. A judge that leaves such a Report unbounded reads the unread time
-/// alone, and a run with that one finding is run again.
+/// What a Report at an unread time can have covered, by every other reading of the record. Picked up 150 ms behind its
+/// submission it was late whenever its push came, and the finding says so. At 100 ms it can have been in time. With no
+/// reading of its own it was submitted ahead of Report 3, so its window ends at 10,200 at the latest, also where Report 3
+/// shows its pickup or its push alone. As the last one it was submitted behind Report 5, so it covers nothing ahead of
+/// 13,000. A judge that leaves such a Report unbounded on one side reads the unread time alone, and a run with that one
+/// finding is run again.
 #[test]
 fn a_report_at_an_unread_time_covers_no_more_than_its_other_readings_and_the_next_submission_leave()
 {
@@ -399,27 +417,77 @@ fn a_report_at_an_unread_time_covers_no_more_than_its_other_readings_and_the_nex
         handed_us: None,
         ..report(2, 100_000, 101_000)
     };
-    let (early, late) = (
+    let (early, late, back) = (
         report(3, 200_000, 500_000),
-        report(3, 9_800_000, 10_100_000),
+        report(4, 9_800_000, 10_100_000),
+        report(5, 13_000_000, 13_001_000),
     );
-    let unread =
-        "Report 2 reached the owner at an unread time, so no reading shows whether it was late";
-    let uncovered = "admitted where no Report can have given a window";
-    for (second, third, hit, found) in [
-        (picked(250_000), late, 10_050_000, vec![unread, uncovered]),
-        (picked(200_000), late, 10_050_000, vec![unread]),
-        (nothing, early, 12_000_000, vec![unread, uncovered]),
-        (nothing, early, 10_150_000, vec![unread]),
+    let third = |picked_up, pushed| Line {
+        submitted_us: None,
+        ended_us: picked_up,
+        handed_us: pushed,
+        ..report(3, 200_000, 201_000)
+    };
+    let (by_pickup, by_push) = (third(Some(200_000), None), third(None, Some(201_000)));
+    let last = Line {
+        number: 6,
+        ..nothing
+    };
+    let second = report(2, 100_000, 400_000);
+    let unread = |number: u64| {
+        format!(
+            "Report {number} reached the owner at an unread time, so no reading shows whether it was late"
+        )
+    };
+    let excluded =
+        "Report 2 reached the owner, its time is unread, and it cannot have come in time"
+            .to_owned();
+    let uncovered = || "admitted where no Report can have given a window".to_owned();
+    for (between, hit, found) in [
+        (
+            vec![picked(250_000), late, back],
+            10_050_000,
+            vec![excluded, uncovered()],
+        ),
+        (
+            vec![picked(200_000), late, back],
+            10_050_000,
+            vec![unread(2)],
+        ),
+        (
+            vec![nothing, early, back],
+            12_000_000,
+            vec![unread(2), uncovered()],
+        ),
+        (vec![nothing, early, back], 10_150_000, vec![unread(2)]),
+        (
+            vec![nothing, by_pickup, late, back],
+            12_000_000,
+            vec![unread(2), unread(3), uncovered()],
+        ),
+        (
+            vec![nothing, by_pickup, late, back],
+            10_150_000,
+            vec![unread(2), unread(3)],
+        ),
+        (
+            vec![nothing, by_push, late, back],
+            12_000_000,
+            vec![unread(2), unread(3), uncovered()],
+        ),
+        (
+            vec![second, back, last],
+            11_000_000,
+            vec![unread(6), uncovered()],
+        ),
     ] {
-        let back = report(4, 13_000_000, 13_001_000);
-        let lines = [report(1, 0, 1_000), second, third, back];
+        let lines = [vec![report(1, 0, 1_000)], between].concat();
         let prompt = asked(13_002_000, 13_003_000, "hit");
         let requests = [asked(hit, hit + 1_000, "hit"), prompt];
         assert_eq!(
             findings(History::Past, &lines, &requests),
             found,
-            "{second:?} and a hit at {hit}"
+            "{lines:?} and a hit at {hit}"
         );
     }
 }
@@ -442,6 +510,8 @@ fn an_answer_in_the_microsecond_of_the_push_is_covered() {
 
 /// Report 5 was submitted behind Report 4 and reached the owner ahead of it, so the window stands again from 12,951. A
 /// judge that takes the first Report in time by its number holds the window closed until 13,000, and passes the refusal.
+/// The look for a late Report right ahead of the first one in time goes by the order of submission, so it passes here
+/// though Report 4 came in time as well, and an unread line between the two fails it.
 #[test]
 fn the_return_is_the_first_push_of_a_report_in_time_and_not_the_first_submission() {
     let lines = [
@@ -459,6 +529,13 @@ fn the_return_is_the_first_push_of_a_report_in_time_and_not_the_first_submission
         findings(History::Past, &lines, &requests),
         ["refused while the window stood"]
     );
+    assert!(late_up_to_the_first_in_time(&held, &lines, DEADLINE));
+    let never_read = Line {
+        handed_us: None,
+        ..report(3, 12_800_000, 12_801_000)
+    };
+    let between = [lines[0], lines[1], never_read, lines[2], lines[3]];
+    assert!(!late_up_to_the_first_in_time(&held, &between, DEADLINE));
 }
 
 /// An acknowledged get is no pair of an act and its answer, so it is no admission behind the return either.
