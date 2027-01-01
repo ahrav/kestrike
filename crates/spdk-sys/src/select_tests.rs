@@ -6274,7 +6274,8 @@ impl Warm {
     /// The case's config file names the build directory relative to its own place, so nested
     /// build scripts write under the case's `target` whatever build directory the caller
     /// configures, and Cargo treats the case's path as literal text. `digest` is the value of
-    /// `SPDK_SYS_ARCHIVES`, and `None` starts Cargo with the variable unset.
+    /// `SPDK_SYS_ARCHIVES`, and `None` starts Cargo with the variable unset. Cargo and each process
+    /// below it run under a umask of 022, whatever the caller's.
     fn cargo<'d>(
         &self,
         words: &[&str],
@@ -6344,7 +6345,7 @@ impl Warm {
                 .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
                 .env_remove("RUSTFLAGS");
         }
-        let output = command.output().unwrap();
+        let output = under_umask(&mut command, 0o022).output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let scripts: Vec<&str> = stdout
             .lines()
@@ -7809,8 +7810,9 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// digest and publishes the directory that holds the bare name's copy; a build under a measure
 /// that the record does not state withholds it and publishes the other one. Behind each the
 /// published directory has mode 0700 and each copy that the link takes has the mode of its archive
-/// without those bits. A build that gives a copy its archive's bits whole, and one that makes
-/// either directory under the mask of the run alone, fails.
+/// without those bits. A build that gives a copy its archive's bits whole fails. So does one that
+/// makes either directory under the mask of the run alone: the build's umask is 022, under which a
+/// plain directory beside the published one is not closed to others.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_has() {
@@ -7843,6 +7845,15 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         }
         let published = script.out.join("archives");
         assert_eq!(mode_of(&published) & 0o777, 0o700, "{measure:?}");
+        let plain = script.out.join("plain");
+        let made = under_umask(Command::new("mkdir").arg(&plain), 0o022).status();
+        assert!(made.unwrap().success(), "{}", plain.display());
+        assert_ne!(
+            mode_of(&plain) & 0o777,
+            0o700,
+            "a plain directory is closed"
+        );
+        std::fs::remove_dir(&plain).unwrap();
     }
 }
 
