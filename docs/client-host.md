@@ -301,8 +301,9 @@ mount stands over the parameter or over a directory that leads to it, as a
 container that lays a file of its own there makes, and where the mount table
 of the client's thread does not read or fails its check: an absent parameter
 is a reading only where no mount stands over its place. Look for such a mount
-in the client's own mount namespace, in the `/proc/self/mountinfo` that a
-process of that namespace reads, at the parameter's path or above it.
+below `/sys`, in the mount table of the client's own task or of a process with
+the same mount namespace and the same root; the whole `sysfs` at `/sys` is no
+such mount.
 
 "A host whose kernel can move its huge pages" in
 `docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that
