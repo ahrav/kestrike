@@ -255,7 +255,7 @@ fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
 /// # Errors
 ///
 /// The stretch's name with the counts it sampled and the counts its rows state.
-fn mixed(
+pub(super) fn mixed(
     name: &str,
     rows: &[Row],
     population: u64,

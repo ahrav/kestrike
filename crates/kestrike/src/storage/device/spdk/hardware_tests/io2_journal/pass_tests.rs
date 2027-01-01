@@ -10,7 +10,7 @@ use super::super::cell::sim::Sim;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use super::layout::{AGED_NS, FIRST_NS, POLLS_A_NS, Planned, blocks};
 use super::ops::Journaled;
-use super::ops_tests::{SEED, fill, framed, get, over, sent};
+use super::ops_tests::{SEED, fill, framed, get, get_at, over, sent};
 use super::pass::{Paced, Pass};
 use super::tenure::{AGED, Logged, SPENT, tenured};
 use super::tenure_tests::{Dir, shape};
@@ -627,7 +627,8 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
             records += 1;
             let recorded = ops.logged().map(|log| log.records);
             assert_eq!(recorded, Some(records), "{request:?}");
-            assert_eq!(sent(&mut ops, &[get(request.key)]), [Outcome::Hit]);
+            let asked = get_at(request.key, request.version);
+            assert_eq!(sent(&mut ops, &[asked]), [Outcome::Hit]);
             assert_eq!(pass.borrow().word(), Word::InFlight, "{request:?}");
         }
         ticked(&mut ops, &now, || {

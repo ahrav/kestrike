@@ -11,8 +11,11 @@ use super::super::cell::ops::{
 use super::super::cell::owner::{Cut, Opened, Shape, Storages, open as cell_open, stop};
 use super::super::cell::shape::Record as Stated;
 use super::super::cell::sim::Sim;
+use super::super::cell::timed::Row;
+use super::super::io2::tenure::Counted;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
+use super::run::mixed;
 use super::tenure::{
     Ended, Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured, zero,
 };
@@ -47,6 +50,11 @@ pub(super) fn fill(key: u64, version: u64) -> Request {
 
 pub(super) fn get(key: u64) -> Request {
     request(Op::Get, key, 1)
+}
+
+/// A get of `key` that asks for `version`, which a hit is held to.
+pub(super) fn get_at(key: u64, version: u64) -> Request {
+    request(Op::Get, key, version)
 }
 
 /// The ids of the batches' requests, each given once in the process, so an end that arrives behind its batch carries the id of no later batch.
@@ -292,7 +300,7 @@ pub(super) fn over(
     assert_eq!((ended.exit(), ended.cut), (0, None));
 }
 
-/// The batches of one sequence: fills of both classes two at a time, a get of each filled key, a get that misses, a replacement of two keys, two gets beside a fill, three fills against the shape's two fill slots, and a get of a filled key under the other class and under a class the shape lacks.
+/// The batches of one sequence: fills of both classes two at a time, a get of each filled key, a get that misses, a replacement of two keys, two gets of the replaced keys at their new version beside a fill, three fills against the shape's two fill slots, and a get of a filled key under the other class and under a class the shape lacks.
 fn sequence() -> Vec<Vec<Request>> {
     let mut batches: Vec<Vec<Request>> = (0..3)
         .map(|pair| vec![fill(2 * pair, 1), fill(2 * pair + 1, 1)])
@@ -300,9 +308,13 @@ fn sequence() -> Vec<Vec<Request>> {
     batches.extend((0..6).map(|key| vec![get(key)]));
     batches.push(vec![get(9)]);
     batches.push(vec![fill(0, 2), fill(1, 2)]);
-    batches.push(vec![get(0), get(1), fill(6, 1)]);
+    let replaced = |key| get_at(key, 2);
+    batches.push(vec![replaced(0), replaced(1), fill(6, 1)]);
     batches.push(vec![fill(8, 1), fill(10, 1), fill(12, 1)]);
-    let classed = |class| Request { class, ..get(0) };
+    let classed = |class| Request {
+        class,
+        ..replaced(0)
+    };
     batches.push(vec![classed(1), classed(2)]);
     batches
 }
@@ -529,7 +541,7 @@ fn each_acknowledged_fill_appends_one_record_ahead_of_its_blocks_write() {
             let unwritten = read(appended, 0, 0);
             assert_eq!(ops.logged(), Some(unwritten), "{request:?}");
         }
-        let gets = sent(&mut ops, &[get(0), get(9)]);
+        let gets = sent(&mut ops, &[get_at(0, 2), get(9)]);
         assert_eq!(gets, [Outcome::Hit, Outcome::Miss]);
         assert_eq!(ops.logged().map(|log| log.records), Some(appended));
         let together = sent(&mut ops, &[fill(3, 1), fill(4, 1)]);
@@ -1257,9 +1269,9 @@ fn with_no_log_a_fill_published_in_one_pass_is_acknowledged_under_the_next() {
     shut(&mut rig, tenure.volume).unwrap();
 }
 
-/// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Mismatched`.
+/// With the log open, a hit hands back the bytes of the pattern of the version that its get asked for, in both classes, and a get whose bytes are another seed's pattern reads `Mismatched`. A get is held to the version it asks for and not to the one the object states: with key 0 filled at version 1 alone, a get that asks for version 2 reads the older version's whole bytes, which follow that version's pattern, and reads `Mismatched`; with key 1 filled at version 1 and then at 2, a get that asks for version 1 reads `Mismatched` as well. Each such get counts with its span's failed gets, and a span that counts one is cut as rows that ended as another mix than its tape's. Operations that took the version to compare with from the read's first chunk would read both as hits, and a span would print a row for a hit that it did not check.
 #[test]
-fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
+fn a_hit_returns_the_exact_bytes_of_the_version_that_its_get_asked_for() {
     let plan = plan(RECORDS);
     let classes = &plan.shape.classes;
     over(&plan, |rig, tenure| {
@@ -1269,14 +1281,33 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
         assert_eq!(both, [Outcome::Acked; 2]);
         assert_eq!(sent(&mut ops, &[fill(1, 2)]), [Outcome::Acked]);
         for (key, version) in [(0, 1), (1, 2)] {
-            assert_eq!(sent(&mut ops, &[get(key)]), [Outcome::Hit]);
+            let asked = get_at(key, version);
+            assert_eq!(sent(&mut ops, &[asked]), [Outcome::Hit]);
             let class: Class = classes[(key % 2) as usize];
             let bytes = content(SEED, key, version, class.staged());
             assert!(ops.verified.take() == Some(Verified { version, bytes }));
         }
+        let mismatched = tenure_form::mismatched();
+        for (key, version) in [(0, 2), (1, 1)] {
+            let asked = get_at(key, version);
+            let ended = sent(&mut ops, &[asked]);
+            assert_eq!(ended, [mismatched], "key {key} asked at {version}");
+            let mut counted = Counted::default();
+            counted.row(Op::Get, ended[0]);
+            assert_eq!((counted.hits, counted.failed), (0, 1));
+            let row = Row {
+                offset_us: Some(0),
+                request: asked,
+            };
+            let cut = mixed("journal", &[row], 2, (counted, 0)).expect_err("a cut");
+            assert!(
+                cut.what.starts_with("journal: its rows ended as"),
+                "{cut:?}"
+            );
+        }
         drop(ops);
         let mut other = Journaled::new(rig, tenure, SEED + 1).unwrap();
-        assert_eq!(sent(&mut other, &[get(0)]), [tenure_form::mismatched()]);
+        assert_eq!(sent(&mut other, &[get(0)]), [mismatched]);
     });
 }
 

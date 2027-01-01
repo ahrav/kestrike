@@ -2,7 +2,7 @@
 //!
 //! - ACK-AT-PUBLICATION: with the log open, a fill reads `Acked` in the settle that published it, while the volume is live, its metadata is open and one try of the capture mutex reads the log open; a settle whose try does not take the mutex leaves the fill for the next settle. The publication appended the fill's record under the capture mutex ahead of its return. The record's block is queued for the volume's writer when it seals, and the acknowledgment does not wait for its write. A published fill whose settle reads a log that opened and is no longer open reads `Error`: a log that closed dropped the records of its open block.
 //! - AS-THE-CELL: where the log never opened, a fill is acknowledged once its publication returned and the journal cell settled, which is the cell's rule for its fills, also under a capture pass that holds the log required for its own length. That the module's gets and fills then end with the cell's outcomes over the cell's device commands is claimed as far as a case over the simulated rig holds it: the sequences that case runs, each over a plan whose layout is the cell's. Equal layouts alone fix neither, since each storage draws the keys of its index's hash for itself.
-//! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key whose every byte is the pattern's.
+//! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key and at the requested version whose every byte is the pattern's of that key and version. The version is the request's: a read whose chunks or whose end state another version reads as a mismatch, also where its bytes are whole and follow the pattern of the version they state.
 //!
 //! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process, where the cell's operations end that fill with `Error`.
 
@@ -69,10 +69,13 @@ struct Prepared {
 struct Reading {
     id: u64,
     key: u64,
+    /// The version that the get asked for: each chunk of the read and its end are held to it.
+    asked: u64,
     op: ReadOp,
     class: Class,
     seen: usize,
-    pattern: Option<(u64, Pattern)>,
+    /// The pattern of the key at the version that was asked, which each chunk's bytes are compared with in their order.
+    pattern: Pattern,
     matched: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
@@ -197,8 +200,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         idle
     }
 
-    /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
-    fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
+    /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it. The read is compared with the pattern of `request`'s key at `request`'s version, whatever version the object under that key states.
+    fn get(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
+        let Request { key, version, .. } = request;
         assert!(
             !self.keep_hits || (self.reads.is_empty() && self.draining.is_empty()),
             "a get starts under `keep_hits` while another get reads or drains"
@@ -216,10 +220,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                 self.reads.push(Reading {
                     id,
                     key,
+                    asked: version,
                     op,
                     class,
                     seen: 0,
-                    pattern: None,
+                    pattern: Pattern::new(self.seed, key, version),
                     matched: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
@@ -327,7 +332,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let (seed, keep) = (self.seed, self.keep_hits);
+        let keep = self.keep_hits;
         let mut events = std::mem::take(&mut self.events);
         let (volume, counted) = (&*self.volume, &mut self.drained);
         self.draining.retain(|&(id, op, outcome)| {
@@ -349,11 +354,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
-                        let version = info.identity().version;
-                        let (_, pattern) = (reading.pattern).get_or_insert_with(|| {
-                            (version, Pattern::new(seed, reading.key, version))
-                        });
-                        reading.matched &= pattern.matches(chunk.bytes());
+                        // A chunk of another key or of another version than the one asked is no byte of the object that was asked for, whatever pattern its bytes follow.
+                        let identity = info.identity();
+                        let asked = identity.version == reading.asked
+                            && identity.key == key_bytes(reading.key);
+                        reading.matched &= asked & reading.pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
                         if keep {
                             let length = reading.class.metadata + reading.class.body;
@@ -447,8 +452,7 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
         return Outcome::Error;
     };
     let identity = info.identity();
-    let version =
-        (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
+    let version = identity.version == reading.asked;
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
@@ -509,7 +513,7 @@ impl<'a, R: Rig<'a>> Ops for Journaled<'_, '_, 'a, R> {
             return Some(Outcome::Error);
         }
         match (request.op, body) {
-            (Op::Get, _) => self.get(id, request.key, class),
+            (Op::Get, _) => self.get(id, request, class),
             (Op::Fill, None) => Some(Outcome::Refused),
             (Op::Fill, Some(bytes)) => self.fill(id, request, (class, bytes)),
             (Op::Invalidate, _) => Some(Outcome::Error),
