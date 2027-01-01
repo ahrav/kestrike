@@ -1,5 +1,6 @@
 //! The helpers that the cases of `recorded`, `signals`, `endings` and `command` share: the outcome a
-//! row records for a step, the names of a run directory, and the watch of a stand-in that hangs.
+//! row records for a step, the names of a run directory, the watch of a stand-in that hangs, and the
+//! text of the guide on a run.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -21,6 +22,13 @@ use crate::process_support::{Pinned, marker};
 pub(super) const GRACE: Duration = Duration::from_secs(10);
 /// The bound of each wait of a case for a marker or for a process's end.
 pub(super) const LIMIT: Duration = Duration::from_secs(120);
+
+/// The guide on a run of `reproduce-test` and its record, with one space for each line break and its indent.
+pub(super) fn guide() -> String {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agents/ci.md");
+    let guide = fs::read_to_string(guide).expect("the guide reads");
+    guide.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 pub(super) fn wanted(state: &State, outcome: &Value) -> Result<Option<PathBuf>, Stop> {
     if matches!(outcome, Value::String(text) if *text == "ok") {

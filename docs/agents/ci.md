@@ -9297,7 +9297,10 @@ pull request that cites a mutation report, follow
   count of processors online and the CPU model, and it spells
   `package_root`, `executable.path` and the first word of each recorded
   `command` from the tree's top where the path lies below it and by its
-  last name otherwise. Cite neither the record's own path nor a value that
+  last name otherwise. Each attempt ran in the package's root, from where
+  such a path leads nowhere: to run an attempt again, start the file that
+  the first word of its `command` names from the tree's top, with the words
+  behind it, in `package_root`. Cite neither the record's own path nor a value that
   names the checkout's place or a user's directory, as the result line does
   where a refusal quotes a path and as a recorded `environment` value or a
   failed probe's words can; a lane's own setting, such as

@@ -32,7 +32,7 @@ use super::attempts::{GRANDCHILD, STATE, wrapper};
 use super::fixture::{self, FALLBACK, State};
 use super::recorded::{array, object, string};
 use super::standins::raw;
-use super::support::{Carried, ends, names_in, watched_by};
+use super::support::{Carried, ends, guide, names_in, watched_by};
 use crate::pre_push_checks::push::fresh;
 use crate::restart::{bounded, executable, shell_word};
 use crate::scratch_support::scratch_root;
@@ -756,6 +756,11 @@ fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_
     for attempt in array(record.get("attempts")) {
         assert_eq!(words(object(Some(attempt)).get("command"))[0], built);
     }
+    // A guide that gives this word and `package_root` one base is wrong: from there the word leads nowhere.
+    assert!(top.join(built).is_file() && !top.join("crates/kestrike").join(built).exists());
+    let again = "start the file that the first word of its `command` names from the tree's top, with the \
+                 words behind it, in `package_root`";
+    assert!(guide().contains(again), "the guide says: {again}");
     let host = object(record.get("host"));
     let members: Vec<String> = host.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(members, ["architecture", "cpu", "kernel", "processors"]);
