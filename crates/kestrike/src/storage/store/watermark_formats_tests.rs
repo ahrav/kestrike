@@ -3497,6 +3497,9 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
 /// and no load. A log cut behind the read has its bytes back with the write-back, so the stage goes. The stage
 /// beside a log that lost its name as well is kept under the name's own line. A whole watermark of one slot more
 /// that another writer puts into the log loads, and the stage is kept beside it under the same line.
+///
+/// The last two rows lay the stage of a whole record, 10,368 bytes of format 3, beside a log of the same bytes: the
+/// stage goes where the log keeps its length at its sync, and is kept where the log is lengthened there.
 #[test]
 fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_write_back() {
     use std::io::ErrorKind::{InvalidData, NotFound};
@@ -3510,6 +3513,8 @@ fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_writ
     let marks: Vec<_> = (1..=40).map(numbered).collect();
     let (beside, stage) = (encoded2(&marks, 70), unobserved(&marks).encoded(70));
     assert_eq!((beside.len(), stage.len()), (4_544, 9_088), "premise");
+    let record = unobserved(&marks).encode().unwrap();
+    assert_eq!(record.len(), 10_368, "premise: eighty slots");
     let kept = |found: String| {
         vec![format!(
             "kept the staging entry \"mark.tmp\": its read failed: it holds marks and the log \"mark\" beside it \
@@ -3530,13 +3535,19 @@ fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_writ
         ("at the sync, renamed", 4_608, renamed, whole, Err(NotFound)),
         ("at the sync, whole", 4_608, resized(), whole, whole),
         ("inside the last look", 4_543, resized(), whole, short),
+        ("recorded", 10_368, Vec::new(), Err(NotFound), whole),
+        ("recorded", 10_496, resized(), whole, short),
     ];
     let mut seen = Vec::new();
     for &(case, length, ..) in &rows {
         let directory = crate::scratch::own_dir(&temp_base(), "watermark-sweep-length", 0o700);
         let [path, staged, aside] = ["mark", "mark.tmp", "aside"].map(|name| directory.join(name));
-        put(&path, &beside);
-        put(&staged, &stage);
+        let (beside, stage) = match case {
+            "recorded" => (&record, &record),
+            _ => (&beside, &stage),
+        };
+        put(&path, beside);
+        put(&staged, stage);
         let from = path.clone();
         let image = case.ends_with("whole").then(|| encoded2(&marks, 71));
         let change = move || {
@@ -3578,7 +3589,7 @@ fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_writ
             "{case}: the change ran"
         );
         let kind = |error: std::io::Error| error.kind();
-        let staged = std::fs::read(&staged).map(|bytes| bytes == stage);
+        let staged = std::fs::read(&staged).map(|bytes| bytes == *stage);
         let loaded = log.load().map(|held| held == unobserved(&marks));
         std::fs::remove_dir_all(&directory).unwrap();
         let row = (staged.map_err(kind), loaded.map_err(kind));
