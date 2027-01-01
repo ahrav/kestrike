@@ -1307,7 +1307,11 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
         timed_turn(&shell, us);
     }
     reported(&shell);
-    assert_eq!(read(), (5, None), "the last counted turn has not published its length");
+    assert_eq!(
+        read(),
+        (5, None),
+        "the last counted turn has not published its length"
+    );
     shell.turned(1_000, 1_004);
     assert_eq!(read(), (5, Some(9)));
     assert_eq!(read(), (5, Some(9)), "a snapshot empties nothing");
