@@ -918,16 +918,16 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
 /// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; and a program that holds its `--pool` words to the arena's validator inside its start alone, which takes its locks and removes the earlier start's records ahead of its end at 1.
 #[test]
 fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directory_as_it_stood() {
-    fn page_unvalued<'a>(mut line: Vec<&'a OsStr>) -> Vec<&'a OsStr> {
+    fn page_unvalued(mut line: Vec<&OsStr>) -> Vec<&OsStr> {
         let at = line.iter().position(|word| *word == "--page").unwrap();
         line.remove(at + 1);
         line
     }
-    fn state_alone<'a>(mut line: Vec<&'a OsStr>) -> Vec<&'a OsStr> {
+    fn state_alone(mut line: Vec<&OsStr>) -> Vec<&OsStr> {
         line.truncate(3);
         line
     }
-    fn pool_misaligned<'a>(mut line: Vec<&'a OsStr>) -> Vec<&'a OsStr> {
+    fn pool_misaligned(mut line: Vec<&OsStr>) -> Vec<&OsStr> {
         let at = line.iter().rposition(|word| *word == "--pool").unwrap();
         line[at + 1] = "read-response:1x12288".as_ref();
         line
