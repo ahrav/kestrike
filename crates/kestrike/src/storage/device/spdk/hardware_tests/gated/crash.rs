@@ -4421,11 +4421,6 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// and else `judged` tells the start once and names it in the report's member `reuse_cut`, also in the
 /// report of a standing verdict that it would have passed through.
 ///
-/// Behind an interrupted start the refusal of the judged start's own word, a start that left no record on its
-/// instant or both ([`instants::given_to`]), stands in the same way, first among those refusals: a miss that
-/// the rules count fails the cycle with the refusal named beside it, and with no such miss the cycle is no
-/// result.
-///
 /// Where `judged` refuses the cycle ahead of the rules on a miss and a filled key missed at the standing
 /// check's first read, it returns the standing report with a null `result`, the refusal under `no_result`
 /// with the count of those keys behind it ([`unattributed`]) and the keys under `missed_unattributed`, in
@@ -4562,11 +4557,7 @@ pub(super) fn judged(
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
     // The judged start's open is in hand, so a gated start that left no record on its instant, or both, is
     // refused here: its armed record can be gone, and it is no start that was given no instant.
-    let word = instants::given_to(dir, base, (last, &opening));
-    // Behind an interrupted start that refusal is graded beside the history, as a pass that was cut is: the
-    // start's lost word takes away no miss that the history proves (PROVEN-MISS).
-    let unworded = word.as_ref().err().filter(|_| !lone).cloned();
-    let armed = word.and_then(|armed| {
+    let armed = instants::given_to(dir, base, (last, &opening)).and_then(|armed| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
         match passed && (armed.is_none() || !lone) {
             true => Err(format!("start {last} states a pass that no word armed")),
@@ -4611,10 +4602,7 @@ pub(super) fn judged(
             )),
             (Err(why), _) => Err(why),
         },
-        history => history.and_then(|all| match &unworded {
-            Some(_) => Ok(all),
-            None => armed.map(|_| all),
-        }),
+        history => history.and_then(|all| armed.map(|_| all)),
     };
     // Behind a refused open the standing verdict names the open ahead of its rules on a hit's bytes, so a scan
     // that finished there fails on no hit that the tap kept. Behind `late` those hits are held to the two
@@ -4671,9 +4659,8 @@ pub(super) fn judged(
             (None, Ok(reused)) => (reused, None),
             (None, Err(why)) => (None, Some(why)),
         };
-        // A pass that was cut withholds the result as a record that does not read does, and so does the
-        // judged start's lost word, which stands first as it stood ahead of the grading.
-        let illegible = (unworded.clone().or(illegible)).or_else(|| cut.clone());
+        // A pass that was cut withholds the result as a record that does not read does.
+        let illegible = illegible.or_else(|| cut.clone());
         let first = |why: String| illegible.clone().unwrap_or(why);
         // The keys that a standing check of the judged start missed, as they were read above.
         let earlier = earlier.clone().map_err(first)?;

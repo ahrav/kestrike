@@ -541,9 +541,9 @@ the reservation of a cut pass, the look of a refused open behind `late`, the che
 for each accepted start of its cycle, and the zone loop's bound of the tenure's log. A
 start that left neither record, or both, is refused there
 (`start N left neither cell-armed.N nor cell-given.N`), so a start whose record is gone does not read as a
-start that was given no instant. The crash exercise's `check` grades a recovery that lost its own record
-all the same: a miss that its history proves fails the cycle, with the refusal under `refused`, and with no
-such miss the cycle is no result. The check of the reading exercise refuses an armed record that its look at
+start that was given no instant. A judged start that left no record on its instant, or both, ends the cycle
+as no result ahead of the grading, also where the history holds a miss: what that start was given can
+explain the miss, so the miss is not proven. The check of the reading exercise refuses an armed record that its look at
 a start reads, by that record's name, as its listing does. Behind an open of the fixture owner, which lodges neither record, no record
 is required; the armed record's name is still read there, so an entry that a partial wipe left under another
 launch's digest is refused as another start's. The armed record of the form before this one stated no start;
@@ -2426,8 +2426,7 @@ What a verdict of `check` rests on, beside the rules above:
   exits 0, whatever else it could not read. The report states `result`, a null `no_result` and, under
   `refused`, what would have withheld the result: a reuse record that does not read or is refused, a coverage
   that no row backs, an instant that was not reached, an interrupted session that left no record, behind
-  `late` the rules on the owner's record and the settle record, the reservation of a pass that was cut, a
-  judged start behind an interrupted start that left no record on its instant, or both, an
+  `late` the rules on the owner's record and the settle record, the reservation of a pass that was cut, an
   answer below what its fill waited for, and beside a miss that an earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
   ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before.

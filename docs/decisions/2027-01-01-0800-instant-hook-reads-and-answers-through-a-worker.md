@@ -21,11 +21,11 @@ the owner's side never waits. The owner's thread hands over a look, and on
 the turn that takes what the look found it makes the record of that turn and
 hands over its line; the worker publishes the line unchanged. An ask is
 answered once: the count of answered asks rises as the piece goes out. An
-order of the pass has its effect on the turn that takes the worker's word on
-the published answer: the next turn at the earliest, and as many turns later
-as the write lasts. A turn that saw the tenure ending or stopped gives an
-order no effect. With no watch installed no worker starts, and the hook stays
-one read of a thread-local.
+order of the pass has its effect on the first turn that takes the receipt,
+the worker's word on the published answer: the next turn at the earliest,
+and no count of turns bounds it. A turn that saw the tenure ending or stopped
+gives an order no effect. With no watch installed no worker starts, and the
+hook stays one read of a thread-local.
 
 **The hold of a write stays on the owner's thread.** The owner parks behind
 its attempt to publish the record of its turn, and no serving turn follows a
