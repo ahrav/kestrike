@@ -430,6 +430,25 @@ fn in_flight(net: &Rc<RefCell<Net<'_>>>) -> Vec<Sent> {
 /// datagrams with nine first sends of 500 µs after the second poll, 500 µs later.
 #[test]
 fn a_refused_datagram_puts_back_exactly_its_frames() {
+    refused_datagrams_are_put_back(false);
+}
+
+/// The frames of [`a_refused_datagram_puts_back_exactly_its_frames`] behind a transport that takes the first datagram
+/// and answers the next call `RecoveryDue`: the refusal ends the poll's sends as a call that took nothing does, with
+/// the one datagram counted sent and no failure, and the next poll, ahead of every GET's retry time, carries exactly
+/// the nine requests of the two datagrams the refused call offered, the eight of its leading datagram among them.
+///
+/// The case rejects a client that counts the leading datagram of the refused call as sent and lost and calls again
+/// for the one behind it: it makes a third call, reports a failure, and sends none of the nine in the next poll.
+#[test]
+fn a_call_refused_as_recovery_due_puts_back_exactly_its_frames() {
+    refused_datagrams_are_put_back(true);
+}
+
+/// The check of the two cases above. The transport takes the first of the three datagrams and leaves the rest: with
+/// `due` it answers the call behind that datagram `RecoveryDue`, and otherwise its allowance is spent, so that call
+/// takes nothing with no error.
+fn refused_datagrams_are_put_back(due: bool) {
     let pool = wide_pool();
     let releases = wide_releases();
     let mut owner = Owner::wide(vec![]);
@@ -437,9 +456,23 @@ fn a_refused_datagram_puts_back_exactly_its_frames() {
         throttled(&pool, &releases, Box::default(), &mut owner, 24);
     let now = turn * 100;
     gets(&mut client, 17, now);
-    limits.allowance.set(Some(1));
+    if due {
+        limits.per_call.set(1);
+        limits.due_after.set(Some(1));
+    } else {
+        limits.allowance.set(Some(1));
+    }
+    let calls = limits.offered.borrow().len();
     let report = client.poll(now);
-    assert_eq!((report.sent, report.blocked), (1, true));
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (1, true, None)
+    );
+    assert_eq!(
+        limits.offered.borrow()[calls..],
+        [vec![1536, 1536, 192], vec![1536, 192]],
+        "the refused call offered the datagrams the first call left, and no call followed it"
+    );
     let taken = in_flight(&net);
     assert_eq!(taken.len(), 1);
     assert_eq!(taken[0].0, 1536);
@@ -451,8 +484,12 @@ fn a_refused_datagram_puts_back_exactly_its_frames() {
         "the refused datagrams move no counter"
     );
     limits.allowance.set(None);
+    limits.per_call.set(usize::MAX);
     let report = client.poll(now + 500);
-    assert_eq!((report.sent, report.blocked), (2, false));
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (2, false, None)
+    );
     let rest = in_flight(&net).split_off(1);
     let lengths: Vec<usize> = rest.iter().map(|(len, _)| *len).collect();
     assert_eq!(lengths, [1536, 192]);
