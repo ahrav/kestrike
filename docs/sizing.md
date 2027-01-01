@@ -316,6 +316,14 @@ or a kill keeps this. In simulation such a start missed next to none of the gets
 the list behind the restart, and a start that left the objects in no such order
 missed more, for as long as it ran where the list was long.
 
+A restart keeps less of the gets. It keeps an object's mark as the tenure's last
+checkpoint pass met it, and a get behind that pass leaves nothing that the next
+owner reads. The eviction of a full volume also begins again at the oldest object.
+So behind each restart, a planned one as well, a full owner on `nvme` or `ebs`
+can evict objects that readers came back to, and their next gets miss. A planned
+restart loses no object by itself, and the order that the gets had made returns as
+they come again. Plan for more misses at each owner behind a roll of a zone.
+
 Inside a group of puts of about one age, one in a thousand of the objects at
 rest, a warm start orders the objects by their places on the volume. What the
 volume then gives up adjoins, and small puts that take the units share write
