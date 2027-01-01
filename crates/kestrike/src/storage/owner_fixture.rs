@@ -705,41 +705,46 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
     storage.platform.ticks(samples);
 }
 
-/// The records that `block`, the bytes of one unit, holds whole as delta block `lsn` of `session` in `shard`'s suffix:
-/// `None` when the unit does not verify as that block, its payload's checksum included, when the bytes do not decode as
-/// it, when the block opens or ends inside a record, and when it is a pad, which holds no record.
+/// A reader of the blocks of `session` in `shard`'s suffix, given each with its LSN and the bytes of its unit, in LSN
+/// order. It gives the records that a block holds whole, and `None` when the unit does not verify as that block, its
+/// payload's checksum included, when the bytes do not decode as it, when the block does not continue the sequence of
+/// the one read ahead of it, when it opens or ends inside a record, and when it is a pad, which holds no record. A
+/// caller ends its read at the first `None`.
 ///
 /// The check by [`verifies`](super::recovery::delta::verifies) stands apart from the decoder's own, so a unit that only
 /// a wrong decoder admits gives no record.
 pub(crate) fn whole_suffix_records(
-    block: &[u8],
-    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
-) -> Option<Vec<super::warm_sim::SuffixRecord>> {
+    (shard, session): (crate::net::ownership::Shard, u64),
+) -> impl FnMut(u64, &[u8]) -> Option<Vec<super::warm_sim::SuffixRecord>> {
     use super::recovery::delta::{Assembler, Block, decode, verifies};
     let (crc, write) = (Crc32c::detect(), super::device::BlockWrite::Atomic);
-    let expected = Block {
-        shard,
-        session,
-        lsn,
-    };
-    if !verifies(crc, write, expected, session, block) {
-        return None;
-    }
-    let parts = decode(crc, expected, session, block, Vec::new()).ok()?;
-    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
     let mut assembler = Assembler::default();
-    assembler.admit(&parts).ok()?;
-    let mut records = Vec::new();
-    for part in parts {
-        records.extend(super::recovery::delta_tests::fed(&mut assembler, part).ok()?);
+    move |lsn, block| {
+        let expected = Block {
+            shard,
+            session,
+            lsn,
+        };
+        if !verifies(crc, write, expected, session, block) {
+            return None;
+        }
+        let parts = decode(crc, expected, session, block, Vec::new()).ok()?;
+        let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+        assembler.admit(&parts).ok()?;
+        let mut records = Vec::new();
+        for part in parts {
+            records.extend(super::recovery::delta_tests::fed(&mut assembler, part).ok()?);
+        }
+        closed.then_some(records)
     }
-    closed.then_some(records)
 }
 
-/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each. A
-/// record that the rest of a block cannot hold goes on in the next block, which so opens inside it.
+/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each, the
+/// first record at sequence `seq`. A record that the rest of a block cannot hold goes on in the next block, which so
+/// opens inside it.
 pub(crate) fn suffix_blocks(
     (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    seq: u64,
     records: &[super::warm_sim::SuffixRecord],
 ) -> Vec<Box<[u8; IO_UNIT]>> {
     let first = super::recovery::delta::Block {
@@ -747,7 +752,7 @@ pub(crate) fn suffix_blocks(
         session,
         lsn,
     };
-    super::recovery::delta_tests::packed_as(first, records)
+    super::recovery::delta_tests::packed_at(first, (seq..).zip(records))
 }
 
 /// `unit` with another payload's checksum in its header, where it holds delta block `lsn` of `session` in `shard`'s

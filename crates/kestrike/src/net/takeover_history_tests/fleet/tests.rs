@@ -4819,10 +4819,11 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
 /// three blocks: whether `Cell::settle_removed` takes the held INVALIDATE of an object under tenure `T` as settled. A
 /// record settles the INVALIDATE exactly where it stands in the run that [`removal`] reads: the suffix's blocks from
 /// the record's cut, up to the first that does not read whole. So none counts behind an unwritten block, none in a
-/// block that opens or ends inside a record, and none in one whose payload fails its checksum, also under a decoder that
-/// admits a block by its magic alone. None counts where the suffix is another tenure's, none of another entry of the
-/// object's key, and none of an object that the checkpoint did not capture. A settled one leaves one unanswered
-/// INVALIDATE in the history, with the allocation that its record names.
+/// block that opens or ends inside a record, none in one that repeats its predecessor's sequence, and none in one whose
+/// payload fails its checksum, also under a decoder that admits a block by its magic alone. None counts where the
+/// suffix is another tenure's, none of another entry of the object's key, and none of an object that the checkpoint did
+/// not capture. A settled one leaves one unanswered INVALIDATE in the history, with the allocation that its record
+/// names.
 #[test]
 fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_whole_up_to_it() {
     use super::super::{Event, Left};
@@ -4842,8 +4843,9 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
         // Records of the allocation behind the captured entry's.
         OfLaterEntry,
     }
-    // Each run is the removals of its objects, packed in order from the block it names on. A long one takes two blocks.
-    type Run<'r> = (u64, &'r [u8]);
+    // Each run is the removals of its objects, packed in order from the block and the sequence it names on. A long one
+    // takes two blocks.
+    type Run<'r> = (u64, u64, &'r [u8]);
     let settled_as = |landed: Landed, (cut, of): (u64, Tenure), runs: &[Run<'_>], n: u8| {
         let config = Config::host_loss(1);
         let mut draws = Draws::record(config.root);
@@ -4868,7 +4870,7 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
             let mut entries = cell.world.a.entries.iter();
             entries.find(|entry| entry.key == object_key(n)).cloned()
         };
-        for &(at, removed) in runs {
+        for &(at, seq, removed) in runs {
             let removal = |&n: &u8| {
                 let mut entry = captured(cell, n).expect("a captured object");
                 entry.allocation += u64::from(landed == Landed::OfLaterEntry);
@@ -4876,7 +4878,7 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
             };
             let records: Vec<_> = removed.iter().map(removal).collect();
             let (shard, lsn) = (cell.placement.shard, start + at);
-            let blocks = suffix_blocks((shard, session, lsn), &records);
+            let blocks = suffix_blocks((shard, session, lsn), seq, &records);
             let long = removed.len() > 1;
             assert_eq!(
                 blocks.len(),
@@ -4915,33 +4917,36 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
     };
     let settled = |cut, runs: &[Run<'_>], n| settled_as(Landed::Whole, cut, runs, n);
     let (own, above) = ((0, T), (1, T));
-    assert!(settled(own, &[(0, &[2])], 2), "in the first block");
-    let behind = [(0, &[3][..]), (1, &[2])];
+    assert!(settled(own, &[(0, 0, &[2])], 2), "in the first block");
+    let behind = [(0, 0, &[3][..]), (1, 1, &[2])];
     assert!(settled(own, &behind, 2), "behind a whole block");
-    assert!(!settled(own, &[(1, &[2])], 2), "behind an unwritten block");
+    let repeated = [(0, 0, &[3][..]), (1, 0, &[2])];
+    assert!(!settled(own, &repeated, 2), "at a repeated sequence");
+    let unwritten = settled(own, &[(1, 1, &[2])], 2);
+    assert!(!unwritten, "behind an unwritten block");
     // The removal of 2 stands whole behind a hundred others, and then ahead of them.
     let last = [&[3; 100][..], &[2]].concat();
-    let opens = settled(above, &[(0, &last)], 2);
+    let opens = settled(above, &[(0, 0, &last)], 2);
     assert!(!opens, "in a block that opens inside a record");
     let first = [&[2][..], &[3; 100]].concat();
-    let ends = settled(own, &[(0, &first)], 2);
+    let ends = settled(own, &[(0, 0, &first)], 2);
     assert!(!ends, "in a block that ends inside a record");
-    let below = [(0, &[2][..]), (1, &[3])];
+    let below = [(0, 0, &[2][..]), (1, 1, &[3])];
     assert!(!settled(above, &below, 2), "below the cut");
-    assert!(settled(above, &[(1, &[2])], 2), "at the cut");
-    let past = [(0, &[3][..]), (1, &[3]), (2, &[3]), (3, &[2])];
+    assert!(settled(above, &[(1, 1, &[2])], 2), "at the cut");
+    let past = [(0, 0, &[3][..]), (1, 1, &[3]), (2, 2, &[3]), (3, 3, &[2])];
     assert!(!settled(own, &past, 2), "past the suffix's end");
-    assert!(!settled(own, &[(0, &[3])], 2), "of another object");
-    let later = settled_as(Landed::OfLaterEntry, own, &[(0, &[2])], 2);
+    assert!(!settled(own, &[(0, 0, &[3])], 2), "of another object");
+    let later = settled_as(Landed::OfLaterEntry, own, &[(0, 0, &[2])], 2);
     assert!(!later, "of another entry of the object's key");
     for by_magic in [false, true] {
         let missummed = Landed::Missummed { by_magic };
-        let damaged = settled_as(missummed, own, &[(0, &[2])], 2);
+        let damaged = settled_as(missummed, own, &[(0, 0, &[2])], 2);
         assert!(!damaged, "in a damaged block, by its magic: {by_magic}");
     }
-    let earlier = settled((0, EARLIER), &[(0, &[2])], 2);
+    let earlier = settled((0, EARLIER), &[(0, 0, &[2])], 2);
     assert!(!earlier, "of another tenure");
-    assert!(!settled(own, &[(0, &[2])], 9), "for no captured object");
+    assert!(!settled(own, &[(0, 0, &[2])], 9), "for no captured object");
 }
 
 #[test]
