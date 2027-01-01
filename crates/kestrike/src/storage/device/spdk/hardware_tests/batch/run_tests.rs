@@ -36,7 +36,7 @@ use crate::storage::{
     BufferArena, Crc32c, DeviceRange, Operation, ReadEvent, ServingAuthority, Storage,
 };
 
-/// A state directory of the case's own, removed with its entries when the case ends. Its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory.
+/// A state directory of the case's own, removed with its entries when the case ends. It stands under the base of [`crate::bind::fixture::temp_base`]: the base that the crate's checked selection returns for the running user, the canonical temporary directory where the rule admits it and else the fallback under `HOME`, or a disk directory under `HOME` where that base is on tmpfs or ramfs and `HOME` gives one. So its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory. Where the rule admits neither base, `new` panics with the selection's refusal and makes no state directory.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code of the
 /// tools crate, and this crate has no dependency edge to it.
 pub(super) struct Scratch(PathBuf);
@@ -55,6 +55,71 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Under a temporary directory of mode 0777, which the crate's rule refuses on every host, `Scratch::new` makes its directory under the selection's home fallback. In a child whose home is relative it panics with the refusal that the selection gives for that directory and no home. Each child's reports are compared whole, and behind both children the refused directory holds no entry and keeps its pinned modification time, which an entry made there and removed would move. So the case rejects a base taken from the temporary directory as spelled, a constructor that takes a place of its own where the selection refuses, and one that makes its directory ahead of the check.
+#[test]
+fn a_state_directory_stands_under_the_home_fallback_of_a_refused_temporary_directory_or_ends_in_the_refusal()
+ {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::run_tests::",
+        "a_state_directory_stands_under_the_home_fallback_of_a_refused_temporary_directory_or_ends_in_the_refusal",
+    );
+    if is_child(id) {
+        report(&entered(id));
+        let base = || std::fs::canonicalize(Scratch::new().path().parent().unwrap()).unwrap();
+        report(&match std::panic::catch_unwind(base) {
+            Ok(base) => format!("base {base:?}"),
+            Err(refusal) => format!("refused {:?}", refusal.downcast_ref::<String>()),
+        });
+        return;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home.filter(|home| home.is_absolute());
+    let home = home.expect("premise: HOME names an absolute directory");
+    let owner = crate::bind::fixture::euid();
+    let own = Scratch::new();
+    let temp = own.path().join("refused");
+    std::fs::create_dir(&temp).unwrap();
+    std::fs::set_permissions(&temp, PermissionsExt::from_mode(0o777)).unwrap();
+    let held = std::fs::File::open(&temp).unwrap();
+    let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
+    held.set_modified(pinned)
+        .expect("premise: the case sets its directory's time");
+    crate::scratch::select(&temp, Some(&home), owner)
+        .expect("premise: the rule admits the fallback under HOME");
+    let refusal = crate::scratch::select(&temp, None, owner)
+        .expect_err("premise: with no home the selection refuses the directory");
+    let fallback = std::fs::canonicalize(home.join(crate::scratch::HOME_BASE)).unwrap();
+    let on_disk = crate::bind::fixture::disk_base(fallback.clone());
+    assert_eq!(on_disk, fallback, "premise: the fallback is on a disk");
+
+    let refused = ("TMPDIR", temp.as_os_str());
+    let homeless = ("HOME", "relative".as_ref());
+    for (env, told) in [
+        (&[refused][..], format!("base {fallback:?}")),
+        (
+            &[refused, homeless],
+            format!("refused {:?}", Some(&refusal)),
+        ),
+    ] {
+        let child = ExactChild::spawn(id, env).unwrap();
+        let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+        let Outcome::Completed { reports } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(reports, [entered(id), told]);
+    }
+    let entries = std::fs::read_dir(&temp).unwrap().count();
+    assert_eq!(entries, 0, "the refused directory's entries");
+    // ThreadSanitizer's runtime makes and removes a file of its own below the temporary directory ahead of `main`.
+    if !cfg!(kestrike_tsan) {
+        let time = held.metadata().unwrap().modified().unwrap();
+        assert_eq!(time, pinned, "an entry was made there and removed");
     }
 }
 
