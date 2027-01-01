@@ -835,8 +835,11 @@ impl Fresh {
     }
 
     /// A commit conditioned on `bumped`'s version shows that the record still held the bumped value, so the Confirm
-    /// reads the record only after that condition fails or when `bumped` names a checkpoint. `bumped` names no suffix:
-    /// no record at `E = 0` decodes with one, and the resume admits none.
+    /// reads the record only after that condition fails or when `bumped` is not `Empty` (MANIFEST-SHAPE in
+    /// `failover::records`). It confirms `Empty` alone, and on the value that the caller then fences: the bumped
+    /// value unchanged, or the record of its own read, where a checkpoint and every suffix refuse, a predecessor's
+    /// as the tenure's own. No record at `E = 0` decodes with a suffix and the resume admits neither name, so
+    /// `bumped` is `Empty` on both roads that reach here.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -851,7 +854,7 @@ impl Fresh {
             check: Check::Confirm(error),
             flip: confirm_flips(&error).then_some(own),
         };
-        if bumped.value().checkpoint.is_none() {
+        if bumped.value().manifest_shape() == ManifestShape::Empty {
             match client.replace(bumped, *bumped.value()) {
                 Err(StoreError::Refused(Refusal::Condition)) => {}
                 result => return result.map_err(store_refusal),
@@ -889,7 +892,9 @@ impl Fresh {
     }
 }
 
-/// Before returning a tenure, a start calls `close` to rewrite `written`'s value at `written`'s version.
+/// Before returning a tenure, a start calls `close` to rewrite `written`'s value at `written`'s version. The write
+/// is of the caller's own value at its own version: it reads no record and judges none, so it confirms a value
+/// whose shape its caller judged ahead of the fence and licenses the fence of no other.
 ///
 /// Precondition: `written` is the start's own last write of the shard record, and `Fencing::fenced` has fenced
 /// every coverage page under the start's session.

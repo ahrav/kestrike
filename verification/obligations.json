@@ -16095,6 +16095,7 @@
         "storage::volume::first_format_tests::first_look::the_acquisition_s_look_ends_where_the_cold_bring_up_over_the_same_bytes_ends_with_no_write",
         "host::fencer_tests::the_fresh_rows_agree_between_the_card_and_the_fencer",
         "failover::fresh::tests::a_checkpoint_or_a_suffix_named_after_the_bump_refuses_the_confirm",
+        "failover::fresh::tests::the_confirm_takes_its_first_write_over_a_bumped_value_that_names_nothing_alone",
         "failover::takeover::tests::a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refusal_names_the_own_tenure",
         "failover::fresh::tests::a_refused_coverage_fence_requests_no_replacement",
         "failover::fresh::tests::fresh_crash_after_the_local_record_reruns_fresh",

@@ -3343,7 +3343,7 @@
   {"case": "the_committed_guides_send_a_fresh_confirm_the_store_refused_to_its_restart_with_no_marker",
    "document": "crates/kestrike/src/failover/fresh.rs",
    "region": [{"after": "    fn confirm<S: Store, L: WatermarkLog>("}, {"before": "\n    }\n"}],
-   "order": ["if bumped.value().checkpoint.is_none() {",
+   "order": ["if bumped.value().manifest_shape() == ManifestShape::Empty {",
              "match client.replace(bumped, *bumped.value()) {",
              "Err(StoreError::Refused(Refusal::Condition)) => {}",
              ".read::<ShardRecord>(Key::Shard(self.shard))",

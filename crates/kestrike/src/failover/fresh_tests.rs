@@ -3448,6 +3448,37 @@ fn a_checkpoint_or_a_suffix_named_after_the_bump_refuses_the_confirm() {
     }
 }
 
+/// The Confirm takes its first write over a bumped value that names nothing, and over no other. No road hands it a
+/// bumped value that holds a suffix under no checkpoint, so the case calls it over one. It sends no write: its read
+/// refuses the record `Named` with the own target's flip, and the record keeps its one commit. A first write on
+/// the absence of a checkpoint alone stores the suffix again and returns that record to the fence.
+#[test]
+fn the_confirm_takes_its_first_write_over_a_bumped_value_that_names_nothing_alone() {
+    let orphan = ShardRecord {
+        ancestry: Ancestry::new(&[Suffix {
+            session: (3 << 32) | 2,
+            start: 0,
+            certified: 0,
+            end: 1,
+        }])
+        .unwrap(),
+        ..shard_record(1)
+    };
+    let store = store(orphan, volume_record());
+    let mut host = client(&store);
+    let bumped = host.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let refused = fresh()
+        .confirm(&mut host, own_target(), &bumped)
+        .expect_err("a bumped value that holds a suffix");
+    assert_eq!(
+        (refused.check, refused.flip),
+        (Check::Named, Some(own_target()))
+    );
+    let commits = store.0.borrow().commit_count(&Key::Shard(shard()));
+    assert_eq!(commits, 1, "the creation alone");
+    assert_eq!(shard_now(&store), orphan);
+}
+
 /// The refusal names the lowest page still unfenced after its fence steps, here page 1 after page 0 fenced in the
 /// first round.
 #[test]

@@ -853,6 +853,7 @@
             "failover::fresh::tests::a_held_bump_without_recovery_leaves_the_spare_unretired",
             "failover::fresh::tests::a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_the_enrollment",
             "failover::fresh::tests::a_checkpoint_or_a_suffix_named_after_the_bump_refuses_the_confirm",
+            "failover::fresh::tests::the_confirm_takes_its_first_write_over_a_bumped_value_that_names_nothing_alone",
             "failover::fresh::tests::a_refused_coverage_fence_requests_no_replacement",
             "failover::fresh::tests::a_restart_after_a_retained_refusal_retires_the_spare_and_after_a_failed_retention_requests_nothing",
             "failover::fresh::tests::a_restart_behind_a_first_bump_that_landed_at_once_finds_no_retention_and_nobody_holding",
