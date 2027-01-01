@@ -17991,19 +17991,22 @@ Abstractions:
   With a notice told, the stop returns contained with no join and no
   release, whether the thread then parks or leaves: the model has those
   ends as `contain` and then `hold`, and as `contain` and then `leave`,
-  each with no `settle`. Such an unwind has two sources of a notice of its
-  own. A port that the thread still held started asks the supervisor to
-  contain from its drop where its stop stays unproven, and behind a
-  supervisor that returns the thread goes on with its unwind. Behind its
-  caught unwind the thread then asks whether its network function is still
-  in reach, and only where it is does the rig select the end. With no
-  starter's hold in its rig, as in the public start's, the thread contains
-  the shell and parks, and `hold` stands there for the thread's own park.
-  With one, as in the client program's, the thread arms that hold, tells no
-  notice and resumes its panic. Where the function is shown quiet, nothing
-  is armed and the panic resumes under either rig. A notice told earlier,
-  as by the port's drop under a supervisor that parks, stands whatever the
-  rig. A stop
+  each with no `settle`. A notice can be told while the thread unwinds. A
+  port that the thread still held started asks the supervisor to contain
+  from its drop where its stop stays unproven, and behind a supervisor
+  that returns the thread goes on with its unwind. A recovery of the port
+  that unwound leaves its watchdog's deadline running until the burst has
+  dropped, behind the port's own stop, and an expiry there tells a notice
+  from the watchdog's thread. Behind its caught unwind the thread then
+  asks whether its network function is still in reach, and only where it
+  is does the rig select the end. With no starter's hold in its rig, as in
+  the public start's, the thread contains the shell and parks, and `hold`
+  stands there for the thread's own park. With one, as in the client
+  program's, the thread arms that hold, tells no notice and resumes its
+  panic. Where the function is shown quiet, the thread arms nothing and
+  resumes its panic under either rig. A notice told earlier, as by the
+  port's drop or by the recovery's watchdog, stands for the stop's caller
+  whatever the rig. A stop
   that joins a thread that returned is `settle`, which over a release with
   no proven stop contains the shell itself and keeps that release in its
   report.
