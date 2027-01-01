@@ -8638,12 +8638,12 @@ fn child_at_work(
 /// The hold of the owner's side on one read of its own record, `None` for a read that failed: the
 /// record reads and shows `child`, the one that served, and no child behind it reached `Serving`
 /// ([`served_behind`]). An unread record holds nothing, and neither does one with no start of that
-/// child, behind which `served_behind` finds no later one.
+/// child, behind which `served_behind` finds no later one. What did not hold is named bare: its caller
+/// says what became of the unit.
 fn none_served(record: Option<Vec<u8>>, child: (&str, u64)) -> Result<(), String> {
-    let record = record.ok_or(UNREAD)?;
+    let record = record.ok_or("the supervisor's record does not read")?;
     if !(crate::bind::supervise::runs(&record).iter()).any(|run| is_child(run, child)) {
-        let unshown = "the supervisor's record does not show the child that served";
-        return Err(format!("{unshown}: the unit is left as it stands"));
+        return Err("the supervisor's record does not show the child that served".to_owned());
     }
     let later = served_behind(&record, child).map(|later| {
         format!("a later child of this host served behind the nomination: incarnation {later}")
@@ -8657,8 +8657,8 @@ const UNREAD: &str = "the supervisor's record does not read: the unit is left as
 /// The two reads of the owner's side ahead of its one `stop-proven`, in their order: the look for a
 /// child at work ([`child_at_work`]), in which a read that failed shows no child, and, on the record as
 /// it reads behind that look, the hold that no child behind `child`, the one that served, reached
-/// `Serving` ([`none_served`]). The error is what the hold refused, and `None` where no child was at
-/// work inside the bound.
+/// `Serving` ([`none_served`]). The error is what the hold refused, with the unit left as it stands,
+/// and `None` where no child was at work inside the bound.
 fn ahead_of_the_stop(
     record: &dyn Fn() -> Option<Vec<u8>>,
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
@@ -8667,7 +8667,8 @@ fn ahead_of_the_stop(
 ) -> Result<(u64, String, u64), Option<String>> {
     let looked = || record().unwrap_or_default();
     let found = child_at_work(&looked, running, pause).map_err(|_| None)?;
-    none_served(record(), child).map(|()| found).map_err(Some)
+    let held = none_served(record(), child).map(|()| found);
+    held.map_err(|held| Some(format!("{held}: the unit is left as it stands")))
 }
 
 /// Whether `line`, the line of the word `shard`, is of a record that names the word's own host owner: its
@@ -8765,8 +8766,8 @@ fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, ho
 /// The one `stop-proven` of the owner's side of the form with no stop, which `stop` runs, and one
 /// read of the record behind its proof and ahead of the release, held against `child`, the child of
 /// the readiness line ([`none_served`]): a child that reached `Serving` between the look and the proof
-/// shows in this read alone. A stop with no proof holds the host until its next boot, as in the
-/// orderly forms.
+/// shows in this read alone. Behind the proof the unit is stopped, and what the read refuses says so.
+/// A stop with no proof holds the host until its next boot, as in the orderly forms.
 fn proven_beside(
     stop: &mut dyn FnMut() -> (Option<i32>, String),
     record: &dyn Fn() -> Option<Vec<u8>>,
@@ -8775,7 +8776,9 @@ fn proven_beside(
     let (status, out) = stop();
     let proof = opening_with(&out, "stop-proven").filter(|_| status == Some(0));
     let proof = proof.ok_or_else(|| format!("stop-proven gave no proof: {out}"))?;
-    none_served(record(), child).map_err(|held| format!("behind the proof: {held}"))?;
+    let stands = "the unit is stopped and its binding stands";
+    let held = none_served(record(), child);
+    held.map_err(|held| format!("behind the proof: {held}: {stands}"))?;
     Ok(proof.to_owned())
 }
 
@@ -8844,7 +8847,8 @@ fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer
         _ => served_in.as_bytes().to_vec(),
     };
     let own = ("vol-0a", 3);
-    let later = "a later child of this host served behind the nomination: incarnation 4";
+    let later = "a later child of this host served behind the nomination: incarnation 4: the unit is \
+                 left as it stands";
     assert_eq!(
         ahead_of_the_stop(&|| Some(slipped()), &runs, &pause, own),
         Err(Some(later.to_owned()))
@@ -8875,31 +8879,40 @@ fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer
 
 /// Behind its proof the owner's side reads its record once more, against the child of the readiness
 /// line: a child that reached `Serving` between the look and the proof fails the case there, ahead of
-/// the release, which a case with no read behind the proof passes. A stop that ended otherwise than
-/// at 0 gives no proof, and no read.
+/// the release, which a case with no read behind the proof passes. So do a record that does not read
+/// and one that no longer shows the child that served, which a read that took no record of the child
+/// for a clean one passes. Each names the unit as stopped with its binding standing. A stop that ended
+/// otherwise than at 0 gives no proof, and no read.
 #[test]
 fn the_owner_that_runs_holds_behind_its_proof_that_no_later_child_served() {
     let waits = "start volume=vol-0a incarnation=3 at_us=100 pid=41 started=9 command=owner run\n\
                  end volume=vol-0a incarnation=3 at_us=900 exit=3 label=rerun\n\
                  start volume=vol-0a incarnation=4 at_us=1900 pid=43 started=12 command=owner run\n";
     let serves = format!("{waits}status volume=vol-0a incarnation=4 at_us=2000 phase=Serving\n");
-    let stopped = std::cell::Cell::new(None);
+    let other = waits.replace("incarnation=3", "incarnation=5");
+    let records = [Some(waits), Some(&*serves), None, Some(&*other)];
+    let stopped = std::cell::Cell::new(None::<usize>);
     let proof = "stop-proven unit=u incarnation=4";
-    let record = || Some([waits, serves.as_str()][usize::from(stopped.get()?)].into());
-    let ended = |status, served| {
+    let record = || -> Option<Vec<u8>> { records[stopped.get()?].map(Into::into) };
+    let ended = |status, behind: usize| {
         stopped.set(None);
         let mut stop = || {
-            stopped.set(Some(served));
+            stopped.set(Some(behind));
             (Some(status), format!("{proof}\n"))
         };
         proven_beside(&mut stop, &record, ("vol-0a", 3))
     };
-    assert_eq!(ended(0, false), Ok(proof.to_owned()));
-    let later = "behind the proof: a later child of this host served behind the nomination: \
-                 incarnation 4";
-    assert_eq!(ended(0, true), Err(later.to_owned()));
+    assert_eq!(ended(0, 0), Ok(proof.to_owned()));
+    let facts = [
+        "a later child of this host served behind the nomination: incarnation 4",
+        "the supervisor's record does not read",
+        "the supervisor's record does not show the child that served",
+    ];
+    let stands = "the unit is stopped and its binding stands";
+    let refused = facts.map(|fact| Err(format!("behind the proof: {fact}: {stands}")));
+    assert_eq!([1, 2, 3].map(|behind| ended(0, behind)), refused);
     let unproven = format!("stop-proven gave no proof: {proof}\n");
-    assert_eq!(ended(1, false), Err(unproven));
+    assert_eq!(ended(1, 0), Err(unproven));
 }
 
 /// The owner's side of the form with no stop holds its own child's end by the record alone:
