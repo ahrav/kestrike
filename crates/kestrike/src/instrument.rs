@@ -388,7 +388,10 @@ mod tests {
     /// byte again and again, each request one the allocator may refuse.
     /// Whichever side of a lift a request falls on, it is granted: ahead
     /// of the lift a grant is left, and behind it no refusal stands. The
-    /// premise is that the second thread asked while the first lifted.
+    /// case is a stress: how many requests fell beside the lifts is the
+    /// scheduler's, so it requires none, and a run in which none did
+    /// holds nothing. The case behind this one holds the refusal's
+    /// budget by a fixed order of its two threads.
     ///
     /// The case rejects a refusal kept as two words, a flag and a count of
     /// grants, whose lift clears the count ahead of the flag: a request
@@ -434,8 +437,93 @@ mod tests {
                     lifting.store(false, Ordering::Release);
                     (asking.join().expect("the asking thread"), during)
                 });
-                assert!(during > 0, "the premise: requests beside the lifts");
                 assert_eq!(refused, 0, "of {during} requests beside the lifts");
+            },
+        );
+    }
+
+    /// The process's refusal is one budget for every thread: a grant that
+    /// one thread spends is spent for the other, and a lift with a grant
+    /// left grants both. In a child process of the case's own, two
+    /// threads stand at steps that each writes and reads in one word,
+    /// with nothing asked of the allocator between them. The first sets
+    /// the refusal behind two grants. The second then makes two
+    /// reservations, each one the allocator may refuse, and both are
+    /// granted. The first makes one, with the two grants spent on the
+    /// other thread, and it is refused. The first sets the refusal behind
+    /// two grants again and lifts it, and then each thread makes a
+    /// reservation, and both are granted.
+    ///
+    /// The case rejects a count of grants that is the setting thread's
+    /// own, under which the second thread's two reservations are refused
+    /// and the first thread's is granted, and a lift that leaves the
+    /// refusal standing for a thread that did not lift it.
+    #[cfg(all(
+        debug_assertions,
+        not(loom),
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn a_grant_one_thread_spends_is_spent_for_the_other_and_a_lift_grants_both() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        /// One reservation of a byte that the allocator may refuse: whether it was granted.
+        fn reserved() -> bool {
+            let mut byte: Vec<u8> = Vec::new();
+            std::hint::black_box(byte.try_reserve_exact(1)).is_ok()
+        }
+        crate::exact_child::run(
+            "instrument::tests::a_grant_one_thread_spends_is_spent_for_the_other_and_a_lift_grants_both",
+            std::time::Duration::from_secs(60),
+            || {
+                crate::native::harness_waits();
+                // The step the two threads stand at, and what the second thread read: the count of its two reservations that were granted, and whether its reservation behind the lift was.
+                let step = AtomicUsize::new(0);
+                let (spent, behind) = (AtomicUsize::new(usize::MAX), AtomicUsize::new(usize::MAX));
+                let reach = |at: usize| {
+                    while step.load(Ordering::Acquire) != at {
+                        std::thread::yield_now();
+                    }
+                };
+                let (refused, granted) = std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        // The thread's start lies behind it where it writes its first step.
+                        step.store(1, Ordering::Release);
+                        reach(2);
+                        let granted = usize::from(reserved()) + usize::from(reserved());
+                        spent.store(granted, Ordering::Release);
+                        step.store(3, Ordering::Release);
+                        reach(4);
+                        behind.store(usize::from(reserved()), Ordering::Release);
+                        step.store(5, Ordering::Release);
+                    });
+                    reach(1);
+                    super::refuse_behind(2);
+                    step.store(2, Ordering::Release);
+                    reach(3);
+                    let refused = !reserved();
+                    super::refuse_behind(2);
+                    super::refuse_every(false);
+                    let granted = reserved();
+                    step.store(4, Ordering::Release);
+                    reach(5);
+                    (refused, granted)
+                });
+                assert_eq!(
+                    spent.load(Ordering::Acquire),
+                    2,
+                    "the second thread's two reservations under the first thread's two grants"
+                );
+                assert!(
+                    refused,
+                    "the first thread's reservation, with the grants spent"
+                );
+                assert!(granted, "the first thread's reservation behind its lift");
+                assert_eq!(
+                    behind.load(Ordering::Acquire),
+                    1,
+                    "the second thread's reservation behind the first thread's lift"
+                );
             },
         );
     }

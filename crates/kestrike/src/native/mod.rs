@@ -228,6 +228,9 @@ mod ena_tests;
 #[cfg(test)]
 mod ended_watch_tests;
 mod env;
+/// The premise of a case that refuses every allocation of its process, for the cases outside this module that set such a refusal.
+#[cfg(all(test, debug_assertions, not(loom)))]
+pub(crate) use env::init_tests::harness_waits;
 #[cfg(test)]
 mod env_latch_tests;
 #[cfg(test)]
