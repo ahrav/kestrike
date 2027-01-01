@@ -1,6 +1,7 @@
 //! The manifest check over a base manifest and its changed copies, and the reader over the committed
 //! manifest, over a document's own rules, and over bytes that are no UTF-8 JSON document. The last
-//! cases hold the check of a kill role's case to its table.
+//! cases hold the check of a kill role's case to its table, and the table's row to the source of the
+//! case it names.
 //!
 //! Each copy of `copies.json` lists its edits of the base, the sentence of its refusal (`lane`), the
 //! sentence the module gives where it differs (`tool`), and the names of its platform rows where it passes.
@@ -1170,4 +1171,90 @@ fn the_committed_kill_moved_to_another_case_of_its_profile_is_refused() {
         panic!("the moved kill passes")
     };
     assert_eq!(sentence, Text::from(unnamed(profile, "client-a", fetches)));
+}
+
+/// The file of the cache crate at `path` below the repository's top, as source text with its
+/// comments blanked and each of its literals blanked behind its first character.
+fn cache_source(path: &str) -> String {
+    let path = top().join(path);
+    let text = fs::read_to_string(&path).expect("the case's file reads");
+    let code = crate::rust_text::code_text(&text, &path).expect("the file's comments close");
+    crate::rust_text::masked_literals(&code)
+}
+
+/// The text of one item of `code`: from the one line that starts with `opening` through the first
+/// line behind it that is `}`, where rustfmt closes an item of a file's top level.
+fn item<'a>(code: &'a str, opening: &str) -> &'a str {
+    let starts: Vec<usize> = code
+        .match_indices(opening)
+        .map(|(at, _)| at)
+        .filter(|&at| at == 0 || code.as_bytes()[at - 1] == b'\n')
+        .collect();
+    let [start] = starts[..] else {
+        panic!("{} lines start with {opening}", starts.len())
+    };
+    let length = code[start..]
+        .find("\n}\n")
+        .unwrap_or_else(|| panic!("no line closes the item of {opening}"));
+    &code[start..start + length + 2]
+}
+
+/// The manifest check admits a case to a kill role by its row's name, and the row's sentence says
+/// through what the case parks, from a read of the case's source. The case holds the one row to
+/// that source, outside its comments and literals. The function of [`SERVES`] starts once, through
+/// `served`, and builds one supervisor, `Arc::new(Unexpected)`. `served` calls `served_under`,
+/// which calls `stopped_or_held`. That runner parks on three arms, each through `hold`, which its
+/// file imports from the park's module, and it calls no `park` and no `sleep`. `contain` of
+/// `Unexpected` panics. The row's sentence names each of those items and the runner's file
+/// between backquotes. A row of another case fails here until this case reads that case's source.
+///
+/// The case rejects a source in which the committed case leaves the runner or hands its start
+/// another supervisor, as the containment channel's, whose lost channel parks its caller with no
+/// line, and a runner whose park leaves `hold`: each makes the row's sentence false while the
+/// check admits the case as before. The case reads names and lines: a park added below them, in
+/// a function that the case's body or the runner calls, passes it.
+#[test]
+fn the_row_of_a_kill_role_s_case_stands_on_a_reading_of_the_case_s_source() {
+    let file = "crates/kestrike/src/net/ena_hardware_tests.rs";
+    for (case, sentence) in super::KILL_PARKS {
+        assert_eq!(
+            case, SERVES,
+            "the row of {case} has no reading of its source"
+        );
+        for name in ["stopped_or_held", file, "hold", "served", "Unexpected"] {
+            assert!(
+                sentence.contains(&format!("`{name}`")),
+                "the row names {name}"
+            );
+        }
+        let pair = cache_source("crates/kestrike/src/net/host_pair_tests.rs");
+        let body = item(&pair, "fn the_owner_serves_the_volume() {");
+        assert_eq!(body.matches("served(").count(), 1, "the case's one start");
+        let built: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("Arc::new("))
+            .collect();
+        assert_eq!(built, ["let supervisor = Arc::new(Unexpected);"]);
+        let runner = cache_source(file);
+        let calls = |opening: &str, callee: &str| item(&runner, opening).matches(callee).count();
+        assert_eq!(calls("pub(super) fn served<C>(", "served_under("), 1);
+        assert_eq!(
+            calls("pub(super) fn served_under<C>(", "stopped_or_held("),
+            1
+        );
+        let parks = "pub(crate) fn stopped_or_held<";
+        assert_eq!(
+            (calls(parks, "=> hold("), calls(parks, "hold(")),
+            (3, 3),
+            "each park of the runner is an arm through hold"
+        );
+        assert_eq!((calls(parks, "park("), calls(parks, "sleep(")), (0, 0));
+        let imports = runner
+            .lines()
+            .filter(|line| *line == "use crate::storage::device::connect::hold;")
+            .count();
+        assert_eq!(imports, 1, "the runner's hold is the park's");
+        assert_eq!(calls("impl Supervisor for Unexpected {", "panic!("), 1);
+    }
 }

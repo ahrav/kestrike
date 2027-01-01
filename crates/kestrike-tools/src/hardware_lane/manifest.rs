@@ -463,7 +463,9 @@ fn conjunction(profile: &Object, roles: &Object) -> bool {
 /// makes the kill safe.
 ///
 /// The check compares a case's name with the rows' names and reads no sentence: a sentence is a
-/// person's reading of the case's source.
+/// person's reading of the case's source. The case
+/// `the_row_of_a_kill_role_s_case_stands_on_a_reading_of_the_case_s_source` of `manifest_tests.rs`
+/// holds each row to names and lines of that source and fails for a row it has no reading for.
 const KILL_PARKS: [(&str, &str); 1] = [(
     "net::host_pair_tests::the_owner_serves_the_volume",
     "every wait for good of its process behind a stop that is not shown is the park of its \
