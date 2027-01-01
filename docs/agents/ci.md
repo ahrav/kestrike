@@ -344,7 +344,8 @@ Pull requests and pushes to `main` run, in dependency order:
    it reads as no path, and its limits. The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
-   `"${NAME[@]}"`, then `test`, any plain words, `--doc` and words to the line's
+   `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
+   to its word `cargo`, then `test`, any plain words, `--doc` and words to the line's
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the
@@ -355,8 +356,8 @@ Pull requests and pushes to `main` run, in dependency order:
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
    state that form, the one of a list's entry and their limits. The check reads
-   the script as it is written: it sees no path that Bash builds by an expansion
-   or out of quoted parts, as `{host,storage}::`.
+   the script as it is written: it sees no path that Bash builds by an expansion,
+   as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
