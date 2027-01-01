@@ -109,7 +109,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Applies deadlines and certified terminals before network receives while
     /// output has two spare slots; loss halts metadata before terminals apply.
     /// Ahead of the terminals it marks the waiting reads as a tick does, so a read admitted or granted between this call and the turn's tick waits behind every read that waited while the read share was full.
-    /// `poll_terminals` preserves `pick_drained`. `metadata_step` stamps a bootstrap command only in a tick whose pick sets `pick_drained`, so any stall before that tick precedes the stamp.
     pub(crate) fn poll_terminals(&mut self, now: u64, out: &Vec<ReadEvent<'a>>) {
         let armed = self.armed.replace(true);
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
