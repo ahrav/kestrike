@@ -249,12 +249,14 @@ pub(crate) fn session_at_attempt(record: &ShardRecord, attempts: u32) -> u64 {
     crate::net::ownership::session_of(record.generation.get() as u32, 2 * attempts)
 }
 
-/// The key and the version of one invalidation that [`invalidated_on_the_last_page`] leaves acknowledged.
+/// The key and the version of the one entry that [`invalidated_on_the_last_page`] lays.
 pub(crate) type Invalidated = ([u8; 32], crate::storage::CacheVersion);
 
-/// Leaves the last coverage page the stored shard record counts as an earlier tenure of session `session` left
-/// it: fenced under that session and holding one acknowledged invalidation, of a key that the record's page count
-/// places on that page. Returns the key and the version the page blocks.
+/// Leaves the last coverage page the stored shard record counts above its first version: one write of that page
+/// sets a fence of `session` and one entry, of a key that the record's page count places on that page. It lays
+/// a page that a fence refuses at the key one past a lower count, and no more: no page below it takes the fence
+/// of `session`, so the entry is no invalidation that a tenure acknowledged, which a tenure does only behind a
+/// whole fence. Returns the key and the version the page blocks.
 pub(crate) fn invalidated_on_the_last_page(store: &Shared, session: u64) -> Invalidated {
     use crate::failover::records::CoveragePage;
     use crate::storage::page_coverage::{Interval, encode_entries, key_on};

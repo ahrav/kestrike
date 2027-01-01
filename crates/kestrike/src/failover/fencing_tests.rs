@@ -251,8 +251,9 @@ fn fenced_over_stored(
 }
 
 /// PAGE-COUNT: a tenure sizes its coverage only from a page count whose next key holds no page that a tenure
-/// wrote. A shard of two pages whose second page an earlier tenure left fenced, holding an acknowledged
-/// invalidation, is fenced under a record that counts one page, as a write from outside the product leaves it.
+/// wrote. A shard of two pages whose second page stands above its first version, with a fence of an earlier
+/// session and one entry that one write laid, is fenced under a record that counts one page, as a write from
+/// outside the product leaves it.
 /// The fence writes page 0, reads the key one past the count and withdraws `Malformed` at page 1, so no coverage
 /// of one page leaves it; page 1 keeps the one write the earlier tenure made of it. The second store holds three
 /// pages that an earlier tenure fenced whole and that hold no entry: under a record that counts one, the fence
@@ -2701,6 +2702,130 @@ fn a_fence_whose_store_never_answers_the_key_one_past_its_count_ends_unresolved_
             "row {row}: each page below the count took the fence's one write"
         );
     }
+}
+
+/// PAGE-COUNT: a fence that fenced its last page asks the key one past its count once whatever the clock reads,
+/// and the bounds end the asks behind the first. A call of the double takes 4,700 ms, so the one pass that
+/// fences 1,024 pages, 64 read calls and 64 write calls, ends at 601,600 ms, past the fence's limit. Row 0: the
+/// store answers the key's first read, and the fence ends fenced: a limit that the last pass overran turns no
+/// complete fence down. Row 1: the store returns no value for it, and the fence ends `Unresolved` at that key
+/// behind that one read and one wait.
+///
+/// A fence that holds the key's first read to the limit sends none and fails both rows' read calls, and row 0's
+/// outcome.
+#[test]
+fn a_fence_whose_last_pass_overran_its_limit_asks_the_key_one_past_its_count_once() {
+    const CALL_US: u64 = 4_700_000;
+    let passed_us = 128 * CALL_US;
+    assert!(
+        passed_us > FENCE_LIMIT_US,
+        "the pass ends past the fence's limit"
+    );
+    for (row, answered) in [true, false].into_iter().enumerate() {
+        let record = record_of(1_024);
+        let store = seeded_with(record);
+        let mut arms = vec![Arm::Pass; 2 * 1_024];
+        arms.extend(vec![Arm::Unavailable; if answered { 0 } else { 8 }]);
+        schedule(&store, &arms);
+        let wide = Wide {
+            call_us: CALL_US,
+            ..Wide::over(&store, 16, 15)
+        };
+        let run = started_over(wide, &record, 0);
+        store.0.borrow_mut().unschedule();
+        let (outcome, waits) = match answered {
+            true => (Ok(all_fenced(run.session, 1_024)), vec![]),
+            false => (
+                Err(FenceRefused::Unresolved { page: 1_024 }),
+                vec![FENCE_WAIT_US as usize],
+            ),
+        };
+        assert_eq!(run.held(), outcome, "row {row}");
+        let mut reads = vec![16; 64];
+        reads.push(1);
+        assert_eq!(
+            (&run.reads, &run.writes),
+            (&reads, &vec![16; 64]),
+            "row {row}: one read of the key"
+        );
+        assert_eq!(run.waits, waits, "row {row}");
+        assert_eq!(commits(&store, 1_024), vec![2; 1_024], "row {row}");
+    }
+}
+
+/// A store with a clock that returns no instant once it was sent a write, as a store's pause does where the wait
+/// would reach the deadline of an ask it saved. It counts the reads of one key.
+struct Stopped {
+    inner: Shared,
+    now: u64,
+    wrote: bool,
+    key: Key,
+    asked: Rc<Cell<usize>>,
+}
+
+impl Store for Stopped {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if *key == self.key {
+            self.asked.set(self.asked.get() + 1);
+        }
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.wrote = true;
+        self.inner.write(key, write)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        if self.wrote {
+            return None;
+        }
+        self.now += us;
+        Some(self.now)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+}
+
+/// PAGE-COUNT under a store with a clock whose pause returns no instant at the start of the key's read: the fence
+/// asks the key one past its count once and goes on by no count of rounds. Both pages are fenced by the first
+/// pass, the store returns no value for that key, and the fence ends `Unresolved` at it behind one read.
+///
+/// A fence that reads a clock with no instant there as a store with no clock asks the key in each of its rounds
+/// and fails the count of the reads.
+#[test]
+fn a_fence_whose_clock_returns_no_instant_at_the_key_one_past_its_count_asks_it_once() {
+    let record = record_of(2);
+    let store = seeded_with(record);
+    let mut arms = vec![Arm::Pass; 4];
+    arms.extend(vec![Arm::Unavailable; 2 * FENCE_ROUNDS]);
+    schedule(&store, &arms);
+    let asked = Rc::new(Cell::new(0));
+    let stopped = Stopped {
+        inner: store.clone(),
+        now: 0,
+        wrote: false,
+        key: Key::Page(shard(), 2),
+        asked: Rc::clone(&asked),
+    };
+    let mut client = Client::open(stopped, MemLog::default()).unwrap();
+    let session = session_at(record.generation.get(), 0);
+    let fenced = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
+        .map(|fencing| held(&fencing));
+    store.0.borrow_mut().unschedule();
+    assert_eq!(fenced, Err(FenceRefused::Unresolved { page: 2 }));
+    assert_eq!(asked.get(), 1, "one read of the key one past the count");
+    assert_eq!(
+        commits(&store, 2),
+        [2, 2],
+        "each page took the fence's one write"
+    );
 }
 
 #[test]

@@ -2668,8 +2668,9 @@ At 40,000 units a second the first start fences 1,024 pages of 400 KB in
 1,024 pages end in 28.3 s with the tenth, and the 2,400 pages pass the 30 s
 at 35,200 units and take two tenths over the formula, 38,400, for 28.6 s.
 At 100 ms a call one pass over the 2,400 pages takes the 30 s by its calls
-alone, so the start ends inside them only where the table throttles no
-write of that
+alone, and the read of the key one past the page count is one call more
+behind them, so the start ends with that read, a call past the 30 s, only
+where the table throttles no write of that
 pass, at 60,800 units a second in the model; the 1,024 pages pass the 30 s
 at 15,020 units, with 880 fenced by then, and take 20,481 units for
 28.0 s. Pages that a call carries 64 of gain by the wider call. With the

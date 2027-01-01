@@ -37,15 +37,23 @@
 //!   step of the fence as a page's read is. One that returns no value is asked again, [`FENCE_WAIT_US`] apart:
 //!   under a store with a clock while less than [`FENCE_SPAN_US`] has passed since the end of the pass that
 //!   fenced the last page, which is the fence's last gain, and less than [`FENCE_LIMIT_US`] since the fence
-//!   began, and under a store with no clock `rounds` times at most. Where a bound ends those reads, the fence
+//!   began, and under a store with no clock `rounds` times at most. The key is asked once whatever the clock
+//!   reads, since a limit that the last pass overran turns no complete fence down, and the bounds end the asks
+//!   behind the first; a store with a clock whose pause at the read's start returns no instant is asked that
+//!   once. Where a bound ends those reads, the fence
 //!   ends [`FenceRefused::Unresolved`] at that page and hands no coverage out, as it does for a page that
 //!   stays unread, so a store that answers that key late inside the bounds turns no start down. The one read
-//!   refuses every count below a page that holds an acknowledged invalidation, under one premise: a tenure
+//!   refuses every count below the count that an acknowledging tenure fenced under, under one premise: a tenure
 //!   acknowledges an INVALIDATE only behind a whole fence. Three facts carry it: a tenure hands its coverage out
 //!   only with every page of its count fenced and sends the write that acknowledges an INVALIDATE only behind
-//!   that, each fence is a write of its page, and the store has no delete. So on a shard where any invalidation
-//!   was ever acknowledged, every page below the shard's count stands above its first version, the page one past
-//!   a lower count among them. The read does not refuse every count below a page that a tenure wrote: a fence
+//!   that, each fence is a write of its page, and the store has no delete. So on a shard where an invalidation
+//!   was acknowledged, every page below the count that the acknowledging tenure fenced under stands above its
+//!   first version, the page one past a lower count among them. The limit that stands: a count that was lowered
+//!   ahead of the shard's first whole fence and raised again behind an acknowledgment is not turned down. The
+//!   acknowledging tenure fenced under the lowered count, so the pages between the two counts stand at their
+//!   first version and the fence under the raised count passes them, and a key that the raised count places on
+//!   one of them is admitted where the acknowledgment saturated its page under the lowered count. The read does
+//!   not refuse every count below a page that a tenure wrote: a fence
 //!   that was cut can leave a page written above one it did not reach, and a count that ends at the unreached
 //!   page passes over the written one. No tenure served behind a cut fence, so the written page holds no
 //!   acknowledged invalidation. The empty page at its first version passes because a shard's creation can leave
@@ -61,7 +69,9 @@
 //!   key or the empty page at its first version. A count turned down there leaves the page as it was stored, in
 //!   the format under which the table refuses it for every other count, and a key that returned no value inside
 //!   the bounds ends the fence [`FenceRefused::Unresolved`] at that key with no page written. That fence asks the
-//!   key again behind its write, as every fence does. A count above the shard's pages refuses ahead of it, at
+//!   key again behind its write, as every fence does, so a page written at the key between the two asks turns
+//!   the fence down with that page already in format 2; no writer of the product writes there under the record's
+//!   count. A count above the shard's pages refuses ahead of it, at
 //!   the absent page the fence reads. At the largest count a record holds, 65,535, the key one past it is the
 //!   last index a page key holds.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
@@ -2536,13 +2546,16 @@ impl Fencing {
     /// PAGE-COUNT: asks the store what stands under the key one past the fencing's page count. [`Fencing::fenced`]
     /// asks once every page is fenced, and a pass asks ahead of a write that would store in format 2 a page of
     /// format 1 that blocks a key. An absent key and the empty page at its first version pass, as
-    /// [`Progress::Done`]. A read that returns no value is asked
+    /// [`Progress::Done`]. The key is asked once whatever the clock reads: a fence that fenced its last page is
+    /// complete but for this answer, and a limit that its last pass overran turns no complete fence down. The
+    /// bounds end the asks behind the first. A read that returns no value is asked
     /// again behind a pause of [`FENCE_WAIT_US`], as a page's read is, by the store's kind. Under a store with a
-    /// clock, where `started`, the instant [`Fencing::fenced`] began at, is `Some`, it is asked while less than
-    /// [`FENCE_SPAN_US`] has passed since the call began, which behind the pass that fenced the last page is the
-    /// fence's last gain, and less than [`FENCE_LIMIT_US`] since `started`; a pause that returns no instant ends it
-    /// as it ends the passes. Under a store with no clock it is asked `rounds` times at most. Where a bound of the
-    /// fence, or the count of `rounds`, ends the reads with no value returned, the answer is
+    /// clock, where `started`, the instant [`Fencing::fenced`] began at, is `Some`, it is asked again while less
+    /// than [`FENCE_SPAN_US`] has passed since the call began, which behind the pass that fenced the last page is
+    /// the fence's last gain, and less than [`FENCE_LIMIT_US`] since `started`; a pause that returns no instant
+    /// ends it as it ends the passes, and where the pause at the call's start returns none the key is asked that
+    /// once, by no count of rounds. Under a store with no clock it is asked `rounds` times at most. Where a bound
+    /// of the fence, or the count of `rounds`, ends the reads with no value returned, the answer is
     /// [`Progress::Unresolved`], which the fence refuses as [`FenceRefused::Unresolved`] at that key's page.
     ///
     /// # Errors
@@ -2557,8 +2570,9 @@ impl Fencing {
     ) -> Result<Progress, Withdraw> {
         let page = self.coverage.pages.get();
         // The span counts from this instant: the end of the pass that fenced the last page, or the end of a pass's
-        // reads where the key is asked ahead of a write.
-        let clock = started.zip(client.pause(0));
+        // reads where the key is asked ahead of a write. A store with a clock that returns no instant here gives
+        // the asks no bound to go on under, so the key is asked once.
+        let clock = started.map(|started| client.pause(0).map(|gained| (started, gained)));
         let mut asked = 0;
         loop {
             match client.unwritten(Key::Page(self.shard, page)) {
@@ -2568,13 +2582,16 @@ impl Fencing {
                 Err(error) => return Err(Withdraw::Store(error)),
             }
             asked += 1;
-            let again = match (clock, client.pause(FENCE_WAIT_US)) {
-                (Some((started, gained)), Some(now)) => {
+            let again = match clock {
+                Some(None) => false,
+                Some(Some((started, gained))) => client.pause(FENCE_WAIT_US).is_some_and(|now| {
                     now.saturating_sub(gained) < FENCE_SPAN_US
                         && now.saturating_sub(started) < FENCE_LIMIT_US
+                }),
+                None => {
+                    client.pause(FENCE_WAIT_US);
+                    asked < rounds.max(1)
                 }
-                (Some(_), None) => false,
-                (None, _) => asked < rounds.max(1),
             };
             if !again {
                 return Ok(Progress::Unresolved);

@@ -97,7 +97,10 @@ pub enum StoreError {
     Absent,
     /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key.
     Codec(CodecError),
-    /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
+    /// A value breaks the record's successor rule, [`Record::succeeds`]. For a write it is the successor value,
+    /// and no request was made. A sequence's last shard read is judged by the same rule against the record its
+    /// own write committed (LAST-READ-JUDGED in `failover::takeover` and `failover::restart`): there the read was
+    /// made and returned the record that breaks the rule.
     Successor(SuccessorRule),
     /// [`flipped`](crate::failover::flip::flipped) or [`superseded`](crate::failover::flip::superseded) refused the
     /// read value, ending the operation before request dispatch.

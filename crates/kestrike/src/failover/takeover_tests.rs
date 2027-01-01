@@ -4735,9 +4735,18 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
 fn taken_over_with(
     replace: Option<fn(ShardRecord) -> ShardRecord>,
 ) -> (Result<Restarted, Refused>, Card, Shared) {
-    let store = restart_tests::store(shard_record(), with_c());
+    taken_over_on(with_c(), &a_holds_c_registered(), replace)
+}
+
+/// [`taken_over_with`] over the volume record `volume` and the reservation table `reservation`.
+fn taken_over_on(
+    volume: VolumeRecord,
+    reservation: &Rc<RefCell<Reservation>>,
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = restart_tests::store(shard_record(), volume);
     fence_owner(&store);
-    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let mut card = card_after_cas(&store, c_pair(), c_host(), reservation);
     if let Some(replace) = replace {
         let stored = store.clone();
         card.on_second = Some(Box::new(move || rewrite(&stored, replace)));
@@ -4826,8 +4835,8 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
 /// The takeover holds the record of its last tenure read to the successor rule against the record its own
 /// compare-and-swap committed. A writer outside the product replaces the record at Report #2, at the takeover's
 /// own tenure, with one that counts one page where the compare-and-swap's record counts two and keeps every other
-/// member. The second page stands as the predecessor's tenure left it, fenced and holding an acknowledged
-/// invalidation. The takeover refuses `Records` of `Successor(Pages)` with its own tenure as the recovery hint
+/// member. The second page stands above its first version, with a fence of the predecessor's session and one
+/// entry that one write laid. The takeover refuses `Records` of `Successor(Pages)` with its own tenure as the recovery hint
 /// and holds there: no first read of a restart reads a page count, so the turn-down names no restart. It follows
 /// Report #2 with no further command and leaves both pages with the bytes they were seeded with.
 ///
@@ -4996,8 +5005,8 @@ fn a_takeover_refuses_a_record_with_a_suffix_and_no_checkpoint_put_behind_its_co
 
 /// The page count across a rerun. C's takeover runs over a record that a writer outside the product lowers from
 /// two pages to one at Report #2, as in the case above, and whatever that takeover returned, the record then
-/// stands at C's tenure with one page, C's pair holds, and the second page stands as the predecessor's tenure left
-/// it, fenced and holding an acknowledged invalidation. C's same-host restart has that count alone. It finds its
+/// stands at C's tenure with one page, C's pair holds, and the second page stands above its first version, with
+/// a fence of the predecessor's session and one entry that one write laid. C's same-host restart has that count alone. It finds its
 /// own pair holding, bumps, preempts itself and fences the one page the record counts, and its fence then reads
 /// the key one past the count and refuses: `Coverage` of `Malformed` at page 1, held at the bumped tenure with no
 /// flip. The second page keeps its bytes, and the first carries the refused tenure's fence.
@@ -5125,8 +5134,9 @@ fn the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_
 
 /// Control of the comparison against the committed record: each record that a writer of the product may put in
 /// place at the takeover's own tenure behind its compare-and-swap completes the takeover on that record. Row 0 names
-/// a standby, as the reconciler's designation writes it (`flip::designated`), which the successor rule alone would
-/// refuse as a change of the tenure. Row 1 drops the spare, as the reconciler's retirement of a spare writes it.
+/// a standby that the volume record enrolls, as the reconciler's designation writes it (`flip::designated`), which
+/// the successor rule alone would refuse as a change of the tenure. Row 1 drops the spare, as the reconciler's
+/// retirement of a spare writes it.
 /// Row 2 writes the record back at its own value, as a write-back does, so the version moves and the value
 /// stands. Row 3 names a later checkpoint in the layout's last slot. Each completes at the own tenure behind the
 /// same commands, with every page fenced under its session and the last read's record as the returned read.
@@ -5154,7 +5164,17 @@ fn control_a_takeover_completes_on_each_rightful_successor_of_the_record_its_com
         "row 1 drops a spare the record names"
     );
     for (at, replace) in [designated, unspared, same, later].into_iter().enumerate() {
-        let (result, card, store) = taken_over_with(Some(replace));
+        // The reconciler designates a host that is attached and enrolled, so row 0 runs over a volume record
+        // that enrolls B beside C, with B's pair registered.
+        let (result, card, store) = match at {
+            0 => {
+                let reservation = a_holds_c_registered();
+                let beside = registrant(b_pair(), 3, false);
+                reservation.borrow_mut().entries.push(beside);
+                taken_over_on(with_c_and_b(), &reservation, Some(replace))
+            }
+            _ => taken_over_with(Some(replace)),
+        };
         let taken = result.unwrap_or_else(|refused| {
             panic!(
                 "row {at}: the takeover completes on each rightful successor of its committed record: {refused:?}"

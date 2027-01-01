@@ -22,18 +22,27 @@ given below `crates/kestrike/src/`; a bare file name stands under its
 
 1. The last shard read of the takeover and of the restart's lineage arm
    is held to `ShardRecord::succeeds` against the record the sequence's own
-   write committed, with the committed standby in the place of the read's.
+   write committed, with the committed standby in the place of a standby
+   that the read names. The exception is naming alone: a read that names no
+   standby is judged with its own, so one that names none where the
+   committed record names one breaks the tenure rule.
    The judgment stands behind the tenure compare and behind `completable`,
    so each refusal those two give today keeps its check.
 2. A break of the rule turns the sequence down by the mapping of the
    single-reach reread: the tenure rule reads `Superseded`, and every other
    rule reads as the failed read it is, with `StoreError::Successor` of the
-   rule. Both hold with the own tenure and no flip.
+   rule. Both hold with the own tenure and no flip. The takeover's turn-down
+   over a rule that no first read of a restart judges names no restart as
+   its next step: it ends the incarnation held. Section 3 gives the rules
+   and what the hold does not hold.
 3. The page count stands, outside the shard record, in the shard's own page
    keys: behind its last page write `Fencing::fenced` reads the key one
    past the record's count and withdraws where the store holds a record
    there that is not the empty page at its first version. No record's
-   format moves.
+   format moves. One fence asks that key ahead of a write as well: the
+   one that would store in format 2 a page of format 1 that holds an entry
+   or is saturated, so that a count turned down there leaves that page in
+   the format it was stored in.
 4. The fresh path's confirmation takes its comparison in a follow of its
    own. The page count is closed for it here, by decision 3.
 5. `Fencing::fenced` keeps its interface.
@@ -87,9 +96,16 @@ Each writer below was read in the tree. "Passes" and "breaks" are
   break is not right: the designation is a tenure writer that the client
   passes by the rule on purpose (`Client::shard_write`, `client.rs:2122`).
   This is the one rightful successor that a bare `succeeds` turns down. The
-  cure lets it through: the read is held to the rule with the committed
-  standby in the place of its own, so the standby is the one member the
-  comparison leaves to its writer.
+  cure lets it through: where the read names a standby, it is held to the
+  rule with the committed standby in the place of its own, so a named
+  standby is the one member the comparison leaves to its writer. The
+  exception is naming alone. `flip::designated` writes `Some` of a host and
+  nothing else, so no writer of the product clears a standby at an
+  unchanged `(g, owner, E)`: a read that names none where the committed
+  record names one is judged with its own standby and breaks the tenure
+  rule. The takeover's own committed record names no standby
+  (`flip::taken_over`), so the takeover cannot meet the clear; the lineage
+  arm, whose bump keeps the standby, can.
 - **The reconciler's spare.** `Reconciler::add_spare`
   (`reconcile.rs:3896`) names a spare through `Client::replace`, and
   `Client::retire` drops one (`client.rs:1896`). `succeeds` reads no spare.
@@ -129,8 +145,10 @@ rule to its failed reread, `Reread(StoreError::Successor(rule))`, with
 `Named` ahead of the rule. The takeover and the arm take the first and the
 last of these. The tenure rule reads `Check::Superseded` in the takeover
 and `Lineage::Superseded` in the arm: the generation, the volume, the
-owner and `E` were compared ahead of it, the standby is set aside, so what
-the rule still holds is the reach, the label and the binding, which no
+owner and `E` were compared ahead of it, a standby that the read names
+is set aside, so what
+the rule still holds is the reach, the label, the binding and a standby
+that the read clears, none of which a
 writer changes on a shared-reach record at an unchanged `(g, owner, E)`,
 and a record that differs there is past the sequence's write. Every other
 rule reads `Check::Records` in the takeover
@@ -150,8 +168,42 @@ The recovery hint is the own tenure, as for every refusal behind the
 compare-and-swap (`takeover.rs:483`). A takeover requests no flip
 (`takeover.rs:249`). No device command stands behind the refusal, no page
 is fenced and no warm source is built; the reservation stays with the own
-pair, as Report #2 showed it. `Takeover::next` gives the same-host restart
-(`takeover.rs:408`). That restart meets:
+pair, as Report #2 showed it.
+
+What follows the refusal turns on whether a same-host restart would judge
+the rule. A restart holds no earlier record. Its first read is
+`Restart::records`, `Restart::judge` and `completable` in `restart.rs`
+and `takeover.rs`, and the client's read under them, and it
+judges a record by itself and never against another. The rules of
+`SuccessorRule`, each by that code, with the function that is its place:
+
+| Rule | A restart's first read judges it | The takeover's turn-down |
+| --- | --- | --- |
+| `Ancestry` | No. `Restart::judge` refuses a suffix beside no checkpoint (`Check::SuffixOnly`) and compares no suffix with an earlier record. | holds |
+| `Checkpoint` | No. `completable` judges the named checkpoint against the layout and the writer's bound, ahead of the rule in the takeover as well; a checkpoint moved back or a lowered cut is compared with nothing. | holds |
+| `Pages` | No. No first read reads a count. The fence behind the restart's bump refuses a lowered count at the key one past it, with one `E` taken, and no step refuses a raised one. | holds |
+| `PageCap` | No. `completable` refuses a cap below the empty page, ahead of the rule in the takeover as well; another cap is compared with nothing. | holds |
+| `Namespace` | Yes. The client's read refuses a record of another store instance and withdraws (`Client::namespaced` in `client.rs`), for the takeover's own last read as well. | keeps its rerun; not reachable at the rule |
+| `Identity` | Yes. The client's read decodes the bytes as the record of its key (`Client::read` in `client.rs`). | keeps its rerun; not reachable at the rule |
+| `Tenure` | In part. Behind the tenure compare it holds the reach, the label, the binding and a standby that the read clears. `Restart::records` judges the reach (`Check::Reach`) and no first read the other three. | reads `Superseded` and keeps its rerun |
+| `Shard`, `Source`, `Lineage`, `Layout`, `Events`, `State`, `Modification`, `Pairs` | A volume record's rules: the last read judges a shard record. | none |
+| `Fence`, `Saturation`, `Blocked` | A coverage page's rules. | none |
+
+Over `Ancestry`, `Checkpoint`, `Pages` and `PageCap` the turn-down holds:
+`Takeover::next` gives `Next::Hold` at the own tenure and no restart, the
+host ends the incarnation `Exit::Held` at that tenure, and nothing is read
+or written behind the turn-down. Over every other refusal with a recovery
+hint `Takeover::next` gives the same-host restart, as before.
+
+**What the hold does not hold.** The hold tells the store's owner and ends
+the incarnation. The child that the supervisor starts behind it is a
+restart that judges no ancestry, so it completes over the record that was
+turned down: it reads this host as the record's owner, finds its own pair
+holding, bumps and completes on what its bump made of its first read, and
+over a cut ancestry its warm source replays no suffix. Nothing yet keeps
+the failed comparison for that child. The same stands behind the lineage
+arm's turn-down, whose rerun finds its own pair holding. What such a
+restart does meet by the record alone:
 
 - for a lowered page count, a record it has no earlier count for. It passes
   its record steps, finds its own pair holding, bumps, preempts itself and
@@ -163,38 +215,49 @@ pair, as Report #2 showed it. `Takeover::next` gives the same-host restart
   pages (`crates/kestrike/src/host/recover.rs:2219`), so no further `E` is
   taken.
 - for another reach, `Check::Reach` at its first step, with no bump, no
-  flip and no device command (`restart.rs:941`). That is stable today and
-  stays so.
+  flip and no device command (`restart.rs:941`). That result is the
+  sequence's, as the cases that call the sequence show it. A host's next
+  incarnation turns such a record down ahead of the sequence: it compares
+  the record's reach with the reach the host serves and ends refused as
+  `SingleReachCheck::Reach` (`begin` in
+  `crates/kestrike/src/host/incarnation.rs`, where it compares the
+  record's reach with the served one).
+- for a suffix beside no checkpoint, `Check::SuffixOnly` at its first step.
+
+Of the tenure rule's members at an unchanged `(g, owner, E)`, a label, a
+binding and a cleared standby are judged by no first read. They read
+`Superseded` and keep the rerun here; what such a break should read as is
+open, and is ruled with what the next start is to keep.
 
 **In the lineage arm.** The check is `Check::Lineage` of
 `Lineage::Reread(StoreError::Successor(rule))`, or of
 `Lineage::Superseded` for the tenure rule. It holds: no flip, the bumped
 tenure as the hint (`restart.rs:1381`, `restart.rs:1407`). The rerun meets
-what the restart above meets, with its own pair holding at Report #1.
+what a restart meets by the record alone, as above, with its own pair
+holding at Report #1, and no more.
 
 This is what LAST-READ-JUDGED and DEVICE-FAILURE-HOLD rule already for a
 refusal behind the write: the own tenure as the hint, no flip, no further
 device command, and a failed reread of the arm held as every refusal
 behind the arm's bump but a deposition.
 
-**Labels.** No label moves, and neither contract nor the alarm catalog
-changes. The takeover's turn-down reads `records` with the store class
-`successor`, or `superseded`, with next `restart`
+**Labels.** One label's value moves: the next step of the takeover's
+turn-down. Neither contract nor the alarm catalog changes. The takeover's
+turn-down over a rule of the hold reads `records` with the store class
+`successor` and next `hold`; over `superseded`, and over each other
+refusal with a recovery hint, it reads next `restart` as before
 (`failover/report/recovery.rs:500`, `521`; `report.rs:1445`). The arm's reads
 `recorded-holder` with next `hold`, and with the store class `successor`
-for a broken rule (`failover/report/recovery.rs:469`, `471`). That pair pages
-`hold-store`, whose row lists `successor`
+for a broken rule (`failover/report/recovery.rs:469`, `471`). Each pair pages
+`hold-store`, whose row reads next `hold` and lists `successor`
 (`failover/report/alarms.json`, row `hold-store`), as a failed reread of the arm
 does today; `hold-recorded-holder` stays silent for it
 (`failover/report/recovery.rs:334`). The runbook is
 `docs/runbooks/failover/RB-blocker.md`, which the index gives for
-`RB-hold-store`: it sends a failed reread of the arm to the store hold
-(line 1029), and its act for `successor` there, to read the shard record
-and escalate to the store's owner, is the right act for this turn-down.
-Its gloss of the class, "the value to write breaks a record rule" (line
-942), names a write alone. It is already short for the single-reach
-reread, and it stays as it is here, since no label moves; it is named
-below as a follow.
+`RB-hold-store`. Its section on a store hold and its gloss of the class
+`successor` say, with this change, what the hold names: a record that
+broke a successor rule against what the sequence's own write committed,
+and that the next start is not held by it.
 
 ## 4. The page count across a rerun
 
@@ -225,8 +288,9 @@ places the tree has:
   an INVALIDATE only behind that (`storage/cache/coverage.rs:2950`), each
   fence is a write of the page under the tenure's session
   (`storage/cache/coverage.rs:2844`), and the store has no delete. So on a
-  shard where any invalidation was ever acknowledged, every page below the
-  true count stands above its first version, with a fence.
+  shard where an invalidation was acknowledged, every page below the count
+  that the acknowledging tenure fenced under stands above its first
+  version, with a fence.
   The fence already refuses a count above the pages: a page it reads
   absent withdraws it (`storage/cache/coverage.rs:2564`) and the host parks
   (`host/recover.rs:2230`). The cure gives it the other side:
@@ -235,9 +299,10 @@ places the tree has:
   the empty page at its first version. It passes an absent key and the
   empty page at its first version, by the one judgment the client makes of
   a page that a creation finds (`client.rs:1496`), which both then call.
-  That closes the fault's first input: a count lowered below a page that
-  holds an acknowledged invalidation is refused, since the page one past
-  the lowered count then stands above its first version. The predicate is
+  That closes the fault's first input: a count lowered below the count
+  that the acknowledging tenure fenced under is refused, since the page
+  one past the lowered count then stands above its first version. The
+  predicate is
   of that one key, and it rests on the premise above: a tenure
   acknowledges an INVALIDATE only behind a whole fence. Two counts pass.
   One is passed on purpose: a count lowered on a shard that no tenure ever
@@ -245,7 +310,14 @@ places the tree has:
   cut can leave a page written above one it did not reach, and a count
   that ends at the unreached page passes over the written one. No tenure
   served behind either, so no acknowledged invalidation exists there to
-  lose. Every tenure sizes
+  lose. A third count is not turned down, and it is the limit that
+  stands: a count that was lowered ahead of the shard's first whole fence
+  and raised again behind an acknowledgment. The tenure that acknowledged
+  fenced under the lowered count, so the pages between the two counts
+  stand at their first version, and a fence under the raised count passes
+  them. Where the acknowledgment saturated a page below the lowered count,
+  a key that the raised count places on a page above it is then admitted.
+  The cure of the raised count is not this change's. Every tenure sizes
   its coverage in that function and nowhere else (`restart.rs:621`,
   `fresh.rs:880`, `single_reach.rs:708`), so no later read sizes a coverage
   from a count lowered below a page that holds an acknowledged
@@ -254,8 +326,8 @@ places the tree has:
   moves, no writer is added, and the refusal takes a check, a label and a
   park that stand. The runbook section it leads to, the section of
   `docs/runbooks/failover/RB-blocker.md` on a coverage fencing refusal,
-  does not cover a sound page at the key one past a lowered count, and
-  that cause needs its own paragraph, which is named below as a follow.
+  covers with this change a sound page at the key one past a lowered
+  count: the page is kept, and the record's count goes to the escalation.
   Its price: no sequence's first step reads the pages, so the check stands
   at the fence. A rerun over a lowered count takes one `E` and repeats its
   device steps before it parks, and a takeover over a record lowered ahead
@@ -310,15 +382,19 @@ fence hold: its span, which counts from the fence's last gain, where the
 pass that fenced the last page is a gain and the span so counts from the
 end of that pass, and its limit, which counts from the fence's start.
 Under a store with no clock it is asked at most as often as the fence has
-rounds. Where a bound ends the reads, the fence ends unresolved at that
+rounds. The key is asked once whatever the clock reads: a limit that the
+last pass overran turns no complete fence down, and the bounds end the
+asks behind the first. Where a store with a clock returns no instant for
+the pause at the read's start, the fence asks once and goes on by no
+count of rounds. Where a bound ends the reads, the fence ends unresolved at that
 page, and the start is turned down as it is for a page that stays unread.
 So a store that returns no value for a few reads right behind the last
 page write, a throttled table among them, turns down no start whose
 every page is fenced, while the fence's bounds hold.
 
 The read stands behind the last page write for three reasons. The
-coverage leaves `Fencing::fenced` only with its `Ok`, so a count refused
-there is adopted by nobody. The fence's own requests keep their order, so
+coverage leaves `Fencing::fenced` only with its `Ok`, so the coverage of
+a count refused there is handed to nobody. The fence's own requests keep their order, so
 a standing case that scripts a fence still shows what it showed. And the
 standing cases that do move change no assertion of what they show. They
 are 114 in twelve files. Seventy-six are fleet histories that one oracle
@@ -351,6 +427,31 @@ refused tenure did not move; the next tenure's fence reads that page and
 carries the entry. That is no more than such a predecessor can do today
 on every page between a successor's write of the shard record and its
 fence of the page.
+
+**The one write that waits for the key.** The stored pages keep nothing of
+a refused count but the refused tenure's fence, with one exception that a
+read behind the last page write alone left open. The table of the page
+formats (`keeps_meaning`) takes a page of format 1 that holds an entry or
+is saturated under a count of one alone, since both formats place every
+key of a one-page shard on page 0, and a fence write stores the page in
+format 2, where it blocks other keys under every other count. A fence
+under a count lowered to one wrote that page in format 2 and was then
+turned down at the key one past the count; under the shard's own count a
+later tenure took the page and admitted a version that the stored page
+had blocked. So a pass that would write such a page asks the key first,
+under the fence's bounds and by the answers of the read behind the last
+page write, and writes only behind an absent key or the empty page at its
+first version. A count turned down there leaves the page as it was
+stored, in the format under which the table refuses it for every other
+count. That fence asks the key again behind its write, as every fence
+does: the ask ahead holds the stored format, and the ask behind the last
+page write holds what it holds for every fence. It is one store read
+more, once for each such shard, whose page stands in format 2 afterwards.
+Every other fence keeps its one read behind its last page write; the
+write of an empty page of format 1 changes no key that the stored page
+blocks. What the two asks leave unestablished: a page written at the key
+between them turns the fence down with page 0 already in format 2. No
+writer of the product writes there under the record's count.
 
 Every start that reaches its fence runs the read,
 the restart of a measured warm recovery among them, so this is a diff that
@@ -392,12 +493,15 @@ and one sequence fills, and it would guard the run at hand alone.
 
 A takeover and a restart's lineage arm fence the pages and read the warm
 source only of a shard record that `ShardRecord::succeeds` admits, with
-the standby set aside, as a successor of the record their own acknowledged
+a standby that the read names set aside, as a successor of the record
+their own acknowledged
 write committed, and a tenure sizes its coverage only from a page count
-whose next key holds no record or the empty page at its first version.
+whose next key holds no record or the empty page at its first version,
+and stores in format 2 a page of format 1 that blocks a key only behind
+a passed read of that key.
 Under the premise that a tenure acknowledges an INVALIDATE only behind a
-whole fence, the second half refuses every count below a page that holds
-an acknowledged invalidation.
+whole fence, the second half refuses every count below the count that
+the acknowledging tenure fenced under.
 
 The first half is stated under LAST-READ-JUDGED in the module texts of
 `takeover.rs` and `restart.rs`, which name what the last read holds today.
@@ -420,22 +524,28 @@ the count only beside a write of every page below it.
   bump or its compare-and-swap. It would save a rerun its `E` and its
   device steps and keep a takeover from deposing over a lowered count. It
   is a further read in each sequence's first step, and the repair does not
-  need it: the rerun does not complete over a count lowered below a page
-  that holds an acknowledged invalidation, which under the premise of
-  section 4 is every lowered count that loses one.
-- **The runbook's gloss of the store class `successor`**
-  (`docs/runbooks/failover/RB-blocker.md`, line 942), which names a write
-  alone. No label moves here, so the runbook keeps its revision.
-- **The runbook's paragraph for a sound page under a lowered count.** The
-  section of `docs/runbooks/failover/RB-blocker.md` on a coverage fencing
-  refusal does not cover a sound page at the key one past a lowered
-  count, and that cause needs its own paragraph.
+  need it: the rerun does not complete over a count lowered below the
+  count that the acknowledging tenure fenced under, which under the
+  premise of section 4 is every lowered count that loses an acknowledged
+  invalidation.
+- **What the next start keeps of a failed comparison.** The hold of
+  section 3 ends the incarnation and tells the store's owner. The child
+  that the supervisor starts behind it is a restart that judges no
+  ancestry, no checkpoint against an earlier one and no page cap against
+  an earlier one, so it completes over the record that was turned down.
+  The cure is that the start behind the turn-down finds the failed
+  comparison; nothing keeps it yet. With it stands what a break of the
+  tenure rule at an unchanged `(g, owner, E)` should read as: a label, a
+  binding and a cleared standby are judged by no first read.
 - **A page count raised from outside.** Over empty pages that a cut
   creation left, a raised count finds a page at each index below it, so
   the fence's standing guard of an absent page does not see it, and the
   keys then fall on other pages than the ones that hold their
-  invalidations. The fault this record repairs is the lowered count, and
-  this change does not cure the raised one.
+  invalidations. A count that was lowered ahead of the shard's first
+  whole fence and raised again behind an acknowledgment is the same
+  fault: section 4 names it as the limit that stands. The fault this
+  record repairs is the lowered count, and this change does not cure the
+  raised one.
 
 Declined: a comparison of versions, which turns down each write-back of an
 equal value; a comparison against the first read in the place of the

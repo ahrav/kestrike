@@ -145,9 +145,11 @@
 //!   Behind those two checks the takeover holds the final read's record to the record its own CAS committed
 //!   (`restart::succeeds_own`): it fences the pages and reads the warm source only of a record that
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) admits as a successor of the committed one,
-//!   with the committed standby in the place of the read's. The standby is set aside because the reconciler's
+//!   with the committed standby in the place of a standby that the read names. A named standby is set aside
+//!   because the reconciler's
 //!   designation names one under an unchanged `(g, owner, E)` (STANDBY-WRITERS), the one write of the product at
-//!   this tenure that the rule alone refuses; a spare named or dropped and a write-back of an equal value pass the
+//!   this tenure that the rule alone refuses; the record the CAS committed names no standby, so no read of this
+//!   sequence clears one. A spare named or dropped and a write-back of an equal value pass the
 //!   rule as they are, since it reads no spare and compares values. A record that breaks the tenure rule there, by
 //!   its reach, its label or its binding, refuses `Superseded`, and one that breaks any other rule, a lowered page
 //!   count among them, refuses `Records` of `StoreError::Successor`, each with the own tenure as the recovery
@@ -165,7 +167,9 @@
 //!   where it sizes its coverage (PAGE-COUNT in `storage::cache::coverage`), behind its bump and its self
 //!   preempt, and a suffix beside no checkpoint at its step 1 (`restart::Check::SuffixOnly`). A refusal as
 //!   `Superseded` keeps the restart as its next step: of the members the tenure rule holds there, a restart's
-//!   step 1 judges the reach (`restart::Check::Reach`), and the label and the binding by nothing.
+//!   step 1 judges the reach (`restart::Check::Reach`), and the label and the binding by nothing. The refusal of
+//!   the reach is the sequence's result: a host's incarnation compares the record's reach with the reach it
+//!   serves and turns such a record down ahead of the sequence (`begin` in `host::incarnation`).
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the

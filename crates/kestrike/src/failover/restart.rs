@@ -124,19 +124,29 @@
 //!   Behind those two checks the arm holds the read's record to the record its own bump committed
 //!   (`succeeds_own`): the arm fences the pages and reads the warm source only of a record that
 //!   [`Record::succeeds`] admits as a successor of the committed one, with the committed standby in the place of
-//!   the read's. The standby is set aside because the reconciler's designation names one under an unchanged
-//!   `(g, owner, E)` (`flip::designated`), the one write of the product at the bumped tenure that the rule alone
-//!   refuses; a spare named or dropped and a write-back of an equal value pass the rule as they are, since it
-//!   reads no spare and compares values. A record that breaks the tenure rule there, by its reach, its label or
-//!   its binding, refuses [`Lineage::Superseded`], and one that breaks any other rule, a lowered page count among
+//!   a standby that the read names. A named standby is set aside because the reconciler's designation names one
+//!   under an unchanged `(g, owner, E)` (`flip::designated`), the one write of the product at the bumped tenure
+//!   that the rule alone refuses; the exception is naming alone, and a read that names no standby where the
+//!   committed record names one is judged with its own, since no writer of the product clears a standby at an
+//!   unchanged tenure. A spare named or dropped and a write-back of an equal value pass the rule as they are,
+//!   since it reads no spare and compares values. A record that breaks the tenure rule there, by its reach, its
+//!   label, its binding or a cleared standby, refuses [`Lineage::Superseded`], and one that breaks any other rule,
+//!   a lowered page count among
 //!   them, refuses [`Lineage::Reread`] of `StoreError::Successor`, each held with no flip and the bumped target,
 //!   no page fenced and no warm source. No writer of the product writes such a record over the committed one, so
 //!   the refusal shows a write from outside it. The comparison reaches one run: the rerun reads the replaced
-//!   record as its first and has no other, and passes step 1 where the record's reach is shared. A page count
+//!   record as its first and has no other, and passes step 1 where the record's reach is shared. That first read
+//!   judges a record by itself alone: it compares no suffix, no checkpoint, no cut and no page cap with an
+//!   earlier record. So the hold tells the store's owner and ends the incarnation, and the rerun that the
+//!   supervisor starts behind it finds its own pair holding, bumps and completes on the record that was turned
+//!   down, over a cut ancestry with a warm source that replays no suffix; nothing keeps the failed comparison
+//!   for that rerun, and the same stands behind the takeover's hold (LAST-READ-JUDGED in
+//!   [`takeover`](crate::failover::takeover)). What a rerun does meet by the record alone: a page count
 //!   below a page that holds an acknowledged invalidation is then refused where the tenure sizes its coverage
 //!   (PAGE-COUNT in `storage::cache::coverage`): the rerun's fence refuses [`Check::Coverage`] behind its bump
 //!   and its self preempt, and the host parks it. A record of another reach refuses [`Check::Reach`] at the
-//!   rerun's step 1.
+//!   rerun's step 1. That result is the sequence's: a host's incarnation compares the record's reach with the
+//!   reach it serves and turns such a record down ahead of the sequence (`begin` in `host::incarnation`).
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed
@@ -506,7 +516,7 @@ pub enum Lineage {
     /// A shard reread of the arm, before the preempt or after Report #2, names another tenure or another active
     /// volume than the bump's: the arm stops there, before its preempt or before its fencing boundary. The reread
     /// after Report #2 also refuses so a record at the bumped tenure whose reach, label or binding is not the one
-    /// the bump committed (LAST-READ-JUDGED).
+    /// the bump committed, or that names no standby where the bump's record names one (LAST-READ-JUDGED).
     Superseded,
     /// A shard reread of the arm, before the preempt or after Report #2, failed; or the reread after Report #2
     /// returned a record that breaks a successor rule other than the tenure's against the record the bump
@@ -1209,10 +1219,13 @@ pub(crate) fn named_tenure<S: Store, L: WatermarkLog>(
 }
 
 /// LAST-READ-JUDGED: whether `read`, the record a sequence's last shard read returned, is a successor of
-/// `committed`, the record the sequence's own acknowledged write committed, by [`Record::succeeds`] with the
-/// committed standby in the place of the read's. The takeover and the restart's lineage arm call it behind the
-/// tenure compare of [`named_tenure`], so the generation, the active volume, the owner and `E` are equal here.
-/// The standby is set aside for the reconciler's designation, which names one under an unchanged `(g, owner, E)`.
+/// `committed`, the record the sequence's own acknowledged write committed, by [`Record::succeeds`]. Where `read`
+/// names a standby, the committed standby stands in the place of the read's: the reconciler's designation names
+/// one under an unchanged `(g, owner, E)`, over a record that names none or another. The exception is naming
+/// alone. A `read` that names no standby is judged with its own, so one that names none where `committed` names
+/// one breaks the tenure rule: no writer of the product clears a standby at an unchanged tenure. The takeover and
+/// the restart's lineage arm call it behind the tenure compare of [`named_tenure`], so the generation, the active
+/// volume, the owner and `E` are equal here.
 ///
 /// # Errors
 ///
@@ -1221,10 +1234,12 @@ pub(crate) fn succeeds_own(
     read: &ShardRecord,
     committed: &ShardRecord,
 ) -> Result<(), SuccessorRule> {
-    let read = ShardRecord {
-        standby: committed.standby,
-        ..*read
+    // A named standby is the designation's to write, so the committed one stands in for it; none named is judged.
+    let standby = match read.standby {
+        Some(_) => committed.standby,
+        None => None,
     };
+    let read = ShardRecord { standby, ..*read };
     read.succeeds(committed)
 }
 

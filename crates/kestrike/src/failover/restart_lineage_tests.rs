@@ -665,7 +665,8 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
 /// The lineage arm holds the record of its last shard read to the successor rule against the record its own bump
 /// committed. A writer outside the product replaces the record once the lineage preempt completes, at the bumped
 /// tenure, with one that counts one page where the bump's record counts two and keeps every other member. The
-/// second page stands as an earlier tenure left it, fenced and holding an acknowledged invalidation. The arm
+/// second page stands above its first version, with a fence of an earlier session and one entry that one write
+/// laid. The arm
 /// refuses its reread, `Lineage::Reread` of `Successor(Pages)`, and holds with no flip and the bumped tenure as
 /// the recovery hint, behind Report #2 with no further command and with both pages at the bytes they were seeded
 /// with.
@@ -743,8 +744,8 @@ fn a_lineage_restart_refuses_a_record_with_a_suffix_and_no_checkpoint_put_behind
 /// The page count across the arm's rerun. The handoff target's restart runs over a record that a writer outside
 /// the product lowers from two pages to one once the lineage preempt completes, as in the case above, and
 /// whatever that restart returned, the record then stands at the bumped tenure with one page, the own pair
-/// holds, and the second page stands as an earlier tenure left it, fenced and holding an acknowledged
-/// invalidation. The rerun has that count alone. It finds its own pair holding, bumps, preempts itself and fences
+/// holds, and the second page stands above its first version, with a fence of an earlier session and one entry
+/// that one write laid. The rerun has that count alone. It finds its own pair holding, bumps, preempts itself and fences
 /// the one page the record counts, and its fence then reads the key one past the count and refuses: `Coverage` of
 /// `Malformed` at page 1, held at the next tenure with no flip. The second page keeps its bytes, and the first
 /// carries the refused tenure's fence.
@@ -854,8 +855,54 @@ fn the_rerun_behind_a_lineage_restart_over_a_record_of_single_reach_form_refuses
     );
 }
 
+/// The standby's exception of the comparison is naming alone. The record the arm's bump committed names a
+/// standby, and a writer outside the product replaces it once the lineage preempt completes, at the bumped
+/// tenure, with one that names none and keeps every other member. The reconciler's designation names a standby
+/// and never clears one (`flip::designated`), so the read is judged with its own standby: it breaks the tenure
+/// rule, and the arm refuses `Lineage` of `Superseded` with no flip and the bumped tenure as the recovery hint,
+/// follows Report #2 with no further command and fences no page.
+///
+/// A comparison that sets the standby aside whatever the read names completes the arm on the record and fails
+/// the `expect_err`.
+#[test]
+fn a_lineage_restart_refuses_a_record_whose_standby_was_cleared_behind_its_bump() {
+    let baseline = ShardRecord {
+        standby: Some(standby_host()),
+        ..named()
+    };
+    let store = seeded(baseline, handed());
+    let unfenced = fences(&store);
+    let mut card = predecessor_holds();
+    let stored = store.clone();
+    card.after_lineage = Some(Box::new(move |_| {
+        rewrite(&stored, |record| {
+            assert_eq!(
+                record.standby,
+                Some(standby_host()),
+                "the bump's record names the standby"
+            );
+            ShardRecord {
+                standby: None,
+                ..record
+            }
+        });
+    }));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect_err("the last read's record names no standby where the bump's record names one");
+    let held = Refused {
+        check: Check::Lineage(Lineage::Superseded),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(fences(&store), unfenced, "no coverage page is fenced");
+}
+
 /// Control of the comparison against the committed record: each record that a writer of the product may put in
-/// place at the bumped tenure behind the arm's bump completes the arm on that record. Row 0 names a standby, as
+/// place at the bumped tenure behind the arm's bump completes the arm on that record. Row 0 names a standby that
+/// the volume record enrolls, as
 /// the reconciler's designation writes it (`flip::designated`), which the successor rule alone would refuse as a
 /// change of the tenure. Row 1 drops the spare, as the reconciler's retirement of a spare writes it. Row 2 writes
 /// the record back at its own value, as a write-back does, so the version moves and the value stands. Row 3 names
