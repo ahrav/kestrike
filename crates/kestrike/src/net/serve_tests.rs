@@ -3807,6 +3807,57 @@ fn an_empty_object_leaves_as_one_data_frame_and_its_ack_completes_the_request() 
     assert!(core.is_ended(id), "the final ACK ends the request");
 }
 
+/// A reply of one frame states no repeat on its first send, also where the transport left an earlier offer of it, and each later send states the request's retries, at least one: the repeat a duplicate GET draws ahead of any retry, each of the three retries, and the repeat a duplicate draws between two of them. An empty object's frame states what a fragment with a body does.
+#[test]
+fn a_repeated_reply_of_one_frame_states_its_repeats_and_its_first_send_states_none() {
+    for body_len in [0, 100] {
+        let mut core = core();
+        let request = get(1, 0, 2);
+        let id = started(&mut core, &request, 2);
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len,
+        };
+        if body_len > 0 {
+            let body = payload(body_len as usize).into();
+            assert!(core.chunk_open(id, manifest, 0..u64::from(body_len), body, &[], 0));
+        }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+        let stated = |core: &mut Core<Chunk>, now_us, take: usize| {
+            let mut stated = Vec::new();
+            core.poll(now_us, 4, |frames| {
+                stated.extend(frames.map(|out| (out.header.kind, out.resend)));
+                take
+            });
+            stated
+        };
+        assert_eq!(stated(&mut core, 0, 0), [(Kind::Data, 0)], "left unsent");
+        assert_eq!(stated(&mut core, 0, 1), [(Kind::Data, 0)], "the first send");
+        for (now_us, duplicate, repeats) in [
+            (100, true, 1),
+            (1_000, false, 1),
+            (1_100, true, 1),
+            (3_000, false, 2),
+            (7_000, false, 3),
+        ] {
+            core.tick(now_us);
+            assert!(duplicate || core.report().retries == u64::from(repeats));
+            if duplicate {
+                assert_eq!(
+                    core.get(session(2), &request, now_us),
+                    GetOutcome::Duplicate
+                );
+            }
+            assert_eq!(
+                stated(&mut core, now_us, 1),
+                [(Kind::Data, repeats)],
+                "{body_len} bytes at {now_us}"
+            );
+        }
+    }
+}
+
 /// A copy of a core keeps its count of live GET records, so a twin history the copy runs is admitted against the same count. With one GET live the copy reads a count of one and passes the index check, which holds the count to the table's GET records.
 #[test]
 fn a_copy_of_a_core_with_a_live_get_keeps_its_count_of_live_gets() {
