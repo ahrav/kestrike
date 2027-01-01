@@ -28,6 +28,10 @@
 //!   together, and the owner count a host's recovery share divides over, at most one per host report entry. The
 //!   directory checks the range only; a later version may name another value, and an owner keeps the divisor it
 //!   attached under.
+//! - A directory names at most one decision to start a deploy wave and one to roll one back, each by the SHA-256 of
+//!   the decision's bytes ([`Directory::deciding`]). No rule reads the two digests: the deploy phase and its gate
+//!   take neither, so a named digest admits no wave and an absent one refuses none. [`Directory::repeats`] compares
+//!   both. [`Directory::succeeds`] asks nothing of them, so a later version may name, drop or replace either.
 //!
 //! A directory lists the fleet's hosts, those of other zones included, with the keys of each. Every shard it lists
 //! is of its own zone. [`Directory::zone_hosts`] and [`Directory::largest_partition`] read only the hosts of the
@@ -448,6 +452,8 @@ pub struct Directory<P> {
     shards: Vec<ShardEntry>,
     disks: Vec<DiskEntry>,
     keys: P,
+    start_decision: Option<[u8; 32]>,
+    rollback_decision: Option<[u8; 32]>,
 }
 
 /// `check_disks` checks DISK-LISTED in list order and requires strictly increasing host numbers in `hosts`.
@@ -480,7 +486,7 @@ fn check_disks(
 }
 
 impl<P: Projection> Directory<P> {
-    /// The directory `listing` states, with the projection of `keys`.
+    /// The directory `listing` states, with the projection of `keys`. It names no decision.
     ///
     /// # Errors
     ///
@@ -548,11 +554,23 @@ impl<P: Projection> Directory<P> {
             shards,
             disks,
             keys,
+            start_decision: None,
+            rollback_decision: None,
         })
     }
 }
 
 impl<P> Directory<P> {
+    /// This directory, naming the start decision and the rollback decision with these SHA-256 digests. `None` names
+    /// no decision.
+    pub fn deciding(self, start: Option<[u8; 32]>, rollback: Option<[u8; 32]>) -> Self {
+        Self {
+            start_decision: start,
+            rollback_decision: rollback,
+            ..self
+        }
+    }
+
     /// Admits this directory after `prior`, the directory the caller last admitted. The check compares the two
     /// listings only: a caller's chain holds ONE-IDENTITY across the versions it admitted, and the first directory a
     /// caller holds has no earlier one to be checked against.
@@ -629,6 +647,16 @@ impl<P> Directory<P> {
         &self.keys
     }
 
+    /// The SHA-256 of the named start decision.
+    pub fn start_decision(&self) -> Option<[u8; 32]> {
+        self.start_decision
+    }
+
+    /// The SHA-256 of the named rollback decision.
+    pub fn rollback_decision(&self) -> Option<[u8; 32]> {
+        self.rollback_decision
+    }
+
     /// The listed hosts of the directory's zone, retired hosts included, ascending.
     pub fn zone_hosts(&self) -> impl Iterator<Item = &HostEntry> {
         self.hosts
@@ -658,7 +686,7 @@ impl<P> Directory<P> {
 }
 
 impl Directory<ReconcilerProjection> {
-    /// Whether this directory repeats `held`, report and request keys included.
+    /// Whether this directory repeats `held`, report and request keys and both decision digests included.
     pub fn repeats(&self, held: &Self) -> bool {
         let Self {
             version,
@@ -669,6 +697,8 @@ impl Directory<ReconcilerProjection> {
             shards,
             disks,
             keys,
+            start_decision,
+            rollback_decision,
         } = self;
         *version == held.version
             && *zone == held.zone
@@ -677,6 +707,8 @@ impl Directory<ReconcilerProjection> {
             && *hosts == held.hosts
             && *shards == held.shards
             && *disks == held.disks
+            && *start_decision == held.start_decision
+            && *rollback_decision == held.rollback_decision
             && hosts.iter().all(|entry| {
                 keys.same_report_key(&held.keys, entry.host)
                     && keys.same_request_key(&held.keys, entry.host)

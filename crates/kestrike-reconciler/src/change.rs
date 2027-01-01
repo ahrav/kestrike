@@ -9,7 +9,8 @@ use kestrike::failover::zone_loop::directory::{
 };
 use kestrike::net::ownership::Shard;
 
-use crate::directory::{Keys, Named, Rows};
+use crate::directory::{Keys, Named, ROLLBACK_DECISION, Rows, START_DECISION};
+use crate::status::hex;
 
 /// A directory with the keys of the file it was read from.
 pub type Keyed = (Directory<ReconcilerProjection>, Keys);
@@ -108,6 +109,15 @@ fn disk(next: &DiskEntry, prior: &DiskEntry, out: &mut Vec<String>) {
     }
 }
 
+/// The digest that `directory` names in each decision field.
+fn decisions(directory: &Directory<ReconcilerProjection>) -> [(&'static str, Option<String>); 2] {
+    let named = |digest: Option<[u8; 32]>| digest.map(|digest| hex(&digest));
+    [
+        (START_DECISION, named(directory.start_decision())),
+        (ROLLBACK_DECISION, named(directory.rollback_decision())),
+    ]
+}
+
 /// `phrases` always reports the version first, even when `next` and `prior` have the same version, and the host
 /// count of `next` last, even when the two list the same hosts.
 pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
@@ -120,6 +130,16 @@ pub fn phrases(next: &Keyed, prior: &Keyed) -> Vec<String> {
     if next.host_roles_max() != prior.host_roles_max() {
         let (from, to) = (prior.host_roles_max(), next.host_roles_max());
         out.push(format!("host_roles_max {from} -> {to}"));
+    }
+    for ((field, from), (_, to)) in decisions(prior).into_iter().zip(decisions(next)) {
+        match (from, to) {
+            (None, Some(to)) => out.push(format!("{field} named, {to}")),
+            (Some(from), None) => out.push(format!("{field} dropped, {from}")),
+            (Some(from), Some(to)) if from != to => {
+                out.push(format!("{field} replaced, {from} -> {to}"));
+            }
+            _ => {}
+        }
     }
     for entry in next.hosts() {
         match prior.host(entry.host) {
@@ -190,6 +210,10 @@ pub fn listing(first: &Keyed) -> Vec<String> {
         format!("zone_hold {}", first.zone_hold()),
         format!("host_roles_max {}", first.host_roles_max()),
     ];
+    let named = decisions(first).into_iter();
+    out.extend(
+        named.filter_map(|(field, digest)| Some(format!("{field} {}, not compared", digest?))),
+    );
     let hosts = first.hosts().iter();
     out.extend(hosts.map(|entry| placed(entry, keys, "listed")));
     for entry in first.shards() {

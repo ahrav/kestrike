@@ -278,14 +278,95 @@ fn a_list_of_disks_under_format_2_is_refused_with_the_format_to_raise() {
 }
 
 #[test]
-fn a_format_outside_2_and_3_is_refused_ahead_of_the_shape() {
+fn a_format_outside_2_to_4_is_refused_ahead_of_the_shape() {
     let scratch = Scratch::new("format-range");
-    for format in [0, 1, 4] {
+    for format in [0, 1, 5] {
         let text = refused(&scratch, |d| {
             d["format"] = json!(format);
             d["disks"] = json!("none");
         });
-        assert_eq!(text, format!("format {format}, expected 2 or 3"));
+        assert_eq!(text, format!("format {format}, expected 2 to 4"));
+    }
+}
+
+/// The SHA-256 that `sha256sum` prints for the text `start decision of release 41` with its line feed.
+const START: &str = "aeaf6e811576e954eca46847f90dfab5e93dabbc574b89cc7a49ad8963285491";
+const START_BYTES: [u8; 32] = [
+    0xae, 0xaf, 0x6e, 0x81, 0x15, 0x76, 0xe9, 0x54, 0xec, 0xa4, 0x68, 0x47, 0xf9, 0x0d, 0xfa, 0xb5,
+    0xe9, 0x3d, 0xab, 0xbc, 0x57, 0x4b, 0x89, 0xcc, 0x7a, 0x49, 0xad, 0x89, 0x63, 0x28, 0x54, 0x91,
+];
+/// The SHA-256 that `sha256sum` prints for the text `rollback decision of release 41` with its line feed.
+const ROLLBACK: &str = "64d50de44d1d464330b013e8e58d2033eeab52b17d8ba95e652f58e6c13969cb";
+const ROLLBACK_BYTES: [u8; 32] = [
+    0x64, 0xd5, 0x0d, 0xe4, 0x4d, 0x1d, 0x46, 0x43, 0x30, 0xb0, 0x13, 0xe8, 0xe5, 0x8d, 0x20, 0x33,
+    0xee, 0xab, 0x52, 0xb1, 0x7d, 0x8b, 0xa9, 0x5e, 0x65, 0x2f, 0x58, 0xe6, 0xc1, 0x39, 0x69, 0xcb,
+];
+const DECISIONS: [(&str, &str); 2] = [("start_decision", START), ("rollback_decision", ROLLBACK)];
+
+#[test]
+fn a_file_of_format_4_names_each_decision_by_itself_and_an_absent_field_names_none() {
+    let scratch = Scratch::new("decisions-read");
+    let (start, rollback) = (Some(START_BYTES), Some(ROLLBACK_BYTES));
+    let cases = [
+        (&DECISIONS[..], (start, rollback)),
+        (&DECISIONS[..1], (start, None)),
+        (&DECISIONS[1..], (None, rollback)),
+        (&[], (None, None)),
+    ];
+    for (fields, expected) in cases {
+        let edit = |d: &mut Value| {
+            d["format"] = json!(4);
+            (fields.iter()).for_each(|(field, digest)| d[*field] = json!(digest));
+        };
+        let directory = read(&scratch.directory(edit)).unwrap();
+        let named = (directory.start_decision(), directory.rollback_decision());
+        assert_eq!(named, expected, "{fields:?}");
+    }
+}
+
+#[test]
+fn a_decision_below_format_4_is_refused_by_its_field_with_the_format_to_raise() {
+    let scratch = Scratch::new("decisions-format");
+    for format in [2, 3] {
+        for (field, digest) in DECISIONS {
+            let text = refused(&scratch, |d| {
+                d["format"] = json!(format);
+                d[field] = json!(digest);
+            });
+            assert_eq!(
+                text,
+                format!(
+                    "`{field}` in a file of format {format}: raise `format` to 4 once every loop of the zone runs a \
+                     build that reads format 4"
+                )
+            );
+        }
+    }
+}
+
+/// NO-KEY-TEXT: each refusal is compared whole, so it holds no text of the file.
+#[test]
+fn a_decision_of_another_form_is_refused_by_its_field_s_name_alone() {
+    let scratch = Scratch::new("decisions-digits");
+    for (field, digest) in DECISIONS {
+        let malformed = [
+            format!("{}B", &digest[..63]),
+            digest[..63].to_owned(),
+            format!("{digest}0"),
+            String::new(),
+        ];
+        let with = |value: Value| {
+            refused(&scratch, |d| {
+                d["format"] = json!(4);
+                d[field] = value;
+            })
+        };
+        for digits in malformed {
+            let expected = format!("`{field}`: expected 64 lowercase hexadecimal digits");
+            assert_eq!(with(json!(digits)), expected, "{digits:?}");
+        }
+        let null = with(Value::Null);
+        assert!(null.starts_with("a value of the wrong type at "), "{null}");
     }
 }
 

@@ -356,6 +356,7 @@ fn directory_read_states_the_admitted_version_the_refusing_check_or_the_kind_of_
         ),
         (DirectoryError::Syntax(secret.clone()), "Syntax"),
         (DirectoryError::Format(1), "Format"),
+        (DirectoryError::Decision("start_decision", 3), "Decision"),
         (DirectoryError::Value(secret), "Value"),
         (
             DirectoryError::Refused(DirectoryRefusal::MissingKey(host)),

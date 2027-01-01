@@ -71,8 +71,8 @@ fn a_format_of_the_binary_s_own_prints_its_one_version_as_both_bounds_under_each
 
 #[test]
 fn a_format_of_the_binary_s_own_prints_the_two_ends_of_each_range() {
-    let read = Format::Own("directory", Versions::both(2, 3), Access::Reads);
-    assert_eq!(read.line(), "family=directory reads=2-3");
+    let read = Format::Own("directory", Versions::both(2, 4), Access::Reads);
+    assert_eq!(read.line(), "family=directory reads=2-4");
     let uneven = Versions {
         reads: (2, 5),
         writes: (3, 4),

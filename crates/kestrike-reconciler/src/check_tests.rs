@@ -194,7 +194,7 @@ fn a_candidate_that_fails_a_directory_check_is_refused_by_that_check() {
             "refused: MissingKey(Host(11)): host 11 lacks a report key or a request key",
         ),
         ("/zone", json!(2), "zone 2, the configuration's zone is 1"),
-        ("/format", json!(1), "format 1, expected 2 or 3"),
+        ("/format", json!(1), "format 1, expected 2 to 4"),
     ];
     let failed = |path: &Path, expected: &str| {
         let refused = check(&config, path, None).unwrap_err();
@@ -629,6 +629,18 @@ fn the_word_uncompared_admits_a_candidate_over_a_compared_file_that_fails_a_chec
     let absent = super::check(&config, &next, &words).unwrap_err();
     assert_eq!(absent.to_string(), unneeded);
     scratch.write("directory.json", "{}");
+    let digest = "aeaf6e811576e954eca46847f90dfab5e93dabbc574b89cc7a49ad8963285491";
+    let deciding = candidate(&scratch, |directory| {
+        directory["format"] = json!(4);
+        directory["version"] = json!(2);
+        directory["start_decision"] = json!(digest);
+    });
+    let line = super::check(&config, &deciding, &words)
+        .unwrap()
+        .to_string();
+    let named = format!("; host_roles_max 10; start_decision {digest}, not compared; host 11 ");
+    assert!(line.contains(&named), "{line}");
+    let next = candidate(&scratch, |directory| directory["version"] = json!(2));
     let checked = super::check(&config, &next, &words).unwrap();
     let line = checked.to_string();
     let opens = format!(
@@ -1043,6 +1055,14 @@ fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
     });
     let both = [1, 2].map(|number| Unkept::ShardLeft(shard(number)));
     assert_eq!(unkept(&further.unwrap_err()), both);
+    scratch.directory(|d| {
+        d["version"] = json!(6);
+        d["format"] = json!(3);
+        d["start_decision"] = json!(NEW_KEY);
+    });
+    fix(&|_| {}).expect("a repair takes the decision out that the error names");
+    let beside = fix(&|d| leave(d, 2)).unwrap_err();
+    assert_eq!(unkept(&beside), [Unkept::ShardLeft(shard(2))]);
 }
 
 #[test]
@@ -1262,7 +1282,7 @@ fn a_candidate_that_fails_a_check_is_refused_ahead_of_a_compared_file_that_fails
     let refused = check(&config, &next, None).unwrap_err();
     assert_eq!(
         refused.to_string(),
-        "failed a check of the directory file: format 1, expected 2 or 3"
+        "failed a check of the directory file: format 1, expected 2 to 4"
     );
 }
 

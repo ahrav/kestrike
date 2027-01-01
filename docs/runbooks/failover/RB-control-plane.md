@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1363,6 +1363,9 @@
       - ``refused: DuplicateDisk(Host(N)): a disk of host N names the volume of an earlier entry of `disks` ``
       - ``the volume of a disk of host N: expected `vol-` and 1 to 17 lowercase hexadecimal digits``
       - `` `disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3 ``
+      - `` `start_decision` in a file of format N: raise `format` to 4 once every loop of the zone runs a build that reads format 4 ``,
+        and the same behind `` `rollback_decision` ``
+      - `` `start_decision`: expected 64 lowercase hexadecimal digits ``, and the same behind `` `rollback_decision` ``
       - `the report key of host N: expected 64 lowercase hexadecimal digits`, and the same behind
         `the request key of host N`
       - `an unknown field at line L column C`, `an unknown variant at line L column C`,
@@ -1375,8 +1378,8 @@
       - An error of the content that names what to change and lies outside the key lists: a named field other
         than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
         of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
-        field `host_roles_max`), and is none of the five of the key case below and no error of `disks`, whose
-        case follows this one. Repair it under
+        field `host_roles_max`), and is none of the five of the key case below and no error of `disks`, of
+        `start_decision` or of `rollback_decision`, whose cases follow this one. Repair it under
         [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
         only what the error names, raise `version` by one, write the new file, and check and install it as
         those rules state; the previous content at a higher version undoes it. The rules' target proof needs a running
@@ -1420,6 +1423,15 @@
         of its record's retirement leaves that record short of retired. No act follows from a record left short of
         retired: the later edit lists that entry again, also where its disk is gone, and the loop then retires it. A
         disk that its host still has goes back into the list behind a reading of the disk there.
+      - For a refusal naming `start_decision` or `rollback_decision`, use the same repair rules. Repeat if the
+        candidate check names the other field. The change
+        is a removal alone: take out the field that the line names, each time it stands, and leave `format` as it is.
+        A line on a file below format 4 names one field: take the other out as well where the file holds it. No rule
+        reads either digest ([the zone's two decisions](../../agents/reconciler.md#the-zones-two-decisions)), so the
+        removal changes no shard and no wave. Record decision-field names, not values, since a malformed value can
+        be a key that was put into the wrong field. If format 2 contains `disks` and either field, whichever is
+        reported, apply both removal branches to the same candidate. A later edit can name the
+        decision again, under format 4 once every loop of the zone runs a build that reads it.
       - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
         one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
         lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or
@@ -1459,12 +1471,13 @@
         `{escalation_owner}` with the error.
       - Every other reading has no repair in this step: a file that is absent (`No such file or directory`), is
         no regular file (`not a regular file`) or is larger than the service reads
-        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 or 3`, or a parse error
+        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2 to 4`, or a parse error
         that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
         error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany` and
         `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
         hold) and name no entry, and an error that the owner and mode do not explain. The line
-        `format 3, expected 2` is an earlier build's over a file of format 3: the installed executable is behind
+        `format 3, expected 2` is an earlier build's over a file of format 3, and `format 4, expected 2 or 3` one
+        over a file of format 4: the installed executable is behind
         the file ([RB-rollback](RB-rollback.md#what-the-code-does)). A file of format 1 holds
         report keys alone: a changed number leaves its planned-request keys missing, and the key case above
         gives every new key to `{key_custodian}`. Keep the unit stopped and escalate to `{escalation_owner}`.

@@ -205,8 +205,9 @@ configuration, and no command ends by that signal.
   `tick 7: directory file <path>: No such file or directory (os error 2)`.
   The loop admits a reread directory when it repeats the
   one it last admitted, with the same listing (hosts, shards, disks,
-  `zone_hold` and `host_roles_max`) and the same report and request keys at
-  the same `version`, or its successor: a higher `version` that keeps every
+  `zone_hold` and `host_roles_max`), the same two decisions and the same
+  report and request keys at the same `version`, or its successor: a higher
+  `version` that keeps every
   host it listed, with its instance and zone, and every retired host
   retired. A
   report or request key edit at the same `version` is therefore refused like
@@ -322,7 +323,7 @@ configuration, and no command ends by that signal.
   `configuration file: a format other than 2` behind the configuration's
   path, or the sentence on `replacement` for format 1
   ([Configuration file](#configuration-file)), and
-  `format N, expected 2 or 3` for a directory file, behind
+  `format N, expected 2 to 4` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
   of the `uncompared` line for the compared file. A file with no `format`
   reads a parse error that names the missing field in the same places. It
@@ -364,7 +365,12 @@ configuration, and no command ends by that signal.
   with its instance and placement, a host's state, partition, color and
   replaced keys, and a shard added, removed or given another layout, each by
   number, and a disk added with its host, reach and size, removed, or given
-  another of the three, by its volume ID. A changed layout prints each value that moved with its old and
+  another of the three, by its volume ID. A change of a named decision reads
+  `start_decision named, <digest>`, `start_decision dropped, <digest>` or
+  `start_decision replaced, <digest> -> <digest>`, the former digest ahead
+  of the new one, and the same behind `rollback_decision`. Both stand ahead
+  of the hosts' phrases, with each digest as its file spells it
+  ([the zone's two decisions](#the-zones-two-decisions)). A changed layout prints each value that moved with its old and
   its new one, and an added shard prints its four values. A phrase holds
   no key: beside each added or replaced key it holds the SHA-256 of the
   key's 32 bytes, the bytes that the file's 64 digits spell, so
@@ -471,7 +477,8 @@ configuration, and no command ends by that signal.
   Under `--uncompared` both commands compare what the failing file lets
   them read. Where its format, its shape and its values read, as in a file
   whose listing fails a check, a file of another zone and a file that
-  lists `disks` under format 2, they hold the candidate to its hosts, its
+  lists `disks` or names a decision under a format that does not admit the
+  field, they hold the candidate to its hosts, its
   shards, its `zone_hold` and its `host_roles_max`.
   Every host that the failing file lists stays listed, a host that it
   lists twice among them. Every listed host but the one that the file's
@@ -490,8 +497,8 @@ configuration, and no command ends by that signal.
   instance that the error's host shares goes to no other host, and no host
   and no shard leaves the listing: the loop gives a shard that its
   directory leaves out no row, no takeover and no alarm. The rows of
-  `disks` are compared with nothing here, so hold them to the file as
-  found by the printed listing. A failing file whose format, shape or values do not read, and one
+  `disks` and the two decisions are compared with nothing here, so hold
+  them to the file as found by the printed listing. A failing file whose format, shape or values do not read, and one
   that fails a check of the file itself, is compared with nothing.
 
   A repair's `version` lies above the `version` of the file at the
@@ -3041,14 +3048,16 @@ an earlier time.
 
 ## Directory file
 
-One JSON object, `"format": 2` or `"format": 3`, private to the service's
-user (owner-only permissions), since it holds keys. It lists `version`,
+One JSON object, `"format": 2`, `"format": 3` or `"format": 4`, private to
+the service's user (owner-only permissions), since it holds keys. It lists `version`,
 `zone`, `zone_hold`, `host_roles_max`, `hosts` (`host`, `instance`,
 `zone`, `partition`, `color`, `state` as `active`, `draining` or `retired`), `shards` (`shard`,
 `layout`), `report_keys` and `request_keys` (each `host`, `key` as 64
 lowercase hexadecimal digits): the report key and the planned-request key of
-every listed host, and no other kind of key. A file of format 3 may also
-hold `disks` ([the zone's local disks](#the-zones-local-disks)). A file of
+every listed host, and no other kind of key. A file of format 3 or 4 may also
+hold `disks` ([the zone's local disks](#the-zones-local-disks)), and a file
+of format 4 `start_decision` and `rollback_decision`
+([the zone's two decisions](#the-zones-two-decisions)). A file of
 format 1, which holds report keys alone, is refused by its format. Its
 `zone` must be the configuration's. A shard's `layout` (`units`, `slots`,
 `slot_units`, `entries`) is the layout of its standing volumes. A
@@ -3163,7 +3172,7 @@ file, of two hosts and two shards. Each entry of `hosts`, `shards`,
 two, and a file that lacks one of them is refused with `missing field`
 and the field's name. A zone's first file takes any `version`, and each
 later file a higher one, so the example starts at 1. It states `format`
-2, since it lists no `disks`.
+2, since it lists no `disks` and names no decision.
 
 ```json
 {
@@ -3997,8 +4006,8 @@ whether or not it lists a disk. A running loop of that build prints
 and takes no step. A start of it exits 2, and the unit is not started again
 (`RestartPreventExitStatus` lists 2). So every loop of the zone runs a build
 that reads format 3 ahead of the first edit that writes it:
-`kestrike-reconciler --version` prints `family=directory reads=2-3` for such
-a build and `reads=2-2` for an earlier one. A rollback to an earlier build
+`kestrike-reconciler --version` prints `family=directory reads=2-3` or
+`reads=2-4` for such a build and `reads=2-2` for an earlier one. A rollback to an earlier build
 takes the other order: first the file goes back to format 2 without `disks`,
 by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
 and the running loop admits it, and then the earlier build starts
@@ -4028,6 +4037,54 @@ edit that lists a disk, a person therefore reads the disk blank on its host
 and binds it there under the volume ID that the entry names. Two more rules
 for that person, on a disk's size and on how long it stays listed, stand with
 [the edit rules](../runbooks/failover/README.md#editing-the-directory-file).
+
+### The zone's two decisions
+
+A file of format 4 may name two decisions of the zone: `start_decision`, the
+one to start a deploy wave, and `rollback_decision`, the one to roll a wave
+back. Each value is the SHA-256 of the decision's bytes, as 64 lowercase
+hexadecimal digits. Each field is optional by itself, and an absent one names
+no decision.
+
+No rule reads either digest. The deploy phase and its gate take nothing from
+the two fields: a named digest starts and permits no wave, and an absent or
+dropped one refuses and stops none. No program checks that a digest belongs to
+a decision. Step 3 of RB-control-plane names the fields for removal; it does
+not ask for a decision digest. The loop admits the two with the file, and its
+`admitted` line, `check` and `install` print each change of them ([Commands](#commands)). The listing of a first file and of a
+candidate under `--uncompared` prints
+`start_decision <digest>, not compared` and
+`rollback_decision <digest>, not compared` for the ones the candidate names,
+and nothing for an absent one: check a first listing against the approved
+values or absence; under `--uncompared`, check the intended edits against the
+file as found. A digest is
+public, so each line prints it as the file spells it: write no key into either
+field.
+
+A `reads=2-4` build refuses either field by name in an otherwise valid file of
+format 2 or 3, as
+`` `start_decision` in a file of format 3: raise `format` to 4 once every loop of the zone runs a build that reads format 4 ``,
+and `check` of the status document reads `Decision`. In format 4, a string
+with the wrong length or digits reads
+`` `start_decision`: expected 64 lowercase hexadecimal digits ``, or the same
+behind `` `rollback_decision` ``, and `check` reads `Value`. `null` is no
+absent field: it reads `a value of the wrong type`.
+
+An edit that names, drops or replaces a decision takes a higher `version`, as
+every edit does. The loop holds a later version to neither digest.
+
+A build reporting `family=directory reads=2-3` refuses a file of format 4
+whole, whether or not it names a decision. A running loop of that build prints
+`directory file <path>: format 4, expected 2 or 3` at each tick, reads no
+shard and takes no step, and a start of it exits 2. So every loop of the zone
+runs a build that reads format 4 ahead of the first edit that writes it:
+`kestrike-reconciler --version` prints `family=directory reads=2-4` for such a
+build. A rollback to a build that reads format 3 at most takes the other
+order: first the file goes back to a format that build reads, without the two
+fields and, for format 2, without `disks`, by
+[the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
+and the running loop admits it, and then the earlier build starts
+([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
 
 ## Status key file
 
@@ -4726,7 +4783,7 @@ The files:
   read of its bytes failed, as `NotFound` or `PermissionDenied`. A `check`
   reads `Zone` for a file of another zone; `Relative`, `NotRegular`,
   `Owner`, `Writable`, `Shared` or `TooLarge(<bytes>)` for a check of the
-  file ([Commands](#commands)); `Syntax`, `Format`, `Disks` or `Value` for a check
+  file ([Commands](#commands)); `Syntax`, `Format`, `Disks`, `Decision` or `Value` for a check
   of its shape; the listing refusal in the journal's form, as
   `MissingKey(Host(12))`; and the zone loop's own name for its refusal, as
   `Directory`, where the loop refuses a directory that passed the

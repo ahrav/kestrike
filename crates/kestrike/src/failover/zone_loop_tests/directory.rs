@@ -476,6 +476,47 @@ fn a_change_of_one_disk_breaks_the_repeat_and_its_order_does_not() {
 }
 
 #[test]
+fn a_change_of_one_named_decision_breaks_the_repeat_and_a_later_version_makes_it() {
+    let base = listing(2, 1);
+    let named = |version: u64, start: Option<[u8; 32]>, rollback: Option<[u8; 32]>| {
+        let mut listing = base.clone();
+        listing.version = version;
+        build(listing).unwrap().deciding(start, rollback)
+    };
+    let bare = build(base.clone()).unwrap();
+    assert_eq!(
+        (bare.start_decision(), bare.rollback_decision()),
+        (None, None)
+    );
+    let (start, rollback) = (Some([0x51; 32]), Some([0x52; 32]));
+    let held = named(1, start, rollback);
+    assert_eq!(held.start_decision(), start);
+    assert_eq!(held.rollback_decision(), rollback);
+    assert!(named(1, start, rollback).repeats(&held));
+    let other = Some([0x53; 32]);
+    let changed = [
+        ("start dropped", None, rollback),
+        ("rollback dropped", start, None),
+        ("start replaced", other, rollback),
+        ("rollback replaced", start, other),
+        ("exchanged", rollback, start),
+    ];
+    for (what, start, rollback) in changed {
+        let next = named(1, start, rollback);
+        assert!(!next.repeats(&held), "{what}");
+        assert!(!held.repeats(&next), "{what}");
+        assert_eq!(
+            next.succeeds(&held),
+            Err(SuccessionRefusal::Version),
+            "{what}"
+        );
+        assert_eq!(named(2, start, rollback).succeeds(&held), Ok(()), "{what}");
+        let back = named(2, held.start_decision(), held.rollback_decision());
+        assert_eq!(back.succeeds(&next), Ok(()), "{what}");
+    }
+}
+
+#[test]
 fn each_projection_refuses_the_other_projections_keys() {
     let listing = listing(3, 1);
     let mut report = report_keys(&listing);

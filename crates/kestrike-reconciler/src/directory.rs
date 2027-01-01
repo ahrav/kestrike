@@ -1,13 +1,13 @@
 //! The fleet directory file: one JSON object with the fields of `zone_loop::directory::Listing`, each host's
-//! placement inline, and the report key and the planned-request key of every listed host. [`read`] rejects unknown
-//! fields and checks the listing through `Directory::new`, so a returned directory holds the reconciler projection's
-//! keys only (DERIVED-KEYS-ONLY) and passes ONE-IDENTITY. The file holds keys, so it must be private to the
-//! process's user.
+//! placement inline, the report key and the planned-request key of every listed host, and the two decision digests of
+//! `Directory::deciding`. [`read`] rejects unknown fields and checks the listing through `Directory::new`, so a
+//! returned directory holds the reconciler projection's keys only (DERIVED-KEYS-ONLY) and passes ONE-IDENTITY. The
+//! file holds keys, so it must be private to the process's user.
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
 //! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
-//! and the host or shard number; a listing refusal names its check, with the host or shard number where the check
-//! has one, and the condition the check refuses ([`condition`]).
+//! and, in an entry of a list, the host or shard number; a listing refusal names its check, with the host or shard
+//! number where the check has one, and the condition the check refuses ([`condition`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,9 +29,13 @@ use serde::Deserialize;
 use crate::file::{self, Access, FileError};
 
 /// The lowest and the highest format that [`read`] takes.
-pub const READS: (u32, u32) = (2, 3);
+pub const READS: (u32, u32) = (2, 4);
 /// The first format that admits `disks`.
 const DISKS: u32 = 3;
+/// The first format that admits `start_decision` and `rollback_decision`.
+const DECISIONS: u32 = 4;
+pub(crate) const START_DECISION: &str = "start_decision";
+pub(crate) const ROLLBACK_DECISION: &str = "rollback_decision";
 pub const LIMIT: u64 = 4 << 20;
 /// `SUCCESSION` describes which listings a loop admits after its last admission (`Directory::repeats`,
 /// `Directory::succeeds`).
@@ -48,8 +52,10 @@ pub enum DirectoryError {
     Format(u32),
     /// The file holds `disks` under this format, which is below [`DISKS`].
     Disks(u32),
-    /// A host or shard number of zero, a malformed instance or volume ID, or a key other than 64 lowercase
-    /// hexadecimal digits.
+    /// The file names a decision in this field under this format, which is below [`DECISIONS`].
+    Decision(&'static str, u32),
+    /// A host or shard number of zero, a malformed instance or volume ID, or a key or a decision's digest other than
+    /// 64 lowercase hexadecimal digits.
     Value(String),
     /// `Directory::new` refused the listing. The text is `refused: `, the refusal's `Debug` form, then
     /// [`condition`]'s words for it.
@@ -62,17 +68,23 @@ impl fmt::Display for DirectoryError {
             Self::File(error) => write!(f, "{error}"),
             Self::Syntax(error) => write!(f, "{error}"),
             Self::Format(format) => {
-                write!(f, "format {format}, expected {} or {}", READS.0, READS.1)
+                write!(f, "format {format}, expected {} to {}", READS.0, READS.1)
             }
-            Self::Disks(format) => write!(
-                f,
-                "`disks` in a file of format {format}: raise `format` to {DISKS} once every loop of the zone runs a \
-                 build that reads format {DISKS}"
-            ),
+            Self::Disks(format) => early(f, "disks", *format, DISKS),
+            Self::Decision(field, format) => early(f, field, *format, DECISIONS),
             Self::Value(value) => f.write_str(value),
             Self::Refused(refusal) => write!(f, "refused: {refusal:?}: {}", condition(refusal)),
         }
     }
+}
+
+/// The refusal of `field` in a file of `format`, which is below `admits`, the first format that admits the field.
+fn early(f: &mut fmt::Formatter<'_>, field: &str, format: u32, admits: u32) -> fmt::Result {
+    write!(
+        f,
+        "`{field}` in a file of format {format}: raise `format` to {admits} once every loop of the zone runs a build \
+         that reads format {admits}"
+    )
 }
 
 /// The condition `Directory::new` refuses under `refusal`, in this module's words and in numbers: a host or shard
@@ -159,6 +171,10 @@ struct DirectoryFile {
     request_keys: Vec<Object<KeyFile>>,
     #[serde(default, deserialize_with = "crate::config::present")]
     disks: Option<Vec<Object<DiskFile>>>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    start_decision: Option<String>,
+    #[serde(default, deserialize_with = "crate::config::present")]
+    rollback_decision: Option<String>,
 }
 
 /// A record that decodes only from a JSON object, so each value binds to its field by name.
@@ -296,6 +312,19 @@ fn key(text: &str, kind: &str, host: u64) -> Result<[u8; 32], DirectoryError> {
     })
 }
 
+/// The digest that the file's `field` names, `None` for an absent field, or the [`DirectoryError::Value`] that names
+/// the field and the digits a digest holds.
+fn decision(digits: Option<String>, field: &str) -> Result<Option<[u8; 32]>, DirectoryError> {
+    let Some(digits) = digits else {
+        return Ok(None);
+    };
+    file::key(&digits).map(Some).ok_or_else(|| {
+        DirectoryError::Value(format!(
+            "`{field}`: expected 64 lowercase hexadecimal digits"
+        ))
+    })
+}
+
 /// `Keys` retains the checked directory file's report and planned-request keys for comparison across listings.
 /// [`Keys::replaced`] identifies key changes by host number.
 pub struct Keys {
@@ -344,8 +373,9 @@ impl Keys {
 ///
 /// The first failed check, in order: the file read ([`DirectoryError::File`]), the `format` field, read alone
 /// ([`DirectoryError::Format`], or [`DirectoryError::Syntax`] without one), the JSON shape
-/// ([`DirectoryError::Syntax`]), then in file order each host's number and instance,
-/// each shard's number and each key's digits and host ([`DirectoryError::Value`]), then `Directory::new`
+/// ([`DirectoryError::Syntax`]), a field that the file's format does not admit ([`DirectoryError::Disks`], then
+/// [`DirectoryError::Decision`]), then each host's number and instance, each shard's number, each key's digits and
+/// host, each disk's host and volume and each decision's digits ([`DirectoryError::Value`]), then `Directory::new`
 /// ([`DirectoryError::Refused`]).
 pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryError> {
     read_keyed(path).map(|(directory, _)| directory)
@@ -368,9 +398,11 @@ pub(crate) fn checked(
         listing,
         keys,
         held,
+        start,
+        rollback,
     } = values(bytes, true)?;
     let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
-    Ok((directory, held))
+    Ok((directory.deciding(start, rollback), held))
 }
 
 /// `Values` holds parsed directory data before `Directory::new` checks the listing and keys.
@@ -378,6 +410,8 @@ struct Values {
     listing: Listing,
     keys: Vec<(Host, DerivedKey)>,
     held: Keys,
+    start: Option<[u8; 32]>,
+    rollback: Option<[u8; 32]>,
 }
 
 /// `hosts` preserves duplicate host entries from the file.
@@ -405,8 +439,8 @@ impl Rows {
     }
 }
 
-/// `rows` accepts otherwise valid files containing `disks` in readable formats below [`DISKS`]; [`checked`]
-/// rejects them.
+/// `rows` accepts otherwise valid files containing `disks` or a decision in readable formats that do not admit the
+/// field; [`checked`] rejects them.
 pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
     let Values { listing, keys, .. } = values(bytes, false).ok()?;
     Some(Rows {
@@ -449,15 +483,25 @@ pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
     }
 }
 
-/// With `disks_by_format` set, `values` returns [`DirectoryError::Disks`] for `disks` below format [`DISKS`].
-fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError> {
+/// With `by_format` set, `values` returns [`DirectoryError::Disks`] or [`DirectoryError::Decision`] for a field below
+/// the first format that admits it.
+fn values(bytes: &[u8], by_format: bool) -> Result<Values, DirectoryError> {
     let format = file::format(bytes).map_err(|error| syntax(&error))?;
     if format < READS.0 || READS.1 < format {
         return Err(DirectoryError::Format(format));
     }
     let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
-    if disks_by_format && parsed.disks.is_some() && format < DISKS {
+    if by_format && parsed.disks.is_some() && format < DISKS {
         return Err(DirectoryError::Disks(format));
+    }
+    if by_format && format < DECISIONS {
+        let fields = [
+            (START_DECISION, &parsed.start_decision),
+            (ROLLBACK_DECISION, &parsed.rollback_decision),
+        ];
+        if let Some((field, _)) = fields.iter().find(|(_, digits)| digits.is_some()) {
+            return Err(DirectoryError::Decision(field, format));
+        }
     }
     let zone = Zone(parsed.zone);
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
@@ -534,6 +578,8 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
         listing,
         keys,
         held,
+        start: decision(parsed.start_decision, START_DECISION)?,
+        rollback: decision(parsed.rollback_decision, ROLLBACK_DECISION)?,
     })
 }
 
