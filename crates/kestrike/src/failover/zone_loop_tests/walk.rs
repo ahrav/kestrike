@@ -921,11 +921,20 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert!(inside, "the new loop names nobody in the hour");
         let (_, outcomes) = walk.tick();
         let warming = walk.parts.last().unwrap().flags.warm_up;
-        acts.extend(advanced(&outcomes).into_iter().map(|act| (warming, act)));
+        acts.push((warming, advanced(&outcomes)));
     }
     let named_us = walk.now - TICK;
+    let warm = acts.iter().take_while(|(warming, _)| *warming).count();
+    let (held, enrolling) = acts.split_at(warm);
+    assert!(
+        warm > 0 && held.iter().all(|(_, acts)| acts.is_empty()),
+        "{acts:?}"
+    );
+    let enrolling: Vec<(bool, &str)> = (enrolling.iter())
+        .flat_map(|(warming, acts)| acts.iter().map(|&act| (*warming, act)))
+        .collect();
     let enrollment = ["reserve", "record", "attach", "designate"];
-    assert_eq!(acts, enrollment.map(|act| (false, act)));
+    assert_eq!(enrolling, enrollment.map(|act| (false, act)));
     let named = (slot_host(&walk.cell, 1), walk.cell.shard(1).standby);
     assert_eq!(named, (Some(third), Some(third)));
 
