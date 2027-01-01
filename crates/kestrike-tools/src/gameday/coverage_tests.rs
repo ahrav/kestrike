@@ -1326,6 +1326,119 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
     }
 }
 
+fn unstopped(fixture: &mut Fixture) {
+    fixture.drop_file("injection/stop.json");
+    fixture.drop_file("injection/stopped.json");
+}
+
+/// The run window from `start` in intervals of `interval` seconds.
+fn run_in(start: i64, interval: i64) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        update(
+            field_mut(fixture.package(), "run"),
+            &[("start", int(start))],
+        );
+        update(fixture.package(), &[("interval", int(interval))]);
+    }
+}
+
+/// A request of the baseline window that the evidence does not count raises the baseline's rate by one over
+/// that window's length, and an interval's rate by one over its own length where the request falls in it. So
+/// an interval's excess stands with each count of such requests only where all of them fall in the interval
+/// and the interval is no longer than the baseline window. Eight requests that the log lacks undo the excess
+/// of the second row, and one undoes that of the third. The bound is 1 request/s where no row names it.
+#[test]
+fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_interval() {
+    let judging = Judging::blocked_alone();
+    let confirmed = |rate: &str| {
+        (
+            text("unobserved"),
+            text(guardrail("origin-load")),
+            Value::Bool(true),
+            vec![UNMET.to_owned(), rate.to_owned()],
+        )
+    };
+    let withheld = origin_unobserved(&[UNMET]);
+    let (from_90, from_80) = (run_in(90, 10), run_in(80, 10));
+    let (at_92, at_82) = (requested_at(&[92.0; 12]), requested_at(&[82.0; 12]));
+    let to_95 = collected("origin.jsonl", "to", int(95));
+    let to_85 = collected("origin.jsonl", "to", int(85));
+    let in_nineties = run_in(40, 90);
+    let behind = requested_at(&[110.0, 111.0, 112.0, 113.0, 114.0]);
+    let from_80_on = collected_from("origin.jsonl", int(80));
+    let error = clock_error(int(3));
+    let (unsent_at_100, back_at_102) = (aborted("signal", None, 100), restored(int(102)));
+    let (unsent_at_95, back_at_101) = (aborted("signal", None, 95), restored(int(101)));
+    let four = requested_at(&[50.0, 51.0, 99.0, 99.5]);
+    let rows: [(&str, Plants<'_>, _); 5] = [
+        (
+            // m requests in [95, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
+            "the log lacks [95, 100), which lies in the interval [90, 100)",
+            vec![&from_90, &unstopped, &at_92, &to_95],
+            confirmed(
+                "[90, 100) holds 12 origin requests in 10 s against the baseline's 12 in 100 s",
+            ),
+        ),
+        (
+            // 8 requests in [90, 100) leave 12 / 10 - 20 / 100 and 8 / 10 - 20 / 100, both within 1.
+            "the log lacks [85, 100), which reaches past the interval [80, 90)",
+            vec![&from_80, &unstopped, &at_82, &to_85],
+            withheld.clone(),
+        ),
+        (
+            // A bound of 0.05: 5 / 90 is above it, and a request at 75 leaves 6 / 90 - 1 / 30 below it.
+            "the log lacks [70, 80), which lies in an interval longer than the baseline window",
+            vec![
+                &run_from_before_the_baseline,
+                &in_nineties,
+                &unstopped,
+                &low_bound,
+                &behind,
+                &from_80_on,
+            ],
+            withheld.clone(),
+        ),
+        (
+            // A bound of 0.05: observation ends at 99 and counts neither request behind it, and with them
+            // the interval [40, 70) and the baseline window [70, 100) hold 2 requests in 30 s each.
+            "the log is whole, and observation ends at 99, inside the baseline window",
+            vec![
+                &run_from_before_the_baseline,
+                &unstopped,
+                &low_bound,
+                &four,
+                &error,
+                &unsent_at_100,
+                &back_at_102,
+            ],
+            withheld,
+        ),
+        (
+            // m requests in [98, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
+            "the log is whole, and observation ends at 98, inside the interval [90, 100)",
+            vec![
+                &from_90,
+                &unstopped,
+                &at_92,
+                &error,
+                &unsent_at_95,
+                &back_at_101,
+            ],
+            confirmed(
+                "[90, 100) holds 12 origin requests in 10 s against the baseline's 12 in 100 s",
+            ),
+        ),
+    ];
+    let given = |(name, plants, _): &(&'static str, Plants<'_>, Entry)| {
+        (*name, origin_entry(&judging, plants))
+    };
+    let stated =
+        |(name, _, expected): &(&'static str, Plants<'_>, Entry)| (*name, expected.clone());
+    let found: Vec<(&str, Entry)> = rows.iter().map(given).collect();
+    let expected: Vec<(&str, Entry)> = rows.iter().map(stated).collect();
+    assert_eq!(found, expected);
+}
+
 fn activated_again(fixture: &mut Fixture) {
     activation("h2", "s4", 3, 2, int(200))(fixture);
 }

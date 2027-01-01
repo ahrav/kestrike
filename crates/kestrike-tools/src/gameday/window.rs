@@ -260,7 +260,9 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// clock error of the stop, each counted in its own span or the first graded span, whichever is later, is
 /// an unknown. A request stamped inside the baseline window and within the clock error of the stop
 /// counts in the baseline only for the first comparison, so a
-/// span with no undecided request of its own can be an unknown.
+/// span with no undecided request of its own can be an unknown. A finding also needs its excess to stand with
+/// each count of origin requests in the parts of the baseline window that [`Baseline::of`] leaves uncounted;
+/// a span above the budget on the counted requests alone is an unknown.
 /// With no origin-load budget the rule reads `unobserved` and reads no row.
 ///
 /// # Panics
@@ -272,16 +274,104 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         let detail = "the origin-load budget has neither a catalog value nor a working value";
         return (Word::Unobserved, vec![Text::from(detail)], false);
     };
+    let requests = rows(observed, "origin.jsonl");
+    origin_rates_over(&Baseline::of(observed), requests, observed, facts, bound)
+}
+
+fn origin_rates_over(
+    base: &Baseline<'_>,
+    requests: &[Value],
+    observed: &Observed<'_>,
+    facts: &Facts,
+    bound: &Value,
+) -> RuleResult {
     let p = observed.package();
     origin_rates(
-        checked_member(p, "baseline"),
+        base,
         checked_member(p, "run"),
         checked_member(p, "interval"),
-        rows(observed, "origin.jsonl"),
+        requests,
         bound,
         facts.stop(),
         facts.error(),
     )
+}
+
+/// The baseline window, and the parts of it whose origin requests the evidence does not count, each as its
+/// start and its end.
+struct Baseline<'v> {
+    window: &'v Value,
+    uncounted: Vec<(Decimal, Decimal)>,
+}
+
+impl<'v> Baseline<'v> {
+    /// The evidence counts the requests from the start of the span of `origin.jsonl` to its end or to the end
+    /// of observation, whichever is earlier.
+    fn of(observed: &'v Observed<'_>) -> Self {
+        let window = checked_member(observed.package(), "baseline");
+        let (start, end) = (time_at(window, "start"), time_at(window, "end"));
+        let span = origin_span(observed);
+        let counted_to = time_at(span, "to").min(observed.end().clone());
+        let ahead = (start.clone(), time_at(span, "from").min(end.clone()));
+        let behind = (counted_to.max(start), end);
+        let uncounted = [ahead, behind].into_iter().filter(|(from, to)| from < to);
+        Self {
+            window,
+            uncounted: uncounted.collect(),
+        }
+    }
+}
+
+fn origin_span<'v>(observed: &'v Observed<'_>) -> &'v Value {
+    let coverage = observed.file("coverage.json");
+    checked_object(coverage.expect("the layout requires it"))
+        .get("origin.jsonl")
+        .expect("the layout covers each collected file")
+}
+
+/// `unverified_excess` names the part of the baseline window that the span of `origin.jsonl` covers, where the
+/// evidence leaves a part of that window uncounted and an interval is above the budget on the counted
+/// requests. Under a met reach such an interval's requests follow the stop, and so the baseline window's end:
+/// observation then ends behind that window, and the span alone leaves the part uncounted.
+pub fn unverified_excess(observed: &Observed<'_>, facts: &Facts) -> Option<Text> {
+    let bound = facts.bound("origin-load")?;
+    let base = Baseline::of(observed);
+    if base.uncounted.is_empty() {
+        return None;
+    }
+    let counted = Baseline {
+        uncounted: Vec::new(),
+        ..base
+    };
+    let requests = rows(observed, "origin.jsonl");
+    let (word, _, _) = origin_rates_over(&counted, requests, observed, facts, bound);
+    if word != Word::Disproven {
+        return None;
+    }
+    let at = |span, key| checked_field(span, key);
+    let (start, end) = (at(base.window, "start"), at(base.window, "end"));
+    let span = origin_span(observed);
+    let (from, to) = (at(span, "from"), at(span, "to"));
+    let low = if number(from) > number(start) {
+        from
+    } else {
+        start
+    };
+    let high = if number(to) < number(end) { to } else { end };
+    let part = if number(low) < number(high) {
+        said!(str_of(low), " to ", str_of(high))
+    } else {
+        Text::from("no part")
+    };
+    Some(said!(
+        "the collection of origin.jsonl covers ",
+        part,
+        " of the baseline window [",
+        str_of(start),
+        ", ",
+        str_of(end),
+        "), so the excess above the baseline's rate is unverified"
+    ))
 }
 
 /// `origin_rates` compares each interval's origin request rate, less the baseline window's, with
@@ -292,13 +382,14 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// stop on an interval's edge cuts no interval. A row within a nonzero clock error `error` of the stop
 /// counts apart, as undecided, in the first graded interval at the earliest; at a zero `error` a row at
 /// the stop is surely at or after it. An interval over the bound on its sure count is a finding, which meets the
-/// guardrail; otherwise, the interval is unknown if `n + more` exceeds the budget against the baseline
+/// guardrail, where that excess stands with each count of requests in the uncounted parts of `base`;
+/// otherwise, the interval is unknown if `n + more` exceeds the budget against the baseline
 /// rate computed from `base_n - blur`, even when `more` is zero. Each sentence states the baseline's
 /// whole count and, where some rows of the baseline window are undecided, their count. The sentence of a
 /// rule that holds ends with the graded interval whose rows, the undecided ones included, are the most for
 /// its length, the earliest of equals, or says that no interval holds a row.
 fn origin_rates(
-    base: &Value,
+    base: &Baseline<'_>,
     run: &Value,
     interval: &Value,
     rows: &[Value],
@@ -306,6 +397,7 @@ fn origin_rates(
     stop: Option<&Value>,
     error: &Decimal,
 ) -> RuleResult {
+    let window = base.window;
     let step = number(interval);
     let (start, end) = (time_at(run, "start"), time_at(run, "end"));
     let since = stop.map_or_else(|| start.clone(), |stop| start.clone().max(number(stop)));
@@ -314,14 +406,14 @@ fn origin_rates(
     let next = &cut + &one;
     let fold = since > &start + &cut.product(&step) && &start + &next.product(&step) < end;
     let first = if fold { next.clone() } else { cut.clone() };
-    let base_len = &time_at(base, "end") - &time_at(base, "start");
+    let base_len = &time_at(window, "end") - &time_at(window, "start");
     let limit = number(bound);
     let (mut base_n, mut blur) = (0_usize, 0_usize);
     let (mut counts, mut unsure) = (BTreeMap::new(), BTreeMap::new());
     for row in rows {
         let at = checked_field(row, "time");
         let side = stop.map_or(Some(true), |stop| later(at, stop, error));
-        if inside(at, base) {
+        if inside(at, window) {
             base_n += 1;
             blur += usize::from(side.is_none());
         }
@@ -400,7 +492,17 @@ fn origin_rates(
                 k > 0
             }
         };
-        if exceeds(n, base_n) {
+        // A request in an uncounted part adds `1 / base_len` to the baseline's rate. Where it is surely
+        // behind the stop and in this interval, it adds `1 / span` to the interval's, so no count of such
+        // requests lowers the excess of a span no longer than the baseline window.
+        let stands = || {
+            base.uncounted.iter().all(|(from, to)| {
+                let behind =
+                    stop.is_none_or(|stop| later_exact(from, &number(stop), error) == Some(true));
+                behind && lo <= *from && *to <= hi && span <= base_len
+            })
+        };
+        if exceeds(n, base_n) && stands() {
             over.push(text);
         } else if exceeds(n + more, base_n - blur) {
             maybe.push(text);

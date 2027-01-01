@@ -1,9 +1,11 @@
 //! Each expected value is the script's rule function on the same evidence under Python 3.9.25, written
 //! as Python's `repr` of its `(result, detail, guardrail met)`.
 
+use std::collections::BTreeSet;
+
 use super::{
-    no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load, origin_rates,
-    standby_again, witness_first_hit,
+    Baseline, no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load,
+    origin_rates, standby_again, witness_first_hit,
 };
 use crate::decimal::Decimal;
 use crate::gameday::constants::{MAX_INTERVALS, WRITTEN_GUARDRAILS};
@@ -937,10 +939,25 @@ fn origin_rows<T: AsRef<str>>(times: &[T]) -> Vec<Value> {
 }
 
 /// `origin_rates` over hand-made windows, an interval and origin rows at `times`, under the bound
-/// `bound`.
+/// `bound`, with each request of the baseline window counted.
 fn rates_by(
     bound: &str,
     (base, run): (&Value, &Value),
+    interval: &str,
+    times: &[impl AsRef<str>],
+    stop: Option<&str>,
+    error: &str,
+) -> RuleResult {
+    let base = Baseline {
+        window: base,
+        uncounted: Vec::new(),
+    };
+    rates_over(bound, (&base, run), interval, times, stop, error)
+}
+
+fn rates_over(
+    bound: &str,
+    (base, run): (&Baseline<'_>, &Value),
     interval: &str,
     times: &[impl AsRef<str>],
     stop: Option<&str>,
@@ -1223,6 +1240,85 @@ fn the_held_sentence_names_the_graded_interval_of_the_highest_rate_and_the_earli
             "{name}"
         );
     }
+}
+
+/// A finding over a baseline window [2, 6) with uncounted parts is a finding over the whole window with no
+/// request in those parts, with one and with 24, at either end of a part. 24 are enough: 6 requests in an
+/// interval of 6 s fall to the baseline's rate at 12 more in both, and 6 in 1 s at 24 in the baseline alone.
+#[test]
+fn a_finding_over_an_uncounted_part_is_one_that_no_count_of_requests_there_undoes() {
+    let window_of = |start: f64, end: f64| window(&start.to_string(), &end.to_string());
+    let base = window_of(2.0, 6.0);
+    let exactly = |t: f64| exact(&value(&t.to_string())).expect("a time is a number");
+    let intervals = |(word, detail, _): RuleResult| -> BTreeSet<String> {
+        let over = detail.iter().filter(|_| word == Word::Disproven);
+        over.map(|line| {
+            let line = line.to_string();
+            let (interval, _) = line
+                .split_once(" holds ")
+                .expect("a finding names its interval");
+            interval.to_owned()
+        })
+        .collect()
+    };
+    let parts: [&[(f64, f64)]; 5] = [
+        &[(2.0, 3.0)],
+        &[(2.0, 4.0)],
+        &[(4.0, 6.0)],
+        &[(5.0, 6.0)],
+        &[(2.0, 3.0), (5.0, 6.0)],
+    ];
+    let stops = [None, Some("2"), Some("3"), Some("5")];
+    let (mut stood, mut undone) = (0, 0);
+    for (start, step) in [0.0, 2.0, 4.0, 5.0]
+        .into_iter()
+        .flat_map(|start| [1.0, 4.0, 6.0].map(|step| (start, step)))
+    {
+        let run = window_of(start, start + step * ((8.0 - start) / step).ceil());
+        for (stop, error) in stops
+            .into_iter()
+            .flat_map(|stop| ["0", "1"].map(|error| (stop, error)))
+        {
+            let graded = |times: &[f64], uncounted: &[(f64, f64)]| {
+                let base = Baseline {
+                    window: &base,
+                    uncounted: (uncounted.iter())
+                        .map(|(from, to)| (exactly(*from), exactly(*to)))
+                        .collect(),
+                };
+                let times: Vec<String> = times.iter().map(f64::to_string).collect();
+                let step = step.to_string();
+                intervals(rates_over("0.5", (&base, &run), &step, &times, stop, error))
+            };
+            for (uncounted, at, count) in parts.into_iter().flat_map(|uncounted| {
+                let counted = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]
+                    .into_iter()
+                    .filter(|at| !uncounted.iter().any(|(from, to)| from <= at && at < to));
+                counted.flat_map(move |at| [2, 6].map(|count| (uncounted, at, count)))
+            }) {
+                let times = vec![at; count];
+                let counted = graded(&times, &[]);
+                let mut kept = counted.clone();
+                for (more, added) in uncounted
+                    .iter()
+                    .flat_map(|(from, to)| [*from, to - 0.25])
+                    .flat_map(|more| [1, 24].map(|added| (more, added)))
+                {
+                    let filled = graded(&[times.clone(), vec![more; added]].concat(), &[]);
+                    kept.retain(|interval| filled.contains(interval));
+                }
+                assert_eq!(
+                    graded(&times, uncounted),
+                    kept,
+                    "{count} requests at {at}, without {uncounted:?}, run from {start} in steps of \
+                     {step}, stop {stop:?}, clock error {error}"
+                );
+                stood += kept.len();
+                undone += counted.len() - kept.len();
+            }
+        }
+    }
+    assert!(stood > 0 && undone > 0, "{stood} stood, {undone} undone");
 }
 
 #[test]
