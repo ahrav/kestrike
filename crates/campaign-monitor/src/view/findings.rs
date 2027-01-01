@@ -134,9 +134,10 @@ pub(super) fn findings(
 /// replay and dispose commands are kept first, in the longest form that
 /// fits; then the evidence line, then the identity line, then the finding
 /// list take the remaining rows in that order, so the list shrinks first
-/// when space is short. A state path or finding id whose display text
-/// differs from its value, because it held a control character, cannot be
-/// pasted as shown, so its commands are left out.
+/// when space is short. It starts with the target, so that the result of the
+/// target's replay stays longest. A state path or finding id whose display
+/// text differs from its value, because it held a control character, cannot
+/// be pasted as shown, so its commands are left out.
 pub(super) fn group_detail(
     group: &FailureGroup,
     target: Option<usize>,
@@ -232,7 +233,11 @@ pub(super) fn group_detail(
     if rows(&identity, width) <= room {
         lines.push(identity);
     }
-    let members = group.findings.iter().map(|id| {
+    let others = group
+        .findings
+        .iter()
+        .filter(|id| target.as_ref() != Some(id));
+    let members = target.iter().chain(others).map(|id| {
         let row = app.finding(id);
         let profile = row.and_then(|row| row.profile()).unwrap_or("?");
         let run = row

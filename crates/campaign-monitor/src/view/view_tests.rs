@@ -1192,6 +1192,53 @@ fn a_short_signal_pane_says_where_the_rest_of_this_signal_is() {
     assert!(shown.contains("; enlarge the pane"), "{shown}");
 }
 
+/// A group of 40 findings in run order, of which the last is the only one
+/// open, so the commands name it. Its replay ends between two snapshots.
+/// Rejects a list that stops ahead of it and counts its result under `more
+/// findings`, and one that lists it twice.
+#[test]
+fn visible_members_include_the_replay_targets_updated_triage() {
+    let ids: Vec<String> = (1..=40).map(|run| format!("a-{run:04}")).collect();
+    let state = |target: Value| {
+        let rows: Vec<Value> = (1..=40)
+            .zip(&ids)
+            .map(|(run, id)| {
+                let reduced = json!({"latest": {"state": "complete", "status": "reduced"},
+                                     "stalled": false, "limit_hit": null});
+                json!({"id": id, "resolved": run < 40,
+                       "verified": {"kind": "violation", "admission": {"job": {"experiment":
+                           {"profile": "get", "run": run}}}},
+                       "triage": if run < 40 { reduced } else { target.clone() }})
+            })
+            .collect();
+        json!({"findings": rows,
+               "failure_groups": [{"kind": "violation", "identity": "02aa", "findings": ids,
+                                   "profiles": ["get"], "runs": (1..=40).collect::<Vec<u64>>(),
+                                   "unresolved": 1}]})
+    };
+    let mut app = app(Vec::new(), state(json!({"state": "pending"})));
+    app.tab = Tab::Findings;
+    for (target, result) in [
+        (json!({"state": "pending"}), "pending"),
+        (
+            json!({"latest": {"state": "complete", "status": "reproduced"},
+                   "stalled": false, "limit_hit": null}),
+            "reproduced",
+        ),
+    ] {
+        app.feed(parsed(state(target)), Duration::ZERO);
+        for (width, height) in [(80, 24), (120, 40)] {
+            let shown = screen(&app, width, height);
+            assert!(shown.contains("▸ <id> = a-0040"), "{shown}");
+            let member = format!("▸ a-0040 · get run 40 · triage {result} · ");
+            assert_eq!(shown.matches(&member).count(), 1, "{width}: {shown}");
+            let listed = shown.matches(" · triage ").count();
+            let rest = format!("  {} more findings", 40 - listed);
+            assert!(listed > 2 && shown.contains(&rest), "{width}: {shown}");
+        }
+    }
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();
