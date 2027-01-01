@@ -6536,8 +6536,14 @@ fn a_zeroing_refuses_a_store_the_cleanup_would_refuse_ahead_of_every_change() {
     }
 }
 
-/// `refused_ahead` puts a device prefix of other bytes and, where `owned` is set, an owner file beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it, by path or, where `held` is set, through the directory the scratch holds. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them where one stands, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup, `remove_store`, over the same directory and asserts the same refusal and the same entries.
-fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, row: &str) {
+/// How the zeroing of [`refused_as`] runs: by the state directory's path, or through the directory the scratch holds.
+enum Zeroing {
+    Named,
+    Held,
+}
+
+/// `refused_as` puts a device prefix of other bytes and, where `owned` is set, an owner file beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it as `how` states. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them where one stands, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup, `remove_store`, over the same directory and asserts the same refusal and the same entries. `row` opens the message of each assertion.
+fn refused_as(scratch: &Scratch, how: &Zeroing, owned: bool, refusal: &str, row: &str) {
     let dir = scratch.path();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -6552,11 +6558,10 @@ fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, 
         calls += 1;
         Ok(())
     };
-    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| match held {
-        true => owner::zero_held(rig, &scratch.anchored(), &shape(), &mut gate),
-        false => owner::zero(rig, dir, &shape(), &mut gate),
+    let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| match how {
+        Zeroing::Held => owner::zero_held(rig, &scratch.anchored(), &shape(), &mut gate),
+        Zeroing::Named => owner::zero(rig, dir, &shape(), &mut gate),
     });
-    let row = format!("{row}, held {held}, an owner file {owned}");
     assert_eq!(zeroed, Err(Cut::new(refusal)), "{row}");
     assert_eq!(
         (calls, marks),
@@ -6576,6 +6581,16 @@ fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, 
         "{row}: the cleanup behind the writes refuses the same directory in the same words"
     );
     assert_eq!(standing(dir), before, "{row}: behind the cleanup's refusal");
+}
+
+/// `refused_ahead` is [`refused_as`] for a zeroing by path or, where `held` is set, through the directory the scratch holds. It names both flags behind `row` in the message of each assertion.
+fn refused_ahead(scratch: &Scratch, (held, owned): (bool, bool), refusal: &str, row: &str) {
+    let how = match held {
+        true => Zeroing::Held,
+        false => Zeroing::Named,
+    };
+    let row = format!("{row}, held {held}, an owner file {owned}");
+    refused_as(scratch, &how, owned, refusal, &row);
 }
 
 /// The zeroing runs its cleanup's store admission at the kept name ahead of its first gate reading. For each entry that the admission refuses and a case plants with no mount, standing at the kept name, a zeroing by path and one through a held directory return the refusal the cleanup behind the writes would return, and change no entry and no byte of the device. Each entry stands in three directories: beside a live store and an owner file, with no live store, and with no owner file. The cleanup refuses the entry in each of the three, and so does the admission ahead.
