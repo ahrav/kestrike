@@ -54,7 +54,8 @@
 //!    boundary over those admitted pairs, which the tenure's serving authority starts from. The lineage arm then
 //!    reads the shard record again, and that read must still name the bumped tenure and this active volume: its
 //!    preempt named another host's key, and a takeover can commit over the bumped tenure while that preempt runs.
-//!    Step 2's two last checks judge that read's record again (LAST-READ-JUDGED).
+//!    Step 1's check of suffixes under no checkpoint and step 2's two last checks judge that read's record again
+//!    (LAST-READ-JUDGED).
 //! 9. `Fencing::fenced` fences every coverage page under the new session, so the acknowledged invalidations precede the tenure's service. In the lineage arm, [`WarmSource`] takes the checkpoint, cut and ancestry from the shard record reread after Report #2. Otherwise, it takes them from the record committed by step 6, whose bump changes only `E` from step 1.
 //!
 //! Invariants:
@@ -107,18 +108,21 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
-//!   read behind Report #2 returned, so step 2's two last checks (`completable`) judge that record ahead of step 9.
-//!   A record replaced at the bumped tenure behind the bump that names a checkpoint the volume record's layout
-//!   cannot hold refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::Named`]), since `Named` alone
-//!   carries no recovery hint, and one whose page cap lies below the encoded empty page refuses [`Check::Coverage`]
-//!   as step 9's fencing would; a record with both defects refuses by the checkpoint's check, which stands first.
-//!   Both hold with the bumped target (DEVICE-FAILURE-HOLD), no page fenced and no warm source. A rerun that passes
-//!   step 1 and the local record's step over the record as that read returned it refuses at step 2, ahead of its
-//!   device and its bump, `Named` with no hint or `Coverage` with the record's tenure. Neither the refusal nor
-//!   that rerun issues a further device command, so neither releases the reservation Report #2 showed the own pair
-//!   holding, and the refusal recurs on each such rerun as [`Check::Named`] and [`Check::Coverage`] state for
-//!   step 2. The sequence drops the record that the arm's shard read ahead of its preempt returns and checks that
-//!   read's tenure and active volume alone. The self preempt completes on the record its own bump committed, which
+//!   read behind Report #2 returned, so step 1's check of suffixes under no checkpoint (`suffix_only`) and step 2's
+//!   two last checks (`completable`) judge that record ahead of step 9. A record replaced at the bumped tenure
+//!   behind the bump that holds suffixes and names no checkpoint, or that names a checkpoint the volume record's
+//!   layout cannot hold, refuses as the arm's confirmation ([`Lineage::Confirm`] of [`Check::SuffixOnly`] or of
+//!   [`Check::Named`]), since neither check alone carries a recovery hint, and one whose page cap lies below the
+//!   encoded empty page refuses [`Check::Coverage`] as step 9's fencing would; a record that fails the page cap's
+//!   check and another refuses by the other, which stands first. Each holds with the bumped target
+//!   (DEVICE-FAILURE-HOLD), no page fenced and no warm source. A rerun over the record as that read returned it
+//!   refuses suffixes under no checkpoint at step 1 and, where it passes step 1 and the local record's step, the
+//!   other two at step 2, ahead of its device and its bump: `SuffixOnly` and `Named` with no hint, `Coverage` with
+//!   the record's tenure. Neither the refusal nor that rerun issues a further device command, so neither releases
+//!   the reservation Report #2 showed the own pair holding, and the refusal recurs on each such rerun as
+//!   [`Check::SuffixOnly`] states for step 1 and [`Check::Named`] and [`Check::Coverage`] for step 2. The sequence
+//!   drops the record that the arm's shard read ahead of its preempt returns and checks that read's tenure and
+//!   active volume alone. The self preempt completes on the record its own bump committed, which
 //!   differs in `E` alone from the step-1 record that step 2 judged.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
@@ -130,8 +134,9 @@
 //!   it as stale after a racing bump. A step-1 refusal whose records show another owner or another active volume, `E = 0`, or whose reads
 //!   returned no value, requests nothing, so a stale restart never retires a successor or a fresh volume. A record
 //!   read that failed outside the lineage arm ([`Check::Records`]), a deposition ([`Check::Deposed`]), a suffix-only
-//!   record ([`Check::SuffixOnly`]), a named checkpoint the volume's layout cannot hold at step 2 ([`Check::Named`])
-//!   and every [`Check::Local`] refusal but a retained one request no flip and carry no recovery hint.
+//!   record at step 1 ([`Check::SuffixOnly`]), a named checkpoint the volume's layout cannot hold at step 2
+//!   ([`Check::Named`]) and every [`Check::Local`] refusal but a retained one request no flip and carry no recovery
+//!   hint.
 //! - DEVICE-FAILURE-HOLD: a driver refusal ([`Check::Driver`]), a device step that ends without success, whatever
 //!   its status, a Report that is no observation ([`NotSole::Unreadable`], [`Check::Unobserved`]) and a bump without
 //!   an acknowledged success ([`Check::Bump`]) request no flip and carry a target in [`Refused::recovery`], as a
@@ -167,8 +172,9 @@
 //!   A Report #2
 //!   refusal of the self preempt ends at the rerun, whose Report #1 takes the lineage arm while the record names this
 //!   host owner. A [`Check::Lineage`] refusal after the arm's bump consumed one `E`, and its rerun takes the arm
-//!   again at the next `E` while the recorded holder still holds; the arm's confirmation of `Named`
-//!   (LAST-READ-JUDGED) recurs at the rerun's step 2 instead, ahead of its bump, and takes no further `E`. A
+//!   again at the next `E` while the recorded holder still holds; the arm's confirmation of `SuffixOnly` or
+//!   `Named` (LAST-READ-JUDGED) recurs at the rerun's step 1 or step 2 instead, ahead of its bump, and takes no
+//!   further `E`. A
 //!   [`Lineage::Full`] refusal consumed none and recurs on every rerun while
 //!   the table stays full: the ended-attach pair drop and reclaim need a serving owner past its fencing boundary, so
 //!   no automatic step of this tree ends it; it ends when an operator removes a registration or another host takes
@@ -404,7 +410,8 @@ pub enum Check {
     /// Step 1: the shard record names suffixes and no checkpoint. The warm read replays suffixes only over a named
     /// checkpoint, so the restart refuses before any write with no flip, no recovery hint and the record unchanged;
     /// every restart and takeover of the record refuses the same way, and the shard stays unavailable until an
-    /// operator rewrites the record or its volume is replaced.
+    /// operator rewrites the record or its volume is replaced. The lineage arm's shard read behind Report #2 that
+    /// returns such a record refuses it under [`Lineage::Confirm`] (LAST-READ-JUDGED).
     SuffixOnly,
     /// Step 2, behind the local record's read: the shard record names a checkpoint the volume's layout cannot hold
     /// (`layout_holds`): a slot at or past the layout's slots, a unit count outside one slot's units, or a byte range
@@ -494,8 +501,9 @@ pub enum Lineage {
     Preempt(Failed),
     /// The lineage arm propagates [`Check::Deposed`] directly and wraps the remaining Report #2, parse, and admission
     /// checks in `Confirm`, and with them the refusal of its volume reread ahead of the preempt behind another
-    /// shard's name on the record (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)) and [`Check::Named`]
-    /// of the record its shard read behind Report #2 returned (LAST-READ-JUDGED).
+    /// shard's name on the record (HOLD-UNDER-NAMED-SHARD in [`flip`](crate::failover::flip)) and
+    /// [`Check::SuffixOnly`] and [`Check::Named`] of the record its shard read behind Report #2 returned
+    /// (LAST-READ-JUDGED).
     Confirm(Box<Check>),
 }
 
@@ -852,9 +860,13 @@ impl Restart<'_> {
         let reread = reread && !tests::planted(tests::Plant::NoFinalReread);
         let read = if reread {
             let read = self.current(client, &session).map_err(refuse)?;
-            // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The page cap
+            // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source, so step 1's
+            // check of suffixes under no checkpoint judges it ahead of step 2's two last checks. The page cap
             // refuses as the completion's fencing would; any other refusal holds as the arm's confirmation, since
-            // `Named` alone carries no hint.
+            // `SuffixOnly` and `Named` alone carry no hint.
+            if suffix_only(read.value()) {
+                return Err(refuse(confirm(Check::SuffixOnly)));
+            }
             completable(read.value(), &volume.layout).map_err(|check| match check {
                 Check::Coverage(_) => refuse(check),
                 check => refuse(confirm(check)),
@@ -976,8 +988,7 @@ impl Restart<'_> {
             Some(Contradiction::Unnamed) => return Err(Check::Deposed),
             Some(Contradiction::Ended) => return Err(Check::Local(Local::Ended)),
         }
-        // Suffixes with no checkpoint form a history the warm read replays only over a checkpoint.
-        if shard.checkpoint.is_none() && !shard.ancestry.as_slice().is_empty() {
+        if suffix_only(shard) {
             return Err(Check::SuffixOnly);
         }
         exhausted(shard).map_err(Check::Exhausted)
@@ -1188,6 +1199,13 @@ pub(crate) fn exhausted(shard: &ShardRecord) -> Result<(), SessionRefusal> {
         return Err(SessionRefusal::AttemptsExhausted);
     }
     Ok(())
+}
+
+/// Whether `shard` holds suffixes and names no checkpoint, a history the warm read replays only over a checkpoint.
+/// The takeover and the shared-reach restart refuse such a record in their step 1, and both judge by it again the
+/// record of their last shard read behind their first write, the restart in its lineage arm (LAST-READ-JUDGED).
+pub(crate) fn suffix_only(shard: &ShardRecord) -> bool {
+    shard.checkpoint.is_none() && !shard.ancestry.as_slice().is_empty()
 }
 
 /// Whether `layout` can hold the checkpoint `shard` names: the slot lies below the layout's slots, the unit count

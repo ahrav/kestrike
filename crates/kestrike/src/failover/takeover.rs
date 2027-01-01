@@ -130,16 +130,19 @@
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is the acknowledged CAS on the
 //!   record naming this host as standby, so a predecessor's activation record changes nothing it decides.
 //! - LAST-READ-JUDGED: step 9 fences the pages and reads the warm source of the record the final shard read
-//!   returned, so the two checks step 1 makes of the named checkpoint and of the page cap (`completable`) judge that
-//!   record again ahead of step 9. A record replaced at this tenure behind the CAS that names a checkpoint the
-//!   volume record's layout cannot hold refuses `Named`, and one whose page cap lies below the encoded empty page
-//!   refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced and no warm source; a record
-//!   with both defects refuses by the checkpoint's check, which stands first. The same-host restart that follows,
-//!   where it passes its step 1 and the local record's step, refuses such a record at its step 2, ahead of its
+//!   returned, so step 1's check of suffixes under no checkpoint (`suffix_only`) and the two checks step 1 makes of
+//!   the named checkpoint and of the page cap (`completable`) judge that record again ahead of step 9. A record
+//!   replaced at this tenure behind the CAS that holds suffixes and names no checkpoint refuses `SuffixOnly`, one
+//!   that names a checkpoint the volume record's layout cannot hold refuses `Named`, and one whose page cap lies
+//!   below the encoded empty page refuses `Coverage`, each with the own tenure as the recovery hint, no page fenced
+//!   and no warm source; a record that fails the page cap's check and another refuses by the other, which stands
+//!   first. The same-host restart that follows refuses suffixes under no checkpoint at its step 1 and, where it
+//!   passes its step 1 and the local record's step, each of the other two records at its step 2, ahead of its
 //!   device and its bump. Neither the refusal nor that restart issues a further device command, so neither
 //!   releases the reservation Report #2 showed this host's pair holding, and the refusal recurs on each such
-//!   restart as `restart::Check::Named` and `restart::Check::Coverage` state for its step 2. The sequence drops the
-//!   record that the shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
+//!   restart as `restart::Check::SuffixOnly` states for its step 1 and `restart::Check::Named` and
+//!   `restart::Check::Coverage` for its step 2. The sequence drops the record that the shard read ahead of the
+//!   preempt returns and checks that read's tenure and active volume alone.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -157,7 +160,7 @@ use crate::failover::poll::{Contradiction, contradiction};
 use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
-    layout_holds, parse,
+    layout_holds, parse, suffix_only,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::storage::page_coverage::{FenceRefused, Fencing};
@@ -299,7 +302,9 @@ pub enum Check {
     /// such a `C_page` (LAST-READ-JUDGED). Step 9: the coverage pages could not be fenced under the new session.
     Coverage(FenceRefused),
     /// Step 1: the shard record names suffixes and no checkpoint, which the warm read cannot replay; the takeover
-    /// refuses before its compare-and-swap with the record unchanged.
+    /// refuses before its compare-and-swap with the record unchanged. The final shard read: its record holds
+    /// suffixes and names no checkpoint, and the takeover refuses ahead of step 9 with the own tenure
+    /// (LAST-READ-JUDGED).
     SuffixOnly,
     /// Step 1: the shard record names a checkpoint the volume's layout cannot hold (`restart::layout_holds`), which
     /// the warm load would refuse behind a takeover that deposed its predecessor; the takeover refuses before its
@@ -535,7 +540,11 @@ impl<'a> Takeover<'a> {
         let fenced = Fenced::restarted(&report, own, &recorded, &self.restart.bounds)
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
         let current = self.current(client, &session).map_err(refuse)?;
-        // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source.
+        // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source, so step 1's check
+        // of suffixes under no checkpoint judges it ahead of the two checks of `completable`.
+        if suffix_only(current.value()) {
+            return Err(refuse(Check::SuffixOnly));
+        }
         completable(current.value(), &volume.value().layout).map_err(refuse)?;
         Restarted::complete(
             client,
@@ -607,7 +616,7 @@ impl<'a> Takeover<'a> {
         }
         record.within_limit().map_err(Check::PastLimit)?;
         exhausted(record).map_err(Check::Exhausted)?;
-        if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
+        if suffix_only(record) {
             return Err(Check::SuffixOnly);
         }
         self.judge(record, volume.value(), None)?;

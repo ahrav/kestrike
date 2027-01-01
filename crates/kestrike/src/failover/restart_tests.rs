@@ -250,6 +250,36 @@ pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> Shard
     }
 }
 
+/// `record` with one certified suffix of its own session in place of its ancestry.
+pub(crate) fn suffixed(record: ShardRecord) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    let generation = record.generation.get() as u32;
+    let suffix = Suffix {
+        session: crate::net::ownership::session_of(generation, 2 * record.attempts),
+        start: 0,
+        certified: 3,
+        end: 3,
+    };
+    ShardRecord {
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..record
+    }
+}
+
+/// [`suffixed`] with a checkpoint of the suffix's session beside it, which the fixture's layout holds.
+pub(crate) fn anchored(record: ShardRecord) -> ShardRecord {
+    let suffixed = suffixed(record);
+    ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: 1,
+            session: suffixed.ancestry.as_slice()[0].session,
+            capture: 1,
+            units: 2,
+        }),
+        ..suffixed
+    }
+}
+
 /// The fence of each coverage page `store` holds for the fixture shard, in page order, read from the store's
 /// committed state with no request of a client, so a scheduled arm stays unspent: a run that leaves the fences of a
 /// freshly seeded store fenced no page.

@@ -2,9 +2,9 @@
 //! record and preempts another host's recorded holder, then reaches its fencing boundary at the bumped tenure.
 
 use super::tests::{
-    ARM, Card, Fault, Plant, below_the_empty_page, ending_later_at, fences, holder, host,
+    ARM, Card, Fault, Plant, anchored, below_the_empty_page, ending_later_at, fences, holder, host,
     named_later_at, named_later_of, own, past_limit, restart, sample, shard_now, shard_record,
-    standby_host, standby_pair, store as seeded, volume_id, volume_record, with_plant,
+    standby_host, standby_pair, store as seeded, suffixed, volume_id, volume_record, with_plant,
     with_standby,
 };
 use super::*;
@@ -567,14 +567,22 @@ fn named() -> ShardRecord {
     }
 }
 
-/// The handoff target's restart over [`named`] and a shard record that a writer outside the host replaces with
-/// `replace` of it once the lineage preempt completes: an exact-version write at the tenure the arm's bump made,
-/// behind the bump, the reread ahead of the preempt and the preempt, and ahead of the arm's last shard read. `None`
-/// leaves the record as the bump wrote it.
+/// [`restarted_from`] over [`named`].
 fn restarted_with(
     replace: Option<fn(ShardRecord) -> ShardRecord>,
 ) -> (Result<Restarted, Refused>, Card, Shared) {
-    let store = seeded(named(), handed());
+    restarted_from(named(), replace)
+}
+
+/// The handoff target's restart over `record` and a shard record that a writer outside the host replaces with
+/// `replace` of it once the lineage preempt completes: an exact-version write at the tenure the arm's bump made,
+/// behind the bump, the reread ahead of the preempt and the preempt, and ahead of the arm's last shard read. `None`
+/// leaves the record as the bump wrote it.
+fn restarted_from(
+    record: ShardRecord,
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = seeded(record, handed());
     let mut card = predecessor_holds();
     if let Some(replace) = replace {
         let stored = store.clone();
@@ -660,6 +668,74 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
         let warm = restarted.warm().map(|source| source.named());
         assert_eq!(warm, checkpoint, "row {at}: the warm source");
     }
+}
+
+/// The lineage arm holds the record of its last shard read to step 1's check of a suffix under no checkpoint. The
+/// restart starts over a record that holds neither, and a record put in place at the bumped tenure behind the arm's
+/// bump holds a suffix and names no checkpoint. The arm refuses it as its confirmation of `SuffixOnly`, with no
+/// flip and the bumped tenure as the recovery hint, and returns no capability. The refusal follows Report #2 with no
+/// further command and leaves every coverage page at the fence it was seeded with. A last read judged by
+/// `completable` alone passes the record and fences every page.
+#[test]
+fn a_lineage_restart_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint() {
+    let start = shard_record(5);
+    assert!(start.checkpoint.is_none() && start.ancestry.as_slice().is_empty());
+    let unfenced = fences(&seeded(start, handed()));
+    let (result, card, store) = restarted_from(start, Some(suffixed));
+    assert_eq!(
+        shard_now(&store),
+        suffixed(shard_record(6)),
+        "the last read's record decodes at the bumped tenure"
+    );
+    let refused = result.expect_err("the last read's record is refused ahead of the completion");
+    let held = Refused {
+        check: Check::Lineage(Lineage::Confirm(Box::new(Check::SuffixOnly))),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(fences(&store), unfenced, "no coverage page is fenced");
+}
+
+/// Control of the last read's suffix check: no suffix under a checkpoint is refused by it. Over the same start, a
+/// last read that names a checkpoint beside the same suffix passes the judgment, so every coverage page is fenced
+/// under the bumped session; the arm then ends at its close, which rewrites the record its bump committed and finds
+/// the version moved. Over a start that names a checkpoint, a last read that names a later one beside a suffix
+/// completes through the arm, with that checkpoint as the warm source's. A check that refused every suffix at the
+/// last read would refuse both and fence no page.
+#[test]
+fn control_the_same_lineage_restart_over_a_last_read_with_a_checkpoint_beside_the_suffix_fences_its_pages()
+ {
+    let bumped = Target::of(&shard_record(6));
+    let generation = shard_record(5).generation.get() as u32;
+    let session = crate::net::ownership::session_of(generation, 12);
+    let fenced = vec![session; usize::from(shard_record(5).pages.get())];
+
+    let (result, card, store) = restarted_from(shard_record(5), Some(anchored));
+    assert_eq!(shard_now(&store), anchored(shard_record(6)));
+    let refused = result.expect_err("the close asks for the version the arm's own bump returned");
+    let held = Refused {
+        check: Check::Confirm(StoreError::Refused(Refusal::Condition)),
+        flip: None,
+        recovery: Some(bumped),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED);
+    assert_eq!(fences(&store), fenced, "every coverage page is fenced");
+
+    let later: fn(ShardRecord) -> ShardRecord = |record| ending_later_at(record, 1, 30);
+    let (result, card, store) = restarted_with(Some(later));
+    let restarted = result.expect("the arm completes over a suffix under a checkpoint");
+    assert!(restarted.lineage());
+    assert_eq!(restarted.session().target(), bumped);
+    assert_eq!(card.log, UNLISTED);
+    assert_eq!(fences(&store), fenced);
+    let read = *restarted.read().value();
+    assert_eq!(read, shard_now(&store), "the last read's record");
+    assert!(!read.ancestry.as_slice().is_empty());
+    let warm = restarted.warm().map(|source| source.named());
+    assert_eq!(warm, later(named()).checkpoint, "the warm source");
 }
 
 /// The lineage arm applies the writer's LSN bound to the record from its last shard read. Under `narrow_writer`

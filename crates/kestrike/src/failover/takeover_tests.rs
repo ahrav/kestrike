@@ -4728,14 +4728,22 @@ fn a_takeover_judges_the_unit_count_and_makes_its_two_last_step_1_checks_in_orde
     }
 }
 
-/// C's takeover of [`shard_record`] over a shard record that a writer outside the host replaces with `replace` of
-/// it at Report #2: an exact-version write at the tenure the takeover's compare-and-swap made, behind that write,
-/// the tenure read ahead of the preempt and the preempt, and ahead of the last tenure read. `None` leaves the record
-/// as the compare-and-swap wrote it.
+/// [`taken_over_from`] over [`shard_record`].
 fn taken_over_with(
     replace: Option<fn(ShardRecord) -> ShardRecord>,
 ) -> (Result<Restarted, Refused>, Card, Shared) {
-    let store = restart_tests::store(shard_record(), with_c());
+    taken_over_from(shard_record(), replace)
+}
+
+/// C's takeover of `record` over a shard record that a writer outside the host replaces with `replace` of it at
+/// Report #2: an exact-version write at the tenure the takeover's compare-and-swap made, behind that write, the
+/// tenure read ahead of the preempt and the preempt, and ahead of the last tenure read. `None` leaves the record as
+/// the compare-and-swap wrote it.
+fn taken_over_from(
+    record: ShardRecord,
+    replace: Option<fn(ShardRecord) -> ShardRecord>,
+) -> (Result<Restarted, Refused>, Card, Shared) {
+    let store = restart_tests::store(record, with_c());
     fence_owner(&store);
     let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
     if let Some(replace) = replace {
@@ -4821,6 +4829,71 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
         let warm = taken.warm().map(|source| source.named());
         assert_eq!(warm, named, "row {at}: the warm source");
     }
+}
+
+/// [`shard_record`]'s tenure and standby over a record that names no checkpoint and holds no suffix, which step 1
+/// accepts.
+fn empty_record() -> ShardRecord {
+    let record = ShardRecord {
+        standby: Some(c_host()),
+        ..restart_tests::shard_record(4)
+    };
+    assert_eq!(Target::of(&record), Target::of(&shard_record()));
+    assert!(record.checkpoint.is_none() && record.ancestry.as_slice().is_empty());
+    record
+}
+
+/// The takeover holds the record of its last shard read to step 1's check of a suffix under no checkpoint. The
+/// takeover starts over a record that holds neither, and a record put in place at its own tenure and active volume
+/// behind its compare-and-swap holds a suffix and names no checkpoint. The takeover refuses `SuffixOnly`, returns no
+/// capability and names the own tenure as the recovery hint, so the next step is C's same-host restart. The refusal
+/// follows Report #2 with no further command and leaves every coverage page at the fence it was seeded with. A last
+/// read judged by `completable` alone passes the record and completes.
+#[test]
+fn a_takeover_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint() {
+    let unfenced = restart_tests::fences(&restart_tests::store(empty_record(), with_c()));
+    let (result, card, store) = taken_over_from(empty_record(), Some(restart_tests::suffixed));
+    let stored = shard_now(&store);
+    assert_eq!(
+        stored,
+        restart_tests::suffixed(taken(&empty_record(), c_host())),
+        "the last read's record decodes at the takeover's tenure"
+    );
+    let refused = result.expect_err("the last read's record is refused ahead of the completion");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::SuffixOnly, Some(own_target()))
+    );
+    let path = takeover(Target::of(&empty_record()), c_host());
+    assert!(
+        matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+        "the next step is C's same-host restart"
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(
+        restart_tests::fences(&store),
+        unfenced,
+        "no coverage page is fenced"
+    );
+}
+
+/// Control of the last read's suffix check: the same takeover over a last read that names a checkpoint beside the
+/// same suffix completes at the own tenure behind the same commands, with every coverage page fenced under its
+/// session and that checkpoint as the warm source's. A check that refused every suffix at the last read would
+/// refuse it.
+#[test]
+fn control_the_same_takeover_over_a_last_read_with_a_checkpoint_beside_the_suffix_completes() {
+    let (result, card, store) = taken_over_from(empty_record(), Some(restart_tests::anchored));
+    let taken_over = result.expect("the takeover completes over a suffix under a checkpoint");
+    assert_eq!(taken_over.session().target(), own_target());
+    assert_eq!(card.log, FULL);
+    let fenced = vec![taken_over.session().get(); usize::from(shard_record().pages.get())];
+    assert_eq!(restart_tests::fences(&store), fenced);
+    let expected = restart_tests::anchored(taken(&empty_record(), c_host()));
+    assert_eq!(taken_over.read().value(), &expected, "the returned read");
+    let warm = taken_over.warm().map(|source| source.named());
+    assert_eq!(warm, expected.checkpoint, "the warm source");
+    assert!(warm.is_some());
 }
 
 #[test]
