@@ -1500,7 +1500,7 @@ mod init {
                 "family=status.json reads=14-{0} writes={0}-{0}",
                 status::FORMAT
             ),
-            format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
+            format!("family=status.sealed reads={SCHEMA}-{SCHEMA} writes={SCHEMA}-{SCHEMA}"),
         ];
         let answered = |args: &[&std::ffi::OsStr]| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));

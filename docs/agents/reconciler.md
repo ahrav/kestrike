@@ -5058,8 +5058,9 @@ accepts each status: those tickets show the change, and by themselves
 they tell no missing reader from a kept earlier one.
 
 An executable names the schema it seals without a run: `--version`, run
-from the file, prints the line `family=status.sealed writes=<n>-<n>`,
-which names the schema at both ends ([Commands](#commands)). An executable
+from the file, prints the line
+`family=status.sealed reads=<n>-<n> writes=<n>-<n>`, whose `writes=`
+range names the schema at both ends ([Commands](#commands)). An executable
 that answers `--version` with `unknown command` and exit 2 is of a build
 earlier than that answer, and its schema is unread from the file. The
 `schema` of a checkout's `status_contract.json` is no read of the schema

@@ -1645,7 +1645,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   install at the path a unit starts, and record it in the deployment evidence. An equal schema waives no check for an executable whose service opens a deploy phase: a gate reason appended to `labels.gate.reason` at an unchanged schema (`operator-hold`, `own-build`, `owner-ended`) stands in no earlier contract of that schema, a reader built from such a contract refuses each status that carries the reason, and neither `--version` nor the `status_schema=` line names the contract, so confirm that reader by the SHA-256 of the status contract that the executable's build pins in its alarm catalog. The schema is read from
   the executable: `--version` reads no file and sends no request
   ([the reconciler guide](../../agents/reconciler.md#commands)), and among the lines it prints
-  `family=status.sealed writes=N-N` names the schema, N, at both ends. At exit 0 that line is the schema. At exit 1 it is
+  `family=status.sealed reads=N-N writes=N-N` names the schema, N, at both ends of its `writes=` range. At exit 0 that line is the schema. At exit 1 it is
   the schema only where standard error holds the line
   `kestrike-reconciler: this build recorded no source revision: its build command gave no KESTRIKE_SOURCE_REVISION`: that
   build printed its format lines whole. Every other exit 1 leaves the schema unread, the one whose standard error opens

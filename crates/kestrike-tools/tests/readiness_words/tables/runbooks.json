@@ -5154,7 +5154,7 @@
    "in": ["That line is the one read of the schema the running service seals.",
           "Every other outcome of that step's read is recorded as the running schema unread: a unit that is not active, no matching line, and more than one.",
           "The `od` command above reads the schema of the file it is given, and `status.sealed` is a leftover file: it stays in the state directory from the run that last published one, an ended run and a run of another build among them, until a later tick replaces or removes it.",
-          "An executable names the schema it seals without a run: `--version`, run from the file, prints the line `family=status.sealed writes=<n>-<n>`, which names the schema at both ends",
+          "An executable names the schema it seals without a run: `--version`, run from the file, prints the line `family=status.sealed reads=<n>-<n> writes=<n>-<n>`, whose `writes=` range names the schema at both ends",
           "So an install puts no file at the unit's path whose sealed status no evaluator reads, and at a zone's first start that check ahead of the install is the one guard. The status reader entry of [RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) is the one statement of that rule",
           "An executable that answers `--version` with `unknown command` and exit 2 is of a build earlier than that answer, and its schema is unread from the file.",
           "The `schema` of a checkout's `status_contract.json` is no read of the schema an executable seals."],

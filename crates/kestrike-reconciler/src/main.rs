@@ -72,7 +72,7 @@ const FORMATS: [Format; 11] = [
         },
         Access::Both,
     ),
-    Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
+    Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Both),
 ];
 
 fn main() -> ExitCode {
