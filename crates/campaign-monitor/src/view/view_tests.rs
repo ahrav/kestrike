@@ -294,6 +294,36 @@ fn a_held_job_shows_only_its_identity_and_reason() {
     assert!(row.contains(" - "), "{row}");
 }
 
+/// A queued job has run no attempt. The same job with a settlement that names
+/// attempt 1 and a history that is held can have run. Rejects `no attempts
+/// yet` and a count of 0 for the held one.
+#[test]
+fn an_unavailable_attempt_history_is_not_shown_as_no_attempts_yet() {
+    let hold = "settlement entry has no attempt history";
+    let queued = json!({"id": "a", "profile": "get", "campaign": "c", "run": 0,
+                        "variant": "v1", "attempts_allowed": 3, "state": "queued",
+                        "attempts": []});
+    let mut held = queued.clone();
+    held["state"] = json!("held");
+    held["result"] = json!({"attempt": 1, "class": "violation"});
+    held["attempts_held"] = json!({"held": hold});
+    let mut app = app(Vec::new(), json!({}));
+    app.filter = JobFilter::All;
+    app.tab = Tab::Jobs;
+    let unavailable = format!("attempt history unavailable: {hold}");
+    for (row, said, unsaid) in [
+        (queued, [" 0/3 ", "no attempts yet"], "unavailable"),
+        (held, [" ?/3 ", &unavailable], "no attempts yet"),
+    ] {
+        app.feed(parsed(json!({"jobs": [row]})), Duration::ZERO);
+        let shown = screen(&app, 120, 40);
+        for said in said {
+            assert!(shown.contains(said), "lacks {said:?}: {shown}");
+        }
+        assert!(!shown.contains(unsaid), "{shown}");
+    }
+}
+
 #[test]
 fn the_profile_header_labels_each_tenth_run_with_its_tens_digit() {
     let jobs = (8..23).map(|n| job(n, "get", "pass")).collect();

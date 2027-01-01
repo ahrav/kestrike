@@ -130,7 +130,11 @@ impl JobColumn {
                 }
             }
             Self::Attempts => {
-                Cell::from(format!("{}/{}", job.attempts.len(), job.attempts_allowed))
+                let run = match &job.attempts_held {
+                    Some(_) if job.attempts.is_empty() => "?".to_owned(),
+                    _ => job.attempts.len().to_string(),
+                };
+                Cell::from(format!("{run}/{}", job.attempts_allowed))
             }
             Self::Id => Cell::from(prefix(&job.id, 12).to_owned()).style(t.muted),
         }
@@ -365,7 +369,15 @@ pub(super) fn job_detail<'a>(
         lines.push(Line::from(format!("  {} more attempts", total - shown)).style(t.muted));
     }
     if job.attempts.is_empty() {
-        lines.push(Line::from("  no attempts yet").style(t.muted));
+        // A held history is unknown and not empty: the job can have run.
+        lines.push(match &job.attempts_held {
+            Some(history) => Line::from(format!(
+                "  attempt history unavailable: {}",
+                history.held.as_deref().unwrap_or("no reason given")
+            ))
+            .style(t.error),
+            None => Line::from("  no attempts yet").style(t.muted),
+        });
     }
     bound(lines, height, width, "enlarge the pane for the attempts", t)
 }
