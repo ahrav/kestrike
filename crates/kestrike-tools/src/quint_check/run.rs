@@ -359,6 +359,21 @@ fn first_on_path(
     Ok(environ)
 }
 
+/// Quint hands a case's model to an Apalache server for its translation. The server's parser recurses over the
+/// model, and on Java's default stack the deepest models end it in some starts, so its threads get 8 MiB. The word
+/// stands ahead of the caller's own `JVM_ARGS`, of which a later `-Xss` counts. Quint drops the status and the text
+/// of an answer that failed, so its client writes them into the case's log.
+fn server_environment(environ: &mut Environ) {
+    let mut words = OsString::from("-Xss8m");
+    if let Some(given) = environ::get(environ, "JVM_ARGS") {
+        words.push(" ");
+        words.push(given);
+    }
+    environ::set(environ, "JVM_ARGS", words);
+    environ::set(environ, "GRPC_NODE_VERBOSITY", "DEBUG".into());
+    environ::set(environ, "GRPC_NODE_TRACE", "subchannel_call".into());
+}
+
 pub(super) fn clean_apalache(directory: &Path) -> Result<(), String> {
     let path = directory.join("_apalache-out");
     match path.symlink_metadata() {
@@ -509,6 +524,9 @@ impl<'a> Runner<'a> {
             self.environ.clone()
         };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
+        if f.command == Command::Tlc {
+            server_environment(&mut uncolored);
+        }
         let (cwd, environ) = replay
             .as_ref()
             .map_or((directory.as_path(), &uncolored), |environ| {
@@ -563,7 +581,10 @@ impl<'a> Runner<'a> {
             Bounded::Deadline => 124,
             Bounded::Exited(status) => status,
         };
-        clean_apalache(&directory)?;
+        // The log of the Apalache server stays where the case does not pass.
+        if !directory.join("_apalache-out/server").is_dir() {
+            clean_apalache(&directory)?;
+        }
         if incomplete(status) {
             return Ok(End::Incomplete(format!(
                 "{}: incomplete command exit {status}",
@@ -604,6 +625,7 @@ impl<'a> Runner<'a> {
             | Refused::Value(reason)
             | Refused::Key(reason) => reason,
         })?;
+        clean_apalache(&directory)?;
         let seconds = Value::Float(started.elapsed().as_secs_f64());
         let Some(Value::Float(seconds)) = python::round(&seconds, 2) else {
             unreachable!("rounding a float returns a float")
