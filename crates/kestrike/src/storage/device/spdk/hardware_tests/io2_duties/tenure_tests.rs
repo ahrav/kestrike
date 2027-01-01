@@ -604,6 +604,10 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
 /// The serving loop reads its turn clock once between the hooks of two turns, on either tree. The tenure rests on it at
 /// its teardown: a reading with no hook since the one before it stands behind the last turn, and there the tenure drops
 /// what the link holds toward the client. A loop that read twice would drop the owner's datagrams while it serves.
+///
+/// Each turn calls the watch twice, ahead of the duties' turn and behind it. The case counts the two apart and stops at
+/// the hundredth of either, so a tenure that leaves one of them out, or names it for the other, fails the case. So does one
+/// that serves past the case's bound.
 #[test]
 fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
     let setup = owner_setup();
@@ -613,18 +617,19 @@ fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
     let mut rig = Sim::shaped(&arena, &shape);
     let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
     let _clocked = Clocked::by(None);
-    let (mut read, mut turns) = (None, 0);
+    let (mut read, mut calls, mut bound) = (None, [0, 0], Bound::of(WAIT));
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
         if !turn.behind {
             let readings = READINGS.get();
             if let Some(last) = read.replace(readings) {
-                assert_eq!(readings - last, 1, "behind {turns} turns");
+                assert_eq!(readings - last, 1, "behind {calls:?} calls");
             }
-            turns += 1;
         }
-        stop.store(turns == 100, Ordering::Release);
+        calls[usize::from(turn.behind)] += 1;
+        stop.store(calls.contains(&100) || bound.passed(), Ordering::Release);
     });
-    assert_eq!((ended, turns), (Ok(Exit::Stopped), 100));
+    assert_eq!((ended, calls), (Ok(Exit::Stopped), [100, 100]));
+    assert!(!bound.passed(), "a hundred turns behind the case's bound");
 }
 
 /// Each thing that the tenure asks of its thread, its rig, its adapter and its state directory is asked ahead of the
@@ -1126,11 +1131,11 @@ fn a_tenure_s_volume_has_room_for_no_more_open_writes_than_the_plan_s_bound() {
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, &shape);
     let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
-    let (mut most, mut turns) = (None, 0);
+    let (mut most, mut calls) = (None, 0);
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
         most = most.max(turn.write_room());
-        turns += 1;
-        stop.store(turns == 200, Ordering::Release);
+        calls += 1;
+        stop.store(calls >= 200, Ordering::Release);
     });
     assert_eq!(ended, Ok(Exit::Stopped));
     let bound = plan.host.open_writes.map(|most| most as usize);
