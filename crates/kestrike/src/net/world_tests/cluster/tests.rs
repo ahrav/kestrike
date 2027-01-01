@@ -4687,12 +4687,17 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
     );
 }
 
-/// The control of the live profiles' pinned roots: the broad profile's
-/// scenario at root 3, which
-/// `a_broad_cluster_run_crosses_owners_and_heals_on_one_world` passes, run
-/// under a key function that sends key 0 to the next owner, ends in the
-/// routing rule's violation, so the assertion of a pass fails and names
-/// the rule.
+/// The control of the broad profile's run: the profile's scenario at root
+/// 3, run under a key function that sends key 0 to the next owner, ends in
+/// the routing rule's violation, so the assertion of a pass fails and
+/// names the rule. Root 3 is none of the roots whose pass
+/// `a_broad_cluster_run_crosses_owners_and_heals_on_one_world` asserts:
+/// that case's scans select the lowest roots that meet their premises,
+/// and its second scan runs root 3 on its way to the root it selects,
+/// holds it to no failure beyond a shortfall of the profile's minima
+/// (`unbroken`) and passes over it. So the control shows the planted
+/// run's failure, and no assertion of that case shows root 3 passing
+/// without the plant.
 #[test]
 #[should_panic(expected = "a key was served from an owner its routing contract does not name")]
 fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_broad_run() {

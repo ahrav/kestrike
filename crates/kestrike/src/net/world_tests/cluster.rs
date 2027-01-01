@@ -2580,7 +2580,11 @@ impl<'s, 'm> Part<'s, 'm> {
     /// handed it, from the driver's record of its own takes. The driver's
     /// mark of a get whose step took a fragment, which stands whether or
     /// not the record of the bytes was armed, lays out the turn's
-    /// observation of a GET its driver ended alone and enters no judgment.
+    /// observation of a GET its driver ended alone and enters one
+    /// judgment: a GET that did not end complete, whose mark says a step
+    /// took a fragment while the record holds no byte of it, fails as an
+    /// incomplete GET that exposed no bytes. The mark names no outcome
+    /// and checks no prefix.
     /// The buffer the terminal returns says nothing of the bytes handed: a
     /// driver lends an engine the buffer for the fragments that arrive, in
     /// any order, and clears what it lent where the get fails, though no

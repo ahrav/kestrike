@@ -4994,7 +4994,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         // One turn of one candidate, whose selection has no several to
         // choose among, with a fault's draw among two candidates and two
         // bounded draws behind it, ahead of the first scheduler's draw among
-        // several whose turn draws a decision: records 14 to 17 of these.
+        // several whose turn draws a decision, which stands at records 12 to
+        // 15 of these, counted from 0: its identity, its two candidates and
+        // its selection, record 15.
         let drawn_apart = {
             let choice = |tag: u8, site: (u8, u16, u16), drawn: (u64, u64)| {
                 let mut record = [0; RECORD];
