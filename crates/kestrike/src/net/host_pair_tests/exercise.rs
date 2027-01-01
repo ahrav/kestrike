@@ -1522,8 +1522,9 @@ impl Former {
     /// `KESTRIKE_FORMER_OPEN_LINE`. A former open file that is named and did not read is a takeover's
     /// with no line, which fails its rule. `serving` is the serving owner's open file as `check`'s one
     /// read of it gave its bytes: `file` is asked for no file of that owner's open. `Err`, by the
-    /// input's name, for an input of the form with no stop that is set while the input it needs is
-    /// not: `KESTRIKE_NOMINATED_LINE` needs `KESTRIKE_FORMER_OPEN_LINE`, and
+    /// input's name, for an input of a takeover that is set while the input it needs is not: the
+    /// former owner's record and registrant and `KESTRIKE_NOMINATED_LINE` need
+    /// `KESTRIKE_FORMER_OPEN_LINE`, and
     /// `KESTRIKE_FORMER_SHARD_LINE` and `KESTRIKE_FORMER_PEER` each need `KESTRIKE_NOMINATED_LINE`.
     /// `file` is asked of `KESTRIKE_FORMER_PEER`, a word and no file, only whether it is set.
     fn read(
@@ -1535,10 +1536,12 @@ impl Former {
             "KESTRIKE_NOMINATED_LINE",
             "KESTRIKE_FORMER_SHARD_LINE",
             "KESTRIKE_FORMER_PEER",
+            "KESTRIKE_FORMER_RECORD",
+            "KESTRIKE_FORMER_REGISTRANT",
         ];
-        let [line, nominated, shard, peer] = inputs.map(file);
-        let set = [&line, &nominated, &shard, &peer].map(Option::is_some);
-        for (input, needed) in [(1, 0), (2, 1), (3, 1)] {
+        let [line, nominated, shard, peer, record, former] = inputs.map(file);
+        let set = [&line, &nominated, &shard, &peer, &record, &former].map(Option::is_some);
+        for (input, needed) in [(1, 0), (2, 1), (3, 1), (4, 0), (5, 0)] {
             if set[input] && !set[needed] {
                 let (input, needed) = (inputs[input], inputs[needed]);
                 return Err(format!("{input} is set and {needed} is not"));
@@ -1547,16 +1550,17 @@ impl Former {
         let Some(line) = line else {
             return Ok(None);
         };
-        let registrant =
-            |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
+        let registrant = |name, file: Option<Option<Vec<u8>>>| {
+            file.unwrap_or_else(|| panic!("set {name}; see the module docs"))
+        };
         Ok(Some(Self {
             opens: [line.as_deref(), serving].map(|file| file.and_then(opened_as)),
             line: line.as_deref().and_then(OpenLine::of),
             registrants: [
-                registrant("KESTRIKE_FORMER_REGISTRANT"),
-                registrant("KESTRIKE_REGISTRANT"),
+                registrant("KESTRIKE_FORMER_REGISTRANT", former),
+                registrant("KESTRIKE_REGISTRANT", file("KESTRIKE_REGISTRANT")),
             ],
-            record: file("KESTRIKE_FORMER_RECORD").map(Option::unwrap_or_default),
+            record: record.map(Option::unwrap_or_default),
             ran: nominated.map(|nominated| [nominated, shard.flatten()]),
             peer: None,
         }))
@@ -2268,7 +2272,15 @@ fn check_the_keys<'e>(
                             checked(open, former, &mut client, &mut pump, load, WAIT_US, kept);
                         let (report, burst) = client.close(pump.now_us());
                         kept.push(format!("close {report:?}"));
-                        let port = kept_ahead(result, found.clone(), || burst.into_port());
+                        // Under the form the former owner is still to be asked: no passing result
+                        // stands ahead of this hand-back either.
+                        let asks = former.is_some_and(|former| former.peer.is_some());
+                        let ahead = if asks {
+                            unjudged(&found)
+                        } else {
+                            found.clone()
+                        };
+                        let port = kept_ahead(result, ahead, || burst.into_port());
                         (Some(found), (None, Some(port)))
                     }
                     Err((mut burst, cause)) => {
@@ -2320,18 +2332,24 @@ fn kept_ahead<T>(result: &mut Option<Checked>, found: Checked, stop: impl FnOnce
 }
 
 /// `found` as the one request to the former owner judges it ([`former_judged`]). Ahead of the request
-/// `result` holds a failure, `check:former-unjudged` where `found` passed, so a request that unwinds
-/// leaves no passing result with the former owner unasked; the judged result is its caller's to keep
-/// behind it.
+/// `result` holds [`unjudged`] of it, so a request that unwinds leaves no passing result with the
+/// former owner unasked; the judged result is its caller's to keep behind it.
 fn judged_behind<T>(
     result: &mut Option<Checked>,
     found: Checked,
     request: impl FnOnce() -> ([&'static str; 2], T),
 ) -> (Checked, T) {
-    let unjudged = Checked::failed(found.open, "former-unjudged", found.first_hit_us);
-    let ahead = if found.ok { unjudged } else { found.clone() };
-    let ([end, session], back) = kept_ahead(result, ahead, request);
+    let ([end, session], back) = kept_ahead(result, unjudged(&found), request);
     (former_judged(end, session, found), back)
+}
+
+/// `found` as it stands while the former owner is still to be asked: the failure
+/// `check:former-unjudged` where it passed, and `found` with its own fact where it failed.
+fn unjudged(found: &Checked) -> Checked {
+    match found.ok {
+        true => Checked::failed(found.open, "former-unjudged", found.first_hit_us),
+        false => found.clone(),
+    }
 }
 
 /// The limit of the opening of the session that a check of the form with no stop asks of the former
@@ -4451,11 +4469,13 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     };
     assert_eq!(unrecorded, empty);
     assert_eq!(judge(&unrecorded), (false, "check:former-owner".to_owned()));
-    // Each input of the form with no stop that stands without the input it needs is refused by its
-    // name: a reader that passed one over would run a check with none of the form's rules.
+    // Each input of a takeover that stands without the input it needs is refused by its name: a
+    // reader that passed one over would run a check with none of the form's rules, or of no takeover.
     let base = |name: &str| name == "KESTRIKE_FORMER_OPEN_LINE" || name.ends_with("REGISTRANT");
     let rows = [
         ("KESTRIKE_NOMINATED_LINE", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_FORMER_RECORD", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_FORMER_REGISTRANT", "KESTRIKE_FORMER_OPEN_LINE"),
         ("KESTRIKE_FORMER_SHARD_LINE", "KESTRIKE_NOMINATED_LINE"),
         ("KESTRIKE_FORMER_PEER", "KESTRIKE_NOMINATED_LINE"),
     ];
