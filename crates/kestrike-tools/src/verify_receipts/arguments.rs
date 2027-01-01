@@ -185,14 +185,14 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     inventory that declares no such lane is exit 2. --mutant reruns the record's tests in\n\
     order, and an entry of its controls adds none, through reproduce-test, in the one target\n\
     that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\
-    1800 seconds a test. It stops at the first one that fails with the row's expected text in\n\
-    a line of the failed test's output that the report can carry, so a rejection says nothing\n\
-    of the tests behind that one. A rerun judges no witness line, so a mutant that changes\n\
-    such a line alone survives. --mutant is exit 2 for the record\n\
-    grace-other-seed-traces-replay, for a record that lists the test\n\
-    grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words of the target\n\
-    sim_worker of kestrike, which starts tools that the lane puts in place, and for a lane\n\
-    whose target is an integration test named lib.\n\
+    1800 seconds a test. It stops at the first one that fails with the row's expected text,\n\
+    so a rejection says nothing of the tests behind that one; the first line of the failed\n\
+    test's output that holds the text has to be one that the report can carry. A rerun judges\n\
+    no witness line, so a mutant that changes such a line alone survives. --mutant is exit 2\n\
+    for the record grace-other-seed-traces-replay, for a record that lists the test\n\
+    grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words, in whatever package\n\
+    and target, which starts tools that the lane puts in place, and for a lane whose target\n\
+    is an integration test named lib.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

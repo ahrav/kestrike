@@ -54,17 +54,13 @@ const RERUN_BUILD: Build = Build {
     lane_variables: |_| {},
 };
 
-/// The record of the lane whose case starts tools of its own, and that case by its package, its
-/// target and its id: `quint`, which the lane's script
-/// installs at its pin and puts first on the search path, and the trace writer, which
-/// `KESTRIKE_REPLAY_TOOLS` can name and that script clears. Another record can cite the case, and
-/// a judged commit can hold it under another id in this record.
+/// The record of the lane whose test needs tools of the lane's own, and that test: `quint`, which
+/// the lane's script installs at its pin and puts first on the search path, and the trace writer,
+/// which `KESTRIKE_REPLAY_TOOLS` can name and that script clears. Another record can list the
+/// test, and a judged commit can hold it under another id in this record. Both are matched by name
+/// alone, so a test of that id in another package or target is refused as well.
 const TOOLED: &str = "grace-other-seed-traces-replay";
-const TOOLED_CASE: [&str; 3] = [
-    "kestrike",
-    "sim_worker",
-    "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words",
-];
+const TOOLED_CASE: &str = "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words";
 
 /// `declared` is the package and the target of the `qualified` entry for the lane in `inventory`,
 /// by which the command judges a record of the job and the admission reads a row's link to one.
@@ -95,7 +91,7 @@ pub(super) fn declared(inventory: &Value) -> Result<(&str, &str), String> {
 ///
 /// The refusals of [`declared`] and of [`rerunnable`]; the lane runs an integration test named
 /// [`LIBRARY`], a word that the reproducer takes as the package's library; or the record is
-/// [`TOOLED`], whatever its tests, or lists the case of [`TOOLED_CASE`] in that case's own target.
+/// [`TOOLED`], whatever its tests, or lists the test [`TOOLED_CASE`], in whatever target.
 fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     let (package, named) = declared(&run.checkout.inventory).map_err(refusal)?;
     let target = match named {
@@ -110,10 +106,14 @@ fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     let id = run.judge.record().unwrap_or_default();
     let own = record(&run.checkout.catalog, id)?.and_then(|own| texts(held(own, "tests")));
     let own = own.unwrap_or_default();
-    let [crate_name, worker, case] = TOOLED_CASE;
-    if id == TOOLED || ((package, target) == (crate_name, worker) && own.contains(&case)) {
+    if id == TOOLED {
         return Err(refusal(format!(
-            "the record {id} takes no mutant run: a case of it starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
+            "no mutant is rerun for the record {id}: its test needs tools that the lane's script puts in place"
+        )));
+    }
+    if own.contains(&TOOLED_CASE) {
+        return Err(refusal(format!(
+            "the record {id} takes no mutant run: it lists the test {TOOLED_CASE}, which starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
         )));
     }
     let own = own.into_iter().map(|test| Rerun {

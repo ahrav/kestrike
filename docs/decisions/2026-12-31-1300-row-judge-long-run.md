@@ -27,24 +27,26 @@ way. Reason: records of this lane state claims on seeded histories that no
   witness of such a row under a credit asks for a new judgment, and so does a
   case that is added to such a row: the ledger's row goes back to `open` ahead
   of it. A row that holds none of them is left out, so a separate row added to
-  the lane leaves a credit as it stands.
+  the lane leaves this record's item as it stands. A project that freezes the
+  inventory, and the lane's own judgment of its next run, are apart from that.
 - **A mutant run reruns the record's `tests` in order;** an entry of `controls`
   adds none. The target is the one that the
   inventory's `qualified` entry names, built by its package alone, as the lane
   builds it, and the run stops at the first test that fails with the row's
-  expected text. It looks for that text in a line of the failed test's output
-  that the report can carry, a line of a part
-  that passed among them, so an expected text must be one that no passing part
+  expected text. The first line of the failed test's output that holds the text
+  has to be one that the report can carry, and it can be a line of a part
+  that passed, so an expected text must be one that no passing part
   prints. It judges no witness line, so a mutant that changes such a line alone
   counts as survived.
 - **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
   the record `grace-other-seed-traces-replay`, whatever its tests are named, and
-  of another record that lists its test,
-  `grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words` of the
-  target `sim_worker` of `kestrike`: the test starts `quint` and a
+  of each other record that lists its test,
+  `grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words`, in
+  whatever package and target: the test starts `quint` and a
   trace writer, which the lane's script installs or clears the caller's name
-  of, and a rerun would start the caller's. A test of that name in another
-  package or target is no such test. The other is of a lane whose
+  of, and a rerun would start the caller's. The refusal goes by the two names
+  and may be too wide: a test of that name that starts no tool is refused as
+  well, which credits nothing. The other is of a lane whose
   target is an integration test named `lib`, the word by which the reproducer
   takes a package's library.
 - **A run from a clean tree needs the network.** It runs the lane under a fresh
@@ -57,10 +59,12 @@ receipts of `workspace`, `loom` and `tlc` do, since `row` holds a stored run to
 that digest. This narrows the sentence of the entry of 2026-12-28 by which the
 other lanes' receipts keep their form: it holds no more for this lane.
 
-What a caller sees: a receipt of the lane saved ahead of this change, over
-evidence that holds a `commit.txt`, differs
+What a caller sees: a receipt of the lane saved ahead of this change, an
+otherwise whole import over evidence whose `commit.txt` names the same commit,
+differs
 from the one derived again, so `credit --receipt` and `aggregate` refuse it as
-`unbound-input`. Evidence with no `commit.txt` gives the receipt it gave, which
+`unbound-input`. Evidence of a run that ended and left no `commit.txt` gives the
+receipt it gave, which
 `credit` refuses as `unbound-revision` as before. And a receipt step over
 evidence of another commit is refused
 and writes no receipt, where it wrote one that `credit` then refused. A
