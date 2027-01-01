@@ -190,9 +190,9 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_843,
+        histories: 4_914,
         wrong_passes: 1_268,
-        wrong_failures: 331,
+        wrong_failures: 332,
         other_rule: 312,
         other_row: 115,
         other_key_rule: 153,
@@ -515,6 +515,13 @@ const NAMED: &[Named] = &[
     ("A1 0<A qA T<0 rA T<0", LOST, 2, SAME),
     ("A1 0<A uA T<0 rA T<0", PASS, 0, SAME),
     ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, PARTS),
+    ("A1 0<A T<0 qA rA T<0", LOST, 2, SAME),
+    // A restore that is open across the later activation retires nothing for it. Each
+    // stands with the same restore answered ahead of that activation.
+    ("A1 0<A T<0 qA (1rA T<0 )1", PASS, 0, SAME),
+    ("A1 0<A T<0 qA (1rA m )1 T<0", LOST, 2, SAME),
+    ("A1 0<A qA T<0 (1rA T<0 )1", PASS, 0, SAME),
+    ("A1 0<A qA T<0 (1rA m )1 T<0", LOST, 2, SAME),
     ("A1 0<A qA T<0 rA T<0 m qA", LOST, 2, SAME),
     ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2, OTHER),
     ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, PARTS),

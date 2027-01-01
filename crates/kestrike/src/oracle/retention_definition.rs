@@ -418,7 +418,9 @@ impl<'r> Judge<'r> {
     /// the restoring tenure. It retires the damage on a capture's row unit where no
     /// damage row that can excuse the entry names any of those captures' row units
     /// behind the restore's start, so the captures of one restore are judged
-    /// together. It retires no damage of a payload unit.
+    /// together. It retires no damage of a payload unit. For the activation a restore
+    /// of an earlier tenure counts only where it answered ahead of the activation, and
+    /// one of the activated tenure counts whenever it answered.
     fn is_excused(&self, rows: &[Row], held: usize) -> bool {
         let Held {
             by,
@@ -462,7 +464,8 @@ impl<'r> Judge<'r> {
         };
         let retired = |unit: u32, damaged: u32| {
             let restores = (rows.iter()).filter(|row| of_entry(row, ActionKind::Restore));
-            (restores.filter(|row| self.tag(row) <= by)).any(|row| retires(row, unit, damaged))
+            let counts = |row: &&Row| self.tag(row) == by || instant(row) < self.started[by].at;
+            (restores.filter(counts)).any(|row| retires(row, unit, damaged))
         };
         damage.iter().any(|row| {
             at < instant(row)
