@@ -2832,6 +2832,11 @@ struct Behind {
     /// Behind the turn that adopted the view sent on the recovery's turn: whether a flip request stood, and whether
     /// the lapse read verified.
     adopted: Option<(bool, bool)>,
+    /// The serving clock's value at the submission of the view sent on the recovery's turn, as the history set it.
+    submitted: Option<u64>,
+    /// The last refresh of the tenure's freshness clock behind the turn that adopted that view. The adoption of a
+    /// view whose shard read names the tenure refreshes that clock at the stamp of the view's reads.
+    refreshed: Option<u64>,
     /// The premises the history did not meet.
     unmet: Vec<&'static str>,
 }
@@ -2856,7 +2861,9 @@ enum At {
 /// deadline sample, and the serving clock stands `hold_us` later when the duties run, as it does where the recovery
 /// held the thread inside the reclaim. The table changes inside the hold as [`PortRecovery::listed`] states, the
 /// store answers from then on, and the duties send the view on that turn. The history ends four view periods
-/// behind that view's adoption, or at the tenure's exit.
+/// behind that view's adoption, or at the tenure's exit. Each history holds the refresh that the view's adoption
+/// makes to the serving clock's value at the view's submission: a view that took the Report at a deadline sample of
+/// its own and stamped its reads with the deadline sample of the turn before fails there alone.
 fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
     use super::lapse_tests::{register, stranger};
     use crate::net::owner_tests::RECLAIM_RECOVERS;
@@ -2873,6 +2880,7 @@ fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
         let (mut windowed, mut flipped) = (false, false);
         let (mut flips, mut until) = (0, u64::MAX);
         let (mut adopted, mut unmet) = (None, Vec::new());
+        let (mut submitted, mut refreshed) = (None, None);
         let (served, _) = stage.serve_until(
             |rounds, _, _| rounds.skip.set(rounds.skip.get() + held.take()),
             |owner, now| {
@@ -2899,6 +2907,7 @@ fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
                     }
                     clock.set(now + history.hold_us);
                     held.set(history.hold_us);
+                    submitted = Some(now + history.hold_us);
                     store.fail.set(false);
                     match history.listed {
                         true => leaves(),
@@ -2942,6 +2951,7 @@ fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
                     At::Recovery => at = At::Adoption,
                     At::Adoption => {
                         adopted = Some((flip, owner.lapse_verified()));
+                        refreshed = owner.withhold().refreshed_at();
                         until = now + 4 * TEST_VIEW_US;
                         at = At::Rest;
                     }
@@ -2958,6 +2968,8 @@ fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
             target,
             flips,
             adopted,
+            submitted,
+            refreshed,
             unmet,
         }
     })
@@ -3004,6 +3016,11 @@ fn a_view_sent_behind_a_port_s_recovery_judges_its_report_at_a_sample_taken_behi
         (Some((false, false)), Exit::Stopped, 0),
         "a Report past its window at the send gives no verdict to retire, and the tenure stays"
     );
+    assert_eq!(
+        (inside.refreshed, past.refreshed),
+        (inside.submitted, past.submitted),
+        "behind either hold the view's reads carry the serving clock's value at its submission"
+    );
 }
 
 /// LAPSE-UNVERIFIED behind a port's recovery: a machine withdrawn with `Cause::Unverified` retires a lapsed pair
@@ -3014,8 +3031,8 @@ fn a_view_sent_behind_a_port_s_recovery_judges_its_report_at_a_sample_taken_behi
 /// Report stored ahead of the recovery, which lists the pair, and the volume record read behind it retire the
 /// volume with one flip request. Behind a hold of two windows that Report is past its window at the send: the
 /// view's poll takes no Report and requests no flip, and the tenure ends verified, with no flip request, on a
-/// later Report that lists no deferred pair. A view that stamped its reads with the deadline sample of the turn
-/// before would retire the volume on the Report past its window.
+/// later Report that lists no deferred pair. A view that judged the Report and stamped its reads at the deadline
+/// sample of the turn before would retire the volume on the Report past its window.
 #[test]
 fn a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery() {
     let (inside, past) = inside_and_past(true, true);
@@ -3029,6 +3046,11 @@ fn a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_
         (Some((false, false)), Exit::Rerun(Rerun::Withdrawn), 0),
         "a Report past its window at the send retires nothing, and a later Report verifies the lapse"
     );
+    assert_eq!(
+        (inside.refreshed, past.refreshed),
+        (inside.submitted, past.submitted),
+        "behind either hold the view's reads carry the serving clock's value at its submission"
+    );
 }
 
 /// LAPSE-UNVERIFIED behind a port's recovery: a Report that lists no deferred pair verifies a lapse only where it
@@ -3039,8 +3061,8 @@ fn a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_
 /// the recovery verifies the lapse beside the shard read that names the tenure, and the tenure ends with no flip
 /// request. Behind a hold of two windows that Report is past its window at the send and verifies nothing: the
 /// tenure ends retired, with one flip request, on a later Report that lists the pair and the volume record read
-/// behind it. A view that stamped its reads with the deadline sample of the turn before would verify the lapse on
-/// the Report past its window and end the tenure beside a registrant no record names.
+/// behind it. A view that judged the Report and stamped its reads at the deadline sample of the turn before would
+/// verify the lapse on the Report past its window and end the tenure beside a registrant no record names.
 #[test]
 fn a_lapse_is_verified_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery() {
     let (inside, past) = inside_and_past(true, false);
@@ -3053,6 +3075,11 @@ fn a_lapse_is_verified_on_no_report_past_its_window_at_a_send_behind_a_port_s_re
         (past.adopted, past.exit, past.flips),
         (Some((false, false)), Exit::Retire(past.target), 1),
         "a Report past its window at the send verifies nothing, and a later Report retires the volume"
+    );
+    assert_eq!(
+        (inside.refreshed, past.refreshed),
+        (inside.submitted, past.submitted),
+        "behind either hold the view's reads carry the serving clock's value at its submission"
     );
 }
 
