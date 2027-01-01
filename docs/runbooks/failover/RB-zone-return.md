@@ -99,7 +99,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 ### Step 1: Hold the zone
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
-- **Precondition:** the entry conditions, on the first pass through this step.
+- **Precondition:** the entry conditions on every pass, using the original pre-outage baselines. The cause
+  must still be repaired; hosts this execution already started need not be stopped or unreachable.
   On a repeat that this step's Action or step 2's Deviation names, the return is in progress: the batches
   verified so far keep running, and no further batch starts until a fresh admitted sample reads true without
   calling for another read under the lock.
