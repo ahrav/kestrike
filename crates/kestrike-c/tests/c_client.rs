@@ -1570,9 +1570,12 @@ mod program {
     /// change, so a get fails on the fill set's four misses, and behind the
     /// first put a get that reads the fill set and misses that put fails
     /// as well. A put whose endpoint's row holds another session behind its
-    /// completion than ahead of its submit states its endpoint and no
-    /// session, `101.9:0:-:-`: the stand-in's act `moved` activates a
-    /// session between the two reads. Neither the put ahead of it nor the
+    /// completion than ahead of its submit, and whose limit leaves no time
+    /// for a further attempt, states its endpoint and no session,
+    /// `101.9:0:-:-`: the stand-in's act `moved` activates a session
+    /// between the two reads, and under the put's limit of 6 ms its one
+    /// attempt ends 1 ms into the step, where the rest of 5 ms would reach
+    /// the limit itself. Neither the put ahead of it nor the
     /// put behind it shows a change against it, since one of the two owners
     /// was not read whole: the get behind each leaves no `first_hit_us`. So
     /// the get behind a takeover that no put met fails on its first miss: a
@@ -1595,13 +1598,17 @@ mod program {
     /// reads it: the get fails, since an object put from the change on is
     /// one the owner holds. A put at another endpoint than the put before
     /// it shows a change though its own session was not read alike twice:
-    /// behind a takeover under the act `moved` the status states that put
+    /// behind a takeover under the act `moved`, and under a limit of 12 ms,
+    /// which leaves no rest behind its two attempts' ends 1 and 7 ms into
+    /// the step, the status states that put
     /// with no session, the get behind it passes every miss of what stood
     /// ahead of it, and `first_hit_us` is 20,000. A put whose submit is
     /// refused then takes that figure out of the status, as a put that
     /// publishes does.
     ///
-    /// The case rejects a session read behind the completion alone, a
+    /// The case rejects a session read behind the completion alone, a put
+    /// that is put again behind such a read where its limit leaves no time
+    /// for the rest, a
     /// change read against an owner that was not read, on either side, at
     /// one endpoint, a change that asks both sessions read where the
     /// endpoints differ, a change read from the nonce or the endpoint
@@ -1615,7 +1622,9 @@ mod program {
     #[test]
     fn a_put_states_no_session_it_did_not_read_twice_and_a_get_passes_no_miss_from_the_change_on() {
         let scene = Scene::made();
-        let put = |place: u8| format!("put --seed 7 --cycle 2 --place {place} --limit-ms 1000");
+        let put = |place: u8, limit: u32| {
+            format!("put --seed 7 --cycle 2 --place {place} --limit-ms {limit}")
+        };
         let read = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
         let us = |count: usize| vec!["1000"; count].join(",");
         let each = |count: u8, ending: &str| {
@@ -1638,10 +1647,12 @@ mod program {
             "miss --seed 7 --limit-ms 1000",
         );
         let said = |line: &str, reply: String| (line.to_owned(), reply);
-        let published = |place: u8, attempts: u8| {
+        // A put that is published, under its limit in milliseconds.
+        let within = |place: u8, attempts: u8, limit: u32| {
             let reply = format!("ok put=10{place}.9:Published us=1000 attempts={attempts}");
-            (put(place), reply)
+            (put(place, limit), reply)
         };
+        let published = |place: u8, attempts: u8| within(place, attempts, 1000);
         // The last get of the case, and what its status holds behind that get's fact.
         let last = format!("{missed},{},100.9:Missing:-,{}", missing(7), read(8));
         let owners = format!(
@@ -1672,7 +1683,7 @@ mod program {
                 ),
             ),
             said("!moved", String::new()),
-            published(1, 1),
+            within(1, 1, 6),
             said(get, format!("ok get={two} us={}", us(6))),
             said(
                 "status",
@@ -1776,7 +1787,7 @@ mod program {
                 ),
             ),
             said("!takeover moved", String::new()),
-            published(8, 2),
+            within(8, 2, 12),
             said(get, format!("ok get={last} us={}", us(13))),
             said(
                 "status",
@@ -1784,7 +1795,7 @@ mod program {
             ),
             said("!puts:refused", String::new()),
             said(
-                &put(9),
+                &put(9, 1000),
                 "failed code=check:put put=109.9:RefusedInvalid us=0 attempts=1".to_owned(),
             ),
             said(
@@ -1801,7 +1812,8 @@ mod program {
     /// puts behind it. Each reply is written by hand, and each time follows
     /// from the owner's clock.
     ///
-    /// A put that is published ends at its one attempt. A put of 24 ms
+    /// A put that is published under one session at both of the step's
+    /// reads ends at its one attempt. A put of 24 ms
     /// whose attempts end failed, failed, failed with no status and then
     /// unknown rests 5 ms behind each of the first three and ends with
     /// `attempts=4`: the attempts end 1, 7, 13 and 19 ms into the step, and
@@ -1816,8 +1828,11 @@ mod program {
     /// ahead of its last submit held. A put whose submit is refused, and
     /// puts that end stopped and contained, each end the step at one
     /// attempt. Last, the act `spent` leaves the serving endpoint's row
-    /// with no session: the put behind it is published and states its
-    /// endpoint and no session.
+    /// with no session, so each attempt of the put behind it is published
+    /// with no session read, and the step puts it again to its limit: under
+    /// 18 ms its attempts end 1, 7 and 13 ms into the step, a fourth would
+    /// begin at the limit itself, and the reply counts `attempts=3`. The
+    /// status states that put's endpoint and no session.
     ///
     /// The case rejects a put that ends at its first failure or submits a
     /// further attempt at its limit or past it, a put that does not rest
@@ -1827,8 +1842,10 @@ mod program {
     /// status behind a failed attempt that states none, or states one
     /// behind a put that was published, a put again behind a submit that
     /// was refused or an attempt that ended stopped or contained, rows read
-    /// once an attempt and not ahead of each submit, and a session stated
-    /// from a row that holds none.
+    /// once an attempt and not ahead of each submit, a session stated
+    /// from a row that holds none, and a put that is put again only where
+    /// its two reads of the row differ, which ends the last put at one
+    /// attempt.
     #[test]
     fn a_put_puts_again_to_its_limit_and_ends_at_once_where_it_is_refused_stopped_or_contained() {
         let scene = Scene::made();
@@ -1871,7 +1888,7 @@ mod program {
                 "failed code=check:put put=106.9:Contained us=1000 attempts=1",
             ),
             act("!spent puts:published"),
-            said(put(7, 1000), "ok put=107.9:Published us=1000 attempts=1"),
+            said(put(7, 18), "ok put=107.9:Published us=1000 attempts=3"),
             said("status".to_owned(), &status),
         ];
         replied(&scene, &script);
