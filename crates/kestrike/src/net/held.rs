@@ -65,7 +65,7 @@ pub(super) struct HeldPairs {
     pairs: Vec<Pair>,
     free: Chain,
     /// `on_pages` stores `(page, place)` pairs in two regions: a writable prefix and a suffix of `unremoved` pairs that
-    /// await their removal. Each region groups pairs by page in held order.
+    /// await their removal. Each region groups pairs by page.
     on_pages: Vec<(u16, u16)>,
     unremoved: usize,
     /// `(page, count)` of each page write in flight, which carries the first `count` pairs of its page.

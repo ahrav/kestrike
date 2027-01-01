@@ -49,8 +49,8 @@
 //!   entries and runs that body. The rule governs placement, and other uses ask [`page_of`] besides. While a page
 //!   of the shard is saturated, `page_saturated(key)` asks it in a lookup ([`Coverage::covers`]) and in the
 //!   migration of the table's entries; a placed hold reads its page's saturation by the page it carries.
-//!   [`Coverage::admits_with`] computes the page's index unconditionally, and so do
-//!   [`Fencing::acknowledged_blocks`] and [`Fencing::known_saturated`].
+//!   [`Coverage::admits_with`] and [`Fencing::known_saturated`] compute the page's index unconditionally, and
+//!   [`Fencing::acknowledged_blocks`] computes it once [`Fencing::coverage`] returns `Some`.
 //! - KEY-INDEX: the thread that issues a page's write or read builds a [`KeyIndex`] from every chunk of the value the
 //!   store returned, from each key to the positions of its chunks, before it records that value's version and chunk
 //!   count, and the reply carries the index to the fencing of that page. A write of keys the page holds takes their
