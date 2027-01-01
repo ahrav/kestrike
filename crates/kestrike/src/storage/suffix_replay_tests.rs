@@ -1030,7 +1030,7 @@ impl Replay {
     /// reads back every unit, names the checkpoint in the store's record and hands the log the floor that record
     /// settles. The record must name the stage that was written, and that name is returned. `published_over` of
     /// `checkpoint_tests.rs` stages, lands and publishes as well, but it lands in an image
-    /// of its own, where the slot reader here loads the entries from the world's, and its `land` is private to its file.
+    /// of its own, where the slot reader here loads the entries from the world's.
     pub(super) fn publish_cut(
         &mut self,
         world: &mut World<'_>,

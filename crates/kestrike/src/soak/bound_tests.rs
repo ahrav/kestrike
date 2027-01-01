@@ -3792,9 +3792,8 @@ const QUEUE_ENTRIES: u32 = 256;
 
 /// A scripted driver at `address` that asks for the soak's queue depth of a namespace advertising `QUEUE_ENTRIES`
 /// entries and the EBS shape's buffer size as its largest transfer. The driver holds `address` in the process's
-/// set of attached addresses from here to its detach, and the cases of a test process share that set, so `address`
-/// is one that no other case of the process uses. `recorded_attach` of the storage's attach tests states the rule,
-/// which nothing checks.
+/// set of attached addresses from here to its detach, and `address` is the case's own to the process's end, as
+/// `take_address` of the storage's attach tests states.
 fn granting(
     address: &str,
     registration: &mut ArenaRegistration<'_>,
@@ -5070,6 +5069,11 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
     for (name, admission) in rows {
         let mut setup = Setup::new();
         let host = setup.host().clone();
+        let bdf = "0000:af:1e.1";
+        let mut mappings = setup.lock.mappings().unwrap();
+        mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+        mappings.write(&setup.state.join("mappings")).unwrap();
+        crate::storage::device::bind_driver(&host, bdf, "nvme");
         let ahead = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
         let changed = match name {
             "another volume" => NvmeBinding {

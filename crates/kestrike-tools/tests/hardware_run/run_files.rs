@@ -80,6 +80,38 @@ fn credited() -> (State, &'static str, String, PathBuf) {
     (state, profile, reset.case, receipt)
 }
 
+/// Every unlock of a file's lock fails in the role's process, so each append of the lane to
+/// the observer's log writes its event's whole line and then fails at its unlock: the start
+/// event, the four observations, the exit event and the role's `end` event. An event whose
+/// line stands in the log is an event the lane recorded: the role exits 0, the log holds each
+/// of the seven events once, and the judge credits the receipt beside that log, which holds
+/// the receipt's copy of the start event and of the exit event in every member and the
+/// `end` event that names that exit event. A lane that takes such an append for an event it
+/// could not record ends this role with the status 2 at its start event, beside a start event
+/// in the log, and one that appends such an event again leaves two of a kind there.
+#[test]
+fn a_run_whose_every_append_failed_at_its_unlock_behind_the_event_s_line_keeps_the_judge_s_credit()
+{
+    let (mut state, profile) = runnable();
+    state.refuse_unlocks();
+    let observer = state.observer();
+    let ran = state.lane(profile, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    let line = format!("{profile}: credited on platform row {ROW}\n");
+    assert_eq!(state.judge(profile, &[&receipt]), (0, line));
+    let log = PathBuf::from(observer).join("e7.jsonl");
+    let log = fs::read_to_string(log).expect("the observer's log reads");
+    let kinds: Vec<Value> = log
+        .lines()
+        .map(|event| member(&parsed(event), "kind"))
+        .collect();
+    let expected = [
+        "start", "observed", "observed", "observed", "observed", "exit", "end",
+    ];
+    assert_eq!(kinds, expected.map(text));
+}
+
 #[test]
 fn a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused() {
     let (mut state, profile, case, receipt) = credited();
