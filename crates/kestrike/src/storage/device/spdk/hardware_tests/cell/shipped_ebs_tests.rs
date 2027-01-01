@@ -807,10 +807,8 @@ fn a_volume_of_another_serial_size_or_kind_than_the_call_states_is_refused_by_na
     assert_eq!(held(&[], entry(DeviceKind::Hdd)), Err(kind.to_owned()));
 }
 
-/// The drive of one life over the scripted controller at `bdf`. `connected` says whether a connect takes the
-/// controller. The address is no other case's.
-fn driven(bdf: &str, connected: bool) {
-    let rig = withheld_tests::rig(bdf);
+/// The drive of one life over the scripted controller that `rig` readies, attached ahead of the owner's records.
+fn attached_drive<'r>(rig: &'r withheld_tests::Rig) -> Drive<'r, 'r, 'r, Scripted> {
     let mut drive = Drive::<Scripted> {
         host: rig.setup.host(),
         lock: &rig.setup.lock,
@@ -826,6 +824,14 @@ fn driven(bdf: &str, connected: bool) {
     };
     let mappings = rig.setup.lock.mappings().expect("the mappings");
     assert_eq!(drive.attach(&mappings), Ok(()));
+    drive
+}
+
+/// The drive of one life over the scripted controller at `bdf`. `connected` says whether a connect takes the
+/// controller. The address is no other case's.
+fn driven(bdf: &str, connected: bool) {
+    let rig = withheld_tests::rig(bdf);
+    let mut drive = attached_drive(&rig);
     assert!(attached().contains(bdf));
     assert!(!calls().contains(&Call::SetFeature), "no authority yet");
     if connected {
@@ -859,5 +865,30 @@ fn owner_records_pair(setup: &Setup) -> crate::failover::evidence::Pair {
 fn the_drive_attaches_ahead_of_the_records_and_detaches_a_controller_that_no_connect_took() {
     driven("0000:e7:01.0", true);
     driven("0000:e7:02.0", false);
+}
+
+/// A release that unwound drops the driver with its controller attached and its stop unproven, and leaves the drive the
+/// arena's registration alone. The caller of a life reads the drive's mark and no error: behind the mark it keeps the
+/// arena, and the command gives no binding back. The mark comes from the life's end, or, where the end set none, from a
+/// watchdog that does not start for the registration's undo. The registration holds the arena in both.
+#[test]
+fn a_drive_that_lost_its_driver_ends_unproven_with_the_arena_held_also_where_no_watchdog_starts() {
+    for (bdf, unwound, why) in [
+        ("0000:e7:03.0", true, "a driver's stop is unproven"),
+        ("0000:e7:04.0", false, "watchdog WouldBlock"),
+    ] {
+        let rig = withheld_tests::rig(bdf);
+        let mut drive = attached_drive(&rig);
+        let installed = Device::<LinuxPlatform>::install(&mut drive, Some(Role::Fresh));
+        drop(installed.unwrap_or_else(|error| panic!("the install: {error:?}")));
+        if unwound {
+            Device::<LinuxPlatform>::contain(&mut drive, ());
+        }
+        let ended = drive.finish_by(|| Err(std::io::ErrorKind::WouldBlock.into()));
+        assert_eq!((ended, drive.unstopped), (Err(why.to_owned()), true));
+        assert!(attached().contains(bdf), "the controller stands attached");
+        drop(drive);
+        assert!(rig.arena.release().is_err(), "{why}: the arena went back");
+    }
 }
 }

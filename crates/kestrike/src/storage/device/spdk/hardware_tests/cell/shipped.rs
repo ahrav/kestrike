@@ -1924,7 +1924,10 @@ where
                     Held::Transport(transport) | Held::Refused(transport) => {
                         (device.untaken(), Some(transport))
                     }
+                    // The frame that unwound dropped the driver: nothing is left to keep, and the mark alone says that
+                    // no stop of it is proven.
                     Held::Unwound(transport) => {
+                        device.contain(());
                         (Err(Cut::unproven("a release that unwound")), transport)
                     }
                 };
@@ -2229,6 +2232,15 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
     }
 
     pub(super) fn finish(&mut self) -> Result<(), String> {
+        self.finish_by(|| Watchdog::arm(TEARDOWN, Arc::new(Unreachable)))
+    }
+
+    /// [`Self::finish`] under the watchdog that `arm` starts. A registration that stands here has no proven stop behind
+    /// it, so where no watchdog starts for its undo it stays, and its arena with it, until the process ends.
+    pub(super) fn finish_by(
+        &mut self,
+        arm: impl FnOnce() -> std::io::Result<Watchdog>,
+    ) -> Result<(), String> {
         let _ = Device::<LinuxPlatform>::untaken(self);
         if self.unstopped {
             return Err("a driver's stop is unproven".to_owned());
@@ -2236,8 +2248,13 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
         let Some(registration) = self.registration.take() else {
             return Ok(());
         };
-        let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable));
-        let watchdog = watchdog.map_err(|error| format!("watchdog {:?}", error.kind()))?;
+        let watchdog = match arm() {
+            Ok(watchdog) => watchdog,
+            Err(error) => {
+                Device::<LinuxPlatform>::contain(self, registration);
+                return Err(format!("watchdog {:?}", error.kind()));
+            }
+        };
         let undone = registration.unregister(&watchdog);
         undone.map(drop).map_err(|retained| {
             noted("unregister", &retained.error);
