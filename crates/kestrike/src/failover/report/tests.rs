@@ -785,6 +785,8 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "busy": g.busy, "peer": g.peer, "table": g.table, "reads": g.reads, "deadline": g.deadline,
             "followers": g.followers,
         },
+        "thread_busy_us": e.thread_busy_us,
+        "thread_wall_us": e.thread_wall_us,
     });
     let mut view = authority;
     for part in [recovery, counts, latest] {
@@ -1064,7 +1066,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 39] = [
+const COUNTS: [(&str, &str); 41] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -1104,6 +1106,8 @@ const COUNTS: [(&str, &str); 39] = [
     ("entries.get_refusals.reads", "tenure"),
     ("entries.get_refusals.deadline", "tenure"),
     ("entries.get_refusals.followers", "tenure"),
+    ("entries.thread_busy_us", "tenure"),
+    ("entries.thread_wall_us", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1490,8 +1494,11 @@ fn assert_wire_table(contract: &Value) {
         width("second_owner") + ENTRY_LEN - VOLUME,
         second_len(SCHEMA)
     );
+    assert_eq!(contract["ahead"]["schema"], json!(READS.1));
+    let ahead = contract["ahead"]["entry"].as_array().unwrap();
     let mut named = BTreeSet::new();
-    for row in ["header", "host", "entry"].into_iter().flat_map(rows) {
+    let written = ["header", "host", "entry"].into_iter().flat_map(rows);
+    for row in written.chain(ahead.iter().cloned()) {
         named.insert(row["field"].as_str().unwrap().to_owned());
         for bit in row["bits"].as_array().into_iter().flatten() {
             named.insert(bit.as_str().unwrap().to_owned());
@@ -1529,6 +1536,18 @@ fn assert_wire_table(contract: &Value) {
         let bytes = unhex(case["bytes"].as_str().unwrap());
         assert_wire_report(contract, &bytes, &case["report"], name);
     }
+}
+
+/// `last`, the bytes that an entry of the form this build reads and does not write holds behind the written form's, read through the contract's rows of that form the values that the entry's view `entry` holds, and the rows tile those bytes.
+pub(super) fn assert_ahead_rows(last: &[u8], entry: &Value) {
+    let contract = contract();
+    let mut at = 0;
+    for row in contract["ahead"]["entry"].as_array().unwrap() {
+        let len = row["bytes"].as_u64().unwrap() as usize;
+        assert_wire_row(&contract, row, &last[at..at + len], entry);
+        at += len;
+    }
+    assert_eq!(at, last.len(), "the rows tile the bytes");
 }
 
 /// The sealed report `bytes` read, through the contract's wire table, the values its view `view` holds at every row,
@@ -7715,13 +7734,13 @@ fn answers() -> (String, [usize; 3]) {
     (digest.collect(), counts)
 }
 
-/// The digest moves alone where [`answer_bases`] changes and the decoder does not. The case below states when a
+/// The digest moves alone where [`answer_bases`] or [`entry_view`] changes and the decoder does not. The case below states when a
 /// changed answer moves it.
 const ANSWERS: (u16, u16, u16, &str) = (
     16,
     17,
     17,
-    "8c1e8ed1c678476ecd5d7eb49e0e98382a4eab25da2c75b9b95e7a9a99253df1",
+    "b877280327e7b5e3b08a423cc23523a14e348500d32c200806173676803a2ef0",
 );
 
 #[test]

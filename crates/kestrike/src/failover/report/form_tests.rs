@@ -1416,6 +1416,8 @@ fn a_schema_17_entry_s_last_18_bytes_are_the_busy_and_the_whole_time_of_the_owne
         assert_eq!(bytes.len(), 363 + 743);
         let report = Reader::default().accept(&bytes, key)?;
         assert_eq!((report.schema, report.entries.len()), (17, 1));
+        let view = super::tests::view(&report);
+        super::tests::assert_ahead_rows(last, &view["entries"][0]);
         let again = sealed_as::<ENTRY_17>(17, id, &state(), &report.entries, (1, 0));
         assert_eq!(again, bytes);
         Ok::<_, ReportError>(report.entries[0])
@@ -1690,7 +1692,7 @@ const VOLUME_MEMBERS: [&str; 8] = [
     ".entries[0].retention.suffix_wide",
 ];
 
-const ENTRY_MEMBERS: [&str; 20] = [
+const ENTRY_MEMBERS: [&str; 22] = [
     ".second_owners",
     ".entries[0].connect_us",
     ".entries[0].exceeded",
@@ -1710,6 +1712,8 @@ const ENTRY_MEMBERS: [&str; 20] = [
     ".entries[0].put_refusals.runs",
     ".entries[0].put_refusals.slots",
     ".entries[0].store_silent",
+    ".entries[0].thread_busy_us",
+    ".entries[0].thread_wall_us",
     ".entries[0].unanswered",
 ];
 
