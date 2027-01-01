@@ -7456,6 +7456,15 @@ fn beside_the_plan(script: &Script) -> Vec<PathBuf> {
     planned.symmetric_difference(&stand).cloned().collect()
 }
 
+/// The library whose copy has the link name `name`: the text between the prefix that the build
+/// script gives the copy of a library named bare and the underscore ahead of the copy's digest.
+/// `None` for a name of another form, as a library's own.
+#[cfg(not(spdk_sys_asan))]
+fn library_of(name: &str) -> Option<&str> {
+    let (library, _) = name.strip_prefix("spdk_sys_bare_")?.rsplit_once('_')?;
+    Some(library)
+}
+
 /// The link of the Rust source `program` by the compiler that builds this crate, under the
 /// link search paths `paths` in their order and the link lines `libs`, with no Cargo started.
 #[cfg(not(spdk_sys_asan))]
@@ -7868,23 +7877,30 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 
 /// The archives that a link reads take a write from no account but the build's user and root,
 /// whatever write bits the install's archives have. Over a copy of the host's install whose
-/// metadata names one more system library, the case's own, and whose record states one patch set
-/// and no row, `libspdk_nvme.a` has mode 0620, `libspdk_env_dpdk.a` mode 1757 and the library's
-/// own archive mode 0662. A build with no measure stated hands on the record's digest and
-/// publishes the directory that holds the bare name's copy; a build under a measure that the
-/// record does not state withholds it and publishes the other one. Both run under a umask of 022
-/// and again under one of 077, which takes bits from a copy's creation that a later step has to
-/// give back. Behind each the published directory has the access bits 0700 and each copy that the
-/// link takes has the mode of its archive without the sticky bit and the write bits of the group
-/// and of others, 0600, 0755 and 0640. A build that gives a copy its archive's bits whole or one
-/// mode for every archive fails, and so does one that leaves a copy the mode of its creation.
+/// metadata names two more system libraries, the case's own, and whose record states one patch set
+/// and no row, `libspdk_nvme.a` has mode 0620, `libspdk_env_dpdk.a` mode 1757 and the archive of
+/// the first library, `kestrike_open_row`, mode 0662. A build with no measure stated hands on the
+/// record's digest and publishes the directory that holds the bare names' copies; a build under a
+/// measure that the record does not state withholds it and publishes the other one. Both run under
+/// a umask of 022 and again under one of 077, which takes bits from a copy's creation that a later
+/// step has to give back. Behind each the published directory has the access bits 0700 and each
+/// copy that the link takes has the mode of its archive without the sticky bit and the write bits
+/// of the group and of others, 0600, 0755 and 0640. A build that gives a copy its archive's bits
+/// whole or one mode for every archive fails, and so does one that leaves a copy the mode of its
+/// creation.
 ///
-/// The library has one link line. In a build that hands the digest on, it names the library's copy
-/// by the library's own name and the SHA-256 of its archive, as `sha256sum` gives it, and that copy
-/// alone carries the library's name beside the plan's copies. In the other build it names the
-/// library itself, and nothing stands beside the plan's copies, so no bare name has a copy there.
-/// Each copy that a link line of the plan names stands in both. In the build that hands the digest
-/// on, the case reads no copy of another library that the host's install names bare.
+/// The first library has one link line. In a build that hands the digest on, it names the
+/// library's copy by the library's own name and the SHA-256 of its archive, as `sha256sum` gives
+/// it, and that copy alone carries the library's name beside the plan's copies. In the other build
+/// it names the library itself, and nothing stands beside the plan's copies, so no bare name has a
+/// copy there. Each copy that a link line of the plan names stands in both. In the build that hands
+/// the digest on, the case reads no copy of another library that the metadata names bare.
+///
+/// The second library, `kestrike_open_row_aux`, has a name that opens with the first's, and the
+/// name of the case's tree holds the first's. Neither is taken for the first: a link line is the
+/// first library's by the whole name in it, which [`library_of`] reads where the line names a
+/// copy, and a copy is by the whole name in its file name. A file beside the plan's copies that
+/// is no copy of a library named bare fails.
 ///
 /// The two builds under 022 run under the library [`ASKED`]: the script asks for mode 0700 at the
 /// one creation of `archives.staged` and, in the build that hands the digest on, of
@@ -7894,10 +7910,12 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 #[test]
 fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_has() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let mut warm = Warm::new("writable-archives");
+    let mut warm = Warm::new("kestrike_open_row");
     let own = warm.lib.join("libkestrike_open_row.a");
+    let second = warm.lib.join("libkestrike_open_row_aux.a");
     archive_of(&warm.tree.0, &own, "kestrike_open_row", "rcs");
-    warm.links("-lkestrike_open_row");
+    archive_of(&warm.tree.0, &second, "kestrike_open_row_aux", "rcs");
+    warm.links("-lkestrike_open_row -lkestrike_open_row_aux");
     let record = warm.lib.with_file_name("share").join("spdk-sys/build.txt");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
     std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
@@ -7931,16 +7949,23 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         };
         let bare = measure.is_none();
         let bare = bare.then(|| published.join(std::format!("lib{copied}.a")));
-        let of_the_library = |name: &str| name.contains("kestrike_open_row");
-        let lines = script.libs.iter().filter(|lib| of_the_library(lib));
+        let lines = script.libs.iter().filter(|lib| {
+            let name = lib.rsplit_once('=').map_or(lib.as_str(), |(_, name)| name);
+            library_of(name).unwrap_or(name) == "kestrike_open_row"
+        });
         assert_eq!(Vec::from_iter(lines), [&line]);
         let mut missing = script.planned();
         missing.retain(|(_, copy)| !copy.is_file());
         assert!(missing.is_empty(), "{mask:o}, {measure:?}: {missing:?}");
         let beside = beside_the_plan(&script);
         assert!(measure.is_none() || beside.is_empty(), "{beside:?}");
-        let beside = beside.into_iter();
-        let beside = beside.filter(|copy| of_the_library(copy.to_str().unwrap()));
+        let beside = beside.into_iter().filter(|copy| {
+            let file = copy.file_name().unwrap().to_str().unwrap();
+            let name = file.strip_prefix("lib").unwrap().strip_suffix(".a");
+            let library = name.and_then(library_of);
+            let library = library.unwrap_or_else(|| std::panic!("{}", copy.display()));
+            library == "kestrike_open_row"
+        });
         assert_eq!(Vec::from_iter(beside), Vec::from_iter(bare.clone()));
         let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o755)];
         let planned = planned.map(|(archive, mode)| (script.copy(archive), mode));
