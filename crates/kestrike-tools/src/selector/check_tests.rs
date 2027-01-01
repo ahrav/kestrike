@@ -8984,6 +8984,16 @@ fn unread_in(file: &str, name: &str) -> String {
     )
 }
 
+/// `no_close` is the refusal of the lane script's list `name`, whose close the check does not see.
+fn no_close(name: &str) -> String {
+    format!("scripts/rust-lane.sh opens the list {name} and shows this check no close of it")
+}
+
+/// `twice` is the refusal of an assignment with `=` behind an earlier one of `name` in the lane script.
+fn twice(name: &str) -> String {
+    format!("scripts/rust-lane.sh declares {name} a second time with =")
+}
+
 /// The routing case of `failover_unit`'s second tree. On the checkout, [`super::Split::routing`]
 /// reads `host/mod.rs` as the root that hands the tests of `host` to `failover_unit`, finds no
 /// problem, and `failover_unit`'s committed entry lists each test of `host` that a record of the
@@ -9396,6 +9406,9 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// one ends in itself, and one opens with an assignment and no `env`, where Bash takes the expanded
 /// word for the command's name.
 ///
+/// A line that assigns `TSAN_FILTERS[3]` puts a value in the place of a filter of the lane's list, so
+/// it takes a refusal of its own beside the one of its path.
+///
 /// `consumed` holds seven lines, each judged in a script alone, whose path reaches no
 /// documentation run: an option, a word or an expansion takes `--doc` on the way, or a later
 /// command cuts the path out of a counted text. Bash hands the path of the first, `placed`, to a
@@ -9599,6 +9612,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         }
     }
     expected.extend(others);
+    expected.extend([twice("TSAN_FILTERS"), twice("TSAN_FILTERS")]);
     let placed = "env -u test -u --doc cargo test -p kestrike --tests -- host::exit_tests::\n";
     let consumed = [
         (placed, None),
@@ -9629,7 +9643,10 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     ];
     let reported = consumed.map(|(line, name)| {
         let problem = name.map(unexplained);
-        (line, Vec::from_iter(problem))
+        let second = line
+            .contains(" TSAN_FILTERS[3]=")
+            .then(|| twice("TSAN_FILTERS"));
+        (line, problem.into_iter().chain(second).collect::<Vec<_>>())
     });
     let scratch = Top::new();
     append_to(&scratch.scratch.0.join(super::LANE_SCRIPT), placed);
@@ -9753,6 +9770,7 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     );
     let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
     let refused = vec![unnamed, unread];
+    let unseen = [&refused[..], &[no_close("TSAN_FILTERS")]].concat();
     let command = format!(
         "step extra deadline 1m cargo test --locked -p kestrike --lib -- --exact {CHURN_CASE}"
     );
@@ -9777,12 +9795,12 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
         (
             false,
             format!("TSAN_FILTERS+=(index:: \\\n{CHURN_CASE}\n)\n"),
-            refused.clone(),
+            unseen.clone(),
         ),
         (
             true,
             format!("TSAN_FILTERS+=(index:: \\\r\n{CHURN_CASE}\r\n)\r\n"),
-            refused.clone(),
+            unseen,
         ),
         (true, format!("{command}\r\n"), vec![]),
         (true, format!("{command} --list\r\n"), refused.clone()),
@@ -11284,7 +11302,7 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
         ),
         (
             format!("TSAN_FILTERS+=(\"index::\\\n\")\nTSAN_EXTRA={CHURN_CASE}\n"),
-            refused,
+            [refused, vec![no_close("TSAN_FILTERS")]].concat(),
         ),
     ];
     let found: Vec<_> = rows
@@ -11307,6 +11325,11 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 /// that no command explains on whichever line of its list it stands, and the declaration is refused by
 /// its variable. So is a second assignment of the positive case ahead of the dispatch. An addition to
 /// the filters there is read by the lane and leaves no problem.
+///
+/// Bash takes a second `=` in each of its forms, and the check finds it in the text of the code, also
+/// where it reads no declaration there: with a `;` glued behind the value, with the value of another
+/// variable, as a plain value of a list, which takes the place of its first element, behind another
+/// command of its line, and behind an addition to the same list. One in a comment is none.
 #[test]
 fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
     const BEHIND: &str = "behind the line that dispatches its lane";
@@ -11350,7 +11373,23 @@ fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
             (*behind, lines.clone(), problems)
         })
         .collect();
-    assert_eq!(found, rows);
+    let again = |line, name: &str| (line, vec![twice(name)]);
+    let seconds = [
+        again("TSAN_POSITIVE=index::a_case;\n", "TSAN_POSITIVE"),
+        again("TSAN_POSITIVE=$OTHER\n", "TSAN_POSITIVE"),
+        again("TSAN_FILTERS=index::\n", "TSAN_FILTERS"),
+        again(
+            "[ -n \"$CI\" ] || TSAN_POSITIVE=index::a_case\n",
+            "TSAN_POSITIVE",
+        ),
+        again(
+            "TSAN_FILTERS+=(index::);TSAN_FILTERS=(net::)\n",
+            "TSAN_FILTERS",
+        ),
+        ("# TSAN_POSITIVE=index::a_case\n", vec![]),
+    ];
+    let judged = seconds.clone().map(|(line, _)| (line, judged(line)));
+    assert_eq!((found, judged), (rows.to_vec(), seconds));
 }
 
 /// The check finds the dispatch of a lane by its line's first two words, the lane's name closed with
@@ -11407,8 +11446,10 @@ fn a_declaration_in_a_script_that_dispatches_its_lane_in_another_form_is_a_probl
 /// - The elements of a list can read as a Cargo test command on a line of their own. Bash runs no
 ///   such line: the name on it is refused in a list given away, and in a list that is kept where it
 ///   stands behind an expansion.
-/// - A `)` behind a `#` that can open a comment closes nothing: the list whose next line closes it
-///   ahead of a command is given away.
+/// - A `)` behind a `#` that can open a comment closes nothing that the check can follow, and neither
+///   does one behind a backslash that ends a line of the list. Such a list is refused by its
+///   variable's name, and no line behind its first is read as a command, as the `cargo test` line that
+///   is an element of it.
 /// - A line inside a list opens no declaration, though it reads as an assignment of the control: the
 ///   name joined to it is no element of its own, and the control takes no refusal.
 /// - A list that the script's last line leaves open is refused by its variable's name, beside the
@@ -11422,10 +11463,15 @@ fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
         ),
     ];
     let open = [
-        "scripts/rust-lane.sh declares TSAN_FILTERS behind the line that dispatches its lane",
-        "scripts/rust-lane.sh leaves the list TSAN_FILTERS open",
-    ]
-    .map(str::to_owned);
+        "scripts/rust-lane.sh declares TSAN_FILTERS behind the line that dispatches its lane"
+            .to_owned(),
+        no_close("TSAN_FILTERS"),
+    ];
+    let unfollowed = [
+        "(NAME $'x' # )\n) true\n",
+        "(index:: \\\ncargo test -p kestrike --lib -- --exact NAME\n) true\n",
+        "($'x' # a note\ncargo test -p kestrike --lib -- --exact NAME\n) true\n",
+    ];
     let given_away = [
         "(NAME\n) true\n",
         "(NAME\n)EXTRA=x\n",
@@ -11435,7 +11481,6 @@ fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
         "(NAME $X) true\n",
         "(NAME index::) && true &\n",
         "(NAME index::) > /dev/null true\n",
-        "(NAME $'x' # )\n) true\n",
         "(index::\nTSAN_CONTROL=NAME\n)\n",
         "(NAME index::) && : &&\n: &\n",
         "(NAME index::) && : ||\n: &\n",
@@ -11454,6 +11499,7 @@ fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
     ];
     let rows = (given_away.iter().map(|list| (*list, refused.clone())))
         .chain(kept.iter().map(|list| (*list, vec![])))
+        .chain(unfollowed.map(|list| (list, [&refused[..], &open[1..]].concat())))
         .chain([("(NAME", [&refused[..], &open].concat())]);
     let rows: Vec<_> = rows.collect();
     let found: Vec<_> = rows
@@ -11564,7 +11610,8 @@ fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
 /// - A declaration is a row's name directly ahead of `=` or `+=`, as its line's first word. An
 ///   assignment to a longer name that opens with a row's name, and a row's name behind another
 ///   word of its line, declare nothing that the table holds: a keeper's test in either is refused
-///   as one no command explains.
+///   as one no command explains. A row's name behind another word assigns the variable a second time,
+///   and so does the script's own declaration behind a glued one: each takes that refusal as well.
 #[test]
 fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
     const SCRIPT: &str = "scripts/rust-lane.sh";
@@ -11713,7 +11760,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             "\n)\nLITMUS_ROUNDS=".to_owned(),
             format!("\n)\nreadonly TSAN_CONTROL={GATE_CASE}\nLITMUS_ROUNDS="),
-            vec![unread.clone()],
+            vec![unread.clone(), twice("TSAN_CONTROL")],
         ),
         (
             SCRIPT,
@@ -11737,13 +11784,17 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             "native::hosted::)".to_owned(),
             format!("native::hosted::);TSAN_CONTROL={MOVED_CASE}"),
-            vec![unread_of(MOVED_CASE)],
+            vec![
+                unread_of(MOVED_CASE),
+                unread_of(&CONTROL["TSAN_CONTROL=".len()..]),
+                twice("TSAN_CONTROL"),
+            ],
         ),
         (
             SCRIPT,
             format!("TSAN_POSITIVE={GATE_CASE}"),
             format!("TSAN_POSITIVE={GATE_CASE};TSAN_CONTROL={MOVED_CASE}"),
-            vec![unread.clone(), unread_of(MOVED_CASE)],
+            vec![unread.clone(), unread_of(MOVED_CASE), twice("TSAN_CONTROL")],
         ),
         (
             SCRIPT,
@@ -11790,7 +11841,10 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         (format!("\" {IGNORED} fill\""), label.clone()),
         (format!("\"{IGNORED}\tfill\""), label.clone()),
         (format!("\n  \"x.rs - {IGNORED}:1\"\n"), label.clone()),
-        (format!("# {IGNORED}\n"), label.clone()),
+        (
+            format!("# {IGNORED}\n"),
+            vec![unread_of(IGNORED), no_close("LITMUS_TESTS")],
+        ),
         (format!("\"{IGNORED} {IGNORED}\""), label),
     ];
     defined("kestrike/src/storage/churn_tests.rs", IGNORED);

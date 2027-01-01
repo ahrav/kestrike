@@ -130,3 +130,32 @@ judged by the registry's row of its test, and that row answers for the
 test's keeper by itself: no line shows a credit that the list alone gives.
 The replay constant carries its mode since the decision of 2026-12-31 that
 [refuses what it cannot place](2026-12-31-1600-selector-refuses-what-it-cannot-place.md).
+
+**A second `=` is refused in every form that the code shows.** The decision
+of this day on [what the lane reads](2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+refuses "an assignment with `=` behind an earlier declaration of the same
+name". The check saw one only where it could read the second assignment as a
+declaration. It now counts the assignments of a declared name in the code of
+each line outside the lists, by the pattern that `holds_cargo` uses, and
+refuses each `=` behind an earlier one: with a `;` glued behind the value,
+with another variable's value, as a plain value or an index of a list, behind
+another command of its line, and behind an addition on the same line. Reason:
+Bash takes the new value in each form, and the lane then reads a value other
+than the one that the check credits. The pattern asks for a line's start, a
+blank or an operator ahead of the name. So an assignment that holds for one
+command alone, as `env TSAN_POSITIVE=x`, is refused as well, and its author
+sees it. An addition to a plain value, `TSAN_POSITIVE+=x`, is not: the lane
+finds no test of the longer name and ends red. That decision also names
+`declare` and `local` among what the check does not see; an assignment behind
+either is seen now.
+
+**A list whose close the check cannot follow is refused by its variable's
+name.** The same decision says that a list with a line ahead of its close
+that "leaves a quote or a backslash open, or that holds a `#` of which the
+check cannot tell a comment from text, declares nothing". Its elements could
+then stand on a line that reads as a `cargo test` command and answer for a
+keeper. Such a list and one that the script leaves open take one sentence,
+that the script opens the list and shows this check no close of it. The check
+cannot tell where such a list ends, so it reads no later line of the script
+as a command or a declaration, and each path there is refused as one that no
+command explains.
