@@ -727,13 +727,16 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
     });
 }
 
-/// The least lookup work start admits over a fill table funds exactly the
-/// least join over it. Under 256 records at an index depth of one that work
-/// is 256 + 14 + 15 * 2 = 300: with the key's upload in flight, a GET under
-/// one step less ends `Missing` and is counted, and a GET under 300 parks
-/// and reads the published version. The storage's hash keys are fixed, so
-/// the object the scene's owner starts over is never a candidate of the
-/// looked-up key's search, and each lookup pays the least miss.
+/// The least lookup work start admits over a fill table funds the least
+/// join over it, from the value start stored. Under 256 records at an index
+/// depth of one that work is 256 + 14 + 15 * 2 = 300: the owner starts at
+/// 300, which the test never sets again, and with the key's upload in
+/// flight a GET parks and reads the published version, joined once, with no
+/// join out of work. An owner that kept one step less than its
+/// configuration gave it would leave the GET at `Missing`. The storage's
+/// hash keys are fixed, so the object the scene's owner starts over is never
+/// a candidate of the looked-up key's search, and the lookup pays the least
+/// miss.
 #[test]
 fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     const LEAST: usize = TABLE + 14 + 15 * 2;
@@ -745,14 +748,6 @@ fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     };
     super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
-        scene.owner.set_lookup_work(LEAST - 1);
-        let short = get(&mut scene, 1, 30_000_000);
-        let (outcome, _) = collect(&mut scene, 1, short);
-        assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
-        assert_eq!(scene.owner.report().parked.work_exhausted, 1);
-        // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
-        assert!(scene.clients[1].retire(short), "a decided GET retires");
-        scene.owner.set_lookup_work(LEAST);
         let id = get(&mut scene, 1, 30_000_000);
         drive(&mut scene, 10);
         assert_eq!(parked(&scene), 1, "the least admitted work funds the join");
@@ -761,7 +756,38 @@ fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
         assert_eq!(outcome, Some(Outcome::Complete));
         assert_eq!(bytes, object);
         let report = scene.owner.report().parked;
-        assert_eq!((report.joined, report.work_exhausted), (1, 1));
+        assert_eq!((report.joined, report.work_exhausted), (1, 0));
+    });
+}
+
+/// One step below the least lookup work start admits funds no join over the
+/// fill table. The owner starts at 300 over 256 records at an index depth of
+/// one and the key's upload opens under that work, which the PUT core keeps.
+/// The test then lowers the GETs' work to 299, which start refuses: a GET of
+/// the key under upload ends `Missing`, joins nothing, and its join that ran
+/// out is counted. Behind the least miss the join pays its gate try, a visit
+/// for each record, the comparison for the key's own upload and the update
+/// of the observer count, so a join that left one of those steps unpaid
+/// would park the GET. The storage's hash keys are fixed, so the object the
+/// scene's owner starts over is never a candidate of the looked-up key's
+/// search, and the lookup pays the least miss.
+#[test]
+fn one_step_below_the_least_lookup_work_funds_no_join() {
+    const LEAST: usize = TABLE + 14 + 15 * 2;
+    let mut storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(0x4B45, 0x5354));
+    let config = OwnerConfig {
+        lookup_work: LEAST,
+        ..OWNER
+    };
+    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let (_put, _object) = open_upload(&mut scene);
+        scene.owner.set_lookup_work(LEAST - 1);
+        let id = get(&mut scene, 1, 30_000_000);
+        let (outcome, _) = collect(&mut scene, 1, id);
+        assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
+        let report = scene.owner.report().parked;
+        assert_eq!((report.joined, report.work_exhausted), (0, 1));
     });
 }
 
