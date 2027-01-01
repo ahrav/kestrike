@@ -22,6 +22,19 @@ The loop hands the settled instances to the plan and to
 `relists` of `crates/kestrike/src/failover/zone_loop/plan.rs`, which
 both ask, reads an instance that is not settled as one that is listed.
 
+The count stands in the survey's memory (`plan::Memory`) and not in the
+loop's kept listings (`Clean`), which carry the gone mark's own pair:
+`ZoneLoop::forget` drops a kept listing once its entry reads gone, and a
+release step alone makes one, so the other form would have changed what
+`forget` keeps for every volume and let a survey make a kept listing.
+The three places that set a kept listing back set this count back as
+well, by the same test: `ZoneLoop::saw` at a step's listing that shows
+the instance or holds an identifier that is no instance ID,
+`ZoneLoop::unread` at a listing that does not read or comes late, and
+`ZoneLoop::none_listed` at a survey with no whole volume listing. A
+survey's own listing sets the count back in `ZoneLoop::settle`, where it
+sets a kept listing back in `ZoneLoop::forget_sighted`.
+
 Reason: the detach of an instance that lists again behind the gone mark
 is proved by the shard's slot on the host. The plan kept that slot only
 while a survey listed the instance, late or unread. One timely listing
