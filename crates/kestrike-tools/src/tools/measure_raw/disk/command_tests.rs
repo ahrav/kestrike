@@ -1389,34 +1389,57 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         // The event is the process id that fio's stand-in wrote, found whole ahead of the
         // limit's end on the clock of `begun`. The times of the file stand on another clock
         // and are not read. The look that finds the id opens a process descriptor on it, which
-        // names that fio whichever thread started it and whatever the id names later. The
-        // command's time and what it left are taken on the command's thread as it returns,
-        // ahead of the join with the thread that looks. The wait on the descriptor asks
-        // whether the fio that was seen is a child that any thread of this process has yet to
-        // reap, running or ended. The wait for the thread's children asks the same of each
-        // child of this thread, so a child that the command left behind fails the attempt
-        // that left it, whether or not it had come as far as the line that writes `fio.pid`.
+        // names that fio whichever thread started it, whether or not it is a child of this
+        // program, and whatever the id names later. The command's time and what it left are
+        // taken on the command's thread as it returns, ahead of the join with the thread that
+        // looks. The descriptor is asked two things: whether that fio has ended, which it
+        // answers for any process, and whether it is a child that a thread of this program
+        // has yet to reap. The wait for the thread's children asks the second of each child of
+        // this thread, so a child that the command left behind fails the attempt that left
+        // it, whether or not it had come as far as the line that writes `fio.pid`.
         let pinned = std::sync::OnceLock::new();
         let seen_running = || {
-            let pin = |id| crate::process::pidfd(id).is_ok_and(|fio| pinned.set(fio).is_ok());
+            // A process id that names no process any more is one that ended and was reaped
+            // ahead of the look, which pins nothing. Any other failure to open the descriptor
+            // fails the case.
+            let pin = |id| match crate::process::pidfd(id) {
+                Ok(fio) => pinned.set(fio).is_ok(),
+                Err(gone) if gone.raw_os_error() == Some(libc::ESRCH) => false,
+                Err(unopened) => panic!("the descriptor of fio's process {id}: {unopened}"),
+            };
             pinned.get().is_some() || started(&cell).is_some_and(pin)
         };
-        let ((ran, took, childless, fio), running) = seen(seen_running, end, || {
+        let asked = |fio: &std::os::fd::OwnedFd| {
             use std::os::fd::AsRawFd;
+            let fio = fio.as_raw_fd();
+            let mut ready = libc::pollfd {
+                fd: fio,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `ready` is one live `pollfd`, which `poll` reads and writes for the count
+            // of 1 it is given; a wait of 0 ms returns at once. A process descriptor reads as
+            // ready once its process has ended.
+            let ended = unsafe { libc::poll(&raw mut ready, 1, 0) } == 1;
+            let unreaped =
+                crate::process::answered(libc::P_PIDFD, fio.cast_unsigned(), libc::WNOHANG);
+            (ended, unreaped)
+        };
+        let ((ran, took, childless, fio), running) = seen(seen_running, end, || {
             let ran = cell.run_from(Word::Point, &line, begun);
             let took = begun.elapsed();
-            let fio = pinned.get().map(|fio| {
-                let fio = fio.as_raw_fd().cast_unsigned();
-                crate::process::answered(libc::P_PIDFD, fio, libc::WNOHANG)
-            });
+            let fio = pinned.get().map(asked);
             (ran, took, crate::chaos_harness::tests::childless(), fio)
         });
         let refusal = ran.expect_err("a run past the limit");
         assert!(childless, "the command reaps each child it started");
-        let gone = matches!(fio, None | Some(Ok(crate::process::Held::Gone)));
+        // A fio whose id the look found only behind the command's return is asked now, ahead
+        // of any discard.
+        let fio = fio.or_else(|| pinned.get().map(asked));
+        let gone = matches!(fio, None | Some((true, Ok(crate::process::Held::Gone))));
         assert!(
             gone,
-            "the fio that was seen running is ended and reaped: {fio:?}"
+            "the fio that was seen running has ended and is reaped: {fio:?}"
         );
         if !running {
             // A point whose fio was not seen running ahead of the limit left no rung.
