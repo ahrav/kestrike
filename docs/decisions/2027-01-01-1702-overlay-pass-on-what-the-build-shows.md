@@ -97,7 +97,9 @@ artifact line for the pass that was asked and a record under the target
 directory that names each laid source file, and each case that asks for a
 row that compiles uses it. One
 case gives the row each answer that ends well and lacks one of the four,
-and requires `no verdict` with that one's words. Two cases build a package
+thirteen answers, and requires `no verdict` with that one's words; a
+record that names each laid source file behind `./` or by its whole path
+passes there. Two cases build a package
 of their own with the Cargo that runs them, named by the variable `CARGO`:
 under a Cargo home that sets the debug assertions for the package, a laid
 line that calls an item compiled under debug assertions alone gets no
@@ -125,6 +127,12 @@ row that states a file which the record names, it requires `no verdict`,
 and it fails with `compiles over` on a tool that takes the list as given.
 The twins of the running Cargo that compile hold the edge just outside the
 rule, a file on the list that the record does not name and that passes.
-Three ends have no case: more than one artifact line of the unit, an
-artifact line that states no debug assertions, and one that names no
-`.rmeta` file.
+Three answers of the stand-in hold the tool to one artifact line of the
+unit, to stated debug assertions and to the `.rmeta` file the line names:
+a tool that judges the first of two lines, one that takes a line with no
+stated assertions for the ones it asked for, and one that makes a record's
+name from another file of the line each fail the case of the answers. No
+case of its own holds the first direction of the list for a laid source
+file other than the exchanged one: a tool that counted such a file as
+read, off the list and not named by the record, would fail no case that
+stands.

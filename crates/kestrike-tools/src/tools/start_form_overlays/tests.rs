@@ -760,7 +760,13 @@ fn a_row_compiles_where_both_of_its_passes_do() {
 /// answer of the stand-in below
 /// ends at 0 and lacks one of them, and the row gets `no verdict` with the words of what it
 /// lacks, at exit 3: a check that takes a good exit with no error for a pass prints `compiles
-/// over` for each. Each expected record is below the working directory the stand-in recorded.
+/// over` for each. Three answers hold the tool to one line of the unit, to stated debug
+/// assertions and to the `.rmeta` file the line names: a check that judges the first of two
+/// artifact lines, one that takes a line with no stated assertions for the ones it asked for,
+/// and one that makes a record's name from another file of the line each print `compiles over`
+/// for its answer. The record is known by where its files stand, so one that names the laid
+/// source files behind `./` and by their whole paths passes. Each expected record is below the
+/// working directory the stand-in recorded.
 #[test]
 fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() {
     let Some(fixture) = Fixture::admitted() else {
@@ -803,6 +809,41 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
         "the library's artifact line outside the test profile",
     );
     lacks(&format!("{named}; {own}"), unclosed, "no closing line");
+    let unit = "the library test target at src/lib.rs";
+    lacks(
+        &format!("{named}; {own}; {own}; closing"),
+        &format!("Cargo's messages name 2 artifacts of {unit}, and the tool judges one"),
+        "two artifact lines of the unit",
+    );
+    let asserted =
+        |had: &str| format!("{named}; artifact \"$(pwd)/src/lib.rs\" true {had}; closing");
+    let differs = |asked: &str, had: &str| {
+        format!(
+            "the pass asked for debug assertions {asked}, and the build compiled {unit} with \
+             them {had}"
+        )
+    };
+    lacks(
+        &asserted("false"),
+        &differs("on", "off"),
+        "a first pass without the debug assertions",
+    );
+    lacks(
+        &asserted("true"),
+        &differs("off", "on"),
+        "a second pass with the debug assertions",
+    );
+    let starts = fixture.recorded("cargo.args").lines().count();
+    lacks(
+        &asserted("null"),
+        &differs("on", "unstated"),
+        "an artifact line that states no debug assertions",
+    );
+    lacks(
+        &format!("{named}; unit=${{unit%.rmeta}}.rlib; {own}; closing"),
+        &format!("the artifact of {unit} names no one .rmeta file, so its record is not found"),
+        "an artifact line that names no .rmeta file",
+    );
     lacks(&format!("{own}; closing"), "RECORD: NotFound", "no record");
     lacks(
         "good; echo 'no rule' >> \"${unit%/*}/one-0123456789abcdef.d\"",
@@ -818,6 +859,18 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
         "a record that does not name the exchanged file",
     );
     assert_eq!(differing, Vec::<String>::new());
+    assert_eq!(
+        starts, 9,
+        "the second pass started behind the one first pass that showed its compile"
+    );
+
+    // A record is known by where its files stand: one that names each laid source file behind
+    // `./` or by its whole path passes.
+    let spelled = "record \"$(pwd)/src/lib.rs\" ./src/kind/deep/part.rs ./src/kind/form.rs \
+                   \"$(pwd)/src/kind/form.start.rs\" src/kind/measure.rs";
+    fixture.plan("one", &format!("{spelled}; {own}; closing\n"));
+    let passed = format!("one: compiles over {}{READ}\n", fixture.start);
+    assert_eq!(fixture.run(&rows), (0, passed, String::new()));
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 

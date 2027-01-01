@@ -5195,8 +5195,11 @@ start tree holds, a start commit the checkout lacks, each cause of no verdict of
 limit behind an error, an error of the second pass alone, of the first alone and a row that passes
 both, a build that ends well without each thing that shows its compile, by nothing printed, by
 lines that do not parse, by the artifact line of another package alone, by the library's line
-outside the test profile, by no closing line and by a record that is absent, that is no
-dependency file or that does not name the exchanged file, a file on the row's list of unread files that the record names, messages that were not read behind a failed build, behind a good one and at the
+outside the test profile, by no closing line, by two artifact lines of the unit, by other debug
+assertions than either pass asked for, by an artifact line that states none, by one that names no
+`.rmeta` file and by a record that is absent, that is no
+dependency file or that does not name the exchanged file, a record that names each laid source
+file behind `./` or by its whole path, which passes, a file on the row's list of unread files that the record names, messages that were not read behind a failed build, behind a good one and at the
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
@@ -5243,8 +5246,9 @@ the second pass without that setting. One holds that a module whose line stands 
 false on the host gets no verdict by its record, and compiles with the condition true, where its
 line counts the start form under its own name as the one laid file the row states as unread: a
 file on the list that the record does not name passes. A Cargo that
-fails there fails the case. Three ends have no case: more than one artifact line of the unit, an
-artifact line that states no debug assertions, and one that names no `.rmeta` file. No
+fails there fails the case. No case of its own holds the first direction of a row's list for a
+laid source file other than the exchanged one: a tool that counted such a file as read, off the
+list and not named by the record, would fail no case that stands. No
 case builds a start form or reads a real install's metadata: the two rows' real builds are runs on a checkout of
 the repository.
 
