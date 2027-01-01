@@ -4542,6 +4542,48 @@ fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
     );
 }
 
+/// A receipt is decoded by the reader that refuses an object with a member named twice, as
+/// each line of the log is. The paired set credits as its run left it. The owner's receipt is
+/// then written with its section twice under `hardware`, the run's own and a copy that reads
+/// uncredited, in either order of the two, and is refused as no JSON document by the member's
+/// name. A judge that keeps the last of two members credits the order that ends on the run's
+/// own section.
+#[test]
+fn a_receipt_that_names_a_member_twice_is_refused_in_either_order() {
+    let [owner, client] = pair();
+    let (_written, head, [owner_at, client_at]) = laid_once(&[owner.clone(), client]);
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner_at, &client_at]), credited);
+    let mut other = owner.clone();
+    let Value::Object(top) = &mut other else {
+        panic!("the receipt is an object")
+    };
+    let Some(Value::Object(section)) = top.get_mut("hardware") else {
+        panic!("the receipt holds its section")
+    };
+    section.insert("credited", Value::Bool(false));
+    let section = |receipt: &Value| json::text(member(object(receipt), "hardware"));
+    let refused = format!(
+        "rejected input: the receipt {} is no JSON document: repeated member hardware\n",
+        shown(&owner_at)
+    );
+    let orders = [
+        ("the run's own section last", &other, &owner),
+        ("the run's own section first", &owner, &other),
+    ];
+    for (order, first, last) in orders {
+        let whole = json::text(last);
+        let rest = whole.strip_prefix('{').expect("the receipt is an object");
+        let twice = format!("{{\"hardware\": {}, {rest}", section(first));
+        fs::write(&owner_at, twice).expect("the receipt is written");
+        assert_eq!(
+            judged_over(&head, [&owner_at, &client_at]),
+            (2, refused.clone(), String::new()),
+            "{order}"
+        );
+    }
+}
+
 /// The stopped owner's receipt records two cases. With the second case's exit event gone from the
 /// log, with that event retold under the first case's id, and with the second case's standard
 /// error transcript gone, the judge refuses the receipt by the second case: each recorded case

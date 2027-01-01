@@ -247,7 +247,8 @@ const OPTIONS: [Opt; 5] = [
 /// `args` holds the arguments after `judge`: `--profile` (required), `--manifest` (by default
 /// `<top>/scripts/hardware-profiles.json`), `--revision` and one or more receipt paths. `judge` reads
 /// the manifest once, calls `registry` once with its `profiles`, reads each receipt within the
-/// judge's budget of a receipt and decodes it as UTF-8 JSON, in the order of the paths, looks the
+/// judge's budget of a receipt and decodes it as UTF-8 JSON in which no object names a member
+/// twice, in the order of the paths, looks the
 /// profile up, and calls `revision` where `--revision` is absent or
 /// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
 /// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
@@ -575,7 +576,9 @@ fn judged<E: fmt::Display, R: fmt::Display>(
 /// are read through that place, and the caller reads the run's files from
 /// it: where the path resolves, a link on the receipt's own path or the working directory changed
 /// behind this call moves neither read. A link at a transcript's or the log's name is followed
-/// when that file is opened. The sentence of a receipt that cannot be read or decoded names `path`
+/// when that file is opened. The text is decoded by the reader that refuses an object with a
+/// member named twice, as each line of the log is. The sentence of a receipt that cannot be
+/// read or decoded names `path`
 /// as it was given, and so does the sentence of a receipt of more than `most` bytes, of which no
 /// part is decoded.
 fn read_receipt(path: &OsString, most: usize) -> Result<(PathBuf, Value), Text> {
@@ -597,7 +600,7 @@ fn read_receipt(path: &OsString, most: usize) -> Result<(PathBuf, Value), Text> 
             error.valid_up_to()
         )
     })?;
-    let receipt = json::parse(text).map_err(|error| {
+    let receipt = json::parse_unique(text).map_err(|error| {
         text!(
             "the receipt ",
             named,
