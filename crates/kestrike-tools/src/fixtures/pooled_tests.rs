@@ -1167,6 +1167,11 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
 /// return beside other cases, the limit and the stop, the case's record returns a signal. The
 /// pool then stops a job that a lost limit left running, and the case fails on the stop's
 /// sentence.
+///
+/// The start was held only where the release was sent and the start's setter took it. The
+/// setter answers the release with a word of its own, and the case requires both: a pool that
+/// starts its job before the clock stands past the limit got no release, and a pool that never
+/// runs the setter gives no answer to one.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
@@ -1180,9 +1185,13 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
     super::super::tests::script(&quint, "#!/bin/sh\nexec sleep 3600\n");
     let directory = scratch.0.clone();
     let (release, held) = mpsc::channel::<()>();
+    let (answer, answered) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
         let word = held.recv_timeout(RESCUE);
         word.expect("the pool reads the cut's clock while the start is out");
+        answer
+            .send(())
+            .expect("the case waits for the setter's word");
         command.current_dir(&directory).stdout(Stdio::null());
     };
     let limit = Duration::from_secs(2);
@@ -1217,6 +1226,14 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
         panic!("{failure:?}");
     };
     assert_eq!(cause, Cause::Limit(limit));
+    assert!(
+        released.get().is_some(),
+        "the pool read the cut's clock past the limit while the start was out"
+    );
+    assert!(
+        answered.try_recv().is_ok(),
+        "the start's setter took the release: the start was held"
+    );
     let (decided, looked) = (decided.get(), looked.get());
     let whole = decided.duration_since(out.get());
     assert!(
