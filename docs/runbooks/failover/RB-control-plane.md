@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 121 |
+| Revision | 122 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1428,6 +1428,12 @@
         which host holds the disk. Under the line for a file of format 2, take the whole list out and leave
         `format` as it is: format 3 waits until every loop of the zone runs a build that reads it
         ([the zone's local disks](../../agents/reconciler.md#the-zones-local-disks)).
+        Under a line that names a member of an entry as missing or repeated, as
+        ``missing field `volume` at line L column C``, the loader refused the list's shape and no read shows which
+        entry the line names: take the whole list out, and of the list read the places alone, in the place of the
+        first read below, with
+        `sudo -u {reconciler_user} jq -r 'if type == "object" and (.disks | type) == "array" then .disks | keys[] | "disks[\(.)]" else "disks: withheld" end' -- {directory_file} 2> /dev/null; echo "exit $?"`,
+        which prints `disks[N]` for each entry and no member of one.
         No build that the service runs actuates, and there a removal changes no shard. A zone loop that actuates takes
         the disk of a shard's next generation from the list, and there the removal of one entry can give that disk up
         for good while its shard does not name it active yet. Where the list still holds the shard's own lost disk, the
