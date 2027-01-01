@@ -20,7 +20,7 @@ use super::super::cell::tools::{Tools, sha256_of};
 use super::super::io2::admission::Io2;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::bound::Asked;
-use super::bound_tests::{PACE_NS, over_the_rig, small};
+use super::bound_tests::{PACE_NS, RUN, over_the_rig, small, small_text};
 use super::fill::{FillLeft, Filled};
 use super::fill_tests::filled;
 use super::hit::Left;
@@ -46,11 +46,11 @@ fn user() -> u32 {
     std::fs::metadata("/proc/self").unwrap().uid()
 }
 
-/// The inputs of a run of `class` over the state directory `state`, whose files stand there as well.
-fn inputs(state: &Path, class: &str) -> Inputs {
+/// The variables of a run of `class` over the state directory `state`, whose files stand there as well.
+fn variables(state: &Path, class: &str) -> HashMap<&'static str, String> {
     let within = |name: &str| state.join(name).to_str().unwrap().to_owned();
     let mut given = HashMap::from([
-        ("KESTRIKE_CELL_RUN", "made-run-1".to_owned()),
+        ("KESTRIKE_CELL_RUN", RUN.to_owned()),
         ("KESTRIKE_CELL_CYCLE", "1".to_owned()),
         ("KESTRIKE_CELL_DEVICE", "/dev/nvme1n1".to_owned()),
         ("KESTRIKE_CELL_BYTES", (1_u64 << 30).to_string()),
@@ -67,6 +67,12 @@ fn inputs(state: &Path, class: &str) -> Inputs {
     if class == "candidate" {
         given.insert("KESTRIKE_CELL_TARGETS", within("targets.json"));
     }
+    given
+}
+
+/// The inputs of a run of [`variables`].
+fn inputs(state: &Path, class: &str) -> Inputs {
+    let given = variables(state, class);
     Inputs::read(&|name| given.get(name).map(OsString::from)).unwrap()
 }
 
@@ -285,9 +291,17 @@ const JUDGED: [&str; 4] = [
     r#"MEASURE {"target": "io2.first-recovered-hit", "value": 60.000, "low": 60.000, "high": 60.000}"#,
 ];
 
+/// Puts a shell at `path`, in the place of the tools binary.
+fn shell(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::copy("/bin/sh", path).unwrap();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
+}
+
 /// A state directory of a run, with a shell in the place of the tools binary and a script in the place of the checkout
 /// that it runs on. The script writes its arguments to `words` and the bytes of the samples to `read`, behind those of its
-/// earlier runs.
+/// earlier runs. It judges no samples of another run: it exits with 4 where the file's first line is not the header of a
+/// run of the kind `io2`, of this run's name and seed, over the workload file that it is handed.
 struct Stand {
     state: Dir,
     lock: OwnerLock,
@@ -296,18 +310,22 @@ struct Stand {
 }
 
 impl Stand {
-    /// A stand whose judge prints `lines` and exits with `status`.
+    /// A stand of the workload [`small_text`] whose judge prints `lines` and exits with `status`.
     fn new(class: &str, lines: &[&str], status: i32) -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let state = Dir::new();
         let inputs = inputs(state.path(), class);
-        std::fs::copy("/bin/sh", &inputs.tools).unwrap();
-        std::fs::set_permissions(&inputs.tools, PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::write(&inputs.workload, small_text()).unwrap();
+        shell(&inputs.tools);
         let at = |name: &str| format!("'{}'", state.path().join(name).display());
         let printed: String = lines.iter().map(|line| format!("{line}\n")).collect();
         std::fs::write(state.path().join("printed"), printed).unwrap();
+        let header = concat!(
+            r#"{\"form\":1,\"kind\":\"io2\",\"seed\":5,\"workload_sha256\":\"${digest%% *}\","#,
+            r#"\"run\":\"made-run-1\"}"#
+        );
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat \"$6\" >> {}\ncat {}\nexit {status}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncat \"$6\" >> {}\ndigest=$(sha256sum < \"$4\")\n\
+             IFS= read -r header < \"$6\"\n[ \"$header\" = \"{header}\" ] || exit 4\ncat {}\nexit {status}\n",
             at("words"),
             at("read"),
             at("printed"),
@@ -341,7 +359,7 @@ impl Stand {
 fn stated() -> Stated {
     Stated {
         executable_sha256: "e".repeat(64),
-        workload_sha256: "d".repeat(64),
+        workload_sha256: sha256_of(small_text().as_bytes()),
         manifest_sha256: Some("c".repeat(64)),
         targets_sha256: None,
         load_start: Some("0.10 0.20 0.30".to_owned()),
@@ -358,6 +376,9 @@ const LATE_US: u64 = u64::MAX;
 /// published as that span's samples, and is handed no targets file in a candidate's run. Each row's line holds the judge's
 /// figures under the row's own id, and no other line of the judge is printed. `RECORD` states the digest of each samples
 /// file, both samples of the log with its bounds, and the passes planned and used.
+///
+/// Both files and `RECORD` are of one run: each file's header names the run, its seed, its kind and the digest of the
+/// workload file that the judge was handed, and `RECORD` states the same four.
 #[test]
 fn a_run_over_the_rig_ends_with_both_rows_and_its_record_by_one_judge_run_a_span() {
     let (cell, tape) = small();
@@ -422,21 +443,38 @@ fn a_run_over_the_rig_ends_with_both_rows_and_its_record_by_one_judge_run_a_span
     for member in ["cut", "teardown", "release", "targets_sha256"] {
         assert_eq!(record[member], Value::Null, "{member}");
     }
+    let digest = sha256_of(&std::fs::read(&inputs.workload).unwrap());
+    let named = json!({"form": 1, "kind": "io2", "seed": 5, "workload_sha256": digest, "run": "made-run-1"});
+    for member in ["kind", "seed", "workload_sha256", "run"] {
+        assert_eq!(record[member], named[member], "{member}");
+    }
+    for samples in &samples {
+        let phase = |line: &str| line.starts_with("{\"phase\"") || line.starts_with('[');
+        let headers: Vec<&str> = samples.lines().filter(|line| !phase(line)).collect();
+        let [header] = headers[..] else {
+            panic!("{headers:?}");
+        };
+        assert_eq!(serde_json::from_str::<Value>(header).unwrap(), named);
+    }
 }
 
 fn whole() -> Released {
     Ok("ok".to_owned())
 }
 
-/// A samples file of the five phases with no row.
-fn samples() -> Samples {
-    let mut samples = Samples::bounded(1 << 20);
-    let header = Header {
+/// The header of the samples of this file's runs.
+fn header() -> Header {
+    Header {
         kind: "io2".to_owned(),
         seed: 5,
-        workload_sha256: "0".repeat(64),
-    };
-    samples.header(&header, "made-run-1").unwrap();
+        workload_sha256: sha256_of(small_text().as_bytes()),
+    }
+}
+
+/// A samples file of the five phases with no row, under `header` and the name of `run`.
+fn samples(header: &Header, run: &str) -> Samples {
+    let mut samples = Samples::bounded(1 << 20);
+    samples.header(header, run).unwrap();
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let command_us = ["restart", "refill"].contains(&phase).then_some(7);
         samples.begin(phase, 7, command_us).unwrap();
@@ -449,12 +487,12 @@ fn samples() -> Samples {
 fn left() -> ((Left, FillLeft), Plan) {
     let fill = FillLeft {
         span: filled(),
-        samples: samples(),
+        samples: samples(&header(), RUN),
         used: 7,
     };
     let left = Left {
         span: spanned(),
-        samples: samples(),
+        samples: samples(&header(), RUN),
         used: 5,
         waits: Some(false),
     };
@@ -571,6 +609,40 @@ fn a_run_with_no_lock_to_publish_under_writes_nothing_and_prints_no_line() {
     let alone = printed.trim_start().starts_with("RECORD ");
     assert_eq!((exit, alone), (1, true), "{printed}");
     assert_eq!(names(&held_state(&stand.lock)), before);
+}
+
+/// A samples file of the fill span that is of another run is judged under no row, whichever of the four names in its header
+/// is another's: the kind, the seed, the workload's digest or the run. The hit span's own row is printed all the same.
+#[test]
+fn a_fill_span_s_samples_of_another_run_print_no_row() {
+    type Crossed = fn(&mut Header);
+    let kept: Crossed = |_| ();
+    let crossed: [(Crossed, &str, Option<&str>); 5] = [
+        (kept, RUN, None),
+        (|header| header.kind = "ebs".to_owned(), RUN, Some("judge")),
+        (|header| header.seed = 6, RUN, Some("judge")),
+        (
+            |header| header.workload_sha256 = "0".repeat(64),
+            RUN,
+            Some("judge"),
+        ),
+        (kept, "made-run-2", Some("judge")),
+    ];
+    for (nth, (change, run, word)) in crossed.into_iter().enumerate() {
+        let ((hit, mut fill), plan) = left();
+        let mut named = header();
+        change(&mut named);
+        fill.samples = samples(&named, run);
+        let stand = Stand::new("baseline", &JUDGED, 0);
+        let behind = Behind::of(Ok((Ok(((hit, fill), plan)), Stopped::Clean)), whole);
+        let ended = stand.end(true, LATE_US).ended(behind, stated());
+        let lines = if word.is_none() { 5 } else { 2 };
+        assert_eq!((ended.exit, ended.measures.len()), (0, lines), "{nth}");
+        let fill = &ended.record["duties"]["spans"][1];
+        let why = word.map(|_| "measure-judge exited 4");
+        let told = ["printed", "withheld", "why"].map(|member| &fill[member]);
+        assert_eq!(json!(told), json!([word.is_none(), word, why]), "{nth}");
+    }
 }
 
 /// The spans stand apart. Each end of the fill span that a condition, the gate or a void holds back prints no line of it,

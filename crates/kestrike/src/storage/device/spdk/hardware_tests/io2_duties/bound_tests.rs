@@ -13,6 +13,7 @@ use super::super::cell::phases;
 use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
+use super::super::cell::tools::sha256_of;
 use super::bound::{Asked, Bound, Local, cut_by, most, played, shaped};
 use super::client_tests::now_us;
 use super::fill::FillLeft;
@@ -57,35 +58,47 @@ fn sealed() -> Value {
     })
 }
 
-/// The sealed workload with each member of `changed`, by its group and its name, in the place of its own.
-fn workload(changed: &[(&str, &str, u64)]) -> Workload {
+/// The text of the sealed workload with each member of `changed`, by its group and its name, in the place of its own.
+fn text(changed: &[(&str, &str, u64)]) -> String {
     let mut whole = sealed();
     for (group, member, value) in changed {
         assert!(whole[group][member].is_u64(), "{group}.{member}");
         whole[group][member] = json!(value);
     }
-    Workload::parse(whole.to_string().as_bytes()).unwrap()
+    whole.to_string()
+}
+
+fn workload(text: &str) -> Workload {
+    Workload::parse(text.as_bytes()).unwrap()
 }
 
 /// The time between two unit writes of a pass over the simulated rig, under which a pass of the small workload lasts five
 /// seconds.
 pub(super) const PACE_NS: u64 = 1_250_000_000;
 
-/// A workload of 130 objects whose steady span is 11 seconds at 50 requests a second, planned on 64 MiB, and its tape.
-/// The open section reads the keys in turn, and one row in fifteen names a new key that is none of the population. The
-/// tape's other sections hold the least that its form admits.
-pub(super) fn small() -> (phases::Plan, Tape) {
-    const KEYS: u64 = 130;
-    let workload = workload(&[
+/// The name of the run that [`small`] is planned for.
+pub(super) const RUN: &str = "made-run-1";
+/// The population of [`small`].
+const KEYS: u64 = 130;
+
+/// The workload file of [`small`], which the header of its tape names by its digest.
+pub(super) fn small_text() -> String {
+    text(&[
         ("sizes", "population_objects", KEYS),
         ("rates", "requests_per_second", 50),
         ("durations", "steady_s", 11),
-    ]);
+    ])
+}
+
+/// A workload of 130 objects whose steady span is 11 seconds at 50 requests a second, planned on 64 MiB, and its tape.
+/// The open section reads the keys in turn, and ten rows of each 140 name a new key that is none of the population. The
+/// tape's other sections hold the least that its form admits.
+pub(super) fn small() -> (phases::Plan, Tape) {
     let limit_us = now_us() + 90_000_000;
-    let plan = workload.plan("a-run", 64 << 20, limit_us);
+    let plan = workload(&small_text()).plan(RUN, 64 << 20, limit_us);
     let mut text = format!(
         "{{\"form\":1,\"kind\":\"io2\",\"seed\":5,\"workload_sha256\":\"{}\"}}\n",
-        "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f500da88e60e37"
+        sha256_of(small_text().as_bytes())
     );
     writeln!(text, "{{\"section\":\"load\",\"rows\":{KEYS}}}").unwrap();
     for key in 0..KEYS {
@@ -131,7 +144,7 @@ pub(super) fn over_the_rig(asked: &Asked<'_>) -> (Left, FillLeft) {
 /// reservation behind each run of the kind.
 #[test]
 fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
-    let cell = workload(&[]).plan("a-run", 64 << 30, 0);
+    let cell = workload(&text(&[])).plan("a-run", 64 << 30, 0);
     let keys = 615_000;
     let shape = Shape {
         keys,
