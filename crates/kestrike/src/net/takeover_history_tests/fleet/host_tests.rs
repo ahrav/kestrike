@@ -245,7 +245,8 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// A read that one earlier write of the attach covers whole is left out of those units, as a read-back of the taker's
 /// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, whole and in
 /// order, of the checkpoint that the taker's tenure captured and a later version of the record names. Any further
-/// read behind a write fails, also one of a unit of that capture.
+/// read behind a write fails, also one of a unit of that capture. On roots 1 and 2 the capture pass of the first shard's
+/// taker has read nothing back where the sweep starts, so that shard's takeover has no such read.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
     use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
     let units = |checkpoint: NamedCheckpoint| {
@@ -277,6 +278,10 @@ fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
              units {back:?}, {} bytes",
             shard.get(),
             last.pass_bytes
+        );
+        assert!(
+            at != 0 || back.is_empty(),
+            "the first shard's taker reads nothing back ahead of its sweep: units {back:?}"
         );
     }
 }
