@@ -5543,6 +5543,12 @@ static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// `placed_tests` returns the paths that [`PLACED_TEST`] captures in `text`.
+fn placed_tests(text: &str) -> impl Iterator<Item = regex::Match<'_>> {
+    let paths = PLACED_TEST.captures_iter(text);
+    paths.filter_map(|found| found.get(1))
+}
+
 /// `DOC_NAME` matches the text of a one-word line ahead of a path where the line can be an entry of
 /// a list of documentation cases: the list's name and `=(` where the line opens the list, one
 /// opening quote, and the head of rustdoc's name of such a case, which is a file's path that ends
@@ -6247,24 +6253,19 @@ const DECLARED: [Declared; 5] = [
 /// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
 const LITMUS: &str = "LITMUS_TESTS";
 
-/// `first_field` is true where `path`, a path in `code`, is what the lane hands on of `word`, an
-/// entry of the list [`LITMUS`]: the lane takes `${entry%% *}`, the entry's text ahead of its first
-/// space. The path opens the entry, behind its quotes alone, and the entry's text ends behind it or
+/// `first_field` is true where `path`, a path in the text of `word`, is what the lane hands on of that
+/// word, an entry of the list [`LITMUS`]: the lane takes `${entry%% *}`, the entry's text ahead of its
+/// first space. The path opens the entry, and the entry's text ends behind it or
 /// goes on with a space. The word that opens the list holds the list's name and `=(` or `+=(` ahead
 /// of its entry, and the one that closes it holds a `)` behind it: neither is text of the entry.
-fn first_field(code: &str, word: &Word, path: &regex::Match<'_>) -> bool {
-    fn entry(text: &str) -> &str {
-        let value = text.strip_prefix(LITMUS).unwrap_or_default();
-        let opened = value.strip_prefix("=(").or(value.strip_prefix("+=("));
-        opened.unwrap_or(text)
-    }
-    let ahead = entry(&code[word.range.start..path.start()]);
-    let label = entry(&word.text).strip_prefix(path.as_str());
-    ahead.chars().all(|quote| "\"'".contains(quote))
-        && label.is_some_and(|label| {
-            let closing = label == ")" && word.shell.ends_with(')');
-            label.is_empty() || label.starts_with(' ') || closing
-        })
+fn first_field(word: &Word, path: &regex::Match<'_>) -> bool {
+    let value = word.text.strip_prefix(LITMUS).unwrap_or_default();
+    let opened = value.strip_prefix("=(").or(value.strip_prefix("+=("));
+    let entry = opened.unwrap_or(&word.text);
+    let label = &word.text[path.end()..];
+    let closing = label == ")" && word.shell.ends_with(')');
+    path.start() == word.text.len() - entry.len()
+        && (label.is_empty() || label.starts_with(' ') || closing)
 }
 
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
@@ -6551,9 +6552,14 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     })
 }
 
-/// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
-/// comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
-/// what the reader takes of the path's command. Of
+/// `script_names` returns each path that [`PLACED_TEST`] captures in a word of the lane script, outside
+/// the comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
+/// what the reader takes of the path's command. It searches each word of the lane script by its text,
+/// which is the word that Bash hands on, so quotes and backslashes that split a path hide no part of
+/// it. In a word that holds a `$` or a backquote an expansion can hide in the text a path that the
+/// word's bytes show, as in `$X'host::exit_tests::'`: there each path of the bytes that the text
+/// lacks counts once as well. The reader follows no expansion, so a path that an escape in `$'...'`
+/// spells is not found. Of
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a path
 /// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
 /// That function judges each line by its text alone, so three limits stand: what passes between two
@@ -6602,49 +6608,52 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
         let (code, kept) = shell_code(line);
         let words = shell_words(code);
         let row = declared(code, &words, &mut open);
-        let listed = |path: &regex::Match<'_>| row.is_some_and(|(_, end)| path.end() <= end);
-        let paths: Vec<regex::Match<'_>> = PLACED_TEST
-            .captures_iter(code)
-            .filter_map(|found| found.get(1))
-            .filter(|path| listed(path) || !documented(code, &words, path))
-            .collect();
         // Bash can take a `#` that [`shell_code`] keeps for a comment's start, so a command and its
         // names are taken ahead of it alone, and the words behind it are no reason to take one.
         let ahead = words.partition_point(|word| word.range.end <= kept);
-        let whole = paths.first().and_then(|_| cargo_test(&words));
-        let command = whole.and_then(|_| cargo_test(&words[..ahead]));
-        for path in paths {
-            let name = command.as_ref().and_then(|command| {
-                let whole = |at: &usize| {
-                    let word = &words[*at];
-                    let within = word.range.start <= path.start() && path.end() <= word.range.end;
-                    within && word.text == path.as_str()
+        let command = cargo_test(&words).and_then(|_| cargo_test(&words[..ahead]));
+        let written: Vec<_> = placed_tests(code).collect();
+        for (at, word) in words.iter().enumerate() {
+            let listed = row.filter(|(_, end)| word.range.end <= *end);
+            let own = || {
+                let inside = |path: &&regex::Match<'_>| word.range.contains(&path.start());
+                written.iter().filter(inside)
+            };
+            let mut paths: Vec<_> = placed_tests(&word.text).collect();
+            if word.shell.contains(['$', '`']) {
+                for path in own() {
+                    if paths.iter().all(|read| read.as_str() != path.as_str()) {
+                        paths.push(*path);
+                    }
+                }
+            }
+            for path in paths {
+                let same = |case: &&regex::Match<'_>| case.as_str() == path.as_str();
+                let case = own()
+                    .filter(same)
+                    .any(|case| documented(code, &words, case));
+                let named = command.as_ref().filter(|command| {
+                    (command.names..ahead).contains(&at) && word.text == path.as_str()
+                });
+                let (reach, exact, ignored) = match (listed, named) {
+                    (None, _) if case => continue,
+                    (Some((row, _)), _)
+                        if !case && (row.0 != LITMUS || first_field(word, &path)) =>
+                    {
+                        (Reach::library(row.1), row.2, None)
+                    }
+                    (_, Some(_)) if words[at - 1].text == "--skip" => continue,
+                    (_, Some(command)) => (command.reach.clone(), command.exact, command.ignored),
+                    _ => (Reach::Unread, false, None),
                 };
-                let at = (command.names..ahead).find(whole)?;
-                Some((command, words[at - 1].text.as_str()))
-            });
-            let first = || {
-                let entry = words.iter().find(|word| word.range.contains(&path.start()));
-                entry.is_some_and(|entry| first_field(code, entry, &path))
-            };
-            let (reach, exact, ignored) = match (row, name) {
-                (Some(_), _) if listed(&path) && documented(code, &words, &path) => {
-                    (Reach::Unread, false, None)
-                }
-                (Some((row, _)), _) if listed(&path) && (row.0 != LITMUS || first()) => {
-                    (Reach::library(row.1), row.2, None)
-                }
-                (_, Some((_, "--skip"))) => continue,
-                (_, Some((command, _))) => (command.reach.clone(), command.exact, command.ignored),
-                _ => (Reach::Unread, false, None),
-            };
-            names.push(ScriptName {
-                file: LANE_SCRIPT,
-                name: Text::from(path.as_str()),
-                exact,
-                reach,
-                ignored,
-            });
+                names.push(ScriptName {
+                    file: LANE_SCRIPT,
+                    name: Text::from(path.as_str()),
+                    exact,
+                    reach,
+                    ignored,
+                });
+            }
         }
     }
     let path = top.join(KEYOPS_DRIVER);

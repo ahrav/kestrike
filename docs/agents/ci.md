@@ -336,8 +336,8 @@ Pull requests and pushes to `main` run, in dependency order:
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
    state that form, the one of a list's entry and their limits. The check reads
-   the script as it is written: it sees no path that Bash builds by an expansion
-   or out of quoted parts, as `{host,storage}::`.
+   the script as it is written: it sees no path that Bash builds by an expansion,
+   as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of

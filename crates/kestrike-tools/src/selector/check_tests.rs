@@ -4941,10 +4941,12 @@ fn a_required_module_is_refused_only_where_no_ordinary_keeper_builds_a_test_belo
 /// `storage_unit` builds none of a keeper's. The filter is refused in the lane's list of
 /// ThreadSanitizer filters and on a command of the library's target. Without its closing `::` the
 /// filter names the module as well, and it takes the same one refusal with the name as it is written.
+/// An element of the list whose quotes split it is the filter that Bash hands on, and no shorter one.
 #[test]
 fn a_module_filter_of_a_loom_only_keeper_in_a_lane_outside_loom_is_a_problem() {
     for line in [
         "TSAN_FILTERS+=(storage::credit_model::)\n",
+        "TSAN_FILTERS+=(storage::'credit_model::')\n",
         "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::credit_model::\n",
     ] {
         let scratch = Top::new();
@@ -9242,8 +9244,8 @@ fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
 /// keyops driver take a path of `host` at every depth: the root filter, a module, a module filter
 /// that ends in `::` and a test directly under `host`, in an append to the lane's list of filters
 /// as in any other word. Each row holds its selector on a line of its own, behind the script's
-/// last line. The readers' left boundary stands: `host` behind another segment or inside a
-/// longer word starts no path of the tree.
+/// last line. Quotes that split the path on a line of no command hide none of it. The readers' left
+/// boundary stands: `host` behind another segment or inside a longer word starts no path of the tree.
 #[test]
 fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
     const SCRIPT: &str = "scripts/rust-lane.sh";
@@ -9269,6 +9271,11 @@ fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem
         (
             SCRIPT,
             "MOUNT_EXTRA=host::exit_tests\n".to_owned(),
+            Some("host::exit_tests"),
+        ),
+        (
+            SCRIPT,
+            "MOUNT_EXTRA='host'::exit_tests\n".to_owned(),
             Some("host::exit_tests"),
         ),
         (
@@ -10111,6 +10118,11 @@ fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
 /// alone compiles builds in no target of a lane outside Loom: each is refused with what the
 /// command selects and what builds the name.
 ///
+/// A name whose quotes or whose backslash split it inside a segment is the name that Bash hands on:
+/// it is refused on a command of the library's target and placed on one of the target that builds
+/// it, as its plain spelling is. In a word with an expansion glued to a quote the path that the
+/// written text shows is refused.
+///
 /// A name that its command runs no test of by the tests' `#[ignore]` attributes is refused
 /// ahead of its placement: an ignored test's whole name, with and without `--exact`, on a command
 /// that holds neither `--ignored` nor `--include-ignored`, and under `--ignored` a name that no
@@ -10235,7 +10247,27 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
                 "scripts/rust-lane.sh names {IGNORED} outside a Cargo test command and a declaration that this check reads"
             )],
         ),
+        (
+            format!("-p kestrike --lib -- --exact $X'{HOST_CASE}'"),
+            in_library(HOST_CASE, "failover_unit"),
+        ),
     ];
+    let split = ["'host'::", "ho\"st\"::", "h\\ost::"]
+        .into_iter()
+        .flat_map(|root| {
+            let name = HOST_CASE.replacen("host::", root, 1);
+            [
+                (
+                    format!("-p kestrike --lib -- --exact {name}"),
+                    in_library(HOST_CASE, "failover_unit"),
+                ),
+                (
+                    format!("-p kestrike --test failover_unit -- --exact {name}"),
+                    vec![],
+                ),
+            ]
+        });
+    let rows: Vec<_> = rows.into_iter().chain(split).collect();
     let found: Vec<_> = rows
         .iter()
         .map(|(words, _)| (words.clone(), commanded(words)))
