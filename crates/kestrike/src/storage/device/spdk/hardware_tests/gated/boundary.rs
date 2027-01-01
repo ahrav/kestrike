@@ -13,9 +13,9 @@ use super::super::cell::channel::{Call, Replied, Reply, outcome};
 use super::super::cell::commands::{
     self, Var, answering, last_open, outside_state, own_euid, roomed, stated_as, told,
 };
-use super::super::cell::exercise::{Exercise, ended, record_name};
+use super::super::cell::exercise::{Exercise, ended, opened_launch, record_name};
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::{Book, LEDGER, Ledger};
+use super::super::cell::ledger::{Book, Header, LEDGER, Ledger};
 use super::super::cell::measure::{clock_us, persisted_by, tagged};
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
@@ -229,7 +229,7 @@ pub(super) fn marking(
         Ok(session) => session,
         Err(why) => return failed(&why),
     };
-    let (last_acknowledged, invalidated, book) = match acknowledged(dir, &exercise) {
+    let (last_acknowledged, invalidated, book) = match acknowledged(dir, &exercise, Book::open) {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
@@ -290,14 +290,22 @@ pub(super) fn lodged<H>(
 
 pub(super) type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
 
-pub(super) fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
+pub(super) type OpensLedger = fn(&Path, &Header) -> Result<Option<(Ledger, Book)>, String>;
+
+/// `acknowledged` reads the ledger of `dir` as `open` opens it: [`Book::open`], or [`Book::whole`] for a boundary that is a
+/// length of the ledger.
+pub(super) fn acknowledged(
+    dir: &Path,
+    exercise: &Exercise,
+    open: OpensLedger,
+) -> Result<Acknowledged, String> {
     let found = |what: &str| match std::fs::symlink_metadata(dir.join(LEDGER)) {
         Ok(entry) => Ok(Some(entry)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("the ledger {what}: {:?}", error.kind())),
     };
     let ahead = found("ahead of its lock")?;
-    let Some((ledger, book)) = Book::open(dir, &exercise.header())? else {
+    let Some((ledger, book)) = open(dir, &exercise.header())? else {
         return Ok((None, Vec::new(), None));
     };
     let length = |entry: &Option<std::fs::Metadata>| entry.as_ref().map(std::fs::Metadata::len);
@@ -633,7 +641,7 @@ pub(super) fn refusing<C: Call>(
         Ok(session) => session,
         Err(why) => return failed(&why),
     };
-    let (last_acknowledged, _, ledger) = match acknowledged(dir, &exercise) {
+    let (last_acknowledged, _, ledger) = match acknowledged(dir, &exercise, Book::open) {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
@@ -842,7 +850,12 @@ pub(super) fn probing<C: Call>(
         Ok(taken) => taken,
         Err(why) => return usage(&why),
     };
-    let ledger = match Book::open(dir, &exercise.header()) {
+    // A preempt's boundary is a length of the ledger, so a row behind it that has no line feed is an act that no cut may hide.
+    let open = match &record.excluded {
+        Excluded::Preempt(_) => Book::whole,
+        _ => Book::open,
+    };
+    let ledger = match open(dir, &exercise.header()) {
         Ok(ledger) => ledger,
         Err(why) => return usage(&why),
     };
@@ -950,7 +963,9 @@ pub(super) fn probing<C: Call>(
     let former_end = match (&record.excluded, &heard, silent) {
         (Excluded::Preempt(_), ..) if record.former_end.is_some() => Ok(record.former_end.clone()),
         (Excluded::Preempt(_), ..) => former_ended(base, last),
-        (_, Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
+        (_, Ok(false), Some(Silent::Ended)) => {
+            former_end(dir, last, base).map(|end| end.map(|(end, _)| end))
+        }
         _ => Ok(None),
     };
     // A read of the end that fails behind the pending publication keeps the replies that came: they are published with no
@@ -968,27 +983,40 @@ pub(super) fn probing<C: Call>(
     }
 }
 
-/// `former_end` is the cause the end record of the start `last` states, or none, with the record's modification time in whole seconds, and `None` where no end record of that start stands.
+/// What an end record states of the former: the cause or none, and its modification time in whole seconds.
+type FormerEnd = (Option<String>, String);
+
+/// `former_end` is what the end record of the start `last` states, with the launch that it names, and `None` where no end record of that start stands.
 fn former_end(
     dir: &Path,
     last: u64,
     base: &Base,
-) -> Result<Option<(Option<String>, String)>, String> {
-    let Some((cause, written)) = ended(dir, last, base)? else {
+) -> Result<Option<(FormerEnd, Option<String>)>, String> {
+    let Some((cause, launch, written)) = ended(dir, last, base)? else {
         return Ok(None);
     };
     let at = dated(written).ok_or("the end record's modification time is unread")?;
-    Ok(Some((cause, at)))
+    Ok(Some(((cause, at), launch)))
 }
 
 /// `former_ended` is [`former_end`] of the start `last`, with an error for an entry at the end record's name that is none of
-/// that start: read as no end it would leave a boundary that no second `mark` mends.
-pub(super) fn former_ended(
-    base: &Base,
-    last: u64,
-) -> Result<Option<(Option<String>, String)>, String> {
-    let end = || former_end(&base.state, last, base);
+/// that start: read as no end it would leave a boundary that no second `mark` mends. An end that names another launch than
+/// the start's open record is none of that start: an entry that stands at the name keeps the start's own end out.
+///
+/// Limit: an end that names no launch, as an owner of an earlier build leaves one, is taken by its ordinal alone.
+pub(super) fn former_ended(base: &Base, last: u64) -> Result<Option<FormerEnd>, String> {
     let name = record_name("end", last);
+    let end = || {
+        let Some((end, launch)) = former_end(&base.state, last, base)? else {
+            return Ok(None);
+        };
+        match launch.is_none() || launch == opened_launch(&base.state, last, base)? {
+            true => Ok(Some(end)),
+            false => Err(format!(
+                "{name} is of another launch than the open record of start {last}"
+            )),
+        }
+    };
     if let Some(end) = end()? {
         return Ok(Some(end));
     }
