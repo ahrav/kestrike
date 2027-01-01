@@ -1,4 +1,4 @@
-# 2027-01-01. A start that ends behind its bus probe reaches the asking it owes its network function with nothing asked of the allocator; what a start that goes on, the soak's two roads and the owners' bring-up do with a refused allocation is decided here
+# 2027-01-01. A start that ends behind its bus probe reaches the asking it owes its network function, and its park where the answer is no, with nothing asked of the allocator; what a start that goes on, the soak's two roads and the owners' bring-up do with a refused allocation is decided here
 
 A start's native initialization turns the bus mastering of its network
 function on, so from that initialization's return the start ends by a
@@ -7,8 +7,8 @@ allocation that fails ends the process at once, with no unwind, which is
 neither. The entry of the same day on the native log's memory closed the
 stretch from that return to the return of the environment's stage. This
 entry takes what stands behind it: the roads of a hosted start that
-fails, built with this change, and the roads this change decides and
-leaves.
+fails, to its asking and from a refused asking to its park, built with
+this change, and the roads this change decides and leaves.
 
 ## The failing roads of a hosted start
 
@@ -32,21 +32,40 @@ Place by place:
   the list of freed slots has room for every slot of the table from the
   table's making, which stands ahead of the native initialization.
 - The caller's place ahead of the arena's release
-  (`CallerStage::ahead_of_arena_release`) is not called for a start whose
-  environment's stage refused at or behind its native initialization's
-  call, with no finish behind it. The place stands ahead of that start's
-  asking, and the client program reads the host's free hugepages there,
-  which lists a directory. A stage that refused ahead of the native call
-  keeps the call. **This replaces one clause of the entry of 2026-12-26 in
-  `docs/DECISIONS.md`** that opens "A `kestrike-client` start reads the
-  host's free hugepages once between its view's drop and its arena's
-  release": the start calls the place "behind an environment's stage that
-  refused" only where that stage refused ahead of its native
-  initialization's call. What an operator sees: the `end` record of a
-  `kestrike-client` start whose initialization failed holds
-  `view=unasked` where it held `noview=<count>`, and the start reads one
-  count fewer. No verdict, no exit status, no `stop` and no `check` read
-  that field, and no runbook or alarm names it.
+  (`CallerStage::ahead_of_arena_release`) is not called for a start that
+  ends behind an environment's stage that may have probed and that no
+  finish followed. The guard is those two facts, read where the release
+  has run: the start's refusal is the environment's and
+  `EnvError::probed` answers yes for it, and the release ran no
+  environment's finish. It is not the entry into the native call. The
+  place stands ahead of that start's asking, and the client program reads
+  the host's free hugepages there, which lists a directory. **This
+  replaces one clause of the entry of 2026-12-26 in `docs/DECISIONS.md`**
+  that opens "A `kestrike-client` start reads the host's free hugepages
+  once between its view's drop and its arena's release": the start calls
+  the place "behind an environment's stage that refused" only where that
+  refusal is not one that may have probed with no finish behind it. Row
+  by row, what the `end` record of a `kestrike-client` start holds:
+  - a refused configuration, ahead of the native call: not probed, so
+    the place is called and the record holds `noview=<count>`, as before;
+  - a failed initialization (`Init`), and a refusal of the timers or of
+    the core behind an initialization that returned 0: probed, with no
+    environment's finish among the release's stages, so the place is not
+    called and the record holds `view=unasked` where it held
+    `noview=<count>`, and the start reads one count fewer;
+  - an initialization whose kept log shows no call of a driver
+    (`Unprobed`), a refusal that is formed behind the native call's
+    return: `probed` answers no for it, so the place is called and the
+    record holds `noview=<count>`, as before;
+  - an environment that came back live and not ready and whose function
+    was shown stopped: the release ran the port's stop and the
+    environment's finish, so the place is called, behind the asking's
+    answer, and the record holds `noview=<count>`, as before.
+
+  `stop` and `check` parse the field with the rest of the record: a
+  record that holds both keys, or a count the writer does not write, is
+  no record to them. The value of a well-formed reading decides no
+  verdict and no exit status, and no runbook or alarm names it.
 - The reading that shows a start to control its function
   (`EnaPort::read`, `crates/kestrike/src/native/ena.rs`) forms the
   address's C string in its own frame and holds the driver's name by
@@ -150,11 +169,33 @@ A port's re-initialization turns its function's bus mastering back on,
 and a failed restart is answered with a second stop, which an abort
 never reaches. Behind the copy of the re-initialization's log,
 `EnaPort::replay` and `llq` (`crates/kestrike/src/native/ena.rs`) ask
-the allocator for nothing: `llq` reads the log in one pass and keeps no
-list of its lines, and the start's writer takes a last line that ends
-with no line feed with the feed in its one copy (`Handoff::write_ended`,
+the allocator for nothing: `llq` reads the log in one walk of its lines,
+in which it looks for a descriptor fallback as well, and keeps no list
+of them, and the start's writer takes a last line that ends with no line
+feed with the feed in its one copy (`Handoff::write_ended`,
 `crates/kestrike/src/native/handoff.rs`). A line whose copy the allocator
 refuses is refused and counted, as a line that finds the queue full is.
+
+Where that second stop's clear of the bus mastering itself fails, the
+function stays in reach and the port asks its supervisor to contain,
+which can hold the thread for good. Between the failed clear and that
+request the port forms the line of the stop that is not shown in a
+frame of the bound of each writer a start lends, and asks the allocator
+for the writer's one copy alone, which may be refused. An error of the
+operating system reads in that line as its kind's words and its code,
+`input/output error (os error 5)`, where it read the operating system's
+own text with the same code: the standard library forms that text as an
+owned string. The environment's record of the lost port copies the
+port's address by a growth that may fail, and names the port by a fixed
+text where it is refused; each later start of a port is blocked either
+way.
+
+A port's read takes the name of the driver that serves it where the
+info call that filled the port's record has returned, and nowhere else:
+the conversion of a raw record's name into a reference for the
+process's life is an unsafe function whose text states what its record
+has to be, so safe code cannot make such a reference from a record of
+its own.
 
 ## The road of a start that goes on, from the environment stage's return to the port's attach
 
@@ -165,14 +206,24 @@ allocation that fails ends such a start with nothing asked. The sites
 fall into three kinds, and this change builds of them only the reading
 above.
 
-- **Set aside ahead of the native initialization:** the lists whose
-  bound is known ahead of it. The stages' times of the polling thread's
+- **Set aside ahead of the native initialization:** what has a bound
+  that is known ahead of it. The stages' times of the polling thread's
   stage (`Timed`'s `times`, `crates/kestrike/src/native/hosted/runtime.rs`)
   and the shell's list of completed stages (`Shell::acquired`,
   `crates/kestrike/src/native/hosted/handle.rs`) hold one entry an
   acquisition stage at the most. The registration's list of one address
   a hugepage (`crates/kestrike/src/native/registration.rs`) holds the
-  arena's pages, which the arena's stage knows.
+  arena's pages, which the arena's stage knows. Three pieces of fixed
+  size belong here as well. The registration's readiness is one shared
+  flag (`Readiness`, the same file), made behind the registration's
+  native step by an allocation that cannot fail, so a refusal there ends
+  the process behind the registration and returns no
+  `RegistrationError`. The port's reset flag
+  (`crates/kestrike/src/native/ena.rs`) is one flag a port, leaked at
+  its attach. And the host's four roots (`Host::system`,
+  `crates/kestrike/src/bind/host.rs`) are four literals, whose path
+  storage is fixed; the reads made through them are fresh reads and
+  stay, below.
 - **Made to need no heap:** the reading that shows control, built here,
   and with it the attach's reading of the placements, which is `llq`.
   The three sites that are text lose text where a growth is refused, as
@@ -181,10 +232,16 @@ above.
   memory, that log's replay does so with this change, and the
   lines a start notes for a linked driver that lacks a mark (`unmarked`
   and its two fellows, `KeptLog::note`) are left to be formed in the
-  frame and put behind the kept log by a growth that may fail.
+  frame and put behind the kept log by a growth that may fail. A lost
+  capture costs more than its text where the capture is the evidence of
+  the port's placement: an initialization or a re-initialization that
+  returned 0 and whose log is the one line of a lost log states no
+  placement, so the attach refuses the port for its placement, and a
+  restart ends with `ENOTSUP` and the second stop. Each fails closed;
+  neither goes on with a placement it could not read.
 - **Stay:** what a start reads of its host and of its devices behind the
-  probe, whose answers it goes on with. These are the host's four paths
-  (`Host::system`), the registration's reads of the guest IOMMU, of
+  probe, whose answers it goes on with. These are the reads through the
+  host's roots, the registration's reads of the guest IOMMU, of
   VFIO's no-IOMMU setting and of the memory-lock limit, the port's check
   of the instance and the boot with the judged reads that copy the mount
   table, the port's claim of its address and its function's
@@ -247,11 +304,21 @@ would owe the asking a hosted start owes.
 environment's stage that refused at or behind its native initialization,
 it meets the same two sites as the hosted road, the unpin and the first
 push of its release's list, which this change cures for it as well. It
-then makes no asking: it returns with its stop not shown and the mark of
-the boot kept, to the owner's program, which holds the process by its
-own rule. What that hold and the owners' stop of their functions ask of
-the allocator is the owner program's road and is left to the work
-`refused-memory-on-the-owners-road`.
+then makes no asking: it returns with its stop not shown to the owner's
+program, which keeps custody in one of two ways, and neither way is
+both a live process and a mark. On a host whose IOMMU contains the
+function (`Ground::Iommu`, `crates/kestrike/src/host/several_start.rs`)
+no mark of the boot was laid, and a run that holds no hugepage files
+parks: the process is the custody (`Unproven::Parks`,
+`crates/kestrike-aws/src/bin/kestrike-owner/run/hold.rs`). On a host
+with no IOMMU (`Ground::Files`) the mark was laid and the owners hold
+named hugepage files: the program writes its line and ends
+(`Unproven::Ends`, which calls `leave`), and the files and the mark are
+the custody. A failed initialization that probed, on held files, so ends
+the process with its files and its mark kept; the mark and the files
+there show no live process. What the park, the leave and the owners'
+stop of their functions ask of the allocator is the owner program's
+road and is left to the work `refused-memory-on-the-owners-road`.
 
 The polling thread's frame that catches an unwind of the bring-up's call
 allocates nothing: it keeps the payload and resumes it behind the
@@ -283,6 +350,15 @@ process there, whatever this crate sets aside.
   name is a static string of a driver the product links as a static
   archive, so a reference stands for the process's life; a copy is the
   other form where a driver ever gives a name that is no such string.
+- An `end` record on the road from a refused asking to the park, by the
+  record's present writer with its allocations made ahead or made to
+  fail softly. The writer is the bind module's, which forms its staging
+  name and its errors on the heap, and the client's record is a list of
+  owned strings: both change whole for it, in a work of their own.
+- The park's line formed in a frame with the refused stage and the held
+  stage behind the text of a function in reach. It would keep the two
+  facts the record held, and it changes a line that two runbooks quote
+  word for word.
 
 ## Limits
 
