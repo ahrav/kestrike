@@ -2043,12 +2043,14 @@
     with the same words met the limit at its own opens, and no further start follows. A start that runs can
     end the same way at the name service's next silence while the limit stands.
   - 4 with `No space left on device (os error 28)`, behind the name of a status file, as `status.json:`, or
-    behind ``the file `watermark`: ``: the file system under `{state_dir}` is full. A tick's publish found no
-    room, as for its staged file, or a start's reload found none: each start's reload replaces the watermark
-    whole, from a new file that it writes first
-    ([the reconciler guide](../../agents/reconciler.md#state-directory)), so a start over a full file system
-    ends on the second form with the `watermark` as the last run left it, also where the run before it ended
-    on the first. The line shows no damage of the directory, and this branch owes none of the reads of the
+    behind ``the file `watermark`: ``: the file system under `{state_dir}` is full. A tick can run out of space
+    publishing a status file. Its line says nothing about a later start. A converting reload can fail before
+    the exchange, or the directory sync can fail after the exchange with the new file in place
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)). Report the failed stage, the file at
+    `watermark` and the durability of its marks as unknown wherever the run's line does not establish them. A
+    space error without a status-file name does not permit the status-file start below; for an unidentified
+    cause use the exit 4 escalation, not a start. The line shows no damage of the directory, and this branch
+    owes none of the reads of the
     branch below for a line that names the file `watermark`. Read `df -h {state_dir}` and
     `df -i {state_dir}`, free space outside `{state_dir}`, and move or remove no entry of it, as the `Log`
     branch above does for that error. Behind ``the file `watermark`: `` start nothing, also with space freed and
