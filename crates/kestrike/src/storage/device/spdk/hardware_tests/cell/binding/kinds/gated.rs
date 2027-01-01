@@ -252,6 +252,10 @@ impl<U: Units> Units for ByRecord<'_, U> {
     ) -> Result<(), String> {
         self.units.launched_over(unit, state, limit_us)
     }
+
+    fn unkilled(&mut self, unit: &str, limit_us: u64) -> bool {
+        self.units.unkilled(unit, limit_us)
+    }
 }
 
 pub(super) trait Mained {

@@ -23,6 +23,14 @@ pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell
 /// `system_tool` searches only this path for the systemd tools.
 pub(crate) const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const ENDED: [(&str, &str); 2] = [("inactive", "dead"), ("failed", "failed")];
+/// The state columns of a unit whose processes the service manager holds as running.
+const RUNNING: [&str; 3] = ["active", "reloading", STOPPING];
+/// The state column of a unit whose stop the service manager has under way.
+const STOPPING: &str = "deactivating";
+/// The state of a unit that the listing shows ended while the service manager still holds a control group for it.
+const GIVEN_UP: &str = "failed with a process left in its control group";
+/// The time a listing behind a stop's limit has to show whether a unit whose stop request failed still runs.
+const WITNESS: Duration = Duration::from_secs(5);
 const LOADS: [&str; 7] = [
     "loaded",
     "not-found",
@@ -63,6 +71,34 @@ impl Live {
     pub(crate) fn may_be(&self, unit: &str) -> bool {
         !self.named || self.unit == unit
     }
+
+    /// A unit in an ended state whose control group the service manager still holds. The manager keeps the group
+    /// of a unit whose stop it gave up at the stop timeout for as long as a process of the group runs, so this
+    /// unit is not ended: every reader of a listing takes it for a unit that may run.
+    pub(crate) fn given_up(unit: String) -> Self {
+        Self {
+            unit,
+            state: Some(GIVEN_UP.to_owned()),
+            named: true,
+        }
+    }
+
+    pub(crate) fn gave_up(&self) -> bool {
+        self.named && self.state.as_deref() == Some(GIVEN_UP)
+    }
+
+    /// Whether the row names a unit in a state of `RUNNING`. A queued job's row, a row that names no unit and a
+    /// unit the manager gave up are none.
+    pub(crate) fn runs(&self) -> bool {
+        let running = |state: &str| RUNNING.contains(&state);
+        self.named && self.state.as_deref().is_some_and(running)
+    }
+
+    /// Whether the row names a unit whose stop the manager has under way: a stop was asked of it and its
+    /// processes have not ended.
+    pub(crate) fn stopping(&self) -> bool {
+        self.named && self.state.as_deref() == Some(STOPPING)
+    }
 }
 
 impl std::fmt::Display for Live {
@@ -93,7 +129,7 @@ pub(crate) trait Units {
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;
 
     /// Whether [`Units::stop`] ends a unit by a kill, as the units of an ordered kill do. Every other `stop` asks
-    /// the service manager to stop the unit, which sends the unit's owner the stop signal and no kill.
+    /// the service manager to stop the unit, and the manager sends the unit's processes its stop signal.
     fn kills(&self) -> bool {
         false
     }
@@ -102,6 +138,12 @@ pub(crate) trait Units {
     /// accepts it for `state`. It returns the reason when the read fails or [`stated_over`] refuses.
     fn launched_over(&mut self, unit: &str, state: (u64, u64), limit_us: u64)
     -> Result<(), String>;
+
+    /// Whether the unit's own setting for the final kill reads as [`cased_words`] launches it, `SendSIGKILL=no`.
+    /// `false` says that the setting reads otherwise or was not read.
+    fn unkilled(&mut self, _unit: &str, _limit_us: u64) -> bool {
+        false
+    }
 }
 
 /// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
@@ -261,16 +303,29 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
             return Some(unnamed(&columns));
         }
         let unit = cycle_unit(first, prefix)?;
-        let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
-        let ended = load.is_some_and(|load| LOADS.contains(load))
-            && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)));
-        (!ended).then(|| Live {
+        (!row_ended(&columns)).then(|| Live {
             unit: unit.to_owned(),
-            state: state.map(|state| (*state).to_owned()),
+            state: columns.get(2).map(|state| (*state).to_owned()),
             named: true,
         })
     };
     listing.lines().filter_map(live).collect()
+}
+
+fn row_ended(columns: &[&str]) -> bool {
+    let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
+    load.is_some_and(|load| LOADS.contains(load))
+        && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)))
+}
+
+/// Each unit of the cycle that `listing` shows in a state of `ENDED`, which [`live_units`] leaves out.
+pub(crate) fn ended_units(listing: &str, prefix: &str) -> Vec<String> {
+    let ended = |line: &str| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let unit = cycle_unit(columns.first()?, prefix)?;
+        row_ended(&columns).then(|| unit.to_owned())
+    };
+    listing.lines().filter_map(ended).collect()
 }
 
 /// A unit with a queued job counts as live whatever its state, since a queued start job can still launch the
@@ -297,11 +352,31 @@ pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
 /// readings shows in the unit listing if it remains live.
 pub(crate) fn census(
     prefix: &str,
+    listed: impl FnMut(&str, &[String]) -> Result<String, String>,
+) -> Result<Vec<Live>, String> {
+    census_with(prefix, listed, |_| Ok(false))
+}
+
+/// [`census`], and beside its units each unit that the units' listing shows in an ended state and `grouped`
+/// reports as still holding a control group, as [`Live::given_up`]. Without this read a unit whose stop the
+/// manager gave up, with a process left, reads as ended.
+///
+/// # Errors
+///
+/// `census_with` returns the first error of `listed` or of `grouped`.
+pub(crate) fn census_with(
+    prefix: &str,
     mut listed: impl FnMut(&str, &[String]) -> Result<String, String>,
+    mut grouped: impl FnMut(&str) -> Result<bool, String>,
 ) -> Result<Vec<Live>, String> {
     let jobs = listed("systemctl list-jobs", &jobs_words(prefix))?;
     let units = listed("systemctl list-units", &list_words(prefix))?;
     let mut live = live_units(&units, prefix);
+    for unit in ended_units(&units, prefix) {
+        if grouped(&unit)? {
+            live.push(Live::given_up(unit));
+        }
+    }
     for job in queued_units(&jobs, prefix) {
         let merged = job.named && live.iter().any(|unit| unit.named && unit.unit == job.unit);
         if !live.contains(&job) && !merged {
@@ -479,8 +554,9 @@ pub(crate) fn run_words(
 }
 
 /// `TimeoutStopSec` is how long the service manager waits for the unit's processes to end behind the stop signal,
-/// and `NotifyAccess=main` makes it accept the owner's requests to extend that wait. `SendSIGKILL=no` keeps the
-/// manager from a kill where that wait runs out: an owner that the stop signal did not end is left running.
+/// and `NotifyAccess=main` makes it accept the owner's requests to extend that wait. `SendSIGKILL=no` is the
+/// unit's word against a kill where that wait runs out, so that an owner that the stop signal did not end is left
+/// running. A drop-in of the host can set it otherwise, and a stop reads it back ([`Units::unkilled`]).
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
@@ -868,12 +944,20 @@ impl Runner for Systemd {
 
 impl Units for Systemd {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
-        census(prefix, |name: &str, words: &[String]| {
-            match self.ran("systemctl", words, (true, limit_us))? {
+        let listed =
+            |name: &str, words: &[String]| match self.ran("systemctl", words, (true, limit_us))? {
                 (status, text) if status.success() => Ok(text),
                 (status, _) => Err(format!("{name}: {status}")),
+            };
+        // The manager lets go of an ended unit's control group once the group holds no process.
+        let grouped = |unit: &str| {
+            let words = shown_words(unit, "ControlGroup");
+            match self.ran("systemctl", &words, (true, limit_us))? {
+                (status, text) if status.success() => Ok(!text.trim().is_empty()),
+                (status, _) => Err(format!("systemctl show {unit}: {status}")),
             }
-        })
+        };
+        census_with(prefix, listed, grouped)
     }
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
@@ -892,6 +976,12 @@ impl Units for Systemd {
             (status, text) if status.success() => stated_over(&text, state),
             (status, _) => Err(format!("systemctl show {unit}: {status}")),
         }
+    }
+
+    fn unkilled(&mut self, unit: &str, limit_us: u64) -> bool {
+        let words = shown_words(unit, "SendSIGKILL");
+        let shown = self.ran("systemctl", &words, (true, limit_us));
+        shown.is_ok_and(|(status, text)| status.success() && text.trim() == "no")
     }
 }
 
@@ -958,7 +1048,9 @@ pub(crate) fn awaited_by(
 
 /// `ended` sends a stop request to each listed unit that [`Units::launched_over`] accepts for `state`, the device
 /// and inode of the state directory whose lifecycle lock the caller holds. It polls until the listing holds none
-/// of those units, and between two listings it sleeps for the smaller of `POLL` and the time left to `limit_us`. `ended` records the unit name and reason when [`Units::launched_over`] returns `Err`.
+/// of those units, and between two listings it sleeps for the smaller of `POLL` and the time left to `limit_us`.
+/// `limit_us` bounds this wait alone, not the command that calls it. `ended` records the unit name and reason
+/// when [`Units::launched_over`] returns `Err`.
 ///
 /// After each listing, `ended` keeps a recorded unit and its reason if a row of that listing names the unit or
 /// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
@@ -973,11 +1065,27 @@ pub(crate) fn awaited_by(
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
 /// Each error names each recorded unit that the last listing may still show, with its reason.
 ///
-/// An error names, in the words of [`outlasted`], each unit whose owner `ended` asked to stop and did not see ended
-/// inside the limit: a unit whose stop request returned an error while the clock read at or past `limit_us` or
-/// could not be read, and a unit that the listing at or past the limit still names behind its stop request.
-/// Units whose stop is a kill ([`Units::kills`]) get no such words. `ended` asks a unit that stays listed once and
-/// sends no signal itself.
+/// A unit that the listing shows as [`Live::given_up`] gets no stop request, which the manager would answer at once
+/// with no signal: `ended` records it with the words of `GAVE_UP`, so the call ends in an error that names it.
+/// Units whose stop is a kill ([`Units::kills`]) take such a unit as any other listed unit.
+///
+/// An error names, in the words of [`outlasted`], a unit whose owner `ended` asked to stop where three readings
+/// stand together: the unit's own setting keeps the manager from the final kill ([`Units::unkilled`]), the
+/// clock reads at or past `limit_us`, and a listing that `ended` takes behind that reading, within `WITNESS` of
+/// it, names the unit in a state in which it runs ([`Live::runs`]). Behind a stop request that returned its error
+/// that listing has to name the unit as one whose stop is under way ([`Live::stopping`]), since an error does not
+/// say whether its request was sent. An unread clock, a listing that fails and a row of a queued job show none of
+/// this, and the error then says nothing of the owner's end or of signals. Units whose stop is a kill
+/// ([`Units::kills`]) get no such words, and `ended` takes no such listing for them.
+///
+/// An error names, in the words of [`unobserved`], each unit whose stop request `ended` saw accepted and whose
+/// end no listing has shown, where a listing of the loop fails or another unit's stop request fails. Where the
+/// listing behind the limit fails, the error names so each unit that `ended` took that listing for.
+///
+/// `ended` asks a unit whose stop request returned [`Stopped::Ended`] once for as long as the listing names it;
+/// a unit whose request returned [`Stopped::Absent`] and that a later listing names is asked again. `ended`
+/// itself signals no process of a unit. A stop request is [`Units::stop`]'s: under [`Systemd`] it is a
+/// `systemctl` client, which is ended where it outlasts its limit.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -987,11 +1095,56 @@ pub(crate) fn ended(
     ended_by(base, state, units, clock, &mut std::thread::sleep)
 }
 
-/// The words of a stop whose limit passed while the owner of `unit` still ran behind the stop request. The unit's
-/// launch keeps the service manager from a kill ([`cased_words`]), and a stop whose units send none
-/// ([`Units::kills`]) sends none.
+/// The words of a stop whose limit passed while the owner of `unit` still ran behind the stop request, where the
+/// unit's own setting keeps the service manager from the final kill and the stop's units send none
+/// ([`Units::kills`]).
 pub(crate) fn outlasted(unit: &str) -> String {
     format!("the owner of the unit {unit} did not end inside the limit and was sent no kill")
+}
+
+/// The words for a unit whose stop request a stop saw accepted and whose end no listing showed it.
+pub(crate) fn unobserved(unit: &str) -> String {
+    format!("the unit {unit} was asked to stop and its end was not observed")
+}
+
+/// Why a stop leaves a unit that is [`Live::given_up`].
+pub(crate) const GAVE_UP: &str =
+    "the service manager gave its stop up and a process of the unit still runs";
+
+/// The listing of the cycle's units behind a stop's limit. `behind` reads the clock, and where it reads at or past
+/// `limit_us` it takes one listing, which has `WITNESS` from that reading. A listing whose own limit is the stop's
+/// ends inside that limit or fails, so it shows no unit behind the limit.
+///
+/// `behind` returns `None` where the clock is unread or reads inside `limit_us`, and the listing's error where
+/// the listing fails.
+fn behind(
+    units: &mut dyn Units,
+    base: &Base,
+    (clock, limit_us): Clock<'_>,
+) -> Option<Result<Vec<Live>, String>> {
+    let now = clock().filter(|&now| now >= limit_us)?;
+    let witness = u64::try_from(WITNESS.as_micros()).unwrap_or(u64::MAX);
+    let limit_us = now.saturating_add(witness);
+    Some(units.active(&prefix(base), limit_us))
+}
+
+/// What `listed`, a listing of [`behind`], shows of `unit`, which a stop asked to stop. `taken` is whether the
+/// manager took the stop request; a request that returned its error is not taken. `witnessed` returns the words of
+/// [`outlasted`] where `unkilled` holds and the row is of a unit that runs ([`Live::runs`]) behind a request that
+/// was taken, or of a unit whose stop is under way ([`Live::stopping`]) behind one that was not. It returns the
+/// words of `GAVE_UP` where the manager gave the unit up, and nothing where no such row names the unit. A request
+/// that was never sent leaves its unit in no stop, and a queued job is no unit's row.
+fn witnessed(listed: &[Live], unit: &str, (taken, unkilled): (bool, bool)) -> Option<String> {
+    let row = listed.iter().find(|live| live.named && live.unit == unit)?;
+    let outlasting = match taken {
+        true => row.runs(),
+        false => row.stopping(),
+    };
+    match (row.gave_up(), outlasting && unkilled) {
+        (true, _) => Some(format!("the unit {unit}: {GAVE_UP}")),
+        (false, true) => Some(outlasted(unit)),
+        (false, false) => None,
+    }
 }
 
 pub(crate) fn ended_by(
@@ -1003,6 +1156,8 @@ pub(crate) fn ended_by(
 ) -> Result<bool, String> {
     let (mut ended_now, mut asked) = (false, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
+    // The units whose own setting, as this call read it, keeps the manager from the final kill.
+    let mut unkilled: Vec<String> = Vec::new();
     let spared = !units.kills();
     let named = |left: &[(String, String)]| {
         let kept = left
@@ -1014,13 +1169,25 @@ pub(crate) fn ended_by(
         let all: Vec<String> = std::iter::once(why).chain(named(left)).collect();
         all.join("; ")
     };
+    let unseen = |why: Vec<String>, asked: &[String]| {
+        let asked = asked.iter().map(|unit| unobserved(unit));
+        why.into_iter()
+            .chain(asked)
+            .collect::<Vec<String>>()
+            .join("; ")
+    };
     loop {
         let listed = units
             .active(&prefix(base), limit_us)
-            .map_err(|error| beside(error, &left))?;
+            .map_err(|error| beside(unseen(vec![error], &asked), &left))?;
         let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
         left.retain(|(unit, _)| shown(unit));
         asked.retain(shown);
+        for live in listed.iter().filter(|live| spared && live.gave_up()) {
+            if !left.iter().any(|(unit, _)| *unit == live.unit) {
+                left.push((live.unit.clone(), GAVE_UP.to_owned()));
+            }
+        }
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
         let Some(now) = clock().filter(|&now| now < limit_us) else {
@@ -1028,12 +1195,23 @@ pub(crate) fn ended_by(
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
             };
-            let running = live
-                .iter()
-                .filter(|live| spared && live.named && asked.contains(&live.unit));
-            let late: Vec<String> = std::iter::once(late.to_owned())
-                .chain(running.map(|live| outlasted(&live.unit)))
-                .collect();
+            // The listing above was taken ahead of this reading, so it shows no unit behind the limit.
+            let pending =
+                |live: &&Live| asked.contains(&live.unit) && unkilled.contains(&live.unit);
+            let pending: Vec<&Live> = live.iter().filter(pending).collect();
+            let listed = match pending.is_empty() {
+                true => None,
+                false => behind(units, base, (&mut *clock, limit_us)),
+            };
+            let seen: Vec<String> = match listed {
+                None => Vec::new(),
+                Some(Ok(listed)) => pending
+                    .iter()
+                    .filter_map(|live| witnessed(&listed, &live.unit, (true, true)))
+                    .collect(),
+                Some(Err(_)) => pending.iter().map(|live| unobserved(&live.unit)).collect(),
+            };
+            let late: Vec<String> = std::iter::once(late.to_owned()).chain(seen).collect();
             return Err(beside(late.join("; "), &left));
         };
         if live.is_empty() {
@@ -1058,6 +1236,10 @@ pub(crate) fn ended_by(
                 left.push((live.unit, why));
                 continue;
             }
+            let final_kill_off = spared && units.unkilled(&live.unit, limit_us);
+            if final_kill_off && !unkilled.contains(&live.unit) {
+                unkilled.push(live.unit.clone());
+            }
             match units.stop(&live.unit, limit_us) {
                 Ok(Stopped::Ended) => {
                     ended_now = true;
@@ -1065,17 +1247,23 @@ pub(crate) fn ended_by(
                 }
                 Ok(Stopped::Absent) => {}
                 Err(error) => {
-                    // A stop request that returns its error at or past the limit saw no end of its unit inside it.
-                    let outlasting = spared && !clock().is_some_and(|now| now < limit_us);
-                    refused.push(match outlasting {
-                        true => format!("{error}; {}", outlasted(&live.unit)),
-                        false => error,
+                    let listed = match spared {
+                        true => behind(units, base, (&mut *clock, limit_us)),
+                        false => None,
+                    };
+                    let of = (false, final_kill_off);
+                    let seen = listed
+                        .and_then(Result::ok)
+                        .and_then(|listed| witnessed(&listed, &live.unit, of));
+                    refused.push(match seen {
+                        Some(seen) => format!("{error}; {seen}"),
+                        None => error,
                     });
                 }
             }
         }
         if !refused.is_empty() {
-            return Err(beside(refused.join("; "), &left));
+            return Err(beside(unseen(refused, &asked), &left));
         }
         pause(POLL.min(Duration::from_micros(limit_us - now)));
     }

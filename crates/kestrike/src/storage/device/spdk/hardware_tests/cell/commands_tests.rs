@@ -25112,8 +25112,9 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
 
 /// An owner that a stop did not end keeps the owner lock while it runs, and the unit's launch keeps the service
 /// manager from a kill. The case holds that lock in the owner's place and runs each next command's part over the
-/// state directory in the two states the manager shows: its unit still listed, and its unit no longer listed, as
-/// a unit that the manager gave up is, at a stop's request or ahead of it. A stop fails at its limit in the words
+/// state directory in the two states a manager may show: its unit still listed, and its unit no longer listed, as
+/// a manager shows it that lets go of a unit it gave up while a process of the unit runs. A stop fails at its
+/// limit in the words
 /// that name the unit, or sees the unit gone, and exits 1; a start is refused ahead of any launch; a release is
 /// refused at the owner lock; no end record stands for fill and check to read an ended owner from; and the binding
 /// and the device stay as they stood. A stop of an owner that ends at its request reads apart from each: it returns
@@ -25146,6 +25147,7 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
         let launched = launched_at(held_id(state));
         let mut units = Placed::of(vec![(UNIT.to_owned(), Ok(launched))]);
         units.stuck = stuck;
+        units.unkilled = true;
         units
     };
     let untouched = |what: &str| {
@@ -25186,7 +25188,7 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
     assert_eq!(units.stopped.len(), 0, "a start asks no unit to stop");
     untouched("a start beside the unit");
 
-    let gone = "a stop behind a unit that the manager gave up";
+    let gone = "a stop behind a unit that is no longer listed";
     for mut units in [listed(false), Placed::of(Vec::new())] {
         let stop = stopped(&base, held_id(state), &mut units, &mut || tick(), |limit| {
             release(SERIAL, limit)
@@ -25214,4 +25216,153 @@ fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_n
     assert_eq!(bound.record(), None, "that stop released the binding");
     let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
     assert_eq!(bound.overrides(), restored, "that stop released the device");
+}
+
+/// A process of an owner's unit that stalls ahead of its claim holds no owner lock. Where it outlasts the stop
+/// of its unit, the launch's words keep the manager from a kill, and at the end of the unit's stop timeouts the
+/// manager gives the unit up: its listing shows the unit as failed, and it holds the unit's control group for as
+/// long as the process runs. The case runs such a process under the stand-in manager, through the stop that it
+/// outlasts and the manager's give-up. For as long as the process runs, the next start is turned away in its
+/// admission and the next stop names the unit, asks it nothing and exits 1. The release of that stop stays with
+/// the owner lock, which this process never took, so the device goes back. Behind the process's end a stop finds
+/// no unit and a start is admitted.
+#[test]
+fn a_start_and_a_stop_behind_a_unit_that_the_manager_gave_up_with_a_process_left_read_no_clear_host()
+ {
+    use super::commands::{idle_with_room, released};
+    use super::measure::clock_us;
+    use super::units::{OWNER_CASE, cased_words, ended};
+    use super::units_tests::{Due, Keeping, stood};
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let bound = Bound::on("nvme");
+    let (base, _) = admitted_on(&bound);
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    state::publish(&bound.held(), super::record::IDENTITY, identity.as_bytes()).unwrap();
+    assert!(bound.record().is_some(), "premise: the device is bound");
+    let binder = bound.binder();
+    let dir = directory_held(state);
+    let stride = base.limit_s * 1_000_000 / 16;
+    let now = std::cell::Cell::new(0);
+    let tick = || {
+        now.set(now.get() + stride);
+        Some(now.get())
+    };
+    let release = |serial: &str, limit: u64| {
+        released(&binder, serial, None, (&mut || tick(), limit), base.limit_s)
+    };
+
+    let entries = Scratch::new();
+    let root = entries.path();
+    let executable = std::env::current_exe().unwrap();
+    let lane = (OWNER_CASE, super::subcommands::Started::Case);
+    let words = cased_words(UNIT, 1, (&[], &[]), executable.to_str().unwrap(), lane).unwrap();
+    let mut manager = Keeping::launched(UNIT.to_owned(), &words, root);
+    stood(root, "ready");
+    let quick = super::inputs::Base {
+        limit_s: 1,
+        ..base.clone()
+    };
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + 1_000_000;
+    let outlasted = ended(&quick, held_id(state), &mut manager, (&mut clock, limit_us));
+    let unended = "systemctl stop made-run-1-4-1: systemctl: unfinished at the limit; the owner of the unit \
+                   made-run-1-4-1 did not end inside the limit and was sent no kill";
+    assert_eq!(outlasted, Err(unended.to_owned()), "the stop it outlasts");
+    manager.settled();
+    assert_eq!(manager.due, Some(Due::Spared), "the stop timeout's end");
+    assert!(manager.running(), "the process runs behind the give-up");
+
+    let start = idle_with_room(lifecycle(state).unwrap(), &mut manager, &base);
+    assert_eq!(start.err(), Some(2), "a start behind the unit given up");
+    let left = "stop left the unit made-run-1-4-1 running: the service manager gave its stop up and a process \
+                of the unit still runs";
+    let stop = stopped(
+        &base,
+        held_id(state),
+        &mut manager,
+        &mut || tick(),
+        |limit| release(SERIAL, limit),
+    );
+    assert_eq!(
+        stop,
+        Err(left.to_owned()),
+        "a stop behind the unit given up"
+    );
+    let exit = stop_run(
+        &base,
+        &dir,
+        &mut manager,
+        &mut || tick(),
+        || Ok(release),
+        (Some(boot), false),
+    );
+    assert_eq!(exit, 1, "that stop's exit");
+    assert_eq!(manager.requests, 1, "neither asks the unit given up");
+    assert_eq!(manager.sent, [libc::SIGTERM], "and neither signals it");
+    assert!(manager.running(), "the process runs behind both");
+    assert_eq!(
+        bound.record(),
+        None,
+        "the release stays with the owner lock"
+    );
+
+    std::fs::write(root.join("end"), "").unwrap();
+    assert!(manager.main.wait().unwrap().success(), "its own end");
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + 1_000_000;
+    let gone = ended(&quick, held_id(state), &mut manager, (&mut clock, limit_us));
+    assert_eq!(gone, Ok(false), "a stop behind the process's end");
+    let start = idle_with_room(lifecycle(state).unwrap(), &mut manager, &base);
+    assert!(start.is_ok(), "a start behind the process's end");
+}
+
+/// An owner that a stop did not end serves on. The case holds the owner lock in the owner's place over a state
+/// directory with the records of a warm open, and runs two stops over one manager whose unit stays listed: each
+/// fails in the words that name the unit and asks the unit once. Behind them `fill` and `check` run by their own
+/// paths against the owner's stand-in: each reaches the owner and ends as it does beside an owner that no stop
+/// touched, fill with its ledger written and check with the result of an open device. Neither reads an ended
+/// owner, and no end record stands.
+#[test]
+fn fill_and_check_behind_stops_that_an_owner_outlasted_reach_the_owner_that_still_serves() {
+    use super::units_tests::{Placed, launched_at};
+    let cell = Cell::new(Opened::Warm);
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let owner = locked(dir);
+    let mut units = Placed::of(vec![(UNIT.to_owned(), Ok(launched_at(held_id(dir))))]);
+    (units.stuck, units.unkilled) = (true, true);
+    let stride = base.limit_s * 1_000_000 / 16;
+    let now = std::cell::Cell::new(0);
+    let mut tick = || {
+        now.set(now.get() + stride);
+        Some(now.get())
+    };
+    let outlasted = "a unit of the cycle stayed active past the limit; the owner of the unit made-run-1-4-1 did \
+                     not end inside the limit and was sent no kill";
+    for (what, asked) in [("the first stop", 1), ("a second stop", 2)] {
+        let stop = stopped(base, held_id(dir), &mut units, &mut tick, |_| (false, None));
+        assert_eq!(stop, Err(outlasted.to_owned()), "{what}");
+        assert_eq!(units.stopped.len(), asked, "{what}: one request");
+    }
+    assert_eq!(end_status(dir, 1, base), Ok(None), "no end record");
+
+    let mut mem = Mem::new();
+    assert_eq!(cell.fill(&mut mem), 0, "fill behind the stops");
+    assert_eq!(cell.connects.get(), 1, "fill reached the owner");
+    let (ledger, _) = Book::open(dir, &cell.exercise.header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), pattern().acts().len(), "fill's ledger");
+    let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
+    assert_eq!(exit, 0, "check behind the stops: {out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&Value::Bool(true), &Value::from("Open"))
+    );
+    assert_eq!(cell.connects.get(), 2, "check reached the owner");
+    assert_eq!(
+        end_status(dir, 1, base),
+        Ok(None),
+        "no end record behind them"
+    );
+    drop(owner);
 }

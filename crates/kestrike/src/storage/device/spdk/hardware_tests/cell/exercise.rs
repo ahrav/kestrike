@@ -213,19 +213,33 @@ The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for a
 which leaves it a quarter for its clean stop inside that timeout, and stop waits one whole
 limit for the unit's end. The unit's setting SendSIGKILL=no keeps the
 service manager from a kill when that timeout runs out: a stop of the unit, by stop
-or by a failed start, sends the owner the stop signal through the manager and no signal of its own,
-and an owner that does not end stays. Where the owner of a unit that stop asked has not ended at stop's limit,
-stop exits 1, and the last line of its error stream names the unit in these words: the owner of the unit
-<run>-<cycle>-<ordinal> did not end inside the limit and was sent no kill. stop asks a unit that stays listed once and
-releases nothing while the owner holds the owner lock; the owner stays as it was. While that owner runs, a
-start over the state directory exits 2, a further stop exits 1 the same way, fill and check read no ended
-owner, and a release is refused at the owner lock. A service manager that has waited a second stop timeout
-gives the unit up as failed with the owner left running, as systemd 252 did: no unit then shows the owner,
-start exits 2 at the owner lock, and stop finds no unit, releases nothing and exits 1. Wait for the owner's
-end and run stop again, which releases once the owner has ended. Where the cycle's order names a kill, end the
-unit by its name through the service manager and run stop behind it: that is a killed
-owner, and on a host with no IOMMU the next bind then waits for the proof of a quiet controller or for the
-host's next boot. The owner's release of the device behind its stop has no deadline of its own: it
+or by a failed start, asks the service manager to stop the unit, the manager sends the unit's processes its
+stop signal, at each stage of its stop that sends one, and the cell signals no process of the unit; an owner
+that does not end stays. stop's wait for the unit's end has one limit and its release behind that wait
+another, so stop can return later than one limit. Where that wait runs out, stop exits 1. Its error names a
+unit in the words below where three readings stand together: the unit's own setting reads SendSIGKILL=no, the
+clock reads at or past the end of the wait, and a listing taken behind that reading shows the unit running
+behind its stop request: the owner of the unit <run>-<cycle>-<ordinal> did not end inside the limit and was
+sent no kill. Short of one of the three the error says what stop saw and nothing of signals. Where a listing
+fails behind a stop request that the manager took, the error names that unit as asked with its end not
+observed. stop asks a unit whose request the manager took once for as long as the unit stays listed, and its
+release hands nothing back while the owner holds the owner lock. While that owner runs, a start over the
+state directory exits 2, a further stop exits 1, fill and check read no ended owner, and a release is refused
+at the owner lock. A service manager that has waited its last stop timeout gives the unit up as failed with
+its processes left, as systemd 252 did behind a second stop timeout, and it keeps the unit listed and its
+control group held for as long as one of them runs. The cell reads such a unit as one that may run: start
+exits 2 and names it, and stop asks it nothing and exits 1 with these words: stop left the unit
+<run>-<cycle>-<ordinal> running: the service manager gave its stop up and a process of the unit still runs. A
+process of that unit that holds the owner lock keeps the device; stop's release stays with that lock, so
+behind a process that took no owner lock it hands the device back. A service manager older than systemd 250
+lets go of the unit with its process left, and no unit then shows that process: the owner lock alone stands
+for an owner there. The end of a process of a listed unit shows as the unit's end in the units' listing. Run
+stop behind it: the release goes ahead where the owner lock is free and no custody mark of this boot forbids
+it. An owner whose thread is parked may never end by itself. Where the cycle's order names a kill, a kill
+through the service manager by the unit's name reaches a unit that the listing shows, a unit given up
+included, and reaches no process that no unit shows: that is a killed owner, and on a host with no IOMMU the
+next bind then waits for the proof of a quiet controller or for the host's next boot, and an order that asks
+a boot is met by a boot alone. The owner's release of the device behind its stop has no deadline of its own: it
 starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
 end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
 stop request while it serves. The end has no time left where the owner reads the stop request first ahead of

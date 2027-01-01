@@ -75,9 +75,10 @@ At that state the owner lodges cell-hold.<ordinal>, one synced line that states 
 the start's ordinal, the instant, the fill's key and version and the owner's reading of CLOCK_MONOTONIC in
 microseconds, or null where the clock gave none, and then makes no call on the volume, the device or the
 socket: its thread parks until the process ends. A stop of its unit does not end it: a parked owner does not
-answer the stop signal and the service manager sends it no kill, so stop exits 1 at its limit with the owner
-running, as the usage text states. The cycle's order ends the unit by its name through the service manager,
-which is a killed owner, and runs stop behind it.
+answer the stop signal and its unit's setting keeps the service manager from a kill, so stop exits 1 with the
+owner running, as the usage text states. Where the cycle's order names a kill, a kill through the service
+manager by the unit's name reaches the unit while the units' listing shows it, which is a killed owner, and
+stop runs behind it.
 A device that ends every write of the fill inside one poll passes data-sent unheld, and the owner then
 acknowledges the fill. An asker that leaves ahead of the reply's last byte ends the arming.
 fill with the variable set holds the state directory open and reads and writes through that directory,

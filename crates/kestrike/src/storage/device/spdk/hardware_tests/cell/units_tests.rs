@@ -18,11 +18,11 @@ use super::state;
 use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
-    Units, Unlaunched, Waited, awaited, awaited_by, cased_words, census, closed, ended, ended_by,
-    jobs_words, launched, list_words, live_units, named, none_above, over_budget, own_unit,
-    pending_ready_record, prefix, queued_units, ran, ready_digest, ready_record, reaped, run_words,
-    show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
-    system_tool, unit_name, waited,
+    Units, Unlaunched, Waited, awaited, awaited_by, cased_words, census, census_with, closed,
+    ended, ended_by, ended_units, jobs_words, launched, list_words, live_units, named, none_above,
+    over_budget, own_unit, pending_ready_record, prefix, queued_units, ran, ready_digest,
+    ready_record, reaped, run_words, show_words, stated_over, stop_exit, stop_exit_by, stop_status,
+    stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
@@ -3189,15 +3189,20 @@ fn the_wait_for_the_open_record_ends_with_the_error_of_a_failed_listing() {
     assert_eq!(waited, Err(UNLISTED.to_owned()), "an open record unready");
 }
 
+/// A listing that fails ends the wait with its error. Where the listing ahead of it answered and the unit's stop
+/// request was taken, the error also names that unit as asked with its end not observed.
 #[test]
 fn the_wait_for_the_units_end_ends_with_the_error_of_a_failed_listing() {
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let unit = [unit_name(&base, 1)];
-    for listings in [0, 1] {
+    let unobserved = format!(
+        "{UNLISTED}; the unit made-run-1-4-1 was asked to stop and its end was not observed"
+    );
+    for (listings, failed) in [(0, UNLISTED), (1, unobserved.as_str())] {
         let mut units = Unlisted::behind(listings, &unit);
         let waited = ended(&base, STATE, &mut units, (&mut clock(), u64::MAX));
-        assert_eq!(waited, Err(UNLISTED.to_owned()), "listings {listings}");
+        assert_eq!(waited, Err(failed.to_owned()), "listings {listings}");
         assert_eq!(units.stopped.len(), listings as usize);
     }
 }
@@ -3221,6 +3226,8 @@ pub(crate) struct Placed {
     pub(crate) read: Vec<(String, (u64, u64))>,
     pub(crate) listings: u32,
     pub(crate) stuck: bool,
+    /// Whether each unit's own setting reads as keeping the manager from the final kill.
+    pub(crate) unkilled: bool,
 }
 
 impl Placed {
@@ -3231,6 +3238,7 @@ impl Placed {
             read: Vec::new(),
             listings: 0,
             stuck: false,
+            unkilled: false,
         }
     }
 }
@@ -3258,6 +3266,10 @@ impl Units for Placed {
         let listed = self.live.iter().find(|(live, _)| live == unit);
         let (_, environment) = listed.expect("a listed unit");
         stated_over(environment.as_ref().map_err(Clone::clone)?, state)
+    }
+
+    fn unkilled(&mut self, _: &str, _: u64) -> bool {
+        self.unkilled
     }
 }
 
@@ -3551,7 +3563,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
         ),
         (
             "a gone unit at the limit",
-            &[&[&own, &gone], &[&own], &[&own]],
+            &[&[&own, &gone], &[&own], &[&own], &[&own]],
             &[(&own, held.as_str()), (&gone, "")],
             3,
             Err(format!(
@@ -3566,6 +3578,7 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
                 pause(2),
                 list(),
                 pause(1),
+                list(),
                 list(),
             ],
         ),
@@ -3693,6 +3706,10 @@ impl Units for Scripted {
         let at = self.launches.iter().position(|(read, _)| read == unit);
         let (_, environment) = self.launches.remove(at.expect("a scripted read"));
         stated_over(&environment, state)
+    }
+
+    fn unkilled(&mut self, _: &str, _: u64) -> bool {
+        true
     }
 }
 
@@ -4006,25 +4023,117 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
 }
 
-/// A service manager whose one unit stays listed. Its stop request leaves the clock at `after` and returns
-/// `error`, or where it has none answers that the unit ended. `kills` is whether that request is a kill.
+/// A unit that the units' listing shows in an ended state is ended where the manager holds no control group for
+/// it. Where the manager still holds one, it gave the unit's stop up and a process of the unit is left: the unit
+/// stands in the census as given up, which every reader of the census takes for a unit that may run and which
+/// is no running unit and no unit in its stop. A queued job of such a unit merges with it, a census with no read
+/// of the groups leaves such a unit out, and a read of a group that fails fails the census.
+#[test]
+fn a_unit_listed_as_ended_whose_control_group_the_manager_still_holds_is_in_the_census_as_given_up()
+{
+    let prefix = "made-run-1-4-";
+    let units = "made-run-1-4-1.service loaded failed failed the owner\n\
+                 made-run-1-4-2.service loaded inactive dead the owner\n\
+                 made-run-1-4-3.service loaded active running the owner\n\
+                 made-run-1-4-4.service loaded failed failed the owner\n\
+                 other-run-1-4-1.service loaded failed failed another\n";
+    let ended = ["made-run-1-4-1", "made-run-1-4-2", "made-run-1-4-4"];
+    assert_eq!(ended_units(units, prefix), ended);
+    let jobs = std::cell::Cell::new("");
+    let listed = |name: &str, _: &[String]| match name {
+        "systemctl list-units" => Ok(units.to_owned()),
+        _ => Ok(jobs.get().to_owned()),
+    };
+    let mut read = Vec::new();
+    let grouped = |unit: &str| {
+        read.push(unit.to_owned());
+        Ok(unit != "made-run-1-4-2")
+    };
+    let live = census_with(prefix, listed, grouped).unwrap();
+    let row = |unit: &str, state: &str| Live {
+        unit: unit.to_owned(),
+        state: Some(state.to_owned()),
+        named: true,
+    };
+    let given_up = "failed with a process left in its control group";
+    let census_of_three = [
+        row("made-run-1-4-3", "active"),
+        row("made-run-1-4-1", given_up),
+        row("made-run-1-4-4", given_up),
+    ];
+    assert_eq!(live, census_of_three);
+    assert_eq!(read, ended, "one read of each ended unit's group");
+    let (running, left) = (&live[0], &live[1]);
+    assert!(running.runs() && !running.gave_up() && !running.stopping());
+    assert!(left.gave_up() && !left.runs() && !left.stopping());
+    assert!(left.may_be("made-run-1-4-1"), "a given-up unit may run");
+    let shown = "made-run-1-4-1 in state failed with a process left in its control group";
+    assert_eq!(left.to_string(), shown);
+    assert_eq!(Live::given_up("made-run-1-4-1".to_owned()), *left);
+
+    jobs.set("77 made-run-1-4-1.service stop running\n");
+    let merged = census_with(prefix, listed, |unit| Ok(unit != "made-run-1-4-2"));
+    assert_eq!(merged, Ok(census_of_three.to_vec()), "a job of that unit");
+    jobs.set("");
+    let ungrouped = census(prefix, listed);
+    assert_eq!(ungrouped, Ok(vec![row("made-run-1-4-3", "active")]));
+    let unread = |unit: &str| Err(format!("systemctl show {unit}: exit status: 1"));
+    let failed = Err("systemctl show made-run-1-4-1: exit status: 1".to_owned());
+    assert_eq!(census_with(prefix, listed, unread), failed);
+}
+
+/// What a listing behind a stop request of [`Overrun`] answers.
+#[derive(Clone, Copy)]
+enum Behind {
+    /// The unit's row in this state column.
+    Row(&'static str),
+    /// The unit as one the manager gave up with a process left.
+    GivenUp,
+    /// No row.
+    Gone,
+    /// An error of the listing.
+    Failed,
+}
+
+/// A service manager of one unit. Ahead of a stop request its listing names the unit as active. The first
+/// listing behind the request answers as `behind` says, and each later one as `later` says, or as `behind` where
+/// `later` is `None`. The stop request leaves the clock at `after` and returns `error`, or where it has none
+/// answers that the unit ended. `kills` is whether that request is a kill, and `unkilled` whether the unit's own
+/// setting reads as keeping the manager from the final kill. `listed` counts the listings behind the request.
 struct Overrun {
     unit: String,
     now: Rc<Cell<Option<u64>>>,
     after: Option<u64>,
     error: Option<String>,
     kills: bool,
+    unkilled: bool,
+    behind: Behind,
+    later: Option<Behind>,
     asked: u32,
+    listed: u32,
 }
 
 impl Units for Overrun {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        let live = Live {
+        let row = |state: &str| Live {
             unit: self.unit.clone(),
-            state: Some("deactivating".to_owned()),
+            state: Some(state.to_owned()),
             named: true,
         };
-        Ok(vec![live])
+        if self.asked == 0 {
+            return Ok(vec![row("active")]);
+        }
+        self.listed += 1;
+        let shown = match self.listed {
+            1 => self.behind,
+            _ => self.later.unwrap_or(self.behind),
+        };
+        match shown {
+            Behind::Row(state) => Ok(vec![row(state)]),
+            Behind::GivenUp => Ok(vec![Live::given_up(self.unit.clone())]),
+            Behind::Gone => Ok(Vec::new()),
+            Behind::Failed => Err("systemctl list-units: exit status: 1".to_owned()),
+        }
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
@@ -4044,92 +4153,258 @@ impl Units for Overrun {
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
     }
+
+    fn unkilled(&mut self, _: &str, _: u64) -> bool {
+        self.unkilled
+    }
 }
 
-/// A stop request that returns its error with the clock at or past the limit, or unread, ran into the limit while
-/// its unit's owner still ran, and so did one whose unit the listing at the limit still names: the stop's error
-/// names the unit and says that the owner did not end and was sent no kill. An error that returns inside the limit
-/// says nothing of the owner, and neither does a stop whose request is a kill. Each way the unit is asked once.
+/// One stop over an [`Overrun`] and the error it returns.
+struct Told {
+    what: &'static str,
+    error: Option<&'static str>,
+    after: Option<u64>,
+    kills: bool,
+    unkilled: bool,
+    behind: Behind,
+    later: Option<Behind>,
+    told: String,
+}
+
+/// A stop's error says that the owner of a unit did not end inside the limit and was sent no kill where three
+/// readings stand together: the unit's own setting keeps the manager from the final kill, the clock reads at or
+/// past the limit, and a listing taken behind that reading names the unit as running behind its accepted request,
+/// or as a unit whose stop is under way behind a request that returned its error. Short of any one of them the
+/// error says nothing of the owner's end or of signals: an unread clock, a setting that does not read so, a request
+/// that was never sent, a client that was reaped late over a unit no longer listed, a queued job's row, a listing
+/// that fails, and a unit that the listing ahead of the reading shows and the one behind it does not. A stop whose
+/// request is a kill says nothing of the owner either way. A unit that the listing behind the request shows as
+/// given up is named so. A unit whose accepted request a failed listing follows is named as asked with its end
+/// not observed, in the loop and behind the limit alike. Each way the unit is asked once.
 #[test]
 fn a_stop_that_runs_into_its_limit_names_the_unit_whose_owner_did_not_end_and_was_sent_no_kill() {
     const LIMIT_US: u64 = 600_000_000;
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let unfinished = "systemctl stop made-run-1-4-1: systemctl: unfinished at the limit";
+    let unsent = "systemctl stop made-run-1-4-1: systemctl: the limit passed ahead of its start";
+    let reaped = "systemctl stop made-run-1-4-1: systemctl: ended at or past the limit";
     let refused = "systemctl stop made-run-1-4-1: exit status: 1";
     let unkilled = "systemctl kill made-run-1-4-1: systemctl: unfinished at the limit";
     let listed = "a unit of the cycle stayed active past the limit";
+    let unlisted = "systemctl list-units: exit status: 1";
     let outlasted =
         "the owner of the unit made-run-1-4-1 did not end inside the limit and was sent no kill";
+    let gave_up = "the unit made-run-1-4-1: the service manager gave its stop up and a process of the unit \
+                   still runs";
+    let unobserved = "the unit made-run-1-4-1 was asked to stop and its end was not observed";
     let named = |error: &str| format!("{error}; {outlasted}");
-    type Row<'r> = (&'r str, Option<&'r str>, Option<u64>, bool, String);
-    let rows: [Row<'_>; 8] = [
-        (
+    let stopping = Behind::Row("deactivating");
+    let queued = Behind::Row("stop running job");
+    let row = |what, error, after, behind, told: String| Told {
+        what,
+        error,
+        after,
+        kills: false,
+        unkilled: true,
+        behind,
+        later: None,
+        told,
+    };
+    let at = Some(LIMIT_US);
+    let rows = [
+        row(
             "a request's error at the limit",
             Some(unfinished),
-            Some(LIMIT_US),
-            false,
+            at,
+            stopping,
             named(unfinished),
         ),
-        (
+        row(
             "a request's error past the limit",
             Some(unfinished),
             Some(LIMIT_US + 1),
-            false,
+            stopping,
             named(unfinished),
         ),
-        (
+        row(
             "a request's error with the clock unread",
             Some(unfinished),
             None,
-            false,
-            named(unfinished),
+            stopping,
+            unfinished.to_owned(),
         ),
-        (
+        row(
             "a request's error inside the limit",
             Some(refused),
             Some(LIMIT_US - 1),
-            false,
+            stopping,
             refused.to_owned(),
         ),
-        (
+        row(
             "a unit listed at the limit behind its request",
             None,
-            Some(LIMIT_US),
-            false,
+            at,
+            stopping,
             named(listed),
         ),
-        (
+        row(
+            "a unit listed as active at the limit behind its request",
+            None,
+            at,
+            Behind::Row("active"),
+            named(listed),
+        ),
+        Told {
+            later: Some(Behind::Gone),
+            ..row(
+                "a unit listed ahead of the reading at the limit and gone behind it",
+                None,
+                at,
+                stopping,
+                listed.to_owned(),
+            )
+        },
+        Told {
+            later: Some(Behind::Failed),
+            ..row(
+                "a unit listed ahead of the reading at the limit and a listing that fails behind it",
+                None,
+                at,
+                stopping,
+                format!("{listed}; {unobserved}"),
+            )
+        },
+        row(
             "a unit listed with the clock unread behind its request",
             None,
             None,
-            false,
-            named(listed),
-        ),
-        (
-            "a kill's error at the limit",
-            Some(unkilled),
-            Some(LIMIT_US),
-            true,
-            unkilled.to_owned(),
-        ),
-        (
-            "a unit listed at the limit behind its kill",
-            None,
-            Some(LIMIT_US),
-            true,
+            stopping,
             listed.to_owned(),
         ),
+        Told {
+            kills: true,
+            ..row(
+                "a kill's error at the limit",
+                Some(unkilled),
+                at,
+                stopping,
+                unkilled.to_owned(),
+            )
+        },
+        Told {
+            kills: true,
+            ..row(
+                "a unit listed at the limit behind its kill",
+                None,
+                at,
+                stopping,
+                listed.to_owned(),
+            )
+        },
+        Told {
+            kills: true,
+            ..row(
+                "a unit the manager gave up, listed at the limit behind its kill",
+                None,
+                at,
+                Behind::GivenUp,
+                listed.to_owned(),
+            )
+        },
+        Told {
+            unkilled: false,
+            ..row(
+                "a request's error at the limit over a unit whose setting does not read so",
+                Some(unfinished),
+                at,
+                stopping,
+                unfinished.to_owned(),
+            )
+        },
+        Told {
+            unkilled: false,
+            ..row(
+                "a unit listed at the limit whose setting does not read so",
+                None,
+                at,
+                stopping,
+                listed.to_owned(),
+            )
+        },
+        row(
+            "a request that was never sent",
+            Some(unsent),
+            at,
+            Behind::Row("active"),
+            unsent.to_owned(),
+        ),
+        row(
+            "a client reaped late over a unit no longer listed",
+            Some(reaped),
+            at,
+            Behind::Gone,
+            reaped.to_owned(),
+        ),
+        row(
+            "a request's error at the limit and a queued job's row behind it",
+            Some(unfinished),
+            at,
+            queued,
+            unfinished.to_owned(),
+        ),
+        row(
+            "a queued job's row at the limit behind an accepted request",
+            None,
+            at,
+            queued,
+            listed.to_owned(),
+        ),
+        row(
+            "a request's error at the limit and a listing that fails behind it",
+            Some(unfinished),
+            at,
+            Behind::Failed,
+            unfinished.to_owned(),
+        ),
+        row(
+            "an accepted request and a listing that fails behind it",
+            None,
+            Some(1),
+            Behind::Failed,
+            format!("{unlisted}; {unobserved}"),
+        ),
+        row(
+            "a request's error at the limit over a unit the manager gave up",
+            Some(unfinished),
+            at,
+            Behind::GivenUp,
+            format!("{unfinished}; {gave_up}"),
+        ),
+        row(
+            "an accepted request over a unit the manager gave up",
+            None,
+            Some(1),
+            Behind::GivenUp,
+            "stop left the unit made-run-1-4-1 running: the service manager gave its stop up and a process \
+             of the unit still runs"
+                .to_owned(),
+        ),
     ];
-    for (what, error, after, kills, told) in rows {
+    for told in rows {
+        let what = told.what;
         let now = Rc::new(Cell::new(Some(1)));
         let mut units = Overrun {
             unit: unit_name(&base, 1),
             now: Rc::clone(&now),
-            after,
-            error: error.map(str::to_owned),
-            kills,
+            after: told.after,
+            error: told.error.map(str::to_owned),
+            kills: told.kills,
+            unkilled: told.unkilled,
+            behind: told.behind,
+            later: told.later,
             asked: 0,
+            listed: 0,
         };
         let mut clock = || now.get();
         let ended = ended_by(
@@ -4139,7 +4414,7 @@ fn a_stop_that_runs_into_its_limit_names_the_unit_whose_owner_did_not_end_and_wa
             (&mut clock, LIMIT_US),
             &mut |_| {},
         );
-        assert_eq!(ended, Err(told), "{what}");
+        assert_eq!(ended, Err(told.told), "{what}");
         assert_eq!(units.asked, 1, "{what}: one stop request");
     }
 }
@@ -4152,6 +4427,9 @@ const UNANSWERING_CASE: &str = concat!(
 /// The stand-in owner ends by itself at this age, so that no end of a case leaves one behind.
 const UNANSWERING_LIFE: Duration = Duration::from_secs(120);
 const UNANSWERING_PATIENCE: Duration = Duration::from_secs(60);
+/// What a loaded host may add to a wait of these cases. A stop that ends at its limit ends inside the limit and
+/// this slack, and the stand-in owner's own end, at `UNANSWERING_LIFE`, lies well beyond both.
+const UNANSWERING_SLACK: Duration = Duration::from_secs(30);
 static STOP_SIGNALS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 extern "C" fn stop_signal_counted(_: libc::c_int) {
@@ -4189,7 +4467,7 @@ fn unanswering(root: &Path) {
 }
 
 /// `stood` returns the text of the entry `name` of `root` once the stand-in owner has put it there.
-fn stood(root: &Path, name: &str) -> String {
+pub(crate) fn stood(root: &Path, name: &str) -> String {
     let began = Instant::now();
     loop {
         if let Ok(text) = std::fs::read_to_string(root.join(name)) {
@@ -4206,22 +4484,41 @@ fn setting<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
     words.iter().find_map(|word| word.strip_prefix(&named))
 }
 
+/// What the stand-in manager did where the unit's stop timeout ran out over a main process that had not ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Due {
+    /// It sent SIGKILL, as a unit with no word on the final kill has it.
+    Killed,
+    /// It sent nothing, as `SendSIGKILL=no` has it.
+    Spared,
+}
+
 /// A stand-in for the service manager over one unit whose main process is a child of the case. It takes the
-/// unit's settings from the launch's words, as the manager does: it sends the stop signal once and waits the stop
-/// timeout for the main process's end, and where that wait runs out it sends SIGKILL, unless the words hold
-/// `SendSIGKILL=no`. A main process that it may not signal again stays, and the stop request ends unfinished at its
-/// caller's limit.
-struct Keeping {
+/// unit's settings from the launch's words, as the manager does. A stop request sends the stop signal once and
+/// waits for the main process's end. Where the stop timeout runs out over a main process that still runs, the
+/// manager decides by the words, SIGKILL or with `SendSIGKILL=no` nothing, and records which in `due`. It makes
+/// that decision when the timeout is due, whatever a client's deadline is: a stop request makes it ahead of the
+/// read of its own deadline, and [`Keeping::settled`] makes it for a case whose client has returned.
+///
+/// A second stop timeout follows the first, as systemd 252 runs one, and at its end the manager gives the unit
+/// up; [`Keeping::settled`] takes the unit there. The listing then shows the unit as failed, and the manager
+/// holds the unit's control group for as long as the main process runs. A stop request of a unit it gave up
+/// returns at once and sends nothing. The listing goes through [`census_with`], as the listing of [`Systemd`]
+/// does.
+pub(crate) struct Keeping {
     unit: String,
-    main: std::process::Child,
-    timeout: Duration,
+    pub(crate) main: std::process::Child,
+    pub(crate) timeout: Duration,
     kills: bool,
     asked: Option<Instant>,
-    sent: Vec<libc::c_int>,
+    given_up: bool,
+    pub(crate) sent: Vec<libc::c_int>,
+    pub(crate) due: Option<Due>,
+    pub(crate) requests: u32,
 }
 
 impl Keeping {
-    fn launched(unit: String, words: &[String], root: &Path) -> Self {
+    pub(crate) fn launched(unit: String, words: &[String], root: &Path) -> Self {
         let timeout = setting(words, "TimeoutStopSec").unwrap();
         let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
         let mut owner = std::process::Command::new(std::env::current_exe().unwrap());
@@ -4244,11 +4541,14 @@ impl Keeping {
             timeout: Duration::from_millis(timeout),
             kills: setting(words, "SendSIGKILL") != Some("no"),
             asked: None,
+            given_up: false,
             sent: Vec::new(),
+            due: None,
+            requests: 0,
         }
     }
 
-    fn running(&mut self) -> bool {
+    pub(crate) fn running(&mut self) -> bool {
         self.main.try_wait().unwrap().is_none()
     }
 
@@ -4257,6 +4557,40 @@ impl Keeping {
         // SAFETY: the caller read the child as running, so it is unreaped and `main` still names it.
         assert_eq!(unsafe { libc::kill(main, signal) }, 0);
         self.sent.push(signal);
+    }
+
+    /// The manager's decision at the stop timeout, once that timeout is due and where none is made yet.
+    fn decide(&mut self) {
+        let due = self
+            .asked
+            .is_some_and(|asked| asked.elapsed() >= self.timeout);
+        if !due || self.due.is_some() || !self.running() {
+            return;
+        }
+        self.due = Some(match self.kills {
+            true => {
+                self.signal(libc::SIGKILL);
+                self.main.wait().unwrap();
+                Due::Killed
+            }
+            false => Due::Spared,
+        });
+    }
+
+    /// `settled` waits out the two stop timeouts behind the stop request. It makes the decision of the first
+    /// where no stop request made it, and at the second the manager gives the unit up where its main process
+    /// still runs.
+    pub(crate) fn settled(&mut self) {
+        let asked = self.asked.expect("a stop request stands");
+        let wait = |until: Duration| {
+            if let Some(left) = until.checked_sub(asked.elapsed()) {
+                std::thread::sleep(left);
+            }
+        };
+        wait(self.timeout);
+        self.decide();
+        wait(self.timeout * 2);
+        self.given_up = self.running();
     }
 }
 
@@ -4268,46 +4602,44 @@ impl Drop for Keeping {
 }
 
 impl Units for Keeping {
-    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
-        let state = match self.asked {
-            Some(_) => "deactivating",
-            None => "active",
+    fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
+        let running = self.running();
+        let states = match (self.given_up, self.asked) {
+            (true, _) => "failed failed",
+            (false, Some(_)) => "deactivating stop-sigterm",
+            (false, None) => "active running",
         };
-        let live = Live {
-            unit: self.unit.clone(),
-            state: Some(state.to_owned()),
-            named: true,
+        // The manager collects a unit whose processes ended, and its listing then holds no row of the unit.
+        let units = match running {
+            true => format!("{}.service loaded {states} the cycle's owner\n", self.unit),
+            false => String::new(),
         };
-        Ok(self.running().then_some(live).into_iter().collect())
+        let listed = |name: &str, _: &[String]| match name {
+            "systemctl list-units" => Ok(units.clone()),
+            _ => Ok(String::new()),
+        };
+        census_with(prefix, listed, |_| Ok(running))
     }
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
         assert_eq!(unit, self.unit);
-        if !self.running() {
+        self.requests += 1;
+        if self.given_up || !self.running() {
             return Ok(Stopped::Ended);
         }
-        let asked = match self.asked {
-            Some(asked) => asked,
-            None => {
-                self.signal(libc::SIGTERM);
-                *self.asked.insert(Instant::now())
-            }
-        };
-        let mut timed_out = false;
+        if self.asked.is_none() {
+            self.signal(libc::SIGTERM);
+            self.asked = Some(Instant::now());
+        }
         loop {
             if !self.running() {
                 return Ok(Stopped::Ended);
             }
+            self.decide();
             if !super::measure::inside(clock_us(), limit_us) {
                 return Err(format!(
                     "systemctl stop {unit}: systemctl: unfinished at the limit"
                 ));
-            }
-            if !timed_out && asked.elapsed() >= self.timeout {
-                timed_out = true;
-                if self.kills {
-                    self.signal(libc::SIGKILL);
-                }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -4316,11 +4648,19 @@ impl Units for Keeping {
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
     }
+
+    fn unkilled(&mut self, _: &str, _: u64) -> bool {
+        !self.kills
+    }
 }
 
-/// An owner that does not end for the stop signal outlasts its unit's stop timeout under the launch's words: the
-/// manager sends it the one stop signal, the stop fails at its command's limit in the words that name the unit, and
-/// the owner still runs, answers and ends by itself with no signal's status.
+/// An owner that does not end for the stop signal outlasts its unit's stop timeout under the launch's words. The
+/// manager sends it the stop signal, and where the stop timeout of 500 ms is due it decides for no kill, which the
+/// case reads off the manager apart from the stop request's own deadline. The stop fails at its limit of 1 s in
+/// the words that name the unit, and the owner still runs. Behind the manager's second stop timeout the unit
+/// reads as given up with its process left: a stop then names the unit, asks it nothing and fails at once. The
+/// owner answers behind all of it and ends by itself with no signal's status, and the stop behind that end finds
+/// no unit.
 #[test]
 fn a_stop_of_an_owner_that_does_not_answer_the_stop_signal_fails_at_its_limit_and_leaves_the_owner_running()
  {
@@ -4340,7 +4680,8 @@ fn a_stop_of_an_owner_that_does_not_answer_the_stop_signal_fails_at_its_limit_an
     let mut manager = Keeping::launched(unit, &words, root);
     let owner = stood(root, "ready");
     assert_eq!(owner, manager.main.id().to_string(), "the owner's line");
-    let timeout = manager.timeout;
+    let timeout = Duration::from_millis(500);
+    assert_eq!(manager.timeout, timeout, "the unit's stop timeout");
     let mut clock = clock_us;
     let limit_us = clock_us().unwrap() + base.limit_s * 1_000_000;
     let began = Instant::now();
@@ -4350,33 +4691,64 @@ fn a_stop_of_an_owner_that_does_not_answer_the_stop_signal_fails_at_its_limit_an
                   made-run-1-4-1 did not end inside the limit and was sent no kill";
     assert_eq!(stopped, Err(failed.to_owned()));
     assert!(waited >= timeout, "{waited:?} passes the stop timeout");
-    let within = Duration::from_secs(base.limit_s) + UNANSWERING_PATIENCE;
+    let within = Duration::from_secs(base.limit_s) + UNANSWERING_SLACK;
     assert!(waited < within, "{waited:?} ends at the limit");
-    assert_eq!(manager.sent, [libc::SIGTERM], "the one stop signal");
+    manager.settled();
+    assert_eq!(manager.due, Some(Due::Spared), "the stop timeout's end");
+    assert_eq!(manager.sent, [libc::SIGTERM], "the stop signal, no kill");
     assert!(manager.running(), "the owner runs behind the stop");
+    assert_eq!(manager.requests, 1, "the stop's one request");
+
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + base.limit_s * 1_000_000;
+    let given_up = ended(&base, STATE, &mut manager, (&mut clock, limit_us));
+    let left = "stop left the unit made-run-1-4-1 running: the service manager gave its stop up and a process \
+                of the unit still runs";
+    assert_eq!(given_up, Err(left.to_owned()), "a stop behind the give-up");
+    assert_eq!(manager.requests, 1, "a unit given up is asked nothing");
+    assert_eq!(manager.sent, [libc::SIGTERM], "and is sent nothing");
+
     std::fs::write(root.join("ask"), "").unwrap();
     assert_eq!(stood(root, "answer"), "1", "the owner's stop signals");
     std::fs::write(root.join("end"), "").unwrap();
-    let ended = manager.main.wait().unwrap();
-    assert!(ended.success(), "the owner ends by itself: {ended}");
+    let ended_by_itself = manager.main.wait().unwrap();
+    assert!(
+        ended_by_itself.success(),
+        "the owner ends by itself: {ended_by_itself}"
+    );
     assert_eq!(stood(root, "ended"), "1", "the owner's last count");
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + base.limit_s * 1_000_000;
+    let gone = ended(&base, STATE, &mut manager, (&mut clock, limit_us));
+    assert_eq!(gone, Ok(false), "a stop behind the owner's end");
 }
 
-/// Whether the case can start a unit: it runs as root, and the host's service manager answers a listing.
+/// A host with a service manager holds this directory, which `sd_booted(3)` reads for the same answer.
+const MANAGER: &str = "/run/systemd/system";
+
+/// Whether the case can start a unit: it runs as root on a host with a service manager. On such a host the
+/// manager's listing of the cycle's units has to answer, and the case fails where it does not.
 fn managed(base: &super::inputs::Base) -> bool {
-    let limit_us = clock_us().and_then(|now| now.checked_add(5_000_000));
-    let listed = |limit_us| Systemd::new(5).active(&prefix(base), limit_us).is_ok();
-    super::commands::own_euid() == 0 && limit_us.is_some_and(listed)
+    if super::commands::own_euid() != 0 || !Path::new(MANAGER).is_dir() {
+        return false;
+    }
+    let limit_us = clock_us().unwrap() + 5_000_000;
+    let listed = Systemd::new(5).active(&prefix(base), limit_us);
+    listed.unwrap_or_else(|unlisted| panic!("the host's service manager: {unlisted}"));
+    true
 }
 
 const UNMANAGED: &str =
     "UNMANAGED no unit was started: the case starts one as root beside a service manager alone";
 
 /// The same owner under the host's service manager, where the case runs as root beside one, as a unit with the
-/// launch's settings and a limit of 8 s: the cell's stop of the unit fails at its limit, past the unit's stop
-/// timeout of 4 s, in the words that name the unit, and the owner still answers behind it and ends by itself,
-/// which an owner that a kill ended does not. The case prints `UNANSWERED` with the count of stop signals the owner
-/// got, and `UNMANAGED` where it started no unit.
+/// launch's settings and a limit of 8 s. The cell's stop of the unit fails at its limit, past the unit's stop
+/// timeout of 4 s, in words that name the unit: that the owner did not end and was sent no kill, or where the
+/// manager has given the unit up by the listing behind the limit, that a process of it still runs. The listing
+/// then shows the unit as given up, a second stop names it and asks nothing, and the listing that a start's
+/// admission reads holds it. The owner still answers behind all of it and ends by itself, which an owner that a
+/// kill ended does not. The case prints `UNANSWERED` with the count of stop signals the owner got, and
+/// `UNMANAGED` where it started no unit.
 #[test]
 fn the_service_manager_sends_an_owner_that_does_not_answer_the_stop_signal_no_kill_at_its_stop_timeout()
  {
@@ -4426,12 +4798,35 @@ fn the_service_manager_sends_an_owner_that_does_not_answer_the_stop_signal_no_ki
     let asked = format!("systemctl stop {unit}: systemctl: unfinished at the limit");
     let outlasted =
         format!("the owner of the unit {unit} did not end inside the limit and was sent no kill");
-    let worded = stopped.starts_with(&asked) && stopped.ends_with(&outlasted);
-    assert!(worded, "{stopped}");
+    let gave_up = "the service manager gave its stop up and a process of the unit still runs";
+    let named = stopped.ends_with(&outlasted) || stopped.ends_with(&format!("{unit}: {gave_up}"));
+    assert!(stopped.starts_with(&asked) && named, "{stopped}");
     let timeout = Duration::from_secs(4);
     assert!(waited >= timeout, "{waited:?} passes the stop timeout");
-    let within = Duration::from_secs(base.limit_s) + UNANSWERING_PATIENCE;
+    let within = Duration::from_secs(base.limit_s) + UNANSWERING_SLACK;
     assert!(waited < within, "{waited:?} ends at the limit");
+
+    // The manager gives the unit up at the end of its last stop timeout, and the listing then says so.
+    let began = Instant::now();
+    loop {
+        let limit_us = clock_us().unwrap() + 5_000_000;
+        let listed = units.active(&prefix(&base), limit_us).unwrap();
+        if listed
+            .iter()
+            .any(|live| live.unit == unit && live.gave_up())
+        {
+            break;
+        }
+        let waited = began.elapsed() < UNANSWERING_PATIENCE;
+        assert!(waited, "the unit {unit} is not listed as given up");
+        std::thread::sleep(POLL);
+    }
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + base.limit_s * 1_000_000;
+    let given_up = ended(&base, state, &mut units, (&mut clock, limit_us));
+    let left = format!("stop left the unit {unit} running: {gave_up}");
+    assert_eq!(given_up, Err(left), "a stop behind the give-up");
+
     std::fs::write(root.join("ask"), "").unwrap();
     let signals: u32 = stood(root, "answer").parse().unwrap();
     assert!(signals >= 1, "the owner got the stop signal");
