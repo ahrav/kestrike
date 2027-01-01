@@ -1926,9 +1926,14 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                     Step::Wide { schema: 15, .. } => {
                         sealed_as::<ENTRY_15>(15, id, state, entries, slot)
                     }
-                    Step::Wide { schema, .. } => {
-                        sealed_as::<ENTRY_13>(*schema, id, state, entries, slot)
-                    }
+                    Step::Wide {
+                        schema: schema @ 13..=14,
+                        ..
+                    } => sealed_as::<ENTRY_13>(*schema, id, state, entries, slot),
+                    Step::Wide { schema, .. } => panic!(
+                        "a history seals schemas 13 to 16 by hand, and schema {schema} is none of them: the \
+                         written schema is a `Step::Report`"
+                    ),
                     _ => sealed_as::<ENTRY_12>(12, id, state, entries, slot),
                 };
                 last.insert(*number, bytes.clone());

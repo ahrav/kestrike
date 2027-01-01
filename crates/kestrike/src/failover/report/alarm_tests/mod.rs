@@ -3782,6 +3782,19 @@ fn the_brake_row_pages_once_a_run_of_full_reports_and_an_old_or_an_unstated_gaug
     );
 }
 
+/// A history names the written schema as a `Step::Report`. `sealed` refuses a `Step::Wide` of schema 17, which it
+/// would seal with the 611-byte entry of schemas 13 and 14 in a frame whose entries are 725 bytes.
+#[test]
+#[should_panic(expected = "schema 17 is none of them")]
+fn a_history_seals_no_report_of_the_written_schema_by_hand() {
+    controls::sealed(&[controls::Step::Wide {
+        schema: 17,
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: Vec::new(),
+    }]);
+}
+
 /// What the catalog's standing form of a delta row over one report gives `command-unanswered`, on accepted bytes.
 /// The counts 0, 1 and 2 of one tenure fire once, on the 1: the rise on the next report raises nothing more
 /// while that firing stands. The saturated value on two reports fires on both, the first of them included, since
