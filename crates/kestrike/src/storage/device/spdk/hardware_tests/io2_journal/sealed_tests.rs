@@ -23,7 +23,7 @@ const SEALED_LIST: &str = "3e0ea657b22e06a1acef3dba3c7cffe842613e7cb79b4d1386f50
 /// The inputs that changed behind the seal of the kind `io2`, each with the SHA-256 of its present bytes. The list
 /// `workload-io2.json` keeps the digests of the sealed commit while a run of that seal is counted there. Each such file
 /// passes the case below at the digest that this table states, and at no other.
-const LATER: [(&str, &str); 19] = [
+const LATER: [(&str, &str); 18] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
         "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
@@ -33,12 +33,8 @@ const LATER: [(&str, &str); 19] = [
         "23b4d5eeb2534470a7df01cd0a1ddacaa1439f52e21030204378a964f7f84d3b",
     ),
     (
-        "crates/kestrike-tools/src/measure/judge.rs",
-        "77889d71dda53c14528dd5914e0138afb5bbe849a53f29679bc75d92b3654fc4",
-    ),
-    (
         "crates/kestrike-tools/src/measure/samples.rs",
-        "0a7dd91ca552153786953a8c933c33be8fe9883ced1ad7ce647ebf2dd4f1c3ca",
+        "04bf9b3f80a62c9e868c263370ec8c350714e0d4df044ac164a40fbe2b3d80a0",
     ),
     (
         "crates/kestrike-tools/src/measure/tape.rs",
@@ -66,7 +62,7 @@ const LATER: [(&str, &str); 19] = [
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "d27a7c31c3af0f1c5389fffcdd434367f0484c839b12ff1f582fdaac0c4d872f",
+        "089f24d0e19ae2c9e12e8381dc84c321cb4c47736462f41c9dbe02e2ff707344",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",

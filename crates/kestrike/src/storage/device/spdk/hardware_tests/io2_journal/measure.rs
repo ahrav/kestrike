@@ -1,9 +1,9 @@
 //! The ignored case `measure` of the journal tenure: one run on a bound Multi-Attach io2 volume, with the rows of its load and of its two spans and a `RECORD` that states what each row stands on. The run is `run::measured` over the bound volume's stand: a zeroing of the plan's prefix, the cold open with its log, the closed-loop load, the span "journal" with no pass in flight, the span "journal-capture" under one paced pass, the pass's end and the shut.
 //!
 //! - WORDS-AHEAD-OF-THE-DEVICE: the case reads the io2 case's variables by that case's readers. It refuses a step gate, a targets file under another class than `candidate`, each variable of the cell that its run gives no meaning and an admitted serial of another form, each by its variable's name ([`words`]), ahead of the cell's input check and so ahead of every read of the state directory and of the device. Under the class `candidate` the cell's input check asks for a targets file: the case hands it on, and `RECORD` states the digest of its sealed copy as the io2 case's does. No row of this run is a target of the kind, so no judge of the case reads that file: the campaign's seal judges the five rows against it.
-//! - REFUSED-AHEAD-OF-THE-BIND: what the case can refuse ahead of its bind it refuses there, by name: a limit below what the run needs by its own plan ([`budgeted`]), an input at a name it reserves in the state directory ([`reserved`]), an entry at the staging name of one of the four files it publishes ([`staged_at`]), which it does not remove, and a tools program whose judge holds no form that names a file's roles ([`judge_form`]), which it asks of the program's own usage text ahead of its admission.
+//! - REFUSED-AHEAD-OF-THE-BIND: what the case can refuse ahead of its bind it refuses there, by name: a limit below what the run needs by its own plan ([`budgeted`]), an input at a name it reserves in the state directory ([`reserved`]), an entry at the staging name of one of the four files it publishes ([`staged_at`]), which it does not remove, and a tools program that holds no tool `span-judge`, the judge of a samples file by its roles ([`judge_form`]), which it asks of the program's own usage text ahead of its admission.
 //! - CONDITIONS-AHEAD-OF-THE-PRINT: a row is printed only where its stretch's own conditions hold ([`Measured::withheld`]), the run's end is clean, and the judge printed each line of the row's group ([`lines`]). A group that is withheld states one word of why in `RECORD`, and the other groups are printed all the same.
-//! - THE-JUDGE-BY-ROLES: the run writes a samples file a stretch, and none is the file of a run of all five phases, which the ordinary form of `measure-judge samples` holds a file to. The case sends the judge the form that names what a file holds ([`judge_words`]): the load rows for the first file, the steady rows with the tape's keys for the second, and the steady rows with each miss key raised by the first span's count of misses for the third. Each file is judged apart, by its own role and shift, so a stretch that is cut touches no other stretch's judge, and its file is published as the cut found it ([`published`]).
+//! - THE-JUDGE-BY-ROLES: the run writes a samples file a stretch, and none is the file of a run of all five phases, which `measure-judge samples` holds a file to. The case runs the tool `span-judge` over each, which names what a file holds ([`judge_words`]): the load rows for the first file, the steady rows with the tape's keys for the second, and the steady rows with each miss key raised by the first span's count of misses for the third. Each file is judged apart, by its own role and shift, so a stretch that is cut touches no other stretch's judge, and its file is published as the cut found it ([`published`]).
 //! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines, its verdict, its judge's refusal and the member `journal_run` ([`recorded`]), and leaves out the members that state what the cell's own five phases observed ([`UNOBSERVED`]). A seal that fails turns the record's groups inside the seal's one amendment, ahead of the print, and no write of the record follows the seal ([`sealed_turned`]).
 //!
 //! The case takes the cell's admission under the io2 case's guard of the state directory, with the checks its own items state. It does not pin the identity claim or its output names under the admission's lock, compare an input with the reserved entries by device and inode, ask a busy release again or repair a record whose lines were not delivered: the io2 case's items for those are private to that module. It holds the cell's lifecycle lock as the io2 case does, from ahead of its admission until its release or its hand-back has returned ([`cycle_held`]). The io2 case takes that lock at its guard by `AdmittedDir::alone` and frees it by `AdmittedDir::cycle_freed` (lines 979 and 992 of `io2/measure.rs`), and both are private to that module, so this case takes the lock by the cell's own `lifecycle`, the call that `alone` makes, and frees it by dropping what that call returned. So a start, fill, check or measure of the cell in this run's state directory ends as busy, and a stop waits up to its own limit, while the run can still release its binding.
@@ -263,12 +263,11 @@ pub(super) fn file_of(rows: Rows) -> usize {
     }
 }
 
-/// The words of the judge's run over `samples`, one samples file of this measure, behind the tools' program and its checkout: the form of `measure-judge samples` that names the file's roles and the shift of its miss keys. The ordinary form of that word holds a file to every phase of the tape and refuses each file of a whole run: the load's and the first span's for the phases that hold no row, and the second span's for its raised miss keys as well.
-pub(super) fn judge_words(workload: &Path, samples: &Path, filed: Filed) -> [OsString; 10] {
+/// The words of the judge's run over `samples`, one samples file of this measure, behind the tools' program and its checkout: the tool `span-judge`, with the file's roles and the shift of its miss keys. `measure-judge samples` holds a file to every phase of the tape and refuses each file of a whole run: the load's and the first span's for the phases that hold no row, and the second span's for its raised miss keys as well.
+pub(super) fn judge_words(workload: &Path, samples: &Path, filed: Filed) -> [OsString; 9] {
     let shift = filed.shift.to_string();
-    let words: [&OsStr; 10] = [
-        "measure-judge".as_ref(),
-        "samples".as_ref(),
+    let words: [&OsStr; 9] = [
+        SPAN.as_ref(),
         "--workload".as_ref(),
         workload.as_os_str(),
         "--samples".as_ref(),
@@ -288,7 +287,7 @@ pub(super) fn taken(
     named: (&[&str], &str),
 ) -> Result<Vec<String>, String> {
     if code != 0 {
-        return Err(format!("measure-judge exited {code}"));
+        return Err(format!("{SPAN} exited {code}"));
     }
     let lines = printed_by(text, kind)?;
     Ok(renamed(&lines, kind, named))
@@ -308,28 +307,31 @@ fn relayed_as(
     taken((code, &text), kind, named)
 }
 
-/// The flag of the judge's form that names what a samples file holds, which the usage text of a tools program that holds the form names.
+/// The tool of the tools program that judges one samples file of a run that writes a file a stretch.
+const SPAN: &str = "span-judge";
+
+/// The flag of [`SPAN`] that names what a samples file holds, which the tool's usage text names.
 const ROLES: &str = "--roles";
 
 /// The most bytes of a usage text that the run reads of the tools program.
 const USAGE_BYTES: u64 = 1 << 20;
 
-/// What the run takes of the tools program's answer to `measure-judge --help`, its exit code and what it printed: the program holds the judge's form by roles where it exited 0 and its usage text names `--roles`. Every other answer refuses the run by the tools' variable, with what the program lacks.
+/// What the run takes of the tools program's answer to `span-judge --help`, its exit code and what it printed: the program holds the tool where it exited 0 and its usage text names `--roles`. Every other answer refuses the run by the tools' variable, with what the program lacks: a program of a head without the tool exits 2 there and prints no usage text.
 pub(super) fn roled((code, text): (i32, &str)) -> Result<(), String> {
     if code == 0 && text.contains(ROLES) {
         return Ok(());
     }
     Err(format!(
-        "KESTRIKE_CELL_TOOLS: the tools program lacks the form of measure-judge samples with {ROLES} and --shift, which judges each samples file of this run: its usage text names no {ROLES}; hand the run the tools of the head that is measured"
+        "KESTRIKE_CELL_TOOLS: the tools program lacks the tool {SPAN} with {ROLES} and --shift, which judges each samples file of this run: its answer to {SPAN} --help is no usage text that names {ROLES}; hand the run the tools of the head that is measured"
     ))
 }
 
-/// Asks the tools program its usage text, by `measure-judge --help` through the cell's tool runner, and holds it to the judge's form by roles ([`roled`]). The run asks ahead of its admission, and so ahead of its bind and of every write on the device: a program without the form would judge neither file behind the run's release, and the run would have worked for no row. A program that cannot be asked, whose start fails or whose answer passes [`USAGE_BYTES`] or the run's limit, refuses the run as well, by the tools' variable.
+/// Asks the tools program the usage text of [`SPAN`], by `span-judge --help` through the cell's tool runner, and holds the answer to the tool ([`roled`]). The run asks ahead of its admission, and so ahead of its bind and of every write on the device: a program without the tool would judge neither file behind the run's release, and the run would have worked for no row. A program that cannot be asked, whose start fails or whose answer passes [`USAGE_BYTES`] or the run's limit, refuses the run as well, by the tools' variable.
 pub(super) fn judge_form(run: (&Inputs, &Tools), clock: Clock<'_>) -> Result<(), String> {
-    let words: [&OsStr; 2] = ["measure-judge".as_ref(), "--help".as_ref()];
+    let words: [&OsStr; 2] = [SPAN.as_ref(), "--help".as_ref()];
     let asked = tool(run, &words, (MEASURES, USAGE_BYTES), clock);
-    let (code, text) = asked
-        .map_err(|why| format!("KESTRIKE_CELL_TOOLS: the usage text of measure-judge: {why}"))?;
+    let (code, text) =
+        asked.map_err(|why| format!("KESTRIKE_CELL_TOOLS: the usage text of {SPAN}: {why}"))?;
     roled((code, &text))
 }
 
@@ -733,8 +735,8 @@ The run prints five lines, each under the kind's word and with the member warm_i
 fill-latency-p99-journal and hit-latency-p99-journal of the span journal, fill-latency-p99-journal-capture and
 hit-latency-p99-journal-capture of the span journal-capture, and fill-throughput-journal of the load. The
 judge runs on a sealed copy of a samples file a stretch: cell-samples-load holds the load, cell-samples the
-span journal and cell-samples-capture the span journal-capture. Each is judged apart by measure-judge samples
-with --roles and --shift, the form that names the rows a file holds: load and 0 for the first, steady and 0
+span journal and cell-samples-capture the span journal-capture. Each is judged apart by the tool span-judge
+with --roles and --shift, which names the rows a file holds: load and 0 for the first, steady and 0
 for the second, and steady and the first span's count of misses for the third. RECORD states the three under
 samples_held. A stretch that is cut leaves its file as the cut found it, with its phase open behind the rows
 it wrote: the file is published so and judged by nobody, and no other stretch's file holds a row of it.
@@ -755,8 +757,8 @@ The run exits 0 where it printed a line and 1 where it printed none, and its cut
 exits 2 with this text where it is refused ahead of its bind: for a refused variable, a short limit, an entry
 at a staging name, a process that is not root in the host's PID namespace, a state directory whose lifecycle
 lock another command of the cell holds and a refused admission. It exits 2 with one line and no more where
-the tools program lacks the judge's form with --roles: the run asks the program its usage text, by
-measure-judge --help, ahead of its admission, and a program whose text names no --roles is refused there by
+the tools program lacks the tool span-judge: the run asks the program that tool's usage text, by
+span-judge --help, ahead of its admission, and a program whose answer is no usage text that names --roles is refused there by
 KESTRIKE_CELL_TOOLS, since it could judge no file of the run behind its release. The run holds that lock from ahead of its
 admission until its release or its hand-back has returned, so a start, fill, check or measure of the cell in
 its state directory ends as busy until then, and a stop waits up to its own limit.
@@ -987,7 +989,7 @@ fn measured(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         Ok(cycle) => cycle,
         Err(reason) => return usage(&reason),
     };
-    // The judge's form is asked of the tools program here, under the lifecycle lock and ahead of the admission: the tool runner's stage file is made and removed in the guarded directory. A program that was not pinned is refused behind the admission, ahead of the bind, as it was.
+    // The tool of the spans is asked of the tools program here, under the lifecycle lock and ahead of the admission: the tool runner's stage file is made and removed in the guarded directory. A program that was not pinned is refused behind the admission, ahead of the bind, as it was.
     if let Ok(tools) = &tools {
         let staging = Inputs {
             state: guard.held(),

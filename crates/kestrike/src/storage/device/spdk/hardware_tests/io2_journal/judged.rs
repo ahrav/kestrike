@@ -58,7 +58,7 @@ Variables; every other variable of the measure case is left unread:
   KESTRIKE_CELL_STATE     the state directory, an absolute path with no .. component; the case reads four
                           files in it, and its tool runner makes and removes one stage file there
   KESTRIKE_CELL_TOOLS     the tools program of the case's own environment, as the measure case reads it:
-                          the case runs measure-judge samples with --roles and --shift through it
+                          the case runs the tool span-judge through it
   KESTRIKE_CELL_TOP       the checkout that the tools program is handed, as the measure case reads it
   KESTRIKE_CELL_WORKLOAD  the workload file of the run, which the judge holds each samples file to
 ok is true where the record states exit 0, no cut and each of its three groups of rows as printed: the load's
@@ -621,7 +621,7 @@ pub(super) fn rejudged(text: &str, kind: &str, judge: Rejudge<'_>) -> Result<(),
     Ok(())
 }
 
-/// The case's own judge over the state directory `state`, with the tools program `tools` of `inputs`, under the reading `limit_us` of the machine's clock: the samples file at `name` is opened with no link followed and read once into a sealed copy, the copy is held to `digest`, and `measure-judge samples` runs over the copy by the words of the measure case's judge ([`judge_words`]), through the cell's tool runner.
+/// The case's own judge over the state directory `state`, with the tools program `tools` of `inputs`, under the reading `limit_us` of the machine's clock: the samples file at `name` is opened with no link followed and read once into a sealed copy, the copy is held to `digest`, and the tool `span-judge` runs over the copy by the words of the measure case's judge ([`judge_words`]), through the cell's tool runner.
 fn judge_of(
     (inputs, tools): (&Inputs, &Tools),
     limit_us: u64,

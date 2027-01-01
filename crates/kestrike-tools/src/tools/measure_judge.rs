@@ -18,7 +18,7 @@ use crate::measure::fio::{self, Devices};
 use crate::measure::input::{self, O_NOCTTY, O_NONBLOCK, Unfilled};
 use crate::measure::judge::{self, Verdict};
 use crate::measure::reader::{self, Value};
-use crate::measure::samples::{Roles, Samples};
+use crate::measure::samples::Samples;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 use crate::measure::targets::Targets;
@@ -88,7 +88,6 @@ impl Publication {
 }
 
 const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]
-       measure-judge samples --workload FILE --samples FILE --roles ROLES --shift N [--gets]
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
        measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
                              --receipt FILE
@@ -541,23 +540,6 @@ inside the span counts in it. load and refill hold fills alone and read 0 three 
 lines are printed with or without --targets, which selects MEASURE lines alone. Without --gets the
 standard output holds MEASURE lines alone, so a caller that takes every line as a MEASURE line
 reads it as it did; --gets stands in a flag's place, once, with samples alone.
-measure-judge samples holds a samples file to the tape of its workload and seed and refuses one that
-departs from it: a load and a refill of one fill of each key in the tape's order, a steady of each
-open row of the tape once with a fill for each miss, a restart of the open rows inside its span,
-and a saturation whose gets follow its section. So it takes the file of a run that made all five
-phases. With --roles and --shift it takes one file of a run that writes a file a span: ROLES names
-the rows of the tape that the file holds, load, steady or load,steady, and N the count that the key
-of each steady miss stands above the tape's, digits alone, 0 for a span that plays the tape's own
-keys and above 0 beside the role steady alone. Each phase that ROLES names is held to the tape by
-the rule of the form without --roles, with N added to the key of each steady miss, and each other
-phase to no row; the file still holds the header and all five phases. This form holds two things
-more: the body size of each row of a named phase is the size of the class of its tape's key, which
-for a steady miss and its fill is the row's key less N, and an N that raises a steady miss key of
-the tape past 18446744073709551615 is refused. The form without --roles holds a row's key and not
-its size, as it did. The MEASURE lines are those of the
-named phases alone, by the same reduction: fill-throughput of load, and the four hit-latency lines
-and fill-latency-p99 of steady. --roles stands with --shift and with no --targets; the form
-without it refuses every file that it refused before.
 A samples file in which a GET ended mismatched is refused with exit 1 and no line, with or without
 --gets: the refusal names the first phase that holds such a GET and the count of them in it. A
 mismatched GET is a read that handed its caller a key, a version, a split or bytes other than its
@@ -582,9 +564,7 @@ Where the restart span holds no recovered hit, first-recovered-hit reads restart
 and standard error says so.";
 
 enum Word {
-    Samples {
-        roles: Option<Roles>,
-    },
+    Samples,
     Fio {
         receipt: Option<PathBuf>,
     },
@@ -719,22 +699,17 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
     };
     let named_input = |reason: String| at_path(&paths.input, reason);
     let verdict = match &paths.word {
-        Word::Samples { roles } => {
+        Word::Samples => {
             let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
             let samples =
                 Samples::read(&bytes).map_err(|refusal| named_input(refusal.to_string()))?;
             drop(bytes);
             let verdict = judge::judge(&workload, &samples)
                 .map_err(|refusal| named_input(refusal.to_string()))?;
-            let taped = match roles {
-                None => samples.taped(&workload),
-                Some(roles) => samples.taped_as(&workload, *roles),
-            };
-            taped.map_err(|departure| named_input(departure.to_string()))?;
-            match roles {
-                None => verdict,
-                Some(roles) => verdict.held(*roles),
-            }
+            samples
+                .taped(&workload)
+                .map_err(|departure| named_input(departure.to_string()))?;
+            verdict
         }
         Word::Fio { receipt } => {
             let record = match receipt {
@@ -876,12 +851,10 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
         }
         Some("samples") => {
             let (gets, rest) = switched(rest, "--gets")?;
-            let names = ["--workload", "--samples", "--targets", "--roles", "--shift"];
-            let [workload, samples, targets, roles, shift] = input::flags(&rest, names)?;
+            let names = ["--workload", "--samples", "--targets"];
+            let [workload, samples, targets] = input::flags(&rest, names)?;
             Paths {
-                word: Word::Samples {
-                    roles: roled(roles, shift, targets.is_some())?,
-                },
+                word: Word::Samples,
                 workload: required(workload, "--workload")?,
                 input: required(samples, "--samples")?,
                 targets: targets.map(PathBuf::from),
@@ -891,55 +864,6 @@ fn arguments(args: &[OsString]) -> Result<Invoked, String> {
         _ => return Err(format!("unknown word {word:?}")),
     };
     Ok(Invoked::Judge(judged))
-}
-
-/// `roled` reads the values of `--roles` and `--shift` of the word `samples`: `None` where neither
-/// is given, and the roles of one file of a run that writes a file a span where both are. `Err`
-/// names a flag given without the other, `--roles` beside `--targets`, a value of `--roles` other
-/// than `load`, `steady` or `load,steady`, a value of `--shift` that is no whole number in digits
-/// alone, and a shift above 0 with no role `steady`, whose misses alone it moves.
-fn roled(
-    roles: Option<&OsString>,
-    shift: Option<&OsString>,
-    targets: bool,
-) -> Result<Option<Roles>, String> {
-    let (roles, shift) = match (roles, shift) {
-        (None, None) => return Ok(None),
-        (None, Some(_)) => return Err("--shift stands beside --roles alone".to_owned()),
-        (Some(_), None) => return Err("--shift is missing".to_owned()),
-        (Some(roles), Some(shift)) => (roles, shift),
-    };
-    if targets {
-        return Err("--roles stands with no --targets".to_owned());
-    }
-    let (load, steady) = match roles.to_str() {
-        Some("load") => (true, false),
-        Some("steady") => (false, true),
-        Some("load,steady") => (true, true),
-        _ => {
-            return Err(format!(
-                "--roles takes load, steady or load,steady, and reads {roles:?}"
-            ));
-        }
-    };
-    let digits = |text: &&str| {
-        let plain = *text == "0" || !text.starts_with('0');
-        !text.is_empty() && plain && text.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    let read = shift.to_str().filter(digits);
-    let Some(shift) = read.and_then(|text| text.parse::<u64>().ok()) else {
-        return Err(format!(
-            "--shift takes a whole number up to 18446744073709551615 in digits alone, and reads {shift:?}"
-        ));
-    };
-    if shift > 0 && !steady {
-        return Err("--shift above 0 stands beside the role steady alone".to_owned());
-    }
-    Ok(Some(Roles {
-        load,
-        steady,
-        shift,
-    }))
 }
 
 /// `switched` removes `switch` from the flag positions of `args` and returns whether it stood there with the remaining words in order. A repeated `switch` yields `Err`. A `switch` in a value position stays among the words.

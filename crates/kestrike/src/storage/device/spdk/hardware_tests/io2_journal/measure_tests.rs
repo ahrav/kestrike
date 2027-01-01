@@ -1,4 +1,4 @@
-//! The measure case's own parts over the cell's simulated rig: the words it refuses ahead of the input check, the rows it prints and withholds for a run, and the record it states. The judge's lines are the tools' program's own: the cases run `measure-tape` and `measure-judge`, by the words the case sends them, over the three samples files that a whole run's writer makes on the simulated rig ([`judging`]), and over the files of a run whose first span is cut. The program is the one the checkout's launcher builds, or the one `KESTRIKE_REPLAY_TOOLS` names, as a tree that holds other tools is handed the measured head's. The case's driver, its admission and its stand over a bound volume run on the cell alone.
+//! The measure case's own parts over the cell's simulated rig: the words it refuses ahead of the input check, the rows it prints and withholds for a run, and the record it states. The judge's lines are the tools' program's own: the cases run `measure-tape` and `span-judge`, by the words the case sends them, over the three samples files that a whole run's writer makes on the simulated rig ([`judging`]), and over the files of a run whose first span is cut. The program is the one the checkout's launcher builds, or the one `KESTRIKE_REPLAY_TOOLS` names, as a tree that holds other tools is handed the measured head's. The case's driver, its admission and its stand over a bound volume run on the cell alone.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -191,13 +191,13 @@ pub(super) fn judging() -> Judging {
     judging
 }
 
-/// What `measure-judge` printed for the three samples files of one whole run, which the cases that need a judge's lines share, and the reading at which that run's span "journal" began.
+/// What `span-judge` printed for the three samples files of one whole run, which the cases that need a judge's lines share, and the reading at which that run's span "journal" began.
 fn printed_by_the_judge() -> &'static ([String; 3], u64) {
     static PRINTED: OnceLock<([String; 3], u64)> = OnceLock::new();
     PRINTED.get_or_init(|| {
         let Judging { judged, ran, .. } = judging();
         let codes = judged.each_ref().map(|(code, _)| *code);
-        assert_eq!(codes, [0; 3], "measure-judge");
+        assert_eq!(codes, [0; 3], "span-judge");
         let span = ran.journal.spanned("steady").expect("the span closed");
         (judged.map(|(_, printed)| printed), span.begin_us)
     })
@@ -297,7 +297,7 @@ pub(super) fn stated_of(
 
 /// The tools' judge takes each samples file of a whole run apart, and the run prints its five rows from the judge's own lines. The run is one over the simulated rig, its tape the one `measure-tape` prints, its three files the run's writer's, and the judge the tools' program, run with the words the case sends it: the first file as one that holds the load rows, the second as one that holds the steady rows with the tape's keys, the third as one that holds the steady rows with each miss key raised by the first span's count of misses. The three runs exit 0, each prints the lines of its own phase alone, and the case takes a line of each of its five rows from them and prints the five in its order.
 ///
-/// The form of the judge's word with no roles refuses each file, as it did: each lacks the rows of the phases that it holds none of. Under the roles the judge refuses each file that departs from the tape: the second file with the key of one hit turned to another loaded key, each of the first two files read as the other's, the second file read as one that holds the load as well, and the third file under a shift one above and one below its own and under none, and the second under the third's. Each of those runs exits 1 and prints no line. A case that sent the judge the words with no roles would take no line of any file.
+/// `measure-judge samples`, the judge of a whole run's one file, refuses each file, as it did: each lacks the rows of the phases that it holds none of. By the roles the judge refuses each file that departs from the tape: the second file with the key of one hit turned to another loaded key, each of the first two files read as the other's, the second file read as one that holds the load as well, and the third file under a shift one above and one below its own and under none, and the second under the third's. Each of those runs exits 1 and prints no line. A case that sent the files to `measure-judge samples` would take no line of any file.
 #[test]
 fn the_tools_judge_takes_each_file_of_a_whole_run_and_refuses_each_that_departs_from_the_tape() {
     let judging = judging();
@@ -345,12 +345,20 @@ fn the_tools_judge_takes_each_file_of_a_whole_run_and_refuses_each_that_departs_
     let held = filed(misses);
     let refused = |name: &str, filed: Option<Filed>| {
         let samples = judging.dir.path().join(name);
-        let words = judge_words(&judging.workload(), &samples, filed.unwrap_or(held[0]));
+        let workload = judging.workload();
         let words = match filed {
-            Some(_) => &words[..],
-            None => &words[..6],
+            Some(filed) => judge_words(&workload, &samples, filed).to_vec(),
+            None => {
+                let whole = ["measure-judge", "samples", "--workload"].map(OsString::from);
+                let paths = [
+                    workload.into_os_string(),
+                    "--samples".into(),
+                    samples.into(),
+                ];
+                [&whole[..], &paths[..]].concat()
+            }
         };
-        assert_eq!(program(words), (1, String::new()), "{name} as {filed:?}");
+        assert_eq!(program(&words), (1, String::new()), "{name} as {filed:?}");
     };
     for name in NAMES {
         refused(name, None);
@@ -966,7 +974,7 @@ pub(super) fn tools_binary() -> PathBuf {
     std::fs::canonicalize(binaries.remove(0)).expect("the built binary's path")
 }
 
-/// A tools program whose judge holds no form by roles is refused by what its own usage text lacks, and the tools of the head that is measured pass. The run asks the program `measure-judge --help` through the cell's tool runner, over a sealed image of the program, with the stage file in the state directory. The real program is asked once: its usage text names `--roles` and passes. A stand-in that knows no roles is asked once: a copy of the shell as the tools program, which runs the checkout's top as a script that prints the usage line of the judge's form with no roles and exits 0. It is refused by the tools' variable, with the flag that it lacks. A program that exits with another status than 0, and one that prints nothing, are refused in the same words. A run that asked nothing would bind, run both spans and release, and find behind its release that its tools judge neither file.
+/// A tools program that holds no tool `span-judge`, the judge of a file by its roles, is refused by its own answer, and the tools of the head that is measured pass. The run asks the program `span-judge --help` through the cell's tool runner, over a sealed image of the program, with the stage file in the state directory. The real program is asked once: its usage text names `--roles` and passes. A stand-in that knows no such tool is asked once: a copy of the shell as the tools program, which runs the checkout's top as a script that answers as the tools program of a head without the tool does, with one line on its error stream and exit 2. It is refused by the tools' variable, with the tool that it lacks. A program that exits 0 behind the usage text of `measure-judge`, which names no `--roles`, and one that prints nothing, are refused in the same words. A run that asked nothing would bind, run both spans and release, and find behind its release that its tools judge neither file.
 #[test]
 fn a_tools_program_without_the_judge_s_roles_is_refused_by_its_own_usage_text() {
     let scratch = Dir::new();
@@ -981,7 +989,7 @@ fn a_tools_program_without_the_judge_s_roles_is_refused_by_its_own_usage_text() 
     };
 
     // The real program prints its lines of the judge by the words the cases send it; it is asked its usage text by the run's own call.
-    let help = ["measure-judge", "--help"].map(OsString::from);
+    let help = ["span-judge", "--help"].map(OsString::from);
     let (code, text) = program(&help);
     assert_eq!(roled((code, &text)), Ok(()), "the program's own answer");
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -991,16 +999,23 @@ fn a_tools_program_without_the_judge_s_roles_is_refused_by_its_own_usage_text() 
     };
     assert_eq!(asked(&real, &tools_binary()), Ok(()), "the real program");
 
-    let script = "echo 'usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]'\n";
+    let script = "echo 'kestrike-tools: no tool is named span-judge' >&2\nexit 2\n";
     std::fs::write(&inputs.top, script).unwrap();
-    let refused = asked(&inputs, &inputs.tools).expect_err("a stand-in with no roles");
-    let opens = "KESTRIKE_CELL_TOOLS: the tools program lacks the form of measure-judge samples with --roles";
+    let refused = asked(&inputs, &inputs.tools).expect_err("a stand-in with no such tool");
+    let opens = "KESTRIKE_CELL_TOOLS: the tools program lacks the tool span-judge with --roles";
     assert!(refused.starts_with(opens), "{refused}");
     assert!(!refused.contains('\n'), "one line: {refused}");
     let left: Vec<_> = std::fs::read_dir(&inputs.state).unwrap().collect();
     assert!(left.is_empty(), "the stage file is removed: {left:?}");
 
     assert_eq!(roled((2, &text)), Err(refused.clone()), "another exit");
+    let whole =
+        "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]";
+    assert_eq!(
+        roled((0, whole)),
+        Err(refused.clone()),
+        "another usage text"
+    );
     assert_eq!(roled((0, "")), Err(refused), "no text");
 }
 

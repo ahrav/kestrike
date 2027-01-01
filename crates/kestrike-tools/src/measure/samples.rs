@@ -579,15 +579,6 @@ pub enum Departure {
     Unfilled {
         line: usize,
     },
-    Unheld {
-        line: usize,
-    },
-    Sized {
-        line: usize,
-    },
-    Shifted {
-        key: u64,
-    },
 }
 
 impl fmt::Display for Departure {
@@ -626,20 +617,6 @@ impl fmt::Display for Departure {
                 "line {line}: is a miss of steady with no fill, and a whole run fills each miss \
                  of steady"
             ),
-            Departure::Unheld { line } => write!(
-                f,
-                "line {line}: is a row of a phase that the file's roles do not name, and such a \
-                 phase holds no row"
-            ),
-            Departure::Sized { line } => write!(
-                f,
-                "line {line}: states another body size than the class of its tape's key holds, \
-                 and a file of roles holds each row to that size"
-            ),
-            Departure::Shifted { key } => write!(
-                f,
-                "the shift raises key {key} of the tape's steady misses past the largest key"
-            ),
         }
     }
 }
@@ -657,27 +634,6 @@ pub struct Taped {
     pub word: &'static str,
 }
 
-/// `Roles` names the rows of the tape that one samples file holds, where a run writes a file a
-/// span: the tape's load rows under `load`, its steady rows under `steady`, or both. `shift` is
-/// the count that the key of each steady miss stands above the tape's key, which is 0 for a span
-/// that plays the tape's own keys. Every other phase of such a file holds no row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Roles {
-    pub load: bool,
-    pub steady: bool,
-    pub shift: u64,
-}
-
-impl Roles {
-    pub fn holds(&self, phase: PhaseName) -> bool {
-        match phase {
-            PhaseName::Load => self.load,
-            PhaseName::Steady => self.steady,
-            _ => false,
-        }
-    }
-}
-
 impl Samples {
     pub fn taped(&self, workload: &Workload) -> Result<(), Departure> {
         self.taped_beside(workload, &|_| Vec::new(), &|_, _| "get")
@@ -690,58 +646,11 @@ impl Samples {
         beside: &dyn Fn(PhaseName) -> Vec<Taped>,
         word: &dyn Fn(u64, u64) -> &'static str,
     ) -> Result<(), Departure> {
-        self.taped_held(workload, beside, word, None)
-    }
-
-    /// `taped_as` holds a file of `roles` to the tape: each phase that `roles` names by the rule
-    /// [`taped`](Self::taped) holds it to, with the key of each steady miss read `roles.shift`
-    /// above the tape's, and each other phase to no row ([`Departure::Unheld`]). It holds two
-    /// things more than `taped` does. The body size of each row of a named phase is the size of
-    /// the class of its tape's key, which for a steady miss and its fill is the row's key with
-    /// the shift taken off ([`Departure::Sized`]): `taped` holds a row's key and not its size, so
-    /// a file whose fills state other sizes passes it and gives another rate. And a shift that
-    /// raises a steady miss key of the tape past the largest key is refused
-    /// ([`Departure::Shifted`]), where a sum that stopped at that key would read two shifts as one.
-    pub fn taped_as(&self, workload: &Workload, roles: Roles) -> Result<(), Departure> {
-        self.taped_held(workload, &|_| Vec::new(), &|_, _| "get", Some(roles))
-    }
-
-    fn taped_held(
-        &self,
-        workload: &Workload,
-        beside: &dyn Fn(PhaseName) -> Vec<Taped>,
-        word: &dyn Fn(u64, u64) -> &'static str,
-        roles: Option<Roles>,
-    ) -> Result<(), Departure> {
         let tape = Tape::of(workload, self.header.seed).ok_or(Departure::Seed)?;
         let rate = workload.requests_per_second();
-        let population = workload.population_objects();
-        let shift = roles.map_or(0, |roles| roles.shift);
-        let steady_rows = rate.saturating_mul(workload.steady_s());
-        if roles.is_some_and(|roles| roles.steady) {
-            let taken = (0u64..).zip(tape.open());
-            let taken = taken.take_while(|(row, _)| *row < steady_rows);
-            let misses = taken.map(|(_, (_, key))| key);
-            let highest = misses.filter(|key| *key >= population).max();
-            if let Some(key) = highest.filter(|key| key.checked_add(shift).is_none()) {
-                return Err(Departure::Shifted { key });
-            }
-        }
-        let sized = tape.bytes();
-        let raised = |key: u64| match key >= population {
-            true => key.saturating_add(shift),
-            false => key,
-        };
         let mut opening = 2;
         for phase in &self.phases {
             let name = phase.name;
-            if roles.is_some_and(|roles| !roles.holds(name)) {
-                if !phase.rows.is_empty() {
-                    return Err(Departure::Unheld { line: opening + 1 });
-                }
-                opening += 2;
-                continue;
-            }
             let rows = |op: Op| -> Vec<Taped> {
                 let of_op = |(_, row): &(usize, &Row)| row.op == op;
                 let taped = |(at, row): (usize, &Row)| Taped {
@@ -761,9 +670,8 @@ impl Samples {
                 PhaseName::Load => filled(name, rows(Op::Fill), tape.load(), false)?,
                 PhaseName::Refill => filled(name, rows(Op::Fill), tape.load(), true)?,
                 PhaseName::Steady => {
-                    let count = steady_rows;
+                    let count = rate.saturating_mul(workload.steady_s());
                     let taken = open.take_while(|(row, _)| *row < count);
-                    let taken = taken.map(|(row, (offset, key))| (row, (offset, raised(key))));
                     replayed(name, rows(Op::Get), taken, phase.begin_us, None, word)?;
                     answered(phase, opening)?;
                 }
@@ -773,20 +681,6 @@ impl Samples {
                     let origin = phase.command_us.unwrap_or(phase.begin_us);
                     let taken = open.take_while(|(_, (offset, _))| *offset < span_us);
                     replayed(name, rows(Op::Get), taken, origin, Some(span_us), word)?;
-                }
-            }
-            if roles.is_some() {
-                // A steady miss and its fill stand `shift` above the tape's key, and the class is
-                // the tape key's.
-                let taped = |key: u64| match name == PhaseName::Steady && key >= population {
-                    true => key.checked_sub(shift),
-                    false => Some(key),
-                };
-                let other = |row: &Row| taped(row.key).map(&sized) != Some(row.bytes);
-                if let Some(at) = phase.rows.iter().position(other) {
-                    return Err(Departure::Sized {
-                        line: opening + 1 + at,
-                    });
                 }
             }
             opening += phase.rows.len() + 2;
