@@ -3012,16 +3012,18 @@ fn a_replaced_root_keeps_its_alarm_and_the_record_follows_the_new_root() {
 fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
     // A backlog puts no pause between two sweeps. The stint is ten
     // minutes and the confirm leaves its backlog while the first sweep
-    // runs; the case then ends that sweep by its release file. A runner
-    // that waits behind the sweep for the stint, as it does under a hold,
-    // starts no second sweep within the harness's wait. The retry of the
-    // confirm stands a stint away, so the backlog stands at the second
-    // sweep's start.
+    // runs; the case then ends that sweep by its release file and, once
+    // the second has started and while the backlog still stands, the
+    // second as well. A runner that waits behind either sweep for the
+    // stint, as it does under a hold, starts no next sweep within the
+    // harness's wait; each of the two steps has that wait to itself. The
+    // retry of the confirm stands a stint away, so the backlog stands at
+    // both starts.
     let held = Case::new("backlog-sweeps");
     let build = held.build("one");
     held.assign(&build, &["a"], 600);
     held.script("sweep.suspects", "1 1");
-    held.script("sweep.releases", "1");
+    held.script("sweep.releases", "1 1");
     held.script("confirm.codes", "4");
     held.script("confirm.backlog", "1");
     held.script("confirm.findings_bytes", "200000");
@@ -3075,24 +3077,37 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         |case| case.events("sweep", "start").len() >= 2,
     );
     let at_second = held.health_now();
-    stop(runner);
-    // Two start lines do not show that one sweep followed the other: the
-    // finished log holds the first sweep's exit line ahead of the second
-    // sweep's start line.
-    let log = held.log();
-    assert!(
-        sweep_line(&log, "exit", 0) < sweep_line(&log, "start", 1),
-        "the second sweep's start line stands ahead of the first sweep's exit line"
+    assert_eq!(
+        at_second["confirmation"], "backlog",
+        "the backlog stands as the second sweep starts: {at_second:#}"
     );
-    assert_eq!(codes(&held.events("sweep", "exit"))[0], 0);
+    held.script("sweep.release.1", "");
+    held.wait_for(
+        "a sweep behind the second one that ended under the backlog",
+        |case| case.events("sweep", "start").len() >= 3,
+    );
+    let at_third = held.health_now();
+    stop(runner);
+    // Start lines alone do not show that one sweep followed the other:
+    // the finished log holds each of the two sweeps' exit lines ahead of
+    // the next sweep's start line.
+    let log = held.log();
+    for index in 0..2 {
+        assert!(
+            sweep_line(&log, "exit", index) < sweep_line(&log, "start", index + 1),
+            "the start line of sweep {} stands ahead of the exit line of sweep {index}",
+            index + 1
+        );
+    }
+    assert_eq!(codes(&held.events("sweep", "exit"))[..2], [0, 0]);
     assert_eq!(
         held.events("confirm", "start").len(),
         1,
         "the confirm's retry stands a stint away"
     );
     assert_eq!(
-        at_second["confirmation"], "backlog",
-        "the backlog stands as the second sweep starts: {at_second:#}"
+        at_third["confirmation"], "backlog",
+        "the backlog stands as the third sweep starts: {at_third:#}"
     );
 
     let case = Case::new("backlog");
