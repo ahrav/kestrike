@@ -298,6 +298,56 @@ fn an_eviction_behind_the_first_restore_of_another_key_group_shows_a_held_live_o
                 assert_eq!((kept.members, kept.served), (members, members));
             }
         }
+        if group_fails || !whole_fails {
+            continue;
+        }
+        // Each group fits the bound of one history and the pair does not. Its reason is the verdict, and no pass.
+        for n in [LIVE_ONLY, restored[0]].repeat(60) {
+            world.events.push(Event::Read {
+                n,
+                tenure,
+                high_water: Some(tenure),
+                answer: Answer::Missing,
+            });
+        }
+        assert!(groups.iter().all(|group| world.judged_group(group).is_ok()));
+        let judged = world.judged_history();
+        let Err(Verdict::Inconclusive(Inconclusive::HistoryBound { .. })) = judged else {
+            panic!("{judged:?}");
+        };
+    }
+}
+
+/// A tenure's restores count for its own evictions alone. A second activation starts with none, from the cut or from no
+/// cut, so an eviction ahead of its first restore is paired with no object that the tenure before it restored. The
+/// control evicts the object under the first activation.
+#[test]
+fn an_eviction_ahead_of_its_tenures_first_restore_is_paired_with_no_restore_of_an_earlier_tenure() {
+    let [earlier, later] = [10, 11].map(|a| Tenure { g: 3, a });
+    for (second, paired) in [(None, true), (Some(Some(CUT)), false), (Some(None), false)] {
+        let mut world = World::new(COUNT, false);
+        let groups = world.key_groups();
+        let other = groups.iter().find(|group| !group.contains(&LIVE_ONLY));
+        let n = other.expect("premise: two key groups")[0];
+        world.events.push(Event::Activate {
+            tenure: earlier,
+            cut: Some(CUT),
+        });
+        world.events.push(Event::Restore {
+            n,
+            label: first(n),
+            tenure: earlier,
+            cut: CUT,
+        });
+        let second = second.map(|cut| Event::Activate { tenure: later, cut });
+        world.events.extend(second);
+        world.events.push(Event::Evict {
+            n: LIVE_ONLY,
+            label: first(LIVE_ONLY),
+            durable: true,
+        });
+        let pairs = world.evictions_behind_a_restore_of_another_group();
+        assert_eq!(pairs, Vec::from_iter(paired.then_some([LIVE_ONLY, n])));
     }
 }
 
