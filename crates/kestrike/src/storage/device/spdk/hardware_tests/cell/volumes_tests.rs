@@ -123,6 +123,7 @@ impl Unit {
         }
         let out = std::fs::File::create(dir.join("out")).unwrap();
         command.stdin(Stdio::null()).stderr(out.try_clone().unwrap());
+        let (tell, said) = channel();
         // SAFETY: between the fork and the exec the closure calls `fcntl` alone, which is async-signal-safe, on two descriptors that this function holds open across the spawn.
         unsafe {
             command.pre_exec(move || {
@@ -136,9 +137,16 @@ impl Unit {
         }
         let mut quiet = spawn_quiet();
         let child = super::binding::spawned(&mut quiet, command.stdout(out)).unwrap();
+        // The unit owns its process ahead of the reader's start, so a thread that cannot start leaves no process.
+        let unit = Self {
+            dir,
+            child,
+            go: Some(go),
+            said,
+            end: Rc::default(),
+        };
         drop(quiet);
         drop((go_in, ready_in));
-        let (tell, said) = channel();
         std::thread::spawn(move || {
             for line in BufReader::new(ready).lines() {
                 if !line.is_ok_and(|line| tell.send(line).is_ok()) {
@@ -146,13 +154,7 @@ impl Unit {
                 }
             }
         });
-        Self {
-            dir,
-            child,
-            go: Some(go),
-            said,
-            end: Rc::default(),
-        }
+        unit
     }
 
     fn word(&self) -> Option<String> {
