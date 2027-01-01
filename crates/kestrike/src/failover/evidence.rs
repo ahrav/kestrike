@@ -28,8 +28,7 @@ pub struct Pair {
     pub key: Key,
 }
 
-// The digest is compiled where its hash is a dependency, on 64-bit Linux, as the host module that reads it
-// is.
+// The digest is compiled where its hash is a dependency, on 64-bit Linux, as the host module is.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 impl Pair {
     /// The SHA-256 of the pair's 24 bytes: the sixteen of its extended host identifier, then its key's eight,

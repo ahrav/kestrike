@@ -481,8 +481,9 @@ fn a_pair_s_digest_is_the_sha_256_of_its_identifier_and_then_its_key_least_signi
 /// under another key than the local record's reads as that row's pair, which differs from the local one, and a
 /// Report with no such row names none. The holder is the first row with the holder bit under a reservation: a
 /// holder bit on a Report that shows no reservation names none, and neither does a reservation no row holds.
-/// A read that took the own row by the whole pair would name none for the row under another key, and one that
-/// read the holder bit without the reservation's type would name a holder where none holds.
+/// A read that took the own row by the whole pair would pass the row under another key by and name the local
+/// pair's row, and one that read the holder bit without the reservation's type would name a holder where none
+/// holds.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holder_under_a_reservation()
