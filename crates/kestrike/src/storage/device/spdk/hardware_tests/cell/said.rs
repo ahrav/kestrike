@@ -38,6 +38,12 @@ pub(crate) fn said(line: std::fmt::Arguments<'_>) {
     }
 }
 
+/// The lines that wait in the calling thread's queue, or none where no [`Deferred`] stands.
+#[cfg(test)]
+pub(crate) fn waiting() -> Vec<String> {
+    QUEUED.with_borrow(|queued| queued.clone().unwrap_or_default())
+}
+
 const UNREAD: u8 = 0;
 const HARNESS: u8 = 1;
 const OWN: u8 = 2;

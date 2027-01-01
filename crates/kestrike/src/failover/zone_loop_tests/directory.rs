@@ -87,7 +87,7 @@ fn probe_keys(listing: &Listing) -> Vec<(Host, DerivedKey)> {
 }
 
 /// The host projection's keys of `listing`: a heartbeat key for every listed host, then a probe key for each.
-fn host_keys(listing: &Listing) -> Vec<(Host, DerivedKey)> {
+pub(super) fn host_keys(listing: &Listing) -> Vec<(Host, DerivedKey)> {
     let mut keys = beat_keys(listing);
     keys.extend(probe_keys(listing));
     keys
