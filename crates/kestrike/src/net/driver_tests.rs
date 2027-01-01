@@ -36,7 +36,7 @@ use super::owner_tests::{
     pool, sourced_client,
 };
 use super::ownership::{ActivatedEpoch, Tenure};
-use super::packet::{PacketPool, test_arena};
+use super::packet::{PacketPool, PacketUse, test_arena};
 use super::put_tests::Scoped;
 use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
@@ -4168,11 +4168,12 @@ fn config<'c>() -> DriverConfig<'c> {
     }
 }
 
-/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the count of those buffers the view retired ahead of the build, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
 #[derive(Debug, Clone, Copy)]
 struct Stand {
     buffers: u32,
     reserve: u32,
+    retired: u32,
     ring: usize,
     routes: u32,
     taken: u32,
@@ -4180,10 +4181,11 @@ struct Stand {
     one_nonce: bool,
 }
 
-/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, and a nonce of its own for each.
+/// A pool of 65 reserved buffers beside 24 for data, none of them retired, a link with no ring, eight routes of which none is taken, a board for each client, and a nonce of its own for each.
 const STAND: Stand = Stand {
     buffers: 65 + 24,
     reserve: 65,
+    retired: 0,
     ring: 0,
     routes: 8,
     taken: 0,
@@ -4204,6 +4206,16 @@ fn refusal_and_table(
     );
     let kind = crate::storage::PoolKind::PacketReceive;
     let receive = PacketPool::new(&packets, kind, stand.reserve).unwrap();
+    // A buffer retires where a lease of it drops at its terminal incarnation: the free stack's top buffer is set to that incarnation, leased for control and dropped, once for each retirement the stand asks.
+    let pools = packets.pools();
+    for _ in 0..stand.retired {
+        let top = pools.free_stack(kind).pop().expect("a free buffer");
+        pools.set_incarnation(kind, top as usize, u64::MAX);
+        let control = receive.acquire(PacketUse::Control);
+        drop(control.expect("a control lease"));
+    }
+    let retired = packets.report(kind).retired;
+    assert_eq!(retired, stand.retired, "premise: the view's retirements");
     let mut spare = EngineBudget::new(1 << 20);
     let boards: Vec<Releases> = (0..endpoints)
         .map(|_| Releases::new(SHAPE.request_slots, &mut spare).unwrap())
