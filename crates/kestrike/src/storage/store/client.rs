@@ -74,6 +74,7 @@ use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, PageFormat, Record, ShardRecord,
     SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
 };
+use crate::failover::report::FellBack;
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -2095,24 +2096,27 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.replace(read, read.value).map(Enrolled)
     }
 
-    /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.
+    /// On success, `drop_checkpoint` clears the checkpoint, cut and suffixes, stores `account`, the refusal and the
+    /// cause of the load that refused the checkpoint, and preserves every other field, in one exact-version write on
+    /// `read`'s version. No request of it holds a clear without the account.
     ///
     /// # Errors
     ///
     /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
-    /// Some(refused)` or the replacement fails `cleared`. It returns the same error before any request when
-    /// [`suffix_spent`] holds for `read.value` and `session`.
+    /// Some(refused)`, the replacement fails `cleared` or `account` names a cause that drops no checkpoint. It returns
+    /// the same error before any request when [`suffix_spent`] holds for `read.value` and `session`.
     pub(crate) fn drop_checkpoint(
         &mut self,
         read: &Read<ShardRecord>,
         session: &crate::storage::Session,
         refused: NamedCheckpoint,
+        account: FellBack,
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         if !identity(&read.value, session) || suffix_spent(&read.value, session.get()) {
             return Err(StoreError::Stale(Stale::Target));
         }
-        let next = dropped(&read.value, session.target(), refused)?;
+        let next = dropped(&read.value, session.target(), refused, account)?;
         self.shard_write(read, &next)
     }
 

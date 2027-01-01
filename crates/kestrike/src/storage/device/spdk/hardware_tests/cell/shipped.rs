@@ -1419,7 +1419,12 @@ pub(super) fn uncheckpointed(plan: &Plan, (store, marks): (&Behind, &Marks)) -> 
     let read = bumped.committed().clone();
     let session = crate::storage::Session::activate(bumped);
     let session = session.map_err(|error| refused("the session", &error))?;
-    let dropped = client.drop_checkpoint(&read, &session, named);
+    // No load refused this checkpoint. The account is made up for the call, and no run's evidence rests on it.
+    let account = crate::failover::report::FellBack {
+        refusal: crate::storage::LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    let dropped = client.drop_checkpoint(&read, &session, named, account);
     dropped.map(drop).map_err(|error| refused("the checkpoint's drop", &error))
 }
 

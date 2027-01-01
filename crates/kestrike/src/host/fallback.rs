@@ -1,12 +1,13 @@
 //! When a bring-up stops before `Live`, [`decide`] evaluates the load's [`Account`]. On [`Verdict::Drop`],
-//! [`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it,
-//! and calls no writer for a caller that hands none.
+//! [`fall_back`] calls [`Client::drop_checkpoint`] at most once, with the refused checkpoint its caller hands it and
+//! the refusal and the cause that the owner reports of the load, which the clear stores. It calls no writer where the
+//! caller hands no checkpoint or the owner reports no refusal or no cause.
 
 use super::exit::Exit;
 use super::gate::HostGate;
 use super::serve::{Custody, Unbrought, named_read, take_named};
 use crate::failover::records::{Label, LabelState, NamedCheckpoint, Reach, ShardRecord};
-use crate::failover::report::RecoveryStatus;
+use crate::failover::report::{FellBack, RecoveryStatus};
 use crate::failover::retire::Stale;
 use crate::failover::serving::State;
 use crate::net::{Datagrams, Owner};
@@ -141,6 +142,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a load's refusal and
 /// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
 /// `Err(StoreError::Log)` reports that the client's log write failed after that adoption.
+///
+/// The clear stores the refusal and the cause of the load, as the owner reports them ahead of the write
+/// ([`Owner::refused_load`]), in the shard record itself. A load with no refusal or no cause to report has nothing to
+/// store: its drop calls no writer and returns [`Fallback::Refused`] with [`Stale::Target`].
 ///
 /// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
 /// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`
@@ -332,15 +337,19 @@ where
         Some(Verdict::Drop) if owner.poisoned() => Fallback::Held(Held::Authority),
         Some(Verdict::Drop) => {
             // The caller's checkpoint and none read from `read`: the drop's writer refuses, ahead of its write,
-            // a read that names another one, and a load that was given none refused none.
-            let dropped = refused
+            // a read that names another one, and a load that was given none refused none. The account is read from
+            // the owner ahead of the write, so what the store commits names the load whose checkpoint it clears.
+            let load = owner.refused_load();
+            let account = load.and_then(|load| load.refusal.zip(load.cause));
+            let account = account.map(|(refusal, cause)| FellBack { refusal, cause });
+            let dropped = (refused.zip(account))
                 .ok_or(StoreError::Stale(Stale::Target))
-                .and_then(|refused| client.drop_checkpoint(read, owner.tenure(), refused));
+                .and_then(|(refused, account)| {
+                    client.drop_checkpoint(read, owner.tenure(), refused, account)
+                });
             // `StoreError::Log` follows the store's acknowledged commit of the clear: the client's log write failed.
             if matches!(dropped, Ok(_) | Err(StoreError::Log)) {
-                let refusal = owner.refused_load().and_then(|load| load.refusal);
-                let cause = owner.recovery_report().warm.cause;
-                if let Some((refusal, cause)) = refusal.zip(cause) {
+                if let Some(FellBack { refusal, cause }) = account {
                     recovery.fell_back(refusal, cause, target);
                 }
             }

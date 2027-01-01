@@ -17,8 +17,8 @@
 //! advances `(g, E)`: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
-//! [`dropped`] preserves `(g, owner, E)` while clearing the checkpoint, cut and ancestry, and requires the
-//! replacement to satisfy [`cleared`].
+//! [`dropped`] preserves `(g, owner, E)` while clearing the checkpoint, cut and ancestry, stores the refusal and the
+//! cause of the load that it drops in the ancestry's place, and requires the replacement to satisfy [`cleared`].
 //!
 //! [`transferred`] returns a record that keeps `g`, raises `E` by one, makes the standby the owner and clears the
 //! standby, as the takeover does.
@@ -72,6 +72,7 @@ use super::records::{
     ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord,
     TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
+use super::report::FellBack;
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::{FormatId, Session};
@@ -391,17 +392,21 @@ pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
         && 2 * u64::from(after.attempts) > epoch
 }
 
-/// On success, `dropped` clears `read`'s checkpoint, cut and ancestry and preserves every other field.
+/// On success, `dropped` clears `read`'s checkpoint, cut and suffixes, stores `account`, the refusal and the cause of
+/// the load that refused the checkpoint, and preserves every other field. It is the one writer that gives a record an
+/// account, so the account commits exactly when the clear commits. [`cleared`] holds the capturing session below the
+/// record's own of the same generation, so no record takes an account below `E = 2`.
 ///
 /// # Errors
 ///
 /// [`TenureRefusal::Target`] when `read` holds another `(g, owner, E)` than `target` or holds `E = 0`. Any
-/// `read.checkpoint` value other than `Some(refused)` yields [`TenureRefusal::Target`], as does a replacement that
-/// fails [`cleared`].
+/// `read.checkpoint` value other than `Some(refused)` yields [`TenureRefusal::Target`], as do a replacement that
+/// fails [`cleared`] and an `account` whose cause drops no checkpoint ([`Ancestry::accounting`]).
 pub fn dropped(
     read: &ShardRecord,
     target: Target,
     refused: NamedCheckpoint,
+    account: FellBack,
 ) -> Result<ShardRecord, TenureRefusal> {
     #[cfg(test)]
     if plant::planted(plant::Break::KeepsCheckpoint) {
@@ -413,7 +418,7 @@ pub fn dropped(
     let next = ShardRecord {
         checkpoint: None,
         cut: 0,
-        ancestry: Ancestry::default(),
+        ancestry: Ancestry::accounting(account).ok_or(TenureRefusal::Target)?,
         ..*read
     };
     if Target::of(read) != target
