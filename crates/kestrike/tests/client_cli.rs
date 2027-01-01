@@ -3398,6 +3398,113 @@ mod words {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm. A start states the endpoint whose reply decided a put and, of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named: a nonce that is not zero, a generation of 1 to 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292. The restart and the takeover of tenures `1.2` and `2.2`, each object read whole, pass here as in the case above. Each other row is one of the two with one value of one owner outside those ranges: an odd epoch, the even epoch 4,294,967,294, a generation of zero or of 2^32, or a nonce of 32 zeros, in the later owner and in the earlier one. The last row is a control over two puts of one owner whose epoch is odd.
+    ///
+    /// The case rejects a check that takes each tenure as two numbers and each nonce as any 32 digits. Such a check reads a later tenure of `1.3` as one above `1.2`: it passes every changed row but the four whose generation leaves the order of the two tenures, and those it fails with `check:tenure`.
+    #[test]
+    fn check_requests_refuses_a_session_that_no_owner_can_announce() {
+        let dir = scratch("unannounced");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
+        // A status of two puts, each object read whole, with the owners of the two puts: endpoint, boot nonce, tenure.
+        let status = |before: [&str; 3], later: [&str; 3]| {
+            format!(
+                "ok concurrent=4/100;{} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={},{first},{second} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:{},101.9:{}",
+                counted.join(","),
+                fill.join(","),
+                before.join(":"),
+                later.join(":")
+            )
+        };
+        let (was, new, zero) = ("a0".repeat(16), "a1".repeat(16), "0".repeat(32));
+        let (was, new, zero) = (was.as_str(), new.as_str(), zero.as_str());
+        // What a row changes, then the nonce and the tenure of the earlier owner and of the later one. Each stands under `restart`, at endpoint 0 twice, and under `takeover`, at endpoints 0 and 1.
+        let changed = [
+            ("the later epoch is odd", (was, "1.2"), (new, "1.3")),
+            (
+                "the later epoch is above the largest",
+                (was, "1.2"),
+                (new, "2.4294967294"),
+            ),
+            ("the later generation is zero", (was, "1.2"), (new, "0.2")),
+            (
+                "the later generation is 2^32",
+                (was, "1.2"),
+                (new, "4294967296.2"),
+            ),
+            ("the later nonce is zero", (was, "1.2"), (zero, "2.2")),
+            ("the earlier epoch is odd", (was, "1.3"), (new, "2.2")),
+            (
+                "the earlier epoch is above the largest",
+                (was, "1.4294967294"),
+                (new, "2.2"),
+            ),
+            ("the earlier generation is zero", (was, "0.2"), (new, "2.2")),
+            (
+                "the earlier generation is 2^32",
+                (was, "4294967296.2"),
+                (new, "2.2"),
+            ),
+            ("the earlier nonce is zero", (zero, "1.2"), (new, "2.2")),
+        ];
+        let arms = [("restart", "0"), ("takeover", "1")];
+        let passes = stated(true, "\"warm\"", "null", "null");
+        let refused = stated(false, "\"warm\"", "\"check:session\"", "null");
+        // The arm, what the row changes, its status and its line.
+        let mut rows: Vec<(&str, &str, String, &str)> = Vec::new();
+        for (arm, endpoint) in arms {
+            let unchanged = status(["0", was, "1.2"], [endpoint, new, "2.2"]);
+            rows.push((arm, "nothing is changed", unchanged, &passes));
+        }
+        for (what, before, later) in changed {
+            for (arm, endpoint) in arms {
+                let status = status(["0", before.0, before.1], [endpoint, later.0, later.1]);
+                rows.push((arm, what, status, &refused));
+            }
+        }
+        let odd = status(["0", was, "1.3"], ["0", was, "1.3"]);
+        rows.push((
+            "control",
+            "both puts are of one owner whose epoch is odd",
+            odd,
+            &refused,
+        ));
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        // Every row is asked, and the rows that read another line are named together.
+        let mut other = Vec::new();
+        for (arm, what, status, line) in &rows {
+            let scripted = service(&dir, &[status.as_str()]);
+            let armed: Vec<&str> = words.into_iter().chain(["--arm", *arm]).collect();
+            let output = word(&dir, &armed);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{arm}, {what}: {stderr}");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            if printed != *line {
+                other.push(format!("--arm {arm}, {what}: {}", printed.trim_end()));
+            }
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
+        assert!(other.is_empty(), "{other:#?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A word and `check requests` reach no listener through a link at `requests`: the entry is held to the rule of owner and no link is followed, so the word exits 1 with a line that names the entry, the check prints `check:status`, and the listener behind the link receives the one line of the word that names its own directory.
     ///
     /// The case rejects a connect by the entry's name, which hands the word's line, a `loaded-stop` among them, to whatever listens behind the link, and the check's verdict to that listener's reply.

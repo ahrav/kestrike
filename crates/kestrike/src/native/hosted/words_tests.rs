@@ -312,6 +312,37 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     );
 }
 
+/// An owner that no start can state is not read. A start states, of the active session of a put's deciding endpoint, the tenure that the session's READY named and the owner boot nonce of its CHALLENGE: a generation of 1 to 4,294,967,295, an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292, and a nonce that is not zero, since a HELLO alone bears an owner nonce of zero. The owner `0:a0..a0:1.2` reads whole, and each other text here is that owner with one value changed to one outside its range: the first value beyond an end, or the largest number its place takes.
+///
+/// The case rejects a reader that takes the tenure as two numbers and the nonce as any 32 digits: under it a later tenure of `1.3` stands above `1.2`, and an event arm of the check passes a status that no run wrote.
+#[test]
+fn an_owner_that_no_start_can_state_is_not_read() {
+    let nonce = "a0".repeat(16);
+    let whole = Publisher {
+        endpoint: Some(0),
+        session: Some((0xa0a0_a0a0_a0a0_a0a0_a0a0_a0a0_a0a0_a0a0, (1, 2))),
+    };
+    assert_eq!(Publisher::read(&format!("0:{nonce}:1.2")), Some(whole));
+    let unstated = [
+        // An odd epoch is a candidate's, and 4,294,967,294 is even and above the largest.
+        format!("0:{nonce}:1.1"),
+        format!("0:{nonce}:1.3"),
+        format!("0:{nonce}:1.4294967293"),
+        format!("0:{nonce}:1.4294967294"),
+        format!("0:{nonce}:1.4294967295"),
+        // A generation of zero, of 2^32, and of the largest number its place takes.
+        format!("0:{nonce}:0.2"),
+        format!("0:{nonce}:4294967296.2"),
+        format!("0:{nonce}:18446744073709551615.2"),
+        // An owner boot nonce of zero.
+        format!("0:{}:1.2", "0".repeat(32)),
+    ];
+    let read: Vec<&String> = (unstated.iter())
+        .filter(|text| Publisher::read(text).is_some())
+        .collect();
+    assert!(read.is_empty(), "read as an owner: {read:#?}");
+}
+
 /// A runtime over the simulated link whose session serves, with a table and an owner's store that hold the fill set's largest object.
 fn roomy(gate: &Arc<Gate>) -> Runtime {
     let mut config = link_config();

@@ -567,8 +567,9 @@ impl Publisher {
         }
     }
 
-    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text.
+    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the session of an endpoint's row, which a READY activated: its tenure is a shard generation and an epoch of those types' ranges, and its owner boot nonce is not zero, which a HELLO's alone is.
     fn read(text: &str) -> Option<Self> {
+        use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
         let mut values = text.split(':');
         let (endpoint, nonce, tenure) = (values.next()?, values.next()?, values.next()?);
         if values.next().is_some() {
@@ -585,7 +586,12 @@ impl Publisher {
                 let digits = nonce.len() == 32 && nonce.bytes().all(digit);
                 let nonce = digits.then(|| u128::from_str_radix(nonce, 16).ok())??;
                 let (generation, epoch) = tenure.split_once('.')?;
-                Some((nonce, (number(generation)?, number(epoch)?)))
+                let generation = ShardGeneration::new(number(generation)?)?;
+                let epoch = ActivatedEpoch::new(number(epoch)?)?;
+                if nonce == 0 {
+                    return None;
+                }
+                Some((nonce, (generation.get(), epoch.get())))
             }
         };
         Some(Self { endpoint, session })
