@@ -595,7 +595,7 @@ fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_
     a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
 
-/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. Each frame the run offers its send is held to the body: it is the DATA fragment of its place in the run, at that fragment's offset, of that fragment's length and with that fragment's bytes. A handoff that gave a staged fragment another fragment's frame, the one ahead of a short last fragment in that fragment's place among them, fails at the frame's index or its length. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of the bytes that those frames handed over, the link's and the header's with each payload's as the send read it. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over two bodies, each with a last fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund.
+/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. Each frame the run offers its send is held to the body: it is the DATA fragment of its place in the run, at that fragment's offset, of that fragment's length and with that fragment's bytes. A handoff that gave a staged fragment another fragment's frame, the one ahead of a short last fragment in that fragment's place among them, fails at the frame's index or its length. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of the bytes that those frames handed over, the link's and the header's with each payload's as the send read it. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over three bodies. The first two end in a fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second with room left, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund. The sixteen frames of the third sum to the bucket's size to the byte, fifteen of 8,426 bytes and one of 4,682, so a shaped row with a token for each stages the last frame on a bucket that holds its bytes and none more: a shaper that asked for a byte beyond a frame's own leaves that frame for a refill and fails the row.
 #[test]
 fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at_the_refused_one() {
     assert_eq!(
@@ -605,6 +605,21 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
         ),
         (0, true),
         "premise: no shaped row of twenty fragments stages the short last one, and a shaped row of fourteen stages it and its send leaves it"
+    );
+    let exact = Shaper::BURST as u32 - 16 * (FRAME_OVERHEAD + HEADER_LEN) as u32;
+    assert_eq!(
+        (
+            exact,
+            exact.div_ceil(FRAGMENT_LEN),
+            15 * 8_426 + 4_682,
+            Shaper::BURST
+        ),
+        (15 * FRAGMENT_LEN + 4_448, 16, 131_072, 131_072),
+        "premise: the third body is fifteen whole fragments and one of 4,448 bytes, and its sixteen frames, 234 bytes of link and frame header on each, sum to the bucket's size"
+    );
+    assert!(
+        charged_rows(exact) > 0,
+        "a shaped row whose sixteen frames use the bucket to the byte stages the last of them"
     );
 }
 
