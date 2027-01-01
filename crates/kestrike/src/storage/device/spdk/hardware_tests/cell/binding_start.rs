@@ -3026,7 +3026,22 @@ pub(crate) fn cut_pushed(
     Ok(copied)
 }
 
-/// Nothing: the start commit's simulated drive holds no call that ends a dropped driver's queue, so the queue stays as the drop left it.
+/// Ends the queue of a simulated drive through its driver, ahead of the driver's drop by `stop_driver` of `cell/sim.rs`: the start commit's control holds no call that drops a queue, so the driver is stopped under `QuiesceMode::Reset`, which drops each pending command and each posted completion. The reset also marks the device gone, logs `Event::Stopped` and counts one call of the driver. `control` is the control of `disk`, and a quiesce that a case scripted on it holds up to this call.
+///
+/// # Panics
+///
+/// Where the driver answers the reset with another status than `Stopped`: `control` is then no control of `disk`, and the queue of `disk` stands.
+#[cfg(test)]
+pub(crate) fn queue_reset(
+    control: &crate::storage::device::sim::SimControl,
+    disk: &mut impl crate::storage::Disk,
+) {
+    control.set_quiesce(crate::storage::device::sim::QuiesceMode::Reset);
+    let reset = disk.quiesce();
+    assert_eq!(reset, crate::storage::QuiesceStatus::Stopped);
+}
+
+/// Nothing: the start form ends the queue through the driver, ahead of its drop, in [`queue_reset`], since the start commit's simulated drive holds no call that ends a dropped driver's queue.
 #[cfg(test)]
 pub(crate) fn queue_ended(_control: &crate::storage::device::sim::SimControl) {}
 

@@ -359,8 +359,11 @@ impl<'a> CellRig<'a> for Sim<'a> {
         std::mem::forget(held);
     }
 
-    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
-        // Either answer stands behind the driver's end, so no copy of the control may still run a command of its queue.
+    fn stop_driver(&mut self, mut disk: Self::Disk) -> Result<(), Cut> {
+        // Either answer stands behind the driver's end, so no copy of the control may still hold or run a command of its queue. The start form ends the queue through the driver, ahead of the drop, and the head form through the control, behind it.
+        if let Some(control) = &self.control {
+            super::binding::queue_reset(control, &mut disk);
+        }
         if let Some(control) = self.dropped(disk) {
             super::binding::queue_ended(&control);
         }

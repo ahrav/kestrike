@@ -3071,6 +3071,14 @@ pub(crate) fn cut_pushed(
     Ok(copied)
 }
 
+/// Nothing: the head form ends the queue of a simulated drive through the drive's control, behind the driver's drop, in [`queue_ended`].
+#[cfg(test)]
+pub(crate) fn queue_reset(
+    _control: &crate::storage::device::sim::SimControl,
+    _disk: &mut impl crate::storage::Disk,
+) {
+}
+
 /// Ends the queue of a simulated drive whose driver was dropped, so that no copy of its control still runs a command of that queue.
 #[cfg(test)]
 pub(crate) fn queue_ended(control: &crate::storage::device::sim::SimControl) {

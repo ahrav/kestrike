@@ -2575,6 +2575,40 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (6, false));
 }
 
+/// Behind `stop_driver`, at either of its answers, a control that the case kept shows no pending and no posted command of the stopped driver, and a tick of it runs and posts none. A stop that leaves the queue as the driver's drop left it keeps the read pending behind either answer, where a tick of the kept control runs it into memory that the owner of a stopped driver has taken back. The case holds the read's buffer past the tick and reads no byte of it.
+#[test]
+fn behind_either_answer_of_a_driver_s_stop_a_kept_control_holds_and_runs_no_command_of_its_queue() {
+    use crate::storage::device::sim::Event;
+    use crate::storage::{DeviceRange, Disk, IO_UNIT};
+    // The stop's answer, the kept control's pending and outstanding commands behind the stop and behind one tick, and the commands its log shows as run or posted.
+    let stopped = |refuses: bool| {
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let mut rig = Sim::new(&arena, shape().bytes);
+        rig.stop_refuses = refuses;
+        let mut disk = rig.driver().unwrap();
+        let kept = rig.control().cloned().expect("an attached drive");
+        let device = DeviceRange::new(0, IO_UNIT as u32).unwrap();
+        let memory = buffer.range(device.byte_len()).unwrap();
+        // SAFETY: `buffer` outlives the driver and each copy of its control, and the simulated drive reaches it on this thread alone, inside a call of the driver or of the control.
+        unsafe { disk.submit_read(CommandToken::from_raw(1), device, memory) }.unwrap();
+        assert_eq!((kept.pending(), kept.outstanding()), (1, 1), "premise");
+        let answer = rig.stop_driver(disk).map_err(|cut| cut.what);
+        assert_eq!((rig.stops, rig.attached()), (1, false));
+        let behind = (kept.pending(), kept.outstanding());
+        kept.tick(64);
+        let ticked = (kept.pending(), kept.outstanding());
+        let moved = |event: &Event| matches!(event, Event::Executed { .. } | Event::Posted(_));
+        let ran = kept.events().into_iter().filter(moved).count();
+        (answer, behind, ticked, ran)
+    };
+    let ended = |answer: Result<(), &str>| (answer.map_err(str::to_owned), (0, 0), (0, 0), 0);
+    assert_eq!(
+        [stopped(false), stopped(true)],
+        [ended(Ok(())), ended(Err("stop-driver"))]
+    );
+}
+
 /// If owner-file removal fails, a cold open reports `Opened::Refused` with reason `owner-file` and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner-file path, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver. Both `clean_stop` and `zero` return a cut whose `what` starts with `owner-file`.
 #[test]
 fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
