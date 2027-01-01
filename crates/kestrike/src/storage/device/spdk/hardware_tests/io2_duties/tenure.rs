@@ -131,9 +131,16 @@ thread_local! {
     pub(super) static TICKS: Cell<fn() -> Option<u64>> = const { Cell::new(boot_ticks) };
     /// The count of the tenure's [`Turns::own`] readings on this thread, the one under way among them.
     pub(super) static OWN: Cell<u32> = const { Cell::new(0) };
-    /// The references to buffers that the link of this thread's last tenure held behind its teardown, for a case: where the
-    /// owner stays with the rig, so does the link, and no one else can read it.
-    pub(super) static LINKED: Cell<usize> = const { Cell::new(0) };
+    /// What the drain at the end of this thread's last tenure left in its link: the references to the owner's buffers, and the
+    /// datagrams that stood in either direction, copies with no such reference among them. It reads `None` from a tenure's
+    /// first line until that drain has run, so a reading of nothing left is one that the drain of this tenure wrote. No other
+    /// file of the module sets it: a case reads it by [`linked`].
+    static LINKED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+}
+
+/// What the drain at the end of this thread's last tenure left in its link, and `None` where that tenure ended ahead of it.
+pub(super) fn linked() -> Option<(usize, usize)> {
+    LINKED.get()
 }
 
 /// What the owner takes of a rig's driver: the driver as the fencer connects it, the pair it issues reservation
@@ -554,6 +561,7 @@ where
     W: Adapter<'a, R>,
 {
     let gate = HostGate::qualified();
+    LINKED.set(None);
     checked(rig, adapter, (plan, &local))?;
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
@@ -852,7 +860,7 @@ where
             link.kill(0);
             link.kill(1);
             link.release_tx();
-            LINKED.set(link.nic_held());
+            LINKED.set(Some((link.nic_held(), link.pending(0) + link.pending(1))));
         };
         drained();
         // The driver stops ahead of the lane's end, which waits for the running job and joins the thread.

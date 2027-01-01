@@ -18,7 +18,7 @@ use super::client::{Flight, Objects};
 use super::client_tests::{SEED, frames, mixed, now_us, planned, request, watched_within};
 use super::sizing::{Cased, Plan, RECORD};
 use super::sizing_tests::{hosted, relaid, repooled, small};
-use super::tenure::{Adapter, LINKED, OWN, TICKS, journal, tenure, timed};
+use super::tenure::{Adapter, OWN, TICKS, journal, linked, tenure, timed};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
@@ -551,7 +551,7 @@ fn a_kept_owner_leaves_no_thread_of_its_checks_and_nothing_in_the_link() {
             assert_eq!(standing.is_some(), own.is_none(), "{standing:?}");
             assert!(standing.is_none_or(|held| held > 0), "{standing:?}");
             assert!(unchecked("kept"), "a thread of the checks at {own:?}");
-            assert_eq!(LINKED.get(), 0, "what the link holds at {own:?}");
+            assert_eq!(linked(), Some((0, 0)), "what the link holds at {own:?}");
         }
     };
     kept.spawn(run).unwrap().join().unwrap();
@@ -1341,6 +1341,7 @@ fn a_kept_owner_with_a_body_out_takes_the_verdict_and_ends_the_thread_of_its_che
         assert!(!cut.what.contains("run on"), "{cut:?}");
         assert_eq!((cut.unproven, rig.stops, rig.contained), (true, 0, 1));
         assert!(unchecked("out"), "a thread of the checks behind the tenure");
+        assert_eq!(linked(), Some((0, 0)), "what the turns sent the client");
     };
     kept.spawn(run).unwrap().join().unwrap();
 }
