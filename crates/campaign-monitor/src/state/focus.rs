@@ -109,10 +109,12 @@ impl App {
     /// here: a signal is found again by the jobs it named in the snapshot
     /// before, so a focus that misses one can lose its signal.
     ///
-    /// Each of the at most `2 * BACK_DEPTH + 1` focuses finds its row among
-    /// its tab's rows and copies its job ids. A signal whose key is gone
-    /// adds one lookup per focused job and one pass over the jobs that its
-    /// detector's signals name, so the cost never multiplies jobs by signals.
+    /// Each of the at most `2 * BACK_DEPTH + 1` focuses resolves its target
+    /// and copies its job ids. A signal whose key is gone first marks each
+    /// focused job once, in a mask over the snapshot's jobs, so no focused
+    /// job is looked up again at each signal. The jobs that its detector's
+    /// signals name are still read, each signal's list once, up to the first
+    /// marked job.
     pub(super) fn refocus_all(&mut self) {
         let mut active = self.focus.take();
         let mut back = std::mem::take(&mut self.back);

@@ -324,16 +324,24 @@ mod tests {
 
     #[test]
     fn the_last_hour_ends_at_the_observation() {
-        let finishes = [3_599_999, 3_600_000, 7_200_000, 18_000_000];
-        let jobs = finishes
-            .map(|finished| job(&finished.to_string(), "p", 0, "pass", finished))
-            .to_vec();
-        let mut shown = snapshot(jobs);
-        let counts = [7_200_000, 10_800_001].map(|observed| {
+        let finishes: &[u64] = &[3_599_999, 3_600_000, 7_200_000, 18_000_000];
+        for (observed, finishes, expected) in [
+            (7_200_000, finishes, (4, 2)),
+            (10_800_001, finishes, (4, 0)),
+            (1, &[0, 1, 2], (3, 2)),
+        ] {
+            let jobs = finishes
+                .iter()
+                .map(|&finished| job(&finished.to_string(), "p", 0, "pass", finished))
+                .collect();
+            let mut shown = snapshot(jobs);
             shown.observed_ms = observed;
             let counted = totals(&shown);
-            (counted.attempts, counted.finished_last_hour)
-        });
-        assert_eq!(counts, [(4, 2), (4, 0)]);
+            assert_eq!(
+                (counted.attempts, counted.finished_last_hour),
+                expected,
+                "observed at {observed}"
+            );
+        }
     }
 }

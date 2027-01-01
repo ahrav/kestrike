@@ -1169,39 +1169,51 @@ fn open_signal(app: &mut App, detector: &str) {
 
 /// The signal's key changes with its jobs, and a worse signal takes its old
 /// row at the same poll. `f` drops the focus and leaves the return point, so
-/// the return point has to follow the signal without it.
+/// the return point has to follow the signal without it. A signal that
+/// splits is found as its first part in display order, the worse one here.
 #[test]
-fn back_and_enter_reopen_a_signal_that_gained_a_job_at_a_poll() {
+fn back_and_enter_reopen_a_signal_whose_jobs_a_poll_changed() {
     let first = settled(1, "a", "unsuccessful");
-    for clear_the_focus in [false, true] {
+    let second = settled(2, "b", "unsuccessful");
+    let alone = vec![first.clone()];
+    let grown = vec![
+        first.clone(),
+        second.clone(),
+        settled(3, "c", "engine-failure"),
+    ];
+    let split = vec![settled(1, "a", "engine-failure"), second.clone()];
+    let both = vec![first, second];
+    let (gained, part) = ("unsuccessful in 2 job(s)", "engine-failure in 1 job(s)");
+    for (clear_the_focus, opened, polled, title, jobs) in [
+        (false, &alone, &grown, gained, vec![id(1), id(2)]),
+        (true, &alone, &grown, gained, vec![id(1), id(2)]),
+        (false, &both, &split, part, vec![id(1)]),
+    ] {
         let mut app = Monitor::new();
-        app.feed(snapshot(vec![first.clone()]), Duration::ZERO);
+        app.feed(snapshot(opened.clone()), Duration::ZERO);
         open_signal(&mut app, "outcome");
-        assert_eq!(listed_ids(&app), vec![id(1)]);
+        assert_eq!(app.listed.len(), opened.len());
         if clear_the_focus {
             press(&mut app, KeyCode::Char('f'));
         }
-        let grown = vec![
-            first.clone(),
-            settled(2, "b", "unsuccessful"),
-            settled(3, "c", "engine-failure"),
-        ];
-        app.feed(snapshot(grown), Duration::ZERO);
+        app.feed(snapshot(polled.clone()), Duration::ZERO);
         control(&mut app, 'o');
-        let returned = app.signals()[app.selected()].title.clone();
+        assert_eq!(
+            (app.tab, app.signals()[app.selected()].title.as_str()),
+            (Tab::Signals, title),
+            "focus cleared: {clear_the_focus}"
+        );
         press(&mut app, KeyCode::Enter);
+        assert_eq!(app.tab, Tab::Jobs);
         let mut listed = listed_ids(&app);
         listed.sort();
-        assert_eq!(
-            listed,
-            vec![id(1), id(2)],
-            "back returned to {returned:?}, focus cleared: {clear_the_focus}"
-        );
+        assert_eq!(listed, jobs, "{title}, focus cleared: {clear_the_focus}");
     }
 }
 
 /// The signal names job 1, then jobs 1 and 2, then job 2 alone. Only its
-/// jobs at the poll between lead from the first set to the last.
+/// jobs at the poll between lead from the first set to the last. Job 4 is
+/// a problem too, so a list that lost its focus would show it.
 #[test]
 fn going_back_lists_the_held_job_after_two_polls_changed_the_signal_on_the_stack() {
     let held = |n| json!({"id": id(n), "held": "awaiting capture"});
@@ -1215,12 +1227,17 @@ fn going_back_lists_the_held_job_after_two_polls_changed_the_signal_on_the_stack
     assert_eq!(listed_ids(&app), vec![id(3)]);
     for jobs in [
         vec![held(1), held(2), steady.clone()],
-        vec![settled(1, "first", "pass"), held(2), steady],
+        vec![
+            settled(1, "first", "pass"),
+            held(2),
+            steady,
+            settled(4, "other", "unsuccessful"),
+        ],
     ] {
         app.feed(snapshot(jobs), Duration::ZERO);
     }
     control(&mut app, 'o');
-    press(&mut app, KeyCode::Char('4'));
+    assert_eq!(app.tab, Tab::Profiles);
     let listed: Vec<(String, &str)> = (0..app.listed.len())
         .map(|row| app.job(row).unwrap())
         .map(|(job, outcome)| (job.id.clone(), outcome.label.as_str()))

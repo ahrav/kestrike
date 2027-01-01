@@ -523,9 +523,11 @@ fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
 #[test]
 fn the_trend_plots_attempt_counts_once_two_samples_exist() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
+    let mut recent = job(1, "get", "pass");
+    recent["attempts"][0]["finished_ms"] = json!(5_060_000);
     let next = parsed(json!({
         "format": 1, "observed_ms": 5_060_000, "state": "/state",
-        "jobs": [job(0, "get", "pass"), job(1, "get", "pass")],
+        "jobs": [job(0, "get", "pass"), recent],
     }));
     app.feed(next, Duration::from_millis(3));
     let shown = screen(&app, 120, 40);
@@ -534,13 +536,17 @@ fn the_trend_plots_attempt_counts_once_two_samples_exist() {
         shown.contains("last 2 samples · finished attempts 1-2"),
         "{shown}"
     );
+    assert!(
+        shown.contains("attempts   2 finished · 1 in the last hour"),
+        "{shown}"
+    );
 }
 
 #[test]
 fn the_jobs_title_counts_a_focused_signals_jobs_after_a_poll_adds_one() {
     use crate::tui::keymap::Action;
-    let first = job(1, "a", "unsuccessful");
-    let mut app = app(vec![first.clone()], json!({}));
+    let (first, passing) = (job(1, "a", "unsuccessful"), job(3, "c", "pass"));
+    let mut app = app(vec![first.clone(), passing.clone()], json!({}));
     app.update(Action::Open(Tab::Signals));
     app.selections[Tab::Signals.index()] = app
         .signals()
@@ -555,15 +561,22 @@ fn the_jobs_title_counts_a_focused_signals_jobs_after_a_poll_adds_one() {
     };
     let before = title(&app);
     assert!(
-        before.contains("1 of 1 jobs · focus unsuccessful in 1 job(s)"),
+        before.contains("1 of 2 jobs · focus unsuccessful in 1 job(s)"),
         "{before}"
     );
-    let grown = json!({"jobs": [first, job(2, "b", "unsuccessful")]});
+    let grown = json!({"jobs": [first, job(2, "b", "unsuccessful"), passing]});
     app.feed(parsed(grown), Duration::ZERO);
     let after = title(&app);
     assert!(
-        after.contains("2 of 2 jobs · focus unsuccessful in 2 job(s)"),
+        after.contains("2 of 3 jobs · focus unsuccessful in 2 job(s)"),
         "{after}"
+    );
+    let renamed = [1, 2].map(|n| job(n, "a", "engine-failure"));
+    app.feed(parsed(json!({"jobs": renamed})), Duration::ZERO);
+    let same_key = title(&app);
+    assert!(
+        same_key.contains("2 of 2 jobs · focus engine-failure in 2 job(s)"),
+        "{same_key}"
     );
 }
 
@@ -697,11 +710,18 @@ fn help_at_the_minimum_size_scrolls_to_its_last_row() {
 fn help_grows_to_its_wrapped_rows_while_the_screen_has_room() {
     let mut app = app(Vec::new(), json!({}));
     app.help = true;
-    let shown = screen(&app, MIN_WIDTH, 50);
-    assert!(
-        shown.contains("· queued") && !shown.contains("help · rows"),
-        "help hides rows with room below it:\n{shown}"
-    );
+    for height in [50, 80] {
+        let shown = screen(&app, MIN_WIDTH, height);
+        assert!(
+            shown.contains("· queued") && !shown.contains("help · rows"),
+            "help hides rows with room below it:\n{shown}"
+        );
+        let mut below = shown.lines().skip_while(|line| !line.contains("· queued"));
+        assert!(
+            below.nth(1).is_some_and(|line| line.starts_with('└')),
+            "help does not end below its last row at {height} rows:\n{shown}"
+        );
+    }
 }
 
 /// A mistyped `g` command answers "? lists the keys", so help on Overview
@@ -709,25 +729,46 @@ fn help_grows_to_its_wrapped_rows_while_the_screen_has_room() {
 #[test]
 fn help_on_overview_lists_the_keys_that_act_after_g() {
     let mut app = app(Vec::new(), json!({}));
-    let mut type_keys = |text: &str| {
+    let type_keys = |app: &mut Monitor, text: &str| {
         for c in text.chars() {
-            key(&mut app, KeyCode::Char(c).into());
+            key(app, KeyCode::Char(c).into());
         }
-        (app.tab, screen(&app, 120, 60))
     };
-    let (_, mistyped) = type_keys("gx");
+    type_keys(&mut app, "gx");
+    let mistyped = screen(&app, 120, 60);
     assert!(mistyped.contains("? lists the keys"), "{mistyped}");
-    let (tab, help) = type_keys("?");
-    assert_eq!(tab, Tab::Overview);
-    assert_eq!(type_keys("?gt").0, Tab::Signals);
-    assert_eq!(type_keys("gT").0, Tab::Overview);
-    for listed in ["After g", "gt ", "gT "] {
+    type_keys(&mut app, "?");
+    assert_eq!(app.tab, Tab::Overview);
+    let help = screen(&app, 120, 60);
+    let after_g = help
+        .split_once("After g")
+        .and_then(|(_, rest)| rest.split_once("Severity"))
+        .map(|(section, _)| section)
+        .unwrap_or_else(|| panic!("help on Overview lacks \"After g\":\n{help}"));
+    for (listed, label) in [
+        ("gt", "next tab"),
+        ("gT", "previous tab"),
+        ("esc", "cancel"),
+    ] {
         assert!(
-            help.contains(listed),
-            "help on Overview lacks {listed:?}:\n{help}"
+            after_g.contains(&format!("{listed:<21} {label}")),
+            "\"After g\" on Overview lacks {listed:?}:\n{help}"
         );
     }
-    assert!(!help.contains("gg "), "{help}");
+    assert!(!after_g.contains("gg "), "{help}");
+    type_keys(&mut app, "?g");
+    key(&mut app, KeyCode::Esc.into());
+    assert!(app.flash.is_none(), "esc after g is a key");
+    type_keys(&mut app, "t");
+    assert_eq!(app.tab, Tab::Overview, "esc cancels the pending g");
+    for (pressed, tab) in [
+        ("gt", Tab::Signals),
+        ("gT", Tab::Overview),
+        ("gT", Tab::Findings),
+    ] {
+        type_keys(&mut app, pressed);
+        assert_eq!(app.tab, tab, "{pressed}");
+    }
 }
 
 #[test]
