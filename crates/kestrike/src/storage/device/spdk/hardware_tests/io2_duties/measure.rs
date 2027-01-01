@@ -242,7 +242,7 @@ type Timed = Result<(Left, Plan), String>;
 pub(super) struct Behind {
     pub(super) ran: Timed,
     pub(super) released: Released,
-    /// What the tenure's teardown left undone.
+    /// What the tenure's teardown left undone, and none where it left nothing or none was owed.
     pub(super) teardown: Option<String>,
     /// The driver's stop is unproven, so nothing was released and the owner lock stays with the process.
     pub(super) unstopped: bool,
@@ -259,11 +259,15 @@ impl Behind {
             Ok((ran, Stopped::Clean)) => (ran, None, false),
             Ok((ran, Stopped::Unfinished(what))) => (ran, Some(what), false),
             Ok((ran, Stopped::Unproven(what))) => (ran, Some(what), true),
-            Err(refused) => (
-                Err(refused.why().to_owned()),
-                Some(format!("{refused:?}")),
-                refused.is_marked(),
-            ),
+            Err(refused) => {
+                // A refusal names a teardown only where it carries what one left undone: one ahead of the bind owed none.
+                let plain = match refused.is_marked() {
+                    true => Untenured::marked(refused.why().to_owned()),
+                    false => Untenured::refused(refused.why().to_owned()),
+                };
+                let undone = (refused != plain).then(|| format!("{refused:?}"));
+                (Err(refused.why().to_owned()), undone, refused.is_marked())
+            }
         };
         let released = match unstopped {
             true => Err("no release behind an unproven driver stop".to_owned()),
@@ -302,7 +306,8 @@ pub(super) struct End<'e> {
 impl End<'_> {
     /// Publishes the samples, has the judge read their sealed copy where the span stands and the run is whole behind it,
     /// and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back and the teardown
-    /// left nothing undone. The judge's run holds itself to the run's limit.
+    /// left nothing undone. The judge's run holds itself to the run's limit. A span that stands and that the judge did
+    /// not read states why, by the run's own cause: the teardown, the release or the samples' publication.
     pub(super) fn ended(&self, behind: Behind, stated: Stated) -> Ended {
         let Behind {
             ran,
@@ -314,23 +319,36 @@ impl End<'_> {
             Ok(ran) => (None, Some(ran)),
             Err(why) => (Some(why), None),
         };
-        let copy = (ran.as_ref()).and_then(|(left, _)| self.published(left.samples.text()));
-        let whole = released.is_ok() && teardown.is_none();
-        let stands = |left: &Left| whole && left.span.withheld().is_none();
-        let judged = match (&ran, &copy) {
-            (Some((left, _)), Some(copy)) if stands(left) => Some(self.judged(copy)),
-            _ => None,
-        };
+        let unwhole = (teardown.as_ref().map(|what| format!("teardown: {what}")))
+            .or_else(|| (released.as_ref().err()).map(|why| format!("release: {why}")));
+        let copy = (ran.as_ref()).map(|(left, _)| self.published(left.samples.text()));
+        // The judge's run over the sealed copy, or why no judge ran.
+        let judged = (ran.as_ref()).zip(copy.as_ref()).map(|((left, _), copy)| {
+            if let Some(word) = left.span.withheld() {
+                return Err(format!("the span stands for no row: {word}"));
+            }
+            if let Some(unwhole) = &unwhole {
+                return Err(unwhole.clone());
+            }
+            Ok(self.judged(copy.as_ref().map_err(Clone::clone)?))
+        });
         let printed = match (&ran, &judged) {
-            (Some((left, _)), Some(Ok(lines))) => left.span.lines(self.kind, lines).ok(),
+            (Some((left, _)), Some(Ok(Ok(lines)))) => left.span.lines(self.kind, lines).ok(),
             _ => None,
         };
         let install_run = warm_cycle::install_run();
         let exit = i32::from(printed.is_none());
-        let sha256 = copy.as_ref().map(Pinned::sha256);
+        let sha256 = (copy.as_ref())
+            .and_then(|copy| copy.as_ref().ok())
+            .map(Pinned::sha256);
         let lengths = (ran.as_ref()).map(|(left, _)| left.span.lengths(self.kind));
         let duties = ran.map(|(left, plan)| {
-            let span = left.span.json(self.kind, sha256, judged.as_ref());
+            let judged = match &judged {
+                Some(Ok(judged)) => Ok(judged),
+                Some(Err(cause)) => Err(cause.as_str()),
+                None => Err("no samples"),
+            };
+            let span = left.span.json_by(self.kind, sha256, judged);
             let built = Built {
                 commit: &self.inputs.commit,
                 install_run,
@@ -383,11 +401,22 @@ impl End<'_> {
     }
 
     /// Seals a copy of `text` and publishes `text` as the run's samples file. A run judges no samples without that copy.
-    fn published(&self, text: &str) -> Option<Pinned> {
-        let held = binding::held_state(self.publishing?);
-        let copy = Pinned::of(text.as_bytes()).ok()?;
-        state::publish(&held, SAMPLES, text.as_bytes()).ok()?;
-        Some(copy)
+    ///
+    /// # Errors
+    ///
+    /// The text names what kept the samples back: no lock to publish under, the seal of the copy, or the publication. A
+    /// publication that fails behind its writer's rename can leave `text` at the samples' name, and the run then states
+    /// no digest of it.
+    fn published(&self, text: &str) -> Result<Pinned, String> {
+        let unlocked =
+            "samples: no lock of a directory that states the run and holds none of its outputs";
+        let held = binding::held_state(self.publishing.ok_or(unlocked)?);
+        let kept =
+            |what: &str, error: std::io::Error| format!("samples: {what}: {:?}", error.kind());
+        let copy = Pinned::of(text.as_bytes()).map_err(|error| kept("the sealed copy", error))?;
+        state::publish(&held, SAMPLES, text.as_bytes())
+            .map_err(|error| kept("the publication", error))?;
+        Ok(copy)
     }
 
     /// The lines of the one judge run, over the workload file and `copy`.

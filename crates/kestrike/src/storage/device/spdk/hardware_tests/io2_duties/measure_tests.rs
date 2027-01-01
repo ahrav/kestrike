@@ -13,7 +13,7 @@ use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, held_
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::{Stopped, Untenured, finished_held};
 use super::super::cell::owner::{Cut, cpus_of};
-use super::super::cell::record::{RECORD, Released, SAMPLES};
+use super::super::cell::record::{Ended, RECORD, Released, SAMPLES};
 use super::super::cell::samples::Samples;
 use super::super::cell::tape::Header;
 use super::super::cell::tools::{Tools, sha256_of};
@@ -253,8 +253,8 @@ fn the_volume_is_released_behind_every_end_but_an_unproven_stop() {
         (stopped(Stopped::Clean), 1, false),
         (stopped(Stopped::Unfinished(undone())), 1, true),
         (stopped(Stopped::Unproven(undone())), 0, true),
-        (Err(Untenured::refused(undone())), 1, true),
-        (Err(Untenured::marked(undone())), 0, true),
+        (Err(Untenured::refused(undone())), 1, false),
+        (Err(Untenured::marked(undone())), 0, false),
     ] {
         let (stated, released) = (
             format!("{:?}", ran.as_ref().map(|(_, stopped)| stopped)),
@@ -483,7 +483,11 @@ fn a_run_that_is_not_whole_prints_no_line_and_its_record_says_why() {
             (&JUDGED, 0),
             LATE_US,
             false,
-            vec![("/teardown", json!("environment"))],
+            vec![
+                ("/teardown", json!("environment")),
+                span("unjudged"),
+                why("teardown: environment"),
+            ],
         ),
         (
             Ok((Ok(left()), clean())),
@@ -491,7 +495,11 @@ fn a_run_that_is_not_whole_prints_no_line_and_its_record_says_why() {
             (&JUDGED, 0),
             LATE_US,
             false,
-            vec![("/release", json!("release: WouldBlock"))],
+            vec![
+                ("/release", json!("release: WouldBlock")),
+                span("unjudged"),
+                why("release: release: WouldBlock"),
+            ],
         ),
         (
             Ok((Ok(left()), clean())),
@@ -560,4 +568,62 @@ fn a_run_with_no_lock_to_publish_under_writes_nothing_and_prints_no_line() {
     let alone = printed.trim_start().starts_with("RECORD ");
     assert_eq!((exit, alone), (1, true), "{printed}");
     assert_eq!(names(&held_state(&stand.lock)), before);
+}
+
+/// The end of a run whose span stands, over a stand-in judge that would print the row.
+fn standing(stand: &Stand, release: fn() -> Released) -> Ended {
+    let behind = Behind::of(Ok((Ok(left()), Stopped::Clean)), release);
+    stand.end(true, LATE_US).ended(behind, stated())
+}
+
+/// The word and the reason that `RECORD` states of the run's one span.
+fn told(ended: &Ended) -> [&Value; 2] {
+    let span = &ended.record["duties"]["spans"][0];
+    [&span["withheld"], &span["why"]]
+}
+
+/// `RECORD` names a teardown only where one was owed and left something undone. A tenure that was refused ahead of its
+/// bind owed none, and states none; one that was refused behind it states what its unbinding left.
+#[test]
+fn a_refused_tenure_states_a_teardown_only_where_one_was_owed() {
+    let plain = Untenured::refused("the limit passed ahead of the first tenure".to_owned());
+    let unbound = Untenured::refused("the lock holds another directory".to_owned());
+    let unbound = unbound.behind(Err("environment: Busy".to_owned()));
+    for (refused, owed) in [(plain, false), (unbound, true)] {
+        let stand = Stand::new("baseline", &JUDGED, 0);
+        let behind = Behind::of(Err(refused), whole);
+        let ended = stand.end(true, LATE_US).ended(behind, stated());
+        let teardown = &ended.record["teardown"];
+        assert_eq!(teardown.is_string(), owed, "{teardown}");
+        let names = teardown
+            .as_str()
+            .is_some_and(|what| what.contains("environment: Busy"));
+        assert_eq!(names, owed, "{teardown}");
+        assert_eq!(ended.exit, 1);
+    }
+}
+
+/// A span that stands and that the judge never read is stated as unjudged, with the cause, and no word blames a judge
+/// that did not run: samples that the run could not publish, by a name that no file may take or under no lock.
+#[test]
+fn a_span_that_the_judge_never_read_states_the_cause_and_blames_no_judge() {
+    let stand = Stand::new("baseline", &JUDGED, 0);
+    std::fs::create_dir(stand.state.path().join(SAMPLES)).unwrap();
+    let ended = standing(&stand, whole);
+    let [word, why] = told(&ended);
+    let why = why.as_str().unwrap_or_default();
+    assert_eq!((ended.exit, word), (1, &json!("unjudged")), "{why}");
+    assert!(why.starts_with("samples: the publication: "), "{why}");
+    assert_eq!(stand.read("words"), None);
+    assert_eq!(
+        ended.record["duties"]["spans"][0]["samples_sha256"],
+        Value::Null
+    );
+    let stand = Stand::new("baseline", &JUDGED, 0);
+    let behind = Behind::of(Ok((Ok(left()), Stopped::Clean)), whole);
+    let ended = stand.end(false, LATE_US).ended(behind, stated());
+    let unlocked =
+        "samples: no lock of a directory that states the run and holds none of its outputs";
+    assert_eq!(told(&ended), [&json!("unjudged"), &json!(unlocked)]);
+    assert_eq!(stand.read("words"), None);
 }

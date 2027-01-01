@@ -171,9 +171,10 @@ impl Spanned {
     /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, the digest of
     /// its samples file with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
     /// measure whose line was relayed with that line, its share with what bounds it, its requests by their ends, the load
-    /// ahead of it, and the owner's report at both of its ends. A span with no bound states what its reads show, and no share. It holds no line under the judge's own id, which is a sealed row's. `judged` is
-    /// what the judge's run gave, its lines or the text of its refusal, where it ran. The counts stand here whatever kept
-    /// the row back.
+    /// ahead of it, and the owner's report at both of its ends. A span with no bound states what its reads show, and no
+    /// share. It holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave,
+    /// its lines or the text of its refusal, and none where no judge ran. The counts stand here whatever kept the row
+    /// back.
     ///
     /// `samples_sha256` is stated as the caller hands it. The caller takes it from the copy that the judge read, and nothing
     /// here compares the two.
@@ -183,19 +184,37 @@ impl Spanned {
         samples_sha256: Option<&str>,
         judged: Option<&Result<Vec<String>, String>>,
     ) -> Value {
-        let (lines, refusal) = match judged {
-            Some(Ok(lines)) => (lines.as_slice(), None),
-            Some(Err(refusal)) => (&[][..], Some(refusal)),
-            None => (&[][..], None),
+        self.json_by(kind, samples_sha256, judged.ok_or("no judge ran"))
+    }
+
+    /// [`json`](Self::json) with the cause for which no judge ran in the place of its run. A span that stands and that no
+    /// judge read is kept back under the word `unjudged`, with that cause: no word of it blames a judge.
+    pub(super) fn json_by(
+        &self,
+        kind: &str,
+        samples_sha256: Option<&str>,
+        judged: Result<&Result<Vec<String>, String>, &str>,
+    ) -> Value {
+        let (lines, refusal, unrun) = match judged {
+            Ok(Ok(lines)) => (lines.as_slice(), None, None),
+            Ok(Err(refusal)) => (&[][..], Some(refusal.as_str()), None),
+            Err(cause) => (&[][..], None, Some(cause)),
         };
-        let printed = self.lines(kind, lines);
-        let output = judged.and_then(|judged| judged.as_ref().ok()).map(|lines| {
-            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-            sha256_of(text.as_bytes())
-        });
-        let why = (self.cut.as_ref().map(|cut| &cut.what))
-            .or(self.flight.as_ref().err())
-            .or(refusal);
+        let printed = match (self.lines(kind, lines), unrun) {
+            (Err("judge"), Some(_)) => Err("unjudged"),
+            (printed, _) => printed,
+        };
+        let output = judged
+            .ok()
+            .and_then(|judged| judged.as_ref().ok())
+            .map(|lines| {
+                let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+                sha256_of(text.as_bytes())
+            });
+        let why = (self.cut.as_ref().map(|cut| cut.what.as_str()))
+            .or(self.flight.as_ref().err().map(String::as_str))
+            .or(refusal)
+            .or(unrun.filter(|_| printed == Err("unjudged")));
         let bound = self.flight.as_ref().ok();
         let flight = bound.or(self.part.as_ref());
         // A text of two decimals reads as the double whose shortest form it is.
