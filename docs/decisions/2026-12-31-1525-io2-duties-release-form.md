@@ -12,13 +12,13 @@ with the rig. While such an owner is kept, each thread on which it checks
 bodies apart from its own turns on its CPU. This tree's form has the owner
 check on its own thread alone, which ends those threads. The owner refuses
 that while a check of a fill is out or its verdict is not taken, and the
-threads then run on for as long as the process lives. The start form does
+tenure then turns it at its last reading, up to 200 turns, so that it takes the verdict. The threads run on for as long as the process lives only where a job is still out behind those turns. The start form does
 nothing, since the start commit's owner has no such thread.
 
 This adds to the entry of 2026-12-26 under "What is committed" in
 [Decisions](../DECISIONS.md), amended on 2026-12-29, that opens with the
 path of `host_form.start.rs`. That entry listed seventeen functions, and
-with these two there are nineteen. Its other sentences on the two forms hold
+with these two there were nineteen. There are eighteen since `watermarks` went with the marks that `host` answers. Its other sentences on the two forms hold
 for both as well.
 
 Reason: the module is laid over both trees, and `tenure.rs` is one file on
