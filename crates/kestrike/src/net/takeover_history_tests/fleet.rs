@@ -3719,8 +3719,9 @@ impl Cell {
     /// an entry of the object's key or is saturated: the warm loader excludes version 0 of a key while any interval of
     /// the key is held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
-    /// such a version excludes leaves the retained set, and the history records its invalidation. Returns the object
-    /// of each INVALIDATE that no version covers, which the pages leave retained.
+    /// such a version excludes leaves the retained set, and the history records its INVALIDATE as unanswered and covered
+    /// by the page: the page shows the exclusion, and no client read an acknowledgment. Returns the object of each
+    /// INVALIDATE that no version covers, which the pages leave retained.
     fn settle_held(&mut self, tenure: Tenure) -> Vec<u8> {
         use crate::failover::records::CoveragePage;
         use crate::storage::page_coverage::{decode_entries, page_of};
@@ -3774,10 +3775,12 @@ impl Cell {
             excluded.dedup();
             for m in excluded {
                 if self.invalidated.insert(m) {
-                    let tenure = Some(tenure);
-                    self.world
-                        .events
-                        .push(super::Event::Invalidate { n: m, tenure });
+                    self.world.events.push(super::Event::Unanswered {
+                        n: m,
+                        label: first(m),
+                        tenure,
+                        left: Some(super::Left::Covered),
+                    });
                 }
             }
         }
@@ -3842,7 +3845,7 @@ impl Cell {
     }
 
     /// `opened` returns one row for each recorded capture whose publisher activated from a recorded cut and whose
-    /// capture precedes the first subsequent `Publish`, `Invalidate`, or `Evict` event, if any.
+    /// capture precedes the first subsequent `Publish`, `Invalidate`, `Unanswered`, or `Evict` event, if any.
     fn opened(&self) -> Vec<Opened> {
         use super::Event;
         let events = &self.world.events;
@@ -3870,7 +3873,10 @@ impl Cell {
             let change = |event: &Event| {
                 matches!(
                     event,
-                    Event::Publish { .. } | Event::Invalidate { .. } | Event::Evict { .. }
+                    Event::Publish { .. }
+                        | Event::Invalidate { .. }
+                        | Event::Unanswered { .. }
+                        | Event::Evict { .. }
                 )
             };
             if events[activated..at].iter().any(change) {
@@ -3881,8 +3887,13 @@ impl Cell {
                 events.iter().any(row)
             };
             let covered = |n: u8| {
-                let removal =
-                    |event: &Event| matches!(event, Event::Invalidate { n: of, .. } if *of == n);
+                let removal = |event: &Event| match event {
+                    Event::Invalidate { n: of, .. } => *of == n,
+                    Event::Unanswered { n: of, left, .. } => {
+                        *of == n && *left == Some(super::Left::Covered)
+                    }
+                    _ => false,
+                };
                 events[..activated].iter().any(removal)
             };
             let omitted = (self.world.objects.iter().map(|object| object.n))

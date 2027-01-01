@@ -4704,9 +4704,10 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// excludes it (version 0 is judged by its key); one that holds only another key's entry does not; one under
 /// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page; a
 /// saturated version whose entry bytes do not decode is no evidence; and an entry held for another tenure stays
-/// unsettled.
+/// unsettled. The history records each excluded object's INVALIDATE as unanswered and covered, and none as acknowledged.
 #[test]
 fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed_row() {
+    use super::super::{Event, Left};
     use crate::failover::records::CoveragePage;
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
@@ -4735,11 +4736,25 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         let events = cell.world.events.len();
         cell.settle_held(T);
         let invalidated = cell.invalidated.contains(&1);
-        let logged = cell.world.events.len() - events;
+        let logged = &cell.world.events[events..];
         assert_eq!(
-            usize::from(invalidated),
-            logged.min(1),
+            invalidated,
+            !logged.is_empty(),
             "{row}: an invalidation is logged"
+        );
+        let covered = |event: &Event| {
+            matches!(
+                event,
+                Event::Unanswered {
+                    tenure: T,
+                    left: Some(Left::Covered),
+                    ..
+                }
+            )
+        };
+        assert!(
+            logged.iter().all(covered),
+            "{row}: no client read an acknowledgment"
         );
         (invalidated, cell.unsettled.len(), cell.invalidated.len())
     };
