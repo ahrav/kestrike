@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
 use super::{
@@ -66,6 +67,7 @@ thread_local! {
     static UNMARKED: Cell<bool> = const { Cell::new(false) };
     static FIRST_KEYS: Cell<bool> = const { Cell::new(false) };
     static REFUSED_ALONE: Cell<bool> = const { Cell::new(false) };
+    static ALARM_UNKEPT: Cell<bool> = const { Cell::new(false) };
     static SHORT_GAP: Cell<bool> = const { Cell::new(false) };
     static BOUND_FROM_GAP: Cell<bool> = const { Cell::new(false) };
     static UNSTARTED: Cell<bool> = const { Cell::new(false) };
@@ -153,9 +155,15 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
-pub(super) fn refused_alone(counts: [u64; 5]) -> [u64; 5] {
+/// Whether the agent keeps no store alarm of an ended tenure: under `alarm-unkept`, which leaves every other kept
+/// status as it is, and under `refused-alone`.
+pub(super) fn alarm_unkept() -> bool {
+    ALARM_UNKEPT.with(Cell::get) || REFUSED_ALONE.with(Cell::get)
+}
+
+pub(super) fn refused_alone(counts: [u64; 4]) -> [u64; 4] {
     match REFUSED_ALONE.with(Cell::get) {
-        true => [counts[0], 0, 0, 0, 0],
+        true => [counts[0], 0, 0, 0],
         false => counts,
     }
 }
@@ -206,6 +214,7 @@ pub(crate) fn armed() -> bool {
         &UNMARKED,
         &FIRST_KEYS,
         &REFUSED_ALONE,
+        &ALARM_UNKEPT,
         &SHORT_GAP,
         &BOUND_FROM_GAP,
         &UNSTARTED,
@@ -244,6 +253,7 @@ fn cell_of(plant: &'static str) -> &'static std::thread::LocalKey<Cell<bool>> {
         "unmarked" => &UNMARKED,
         "first-keys" => &FIRST_KEYS,
         "refused-alone" => &REFUSED_ALONE,
+        "alarm-unkept" => &ALARM_UNKEPT,
         "short-gap" => &SHORT_GAP,
         "bound-from-gap" => &BOUND_FROM_GAP,
         "unstarted" => &UNSTARTED,
@@ -10973,122 +10983,6 @@ fn ended_under(withdrawal: Option<Withdrawal>, watermark: Watermark) -> Status {
     }
 }
 
-/// The first status of the volume's start `start`, behind a tenure that ended with a rerun.
-fn starting(start: u32) -> Status {
-    let ended = reporting_status(1);
-    Status {
-        ended: Some(Ended::Rerun),
-        ..Status::idle(ended.shard, ended.volume, run(start), Phase::Starting)
-    }
-}
-
-/// The entry that a report holds of `status`.
-fn reported(status: &Status) -> VolumeEntry {
-    VolumeEntry {
-        phase: Some(status.phase),
-        ended: status.ended,
-        ..status.entry.unwrap()
-    }
-}
-
-/// The entries of the first `count` reports that an agent seals each `period_us` behind its first turn. Each status
-/// of `received` reaches the agent in a turn of its own at its time, and no such turn seals a report.
-fn sealed_reports(period_us: u64, count: u64, received: &[(u64, Status)]) -> Vec<Vec<VolumeEntry>> {
-    let mut agent = agent_reporting_each(period_us);
-    let first = sealed_entries(&mut agent, 0, &[], Some(&[record(1, OWN, None)]));
-    assert_eq!(first, []);
-    let mut received = received.iter().peekable();
-    let mut reports = Vec::new();
-    for due in (1..=count).map(|round| round * period_us) {
-        while let Some((at, status)) = received.next_if(|(at, _)| *at < due) {
-            let inputs = Inputs {
-                statuses: &[*status],
-                clock: clock(*at),
-                ..Inputs::NONE
-            };
-            assert_eq!(agent.turn(*at, inputs).report, None, "at {at}");
-        }
-        reports.push(sealed_entries(&mut agent, due, &[], None));
-    }
-    reports
-}
-
-const MS: u64 = 1_000;
-
-/// The three endings that a store page reads, each with the alarm row that reads it: the coverage fencing's
-/// regression beside a clear mark, the client's own regression, and the client's mark of another store instance.
-const STORE_ENDS: [(Option<Withdrawal>, Watermark, &str); 3] = [
-    (
-        Some(Withdrawal::Regression),
-        Watermark::Clear,
-        "withdrawn-regression",
-    ),
-    (
-        Some(Withdrawal::Regression),
-        Watermark::Regression,
-        "store-regression",
-    ),
-    (None, Watermark::Namespace, "store-instance-change"),
-];
-
-/// A tenure ends for the store between two seals, and the next start's first status takes its row ahead of the
-/// second. The second report holds the ended tenure with its withdrawal and its mark, the third holds it no more,
-/// and the row that reads the ending pages once over the reports.
-#[test]
-fn a_tenure_ended_for_the_store_behind_a_seal_stands_in_the_next_report_alone_and_pages_once() {
-    use crate::failover::report::alarm_tests::fired_on_entries;
-    let serving = ended_under(None, Watermark::Clear);
-    for (withdrawal, watermark, row) in STORE_ENDS {
-        let ended = ended_under(withdrawal, watermark);
-        let received = [
-            (9_500 * MS, serving),
-            (10_200 * MS, ended),
-            (11_200 * MS, starting(2)),
-        ];
-        let reports = sealed_reports(10_000 * MS, 3, &received);
-        let expected = [vec![reported(&serving)], vec![reported(&ended)], vec![]];
-        assert_eq!(reports, expected, "{row}");
-        assert_eq!(fired_on_entries(row, &reports.concat()), 1, "{row}");
-    }
-}
-
-/// The report of 10 s holds the ended tenure from its row, so the agent keeps nothing of it for the report of 20 s
-/// when the next start's first status takes the row.
-#[test]
-fn a_tenure_ended_for_the_store_that_a_report_carried_stands_in_no_later_report() {
-    let serving = ended_under(None, Watermark::Clear);
-    for (withdrawal, watermark, row) in STORE_ENDS {
-        let ended = ended_under(withdrawal, watermark);
-        let received = [
-            (8_500 * MS, serving),
-            (9_500 * MS, ended),
-            (10_500 * MS, starting(2)),
-        ];
-        let reports = sealed_reports(10_000 * MS, 3, &received);
-        assert_eq!(reports, [vec![reported(&ended)], vec![], vec![]], "{row}");
-    }
-}
-
-/// The `refused-alone` plant keeps a tenure's last status for refused capture starts alone. Under it the store
-/// regression that ends a tenure between two seals stands in no report.
-#[test]
-fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_loses_a_store_regression()
-{
-    let serving = ended_under(None, Watermark::Clear);
-    let received = [
-        (9_500 * MS, serving),
-        (
-            10_200 * MS,
-            ended_under(Some(Withdrawal::Regression), Watermark::Clear),
-        ),
-        (11_200 * MS, starting(2)),
-    ];
-    let reports = planted("refused-alone", || {
-        sealed_reports(10_000 * MS, 3, &received)
-    });
-    assert_eq!(reports, [vec![reported(&serving)], vec![], vec![]]);
-}
-
 /// `status` as the tenure of the volume's start `start` gives it. [`ended_under`] gives the first start's.
 fn of_start(start: u32, status: Status) -> Status {
     let (generation, epoch) = status.tenure.unwrap();
@@ -11102,172 +10996,384 @@ fn of_start(start: u32, status: Status) -> Status {
     }
 }
 
-/// The last status of a tenure that ended with one unanswered command and no store alarm.
-fn ended_counting() -> Status {
-    let serving = ended_under(None, Watermark::Clear);
+/// A serving status of the volume's start `start`, with a clear mark.
+fn serving(start: u32) -> Status {
+    of_start(start, ended_under(None, Watermark::Clear))
+}
+
+/// The last status of the volume's start `start`, which the coverage fencing's regression ended beside a clear mark.
+fn regressed(start: u32) -> Status {
+    let regression = Some(Withdrawal::Regression);
+    of_start(start, ended_under(regression, Watermark::Clear))
+}
+
+/// The first status of the volume's start `start`, behind a tenure that ended with a rerun.
+fn starting(start: u32) -> Status {
+    let ended = reporting_status(1);
     Status {
-        entry: serving.entry.map(|entry| VolumeEntry {
-            unanswered: Some(1),
-            ..entry
-        }),
-        ..serving
+        ended: Some(Ended::Rerun),
+        ..Status::idle(ended.shard, ended.volume, run(start), Phase::Starting)
     }
 }
 
-/// Two tenures of the volume end between two seals, one on a store regression and one with a count. In either order
-/// the next report holds the store's tenure, the one behind it the count's, and the third neither. The last status
-/// of a third tenure, which counts as well and does not encode, takes the place of neither.
-#[test]
-fn of_two_tenures_ended_between_two_seals_the_store_s_goes_first_and_the_count_s_a_report_later() {
-    let serving = ended_under(None, Watermark::Clear);
-    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
-    let overfull = Status {
-        entry: overfull_status(1).entry.map(|entry| VolumeEntry {
-            unanswered: Some(1),
-            ..entry
-        }),
-        ..serving
-    };
-    for store_first in [true, false] {
-        let (store, count) = match store_first {
-            true => (regressed, of_start(2, ended_counting())),
-            false => (of_start(2, regressed), ended_counting()),
-        };
-        let (first, second) = match store_first {
-            true => (store, count),
-            false => (count, store),
-        };
-        let received = [
-            (9_500 * MS, serving),
-            (10_200 * MS, first),
-            (11_200 * MS, starting(2)),
-            (13_000 * MS, of_start(2, serving)),
-            (14_000 * MS, second),
-            (15_000 * MS, starting(3)),
-            (17_000 * MS, of_start(3, overfull)),
-            (18_000 * MS, starting(4)),
-        ];
-        let reports = sealed_reports(10_000 * MS, 4, &received);
-        let expected = [Some(serving), Some(store), Some(count), None]
-            .map(|held| held.iter().map(reported).collect::<Vec<_>>());
-        assert_eq!(reports, expected, "the store's tenure first: {store_first}");
-    }
-}
-
-/// At a report period of 70 s the seal falls 65 s behind the status that took the ended tenure's row, past the 60 s
-/// in which a status kept for a count expires. The report holds the withdrawn tenure, and the next one does not.
-#[test]
-fn a_tenure_ended_for_the_store_stands_in_a_report_sealed_past_the_restart_grace() {
-    let ended = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
-    let received = [
-        (3_000 * MS, ended_under(None, Watermark::Clear)),
-        (4_000 * MS, ended),
-        (5_000 * MS, starting(2)),
-    ];
-    let reports = sealed_reports(70_000 * MS, 2, &received);
-    assert_eq!(reports, [vec![reported(&ended)], vec![]]);
-}
-
-/// At a report period of 40 s a tenure ends for the store and leaves a second kept status to wait behind it: the
-/// last status of a tenure that ended with a count, or the final status of a start that ended held short of service.
-/// A third tenure ends with a count behind the first report. Each of the three stands in one report, although the
-/// one that waited is older than 60 s there, and although the third tenure served and ended ahead of it. The final
-/// status goes behind both tenures.
-#[test]
-fn a_kept_status_that_a_store_alarm_held_back_stands_in_a_later_report() {
-    let serving = ended_under(None, Watermark::Clear);
-    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
-    let (second, third) = (of_start(2, ended_counting()), of_start(3, ended_counting()));
-    let short = Status {
+/// The final status of the volume's start `start`, which ended held short of service.
+fn ended_short(start: u32) -> Status {
+    let first = starting(start);
+    let bare = VolumeEntry::unobserved(first.volume, first.shard);
+    Status {
         phase: Phase::Recovering,
         ended: Some(Ended::Held),
         entry: Some(VolumeEntry {
             role: Some(RecordedRole::Owner),
-            ..VolumeEntry::unobserved(serving.volume, serving.shard)
+            ..bare
         }),
-        ..starting(2)
-    };
-    for (waits, order) in [
-        (second, [regressed, second, third]),
-        (short, [regressed, third, short]),
-    ] {
-        let received = [
-            (3_000 * MS, serving),
-            (4_000 * MS, regressed),
-            (5_000 * MS, starting(2)),
-            (9_000 * MS, waits),
-            (10_000 * MS, starting(3)),
-            (45_000 * MS, of_start(3, serving)),
-            (49_000 * MS, third),
-            (50_000 * MS, starting(4)),
-        ];
-        let reports = sealed_reports(40_000 * MS, 4, &received);
-        let mut expected: Vec<_> = order.iter().map(|held| vec![reported(held)]).collect();
-        expected.push(vec![]);
-        assert_eq!(reports, expected, "{:?} waits", waits.phase);
+        ..first
     }
 }
 
-/// Tenures of the volume end one behind another between two seals, the last of them on a store regression with no
-/// count. It goes first. Behind it stands the latest tenure that ended with a count, also where that tenure ended
-/// on a store regression itself, and no other tenure stands in a report.
-#[test]
-fn a_store_alarm_replaced_by_a_later_one_stands_in_a_later_report_for_its_count() {
-    let serving = ended_under(None, Watermark::Clear);
-    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
-    let counting = ended_counting();
-    let both = Status {
-        entry: regressed.entry.map(|entry| VolumeEntry {
-            unanswered: Some(1),
-            ..entry
-        }),
-        ..regressed
-    };
-    let rows: [(&[Status], [u32; 2]); 3] = [
-        (&[both, regressed], [2, 1]),
-        (&[both, counting, regressed], [3, 2]),
-        (&[counting, both, regressed], [3, 2]),
-    ];
-    for (row, (ends, order)) in rows.into_iter().enumerate() {
-        let mut received = Vec::new();
-        for (start, ended) in (1..).zip(ends) {
-            let at = (7_500 + 3_000 * u64::from(start)) * MS;
-            received.push((at, of_start(start, serving)));
-            received.push((at + 1_000 * MS, of_start(start, *ended)));
-            received.push((at + 2_000 * MS, starting(start + 1)));
+/// `status` with `change` made to its entry.
+fn changed(status: Status, change: impl FnOnce(&mut VolumeEntry)) -> Status {
+    let mut entry = status.entry.unwrap();
+    change(&mut entry);
+    Status {
+        entry: Some(entry),
+        ..status
+    }
+}
+
+const S: u64 = 1_000_000;
+
+/// `count` reports of an agent that seals one each `period` seconds behind its first turn, which syncs `records` and
+/// seals a report with no entry. Each status of `received` reaches the agent in a turn of its own at its second, and
+/// no such turn seals a report.
+fn host_reports(
+    (period, count): (u64, u64),
+    records: &[ShardRecord],
+    received: &[(u64, Status)],
+) -> Vec<HostReport> {
+    let mut wide = bounds();
+    wide.shards = MAX_ENTRIES + 1;
+    let mut agent = Agent::new(
+        (&HostGate::qualified(), &Source::INITIAL),
+        (host(OWN), BOOT, 500),
+        wide,
+        keys(host(OWN)),
+        reporting(host(OWN), period * S),
+    )
+    .unwrap();
+    let first = sealed_entries(&mut agent, 0, &[], Some(records));
+    assert_eq!(first, []);
+    let mut received = received.iter().peekable();
+    let mut reader = Reader::default();
+    let mut reports = Vec::new();
+    for due in (1..=count).map(|round| round * period) {
+        while let Some((at, status)) = received.next_if(|(at, _)| *at < due) {
+            let inputs = Inputs {
+                statuses: &[*status],
+                clock: clock(at * S),
+                ..Inputs::NONE
+            };
+            assert_eq!(agent.turn(at * S, inputs).report, None, "at {at} s");
         }
-        let reports = sealed_reports(10_000 * MS, 4, &received);
-        let [first, second] =
-            order.map(|start| vec![reported(&of_start(start, ends[start as usize - 1]))]);
-        assert_eq!(reports, [vec![], first, second, vec![]], "row {row}");
+        let inputs = Inputs {
+            clock: clock(due * S),
+            ..Inputs::NONE
+        };
+        let sealed = agent.turn(due * S, inputs).report;
+        let report = reader.accept(&sealed.expect("a report is due"), reader_key);
+        reports.push(report.unwrap());
+    }
+    reports
+}
+
+/// The entries of [`host_reports`] under one record, which names this host owner of the volume.
+fn sealed_reports(shape: (u64, u64), received: &[(u64, Status)]) -> Vec<Vec<VolumeEntry>> {
+    let reports = host_reports(shape, &[record(1, OWN, None)], received);
+    reports.into_iter().map(|report| report.entries).collect()
+}
+
+/// The entry that a report holds of `status`.
+fn reported(status: &Status) -> VolumeEntry {
+    VolumeEntry {
+        phase: Some(status.phase),
+        ended: status.ended,
+        ..status.entry.unwrap()
     }
 }
 
-/// A tenure parks and its park ends, all between two seals. The parked status names no tenure and keeps the ended
-/// tenure's entry. A report that held the tenure ahead of its park is its one report. Without one, the next report
-/// holds the parked entry and no later report does.
+/// The entry of the store alarm that the agent kept of the tenure whose status `ended` stated it: the tenure, the
+/// mark and a withdrawal for a regression, in phase `Withdrawn`, and no other reading.
+fn kept_alarm(ended: &Status) -> VolumeEntry {
+    let entry = ended.entry.unwrap();
+    VolumeEntry {
+        tenure: entry.tenure,
+        serving: Some(State::Withdrawn),
+        withdrawal: (entry.withdrawal).filter(|cause| *cause == Withdrawal::Regression),
+        watermark: entry.watermark,
+        phase: Some(Phase::Withdrawn),
+        ..VolumeEntry::unobserved(entry.volume, entry.shard)
+    }
+}
+
+/// Each row of the alarm catalog that reads an entry and fires over `reports`, with its count of firings. A report
+/// with no entry stands ahead of them, as an agent's first one does.
+fn rows_fired(reports: &[Vec<VolumeEntry>]) -> BTreeMap<String, usize> {
+    use crate::failover::report::alarm_tests::{Deltas, catalog, controls, entry_rows};
+    use crate::failover::report::alarm_tests::{evaluate, row};
+    let steps: Vec<_> = (std::iter::once(&vec![]).chain(reports))
+        .map(|entries| controls::Step::Report {
+            host: 1,
+            state: Box::new(controls::host_state()),
+            entries: entries.clone(),
+        })
+        .collect();
+    let (inputs, refused) = controls::sealed(&steps);
+    assert_eq!(refused, [], "every report is accepted");
+    let (catalog, (counted, timed)) = (catalog(), entry_rows());
+    (counted
+        .into_iter()
+        .chain(timed.into_iter().map(|(id, _)| id)))
+    .filter_map(|id| {
+        let fired = evaluate(&row(&catalog, &id), &inputs, Deltas::ResetAware).len();
+        (fired > 0).then_some((id, fired))
+    })
+    .collect()
+}
+
+/// Holds the reports that [`sealed_reports`] seals over `received` to `expected`, one list of entries a report, and
+/// the rows that [`rows_fired`] over them to `fired`, every other row at none.
+fn assert_reports(
+    who: &str,
+    period: u64,
+    received: &[(u64, Status)],
+    expected: &[&[VolumeEntry]],
+    fired: &[(&str, usize)],
+) {
+    let reports = sealed_reports((period, expected.len() as u64), received);
+    assert_eq!(reports, expected, "{who}");
+    let rows = rows_fired(&reports);
+    let fired: BTreeMap<_, _> =
+        (fired.iter().map(|(id, count)| (id.to_string(), *count))).collect();
+    assert_eq!(rows, fired, "{who}");
+}
+
+/// The endings that a store page reads, each with the one alarm row that reads it: a regression beside each mark that
+/// states no alarm, the client's own regression, and the client's other marks with no withdrawal for a regression.
+const STORE_ENDS: [(Option<Withdrawal>, Watermark, &str); 6] = [
+    (
+        Some(Withdrawal::Regression),
+        Watermark::Clear,
+        "withdrawn-regression",
+    ),
+    (
+        Some(Withdrawal::Regression),
+        Watermark::Unavailable,
+        "withdrawn-regression",
+    ),
+    (
+        Some(Withdrawal::Regression),
+        Watermark::Regression,
+        "store-regression",
+    ),
+    (None, Watermark::Checkpoint, "store-regression"),
+    (None, Watermark::Log, "store-regression"),
+    (None, Watermark::Namespace, "store-instance-change"),
+];
+
+/// A tenure ends for the store between two seals, and the next start's first status takes its row ahead of the
+/// second. The second report holds the ended tenure with its withdrawal and its mark, the third holds it no more,
+/// and over the reports one row fires, once.
+#[test]
+fn a_tenure_ended_for_the_store_behind_a_seal_stands_in_the_next_report_alone_and_pages_once() {
+    for (withdrawal, watermark, row) in STORE_ENDS {
+        let ended = ended_under(withdrawal, watermark);
+        let received = [(9, serving(1)), (11, ended), (12, starting(2))];
+        let expected: [&[_]; 3] = [&[reported(&serving(1))], &[kept_alarm(&ended)], &[]];
+        assert_reports(row, 10, &received, &expected, &[(row, 1)]);
+    }
+}
+
+/// The report of 10 s holds the ended tenure from its row, so the agent keeps nothing of it for a later report when
+/// the next start's first status takes the row.
+#[test]
+fn a_tenure_ended_for_the_store_that_a_report_carried_stands_in_no_later_report() {
+    for (withdrawal, watermark, row) in STORE_ENDS {
+        let ended = ended_under(withdrawal, watermark);
+        let received = [(8, serving(1)), (9, ended), (11, starting(2))];
+        let expected: [&[_]; 4] = [&[reported(&ended)], &[], &[], &[]];
+        assert_reports(row, 10, &received, &expected, &[(row, 1)]);
+    }
+}
+
+/// `status` with one count of each kind for which the agent keeps a tenure's last status, each beside the row that
+/// reads it.
+fn counting(status: Status) -> [(Status, &'static str); 4] {
+    let one = |change: fn(&mut VolumeEntry), row| (changed(status, change), row);
+    [
+        one(
+            |entry| entry.captures.refused = Some(1),
+            "replacement-refused",
+        ),
+        one(|entry| entry.read_failed = Some(1), "read-failed"),
+        one(|entry| entry.write_failed = Some(1), "write-failed"),
+        one(|entry| entry.unanswered = Some(1), "command-unanswered"),
+    ]
+}
+
+/// The `refused-alone` plant keeps a tenure's last status for refused capture starts alone. Under it a tenure that
+/// ended with a refused capture start between two seals stands in the next report, and one that a store regression
+/// ended stands in none.
+#[test]
+fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_loses_a_store_regression()
+{
+    let [(refused, _), ..] = counting(serving(2));
+    let received = [
+        (9, serving(1)),
+        (11, regressed(1)),
+        (12, starting(2)),
+        (14, refused),
+        (15, starting(3)),
+    ];
+    let held = |alarm: &[VolumeEntry]| {
+        let whole = |status: Status| vec![reported(&status)];
+        vec![whole(serving(1)), whole(refused), alarm.to_vec(), vec![]]
+    };
+    let armed = planted("refused-alone", || sealed_reports((10, 4), &received));
+    assert_eq!(armed, held(&[]));
+    let unarmed = sealed_reports((10, 4), &received);
+    assert_eq!(unarmed, held(&[kept_alarm(&regressed(1))]));
+}
+
+/// A tenure that the store ended holds a count of each kind as well. Where no report carried the count, its whole
+/// last status stands in the next report, for both, and the store alarm of a later tenure stands in a report of its
+/// own behind one that holds no store alarm. Where a report carried the count, the store alarm alone stands in the
+/// next one.
+#[test]
+fn a_tenure_ended_for_the_store_with_a_count_stands_in_one_report_for_both() {
+    for ((both, row), (counted, _)) in counting(regressed(1)).into_iter().zip(counting(serving(1)))
+    {
+        let received = [
+            (3, serving(1)),
+            (4, both),
+            (5, starting(2)),
+            (6, serving(2)),
+            (7, regressed(2)),
+            (8, starting(3)),
+        ];
+        let second = kept_alarm(&regressed(2));
+        let expected: [&[_]; 4] = [&[reported(&both)], &[], &[second], &[]];
+        let fired = [(row, 1), ("withdrawn-regression", 2)];
+        assert_reports(row, 10, &received, &expected, &fired);
+
+        let received = [(8, counted), (11, both), (12, starting(2))];
+        let expected: [&[_]; 3] = [&[reported(&counted)], &[kept_alarm(&both)], &[]];
+        let fired = [(row, 1), ("withdrawn-regression", 1)];
+        assert_reports(row, 10, &received, &expected, &fired);
+    }
+}
+
+/// A start that begins again short of service gives each report an entry with a phase and an exit label alone. A kept
+/// store alarm takes its place in one report, and the next one holds it again.
+#[test]
+fn a_kept_store_alarm_stands_in_the_next_report_of_a_start_that_begins_again_and_again() {
+    let again = VolumeEntry {
+        phase: Some(Phase::Starting),
+        ended: Some(Ended::Rerun),
+        ..VolumeEntry::unobserved(starting(3).volume, starting(3).shard)
+    };
+    let received = [
+        (3, serving(1)),
+        (4, regressed(1)),
+        (5, starting(2)),
+        (8, starting(3)),
+    ];
+    let expected: [&[_]; 3] = [&[kept_alarm(&regressed(1))], &[again], &[again]];
+    let fired = [("withdrawn-regression", 1)];
+    assert_reports("a start loop", 10, &received, &expected, &fired);
+}
+
+/// The report of 10 s holds a tenure that the store ended, and that of 30 s another. A third ended between them. Its
+/// alarm stands in no report next to one of theirs, where its row would read one event, so each of the three pages.
+#[test]
+fn a_kept_store_alarm_stands_in_no_report_behind_one_that_holds_another() {
+    let received = [
+        (8, serving(1)),
+        (9, regressed(1)),
+        (11, starting(2)),
+        (13, serving(2)),
+        (14, regressed(2)),
+        (15, starting(3)),
+        (27, serving(3)),
+        (28, regressed(3)),
+        (31, starting(4)),
+    ];
+    let [first, third] = [1, 3].map(|start| [reported(&regressed(start))]);
+    let second = [kept_alarm(&regressed(2))];
+    let expected: [&[_]; 6] = [&first, &[], &third, &[], &second, &[]];
+    let fired = [("withdrawn-regression", 3)];
+    assert_reports("three endings", 10, &received, &expected, &fired);
+}
+
+/// A tenure parks and its park ends, all between two seals. The parked status names no tenure, reads the exit's label
+/// and keeps the ended tenure's entry. A report that held the tenure ahead of its park is its one report. Without
+/// one, the next report holds the parked entry for a count, or the tenure's store alarm, and no later report does.
 #[test]
 fn a_tenure_that_parks_and_starts_again_between_two_seals_stands_in_one_report() {
-    let serving = ended_under(None, Watermark::Clear);
-    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
-    for ended in [ended_counting(), regressed] {
+    let [.., (counted, _)] = counting(serving(1));
+    let attached = changed(serving(1), |entry| {
+        (entry.serving, entry.flip) = (Some(State::Withdrawn), true);
+        entry.withdrawal = Some(Withdrawal::Attachment);
+        entry.watermark = Watermark::Log;
+    });
+    for (ended, keeps_alarm) in [(counted, false), (regressed(1), true), (attached, true)] {
         let parked = ended.parked(&Exit::Retired);
-        let rows = [
-            (9_500 * MS, [Some(ended), None, None]),
-            (10_200 * MS, [Some(serving), Some(parked), None]),
-        ];
-        for (at, held) in rows {
+        assert_eq!(
+            (parked.phase, parked.ended, parked.tenure, parked.entry),
+            (Phase::Parked, Some(Ended::Retired), None, ended.entry),
+            "the park of a retired owner"
+        );
+        let held = match keeps_alarm {
+            true => kept_alarm(&ended),
+            false => VolumeEntry {
+                phase: Some(Phase::Parked),
+                ended: Some(Ended::Retired),
+                ..ended.entry.unwrap()
+            },
+        };
+        for (at, first, second) in [
+            (9, reported(&ended), None),
+            (11, reported(&serving(1)), Some(held)),
+        ] {
             let received = [
-                (8_500 * MS, serving),
+                (8, serving(1)),
                 (at, ended),
-                (10_500 * MS, parked),
-                (11_500 * MS, starting(2)),
+                (12, parked),
+                (13, starting(2)),
             ];
-            let reports = sealed_reports(10_000 * MS, 3, &received);
-            let expected = held.map(|held| held.iter().map(reported).collect::<Vec<_>>());
-            assert_eq!(reports, expected, "ended at {at}");
+            let reports = sealed_reports((10, 4), &received);
+            let second: Vec<_> = second.into_iter().collect();
+            let expected = [vec![first], second, vec![], vec![]];
+            assert_eq!(reports, expected, "ended at {at}: {held:?}");
         }
     }
+}
+
+/// A start ends held short of service, and the agent takes of the next one its first status and its park alone. The
+/// park names no tenure, so the final status of the start ahead stands in the next report, and the store alarm that
+/// the park's entry states stands in the one behind it.
+#[test]
+fn a_parked_store_alarm_leaves_the_final_status_of_the_start_ahead_to_its_report() {
+    let received = [
+        (2, serving(1)),
+        (3, starting(2)),
+        (4, ended_short(2)),
+        (5, starting(3)),
+        (6, regressed(3).parked(&Exit::Retired)),
+        (7, starting(4)),
+    ];
+    let reports = sealed_reports((10, 2), &received);
+    let expected = [[reported(&ended_short(2))], [kept_alarm(&regressed(3))]];
+    assert_eq!(reports, expected);
 }
 
 fn declared_owner_s_listing_and_nominations(

@@ -55,14 +55,15 @@
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure (`Agent::held_short` of `host::agent`), or
 //!   kept it as a tenure's last status one of whose counts that `Agent::kept_counts` of `host::agent` names
-//!   stands above what a sealed report carried for that tenure. The agent keeps such a final
+//!   stands above what a sealed report carried for that tenure. An ended tenure's store alarm that no sealed
+//!   report carried stands in it without its status, in an entry of its own (STORE-ALARM-YIELDS of
+//!   `host::agent`). The agent keeps such a final
 //!   status apart from its volume's row, through a successor's `Starting` status that names no tenure,
 //!   until a sealed report carried its entry, whether or not that report was installed, until a later
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
 //!   status of the volume names a tenure, or until it is older than the restart grace from its receipt,
 //!   whichever comes first: its entry can stand in no report, and in more than one while the row also
-//!   holds the status fresh. One that a sealed report passed over for a tenure's kept store alarm stands
-//!   until a report carries it, whatever arrives behind it.
+//!   holds the status fresh.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not

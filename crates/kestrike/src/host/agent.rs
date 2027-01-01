@@ -75,6 +75,15 @@
 //!   version together.
 //! - REPORT-PER-PERIOD: the agent seals a `SCHEMA` report on its first turn and on the first turn after each `Writer` period elapses.
 //!   See `docs/DECISIONS.md` for entry selection and ordering.
+//! - STORE-ALARM-YIELDS: the store alarm of a tenure ([`Alarm`]) that no report carried when a status of another
+//!   tenure or incarnation took the volume's row stands in one later report, in an entry of its own
+//!   ([`Alarm::entry`]). That entry goes where the report would hold no entry of the volume, or one that says a phase
+//!   and an exit label alone, and where the report is under its entry cap. It waits one report more behind a report
+//!   that held a store alarm of the volume, since an alarm row reads two such reports in a row as one event. Each
+//!   entry that says more than that stands in the report that it would stand in without the kept alarm, and the
+//!   producer-missing gauge counts the report without it. A serving successor's entry goes first in each report, so
+//!   the alarm then waits until that successor's row seals no entry. The agent keeps one such alarm a volume, the
+//!   latest, for as long as it runs.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
@@ -159,6 +168,7 @@ use crate::failover::report::{
     Watermark, Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
+use crate::failover::serving::State;
 use crate::failover::zone_loop::directory::{
     Directory, DirectoryState, HostEntry, HostProjection, Projection,
 };
@@ -338,7 +348,71 @@ struct Received {
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
     held: bool,
-    sealed: [u64; 5],
+    sealed: [u64; 4],
+    /// The last store alarm that a status of the row's tenure stated. A later status of the tenure that states none
+    /// leaves it: the tenure's withdrawal can take another cause behind `Regression`.
+    alarm: Option<Alarm>,
+}
+
+/// The store alarm of one tenure ([`Alarm::of`]).
+#[derive(Debug, Clone, Copy)]
+struct Alarm {
+    volume: VolumeId,
+    shard: Shard,
+    tenure: (ShardGeneration, ActivatedEpoch),
+    /// The tenure's withdrawal reads `Regression`.
+    regressed: bool,
+    watermark: Watermark,
+}
+
+impl Alarm {
+    /// The store alarm that `entry` states of its tenure: the store client's mark, where it is neither `Unavailable`
+    /// nor `Clear`, or the withdrawal `Regression`.
+    fn of(entry: &VolumeEntry) -> Option<Self> {
+        let alarm = Self {
+            volume: entry.volume,
+            shard: entry.shard,
+            tenure: entry.tenure?,
+            regressed: entry.withdrawal == Some(Withdrawal::Regression),
+            watermark: entry.watermark,
+        };
+        (alarm.mark().is_some() || alarm.regressed).then_some(alarm)
+    }
+
+    /// The client's mark, `None` where the withdrawal alone states the alarm.
+    fn mark(&self) -> Option<Watermark> {
+        let unmarked = matches!(self.watermark, Watermark::Unavailable | Watermark::Clear);
+        (!unmarked).then_some(self.watermark)
+    }
+
+    /// Whether a report that carried `told` carried this alarm. A mark behind a told regression is another alarm, and
+    /// a regression behind a told mark is none: beside a mark, the alarm rows read the mark alone.
+    fn same(&self, told: &Self) -> bool {
+        let named = |alarm: &Self| (alarm.volume, alarm.shard, alarm.tenure, alarm.mark());
+        named(self) == named(told)
+    }
+
+    /// The entry of a kept alarm: the tenure, its mark and the withdrawal `Regression` where it has that one. It reads
+    /// `Withdrawn`, since the tenure has ended whatever its last status said, and it leaves out every other reading:
+    /// the zone loop and the alarm rows would take one for the volume's present state.
+    fn entry(&self) -> VolumeEntry {
+        VolumeEntry {
+            tenure: Some(self.tenure),
+            serving: Some(State::Withdrawn),
+            withdrawal: self.regressed.then_some(Withdrawal::Regression),
+            watermark: self.watermark,
+            phase: Some(Phase::Withdrawn),
+            ..VolumeEntry::unobserved(self.volume, self.shard)
+        }
+    }
+}
+
+/// A store alarm that a sealed report carried.
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    alarm: Alarm,
+    /// The last sealed report held a store alarm of the volume.
+    last: bool,
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -470,30 +544,14 @@ struct Left {
     kept: Stays,
     /// `sealed` is true once a sealed report carried the exit or the final status's entry.
     sealed: bool,
-    /// The claim of a final or last status. An exit stands in each entry of its successor and reads none.
-    claim: Claim,
-}
-
-/// `Claim` orders the kept statuses of one volume, of which a report carries one ([`Left::place`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Claim {
-    /// The last status of a tenure whose entry holds a store alarm of [`Agent::kept_counts`]. A report is owed to it
-    /// at any report period, so it does not expire. The volume's latest one alone holds this claim.
-    Store,
-    /// A sealed report carried another kept status of the volume, with a store alarm or passed over itself, where it
-    /// would have carried this one. It neither expires nor is replaced: a store alarm makes its report a later one
-    /// and takes none away. A volume holds one such status.
-    Passed,
-    /// Every other kept status. It expires a restart grace behind its receipt.
-    Fresh,
 }
 
 #[derive(Debug, Clone)]
 enum Stays {
     Exit(EndedExit),
     Final(Box<Status>, u64),
-    /// `Last` holds a tenure's last status and the time the agent took it. When the tenure ended, one of the
-    /// status's [`Agent::kept_counts`] exceeded its maximum in `Received::sealed`.
+    /// `Last` holds a tenure's last status and the time at which the agent took the status that replaced it. At that
+    /// time one of its [`Agent::kept_counts`] exceeded its maximum in `Received::sealed`.
     Last(Box<Status>, u64),
 }
 
@@ -510,14 +568,6 @@ impl Left {
             Stays::Exit(_) => None,
             Stays::Final(status, _) | Stays::Last(status, _) => Some(status.as_ref()),
         }
-    }
-
-    /// The place of a kept status among those of its volume, of which a report carries the one at the lowest: a
-    /// tenure's last status goes ahead of a start's final status, and within either kind the lesser claim goes
-    /// first. An exit takes no place.
-    fn place(&self) -> Option<(bool, Claim)> {
-        self.last()
-            .map(|_| (matches!(self.kept, Stays::Final(..)), self.claim))
     }
 }
 
@@ -677,6 +727,10 @@ pub struct Agent {
     /// (INCARNATION-ORDER).
     newest: Vec<Newest>,
     left: Vec<Left>,
+    /// The store alarms that wait for a report, one a volume (STORE-ALARM-YIELDS).
+    owed: Vec<Alarm>,
+    /// The store alarms that reports carried: for each volume the last one, and that of its row's tenure.
+    told: Vec<Told>,
     unserved: Vec<Unserved>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
@@ -792,6 +846,8 @@ impl Agent {
             carried: Vec::new(),
             newest: Vec::new(),
             left: Vec::new(),
+            owed: Vec::new(),
+            told: Vec::new(),
             unserved: Vec::new(),
             synced: None,
             gaps: Gaps {
@@ -1161,7 +1217,7 @@ impl Agent {
         };
         // A volume gives a report one candidate, since the report's codec refuses a second entry of one volume, and
         // a latched volume's candidate is its latch. The first `MAX_ENTRIES` candidates that seal are the report's.
-        let (entries, refused): (Vec<VolumeEntry>, u64) = {
+        let (mut entries, refused): (Vec<VolumeEntry>, u64) = {
             // What a candidate seals: its status's own entry with the status's phase and exit label, where that
             // entry encodes.
             let seals = |status: &Status| {
@@ -1244,12 +1300,10 @@ impl Agent {
                     .filter(unlatched)
             };
             let waits = |left: &&Left| {
-                let ahead = |other: &Left| {
-                    other.volume == left.volume
-                        && other.last().is_some()
-                        && other.place() < left.place()
+                let last = |other: &Left| {
+                    other.volume == left.volume && matches!(other.kept, Stays::Last(..))
                 };
-                self.left.iter().any(ahead)
+                matches!(left.kept, Stays::Final(..)) && self.left.iter().any(last)
             };
             let finals = |first: bool| {
                 (self.left.iter().filter(|left| !waits(left)))
@@ -1306,6 +1360,8 @@ impl Agent {
                 })
             }))
         });
+        // A kept alarm's tenure has ended, so its entry produces no owned role's.
+        self.add_alarms(&mut entries);
         let clock = match self.watch.trusts(now, inputs.clock) {
             true => ClockTrust::Trusted,
             false => ClockTrust::Untrusted,
@@ -1353,23 +1409,12 @@ impl Agent {
                         };
                         entries.iter().find(same).map(Self::kept_counts)
                     });
-                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 5])) {
+                    for (sealed, carried) in kept.sealed.iter_mut().zip(carried.unwrap_or([0; 4])) {
                         *sealed = (*sealed).max(carried);
                     }
                 }
-                let passing: Vec<VolumeId> = (self.left.iter())
-                    .filter(|left| left.sealed && left.last().is_some())
-                    .filter(|left| left.claim != Claim::Fresh)
-                    .map(|left| left.volume)
-                    .collect();
                 (self.left).retain(|left| !(left.sealed && left.last().is_some()));
-                for volume in passing {
-                    let waiting = (self.left.iter_mut())
-                        .filter(|left| left.volume == volume && left.last().is_some());
-                    if let Some(next) = waiting.min_by_key(|left| (left.claim, left.place())) {
-                        next.claim = Claim::Passed;
-                    }
-                }
+                self.carried_alarms(&entries);
                 out.report = Some(report);
             }
             Err(refusal) => out.seal_refused = Some(refusal),
@@ -1562,9 +1607,7 @@ impl Agent {
         let grace = self.grace();
         (self.left).retain(|left| match &left.kept {
             Stays::Exit(_) => true,
-            Stays::Final(_, taken) | Stays::Last(_, taken) => {
-                left.claim != Claim::Fresh || now.saturating_sub(*taken) <= grace
-            }
+            Stays::Final(_, taken) | Stays::Last(_, taken) => now.saturating_sub(*taken) <= grace,
         });
         let expired: Vec<VolumeId> = (self.carried.iter())
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)
@@ -1585,7 +1628,8 @@ impl Agent {
 
     /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
     /// grace that runs on it (HELD-RESTART-LATCH), and each exit, final status and last status that the agent
-    /// kept of the volume for a later report. The caller says so where the store those statuses spoke of was
+    /// kept of the volume for a later report, with the volume's kept and told store alarms
+    /// (STORE-ALARM-YIELDS). The caller says so where the store those statuses spoke of was
     /// erased under an agent that runs on, as the lab build's supervisor does where its record reads emptied by
     /// a `reset`: no later seal carries an entry of a status the agent took ahead of the call. The order of
     /// incarnations (INCARNATION-ORDER), the baselines, the progress totals and the counts of refused frames
@@ -1601,6 +1645,8 @@ impl Agent {
         self.unlatch(volume);
         (self.statuses).retain(|kept| kept.status.volume != volume);
         (self.left).retain(|left| left.volume != volume);
+        (self.owed).retain(|owed| owed.volume != volume);
+        (self.told).retain(|told| told.alarm.volume != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's
@@ -1795,6 +1841,16 @@ impl Agent {
                 kept.status.incarnation == status.incarnation
                     && named(status).is_some_and(|tenure| named(&kept.status) == Some(tenure))
             });
+            let counted = continued.or(parked);
+            // A store alarm stays with its row until another tenure or incarnation takes it. A status that names no
+            // tenure leaves it, since the incarnation's tenure can go on behind that status.
+            let goes_on = |alarm: &Alarm| {
+                let same = |kept: &Received| kept.status.incarnation == status.incarnation;
+                standing.is_some_and(same)
+                    && named(status).is_none_or(|tenure| tenure == alarm.tenure)
+            };
+            let alarm = standing.and_then(|kept| kept.alarm);
+            let stated = Self::own_entry(&taken).as_ref().and_then(Alarm::of);
             let received = Received {
                 status: taken,
                 at: now,
@@ -1802,11 +1858,16 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
-                sealed: (continued.or(parked)).map_or([0; 5], |kept| kept.sealed),
+                sealed: counted.map_or([0; 4], |kept| kept.sealed),
+                alarm: stated.or(alarm.filter(goes_on)),
             };
+            let left = alarm.filter(|alarm| !goes_on(alarm));
             let ended = standing.filter(|kept| continued.is_none() && Self::counts_unsealed(kept));
             if let Some(last) = ended.map(|kept| kept.status) {
                 self.keep_last(last, now);
+            }
+            if let Some(alarm) = left {
+                self.owe(alarm);
             }
             match row {
                 Some(at) => {
@@ -1840,10 +1901,8 @@ impl Agent {
     }
 
     /// Returns the counts of `entry` that keep a tenure's last status for a sealed report: refused capture starts,
-    /// failed reads, failed writes, unanswered commands and store alarms, in that order. The store alarms are the
-    /// store client's mark, where it is neither `Unavailable` nor `Clear`, and the withdrawal `Regression`. A tenure
-    /// keeps its first mark and its first withdrawal, so their count never falls within it.
-    fn kept_counts(entry: &VolumeEntry) -> [u64; 5] {
+    /// failed reads, failed writes and unanswered commands, in that order.
+    fn kept_counts(entry: &VolumeEntry) -> [u64; 4] {
         let refused = entry.captures.refused.unwrap_or(0);
         let errors = [
             (entry.read_failed, entry.read_errors),
@@ -1852,72 +1911,94 @@ impl Agent {
         let [reads, writes] =
             errors.map(|(wide, byte)| wide.map(u64::from).or(byte.map(u64::from)).unwrap_or(0));
         let unanswered = entry.unanswered.map_or(0, u64::from);
-        let marked = !matches!(entry.watermark, Watermark::Unavailable | Watermark::Clear);
-        let regressed = entry.withdrawal == Some(Withdrawal::Regression);
-        let alarms = u64::from(marked) + u64::from(regressed);
-        [refused, reads, writes, unanswered, alarms]
+        [refused, reads, writes, unanswered]
     }
 
     fn counts_unsealed(kept: &Received) -> bool {
         let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
-        let counts = own.as_ref().map_or([0; 5], Self::kept_counts);
+        let counts = own.as_ref().map_or([0; 4], Self::kept_counts);
         #[cfg(test)]
         let counts = tests::refused_alone(counts);
         (counts.iter().zip(kept.sealed)).any(|(count, sealed)| *count > sealed)
     }
 
-    /// Keeps `last` for a sealed report, which carries it in place of the volume's row once no kept status stands
-    /// ahead of it ([`Left::place`]). A status whose entry does not encode is not kept and replaces nothing. A
-    /// status that a report passed over stays. Of the volume's others in `left`, `last` replaces the final status, a
-    /// last status with a count where it holds a count itself, and one with a store alarm where it holds an alarm
-    /// itself. A replaced store alarm whose entry holds the volume's latest count stays on for that count. So a
-    /// volume holds four kept statuses at most: one with a store alarm, one passed over, a later last status and a
-    /// later final status.
+    /// The next sealed report uses `last` in place of the volume's row. In `left`, `last` replaces any final status
+    /// or earlier tenure's last status for that volume.
     fn keep_last(&mut self, last: Status, now: u64) {
+        (self.left).retain(|left| !(left.volume == last.volume && left.last().is_some()));
         let own = Self::own_entry(&last);
-        let encodes = |entry: &VolumeEntry| Self::stamped(&last, *entry).encode().is_ok();
-        let Some(own) = own.filter(encodes) else {
+        if own.is_some_and(|entry| Self::stamped(&last, entry).encode().is_ok()) {
+            self.left.push(Left {
+                volume: last.volume,
+                shard: last.shard,
+                incarnation: last.incarnation,
+                kept: Stays::Last(Box::new(last), now),
+                sealed: false,
+            });
+        }
+    }
+
+    /// Keeps `alarm`, of a tenure whose row another tenure or incarnation took, for one later report
+    /// (STORE-ALARM-YIELDS), unless a report carried it. It replaces the volume's earlier one.
+    fn owe(&mut self, alarm: Alarm) {
+        #[cfg(test)]
+        if tests::alarm_unkept() {
             return;
-        };
-        let claim = match Self::kept_counts(&own)[4] {
-            0 => Claim::Fresh,
-            _ => Claim::Store,
-        };
-        // A report carries no row of a volume beside its kept status. So where `last` meets one, no report carried a
-        // count of `last`, and each count above zero is owed one.
-        let counting = |entry: &VolumeEntry| Self::kept_counts(entry)[..4] != [0; 4];
-        let counts = counting(&own);
-        let later =
-            |left: &Left| left.volume == last.volume && left.place() == Some((false, Claim::Fresh));
-        let superseded = counts || self.left.iter().any(later);
-        (self.left).retain_mut(|left| match (&left.kept, left.claim) {
-            _ if left.volume != last.volume => true,
-            (Stays::Exit(_), _) | (_, Claim::Passed) => true,
-            (Stays::Final(..), _) => false,
-            (Stays::Last(..), Claim::Fresh) => !counts,
-            (Stays::Last(..), Claim::Store) if claim == Claim::Fresh => true,
-            (Stays::Last(old, _), Claim::Store) => {
-                left.claim = Claim::Fresh;
-                !superseded && old.entry.as_ref().is_some_and(counting)
+        }
+        if self.told.iter().any(|told| alarm.same(&told.alarm)) {
+            return;
+        }
+        (self.owed).retain(|owed| owed.volume != alarm.volume);
+        self.owed.push(alarm);
+    }
+
+    /// Adds to `entries`, which a report holds without the kept alarms, each of them that has room there
+    /// (STORE-ALARM-YIELDS).
+    fn add_alarms(&self, entries: &mut Vec<VolumeEntry>) {
+        for alarm in &self.owed {
+            let told = |told: &Told| told.last && told.alarm.volume == alarm.volume;
+            if self.told.iter().any(told) {
+                continue;
             }
-        });
-        self.left.push(Left {
-            volume: last.volume,
-            shard: last.shard,
-            incarnation: last.incarnation,
-            kept: Stays::Last(Box::new(last), now),
-            sealed: false,
-            claim,
-        });
+            match (entries.iter()).position(|entry| entry.volume == alarm.volume) {
+                Some(at) if Self::silent(&entries[at]) => entries[at] = alarm.entry(),
+                None if entries.len() < MAX_ENTRIES => entries.push(alarm.entry()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether `entry` says a phase and an exit label alone, as the entry of a start that began again short of
+    /// service does ([`Agent::began_short`]). No alarm row reads it, and each report repeats it while it holds.
+    fn silent(entry: &VolumeEntry) -> bool {
+        let bare = VolumeEntry {
+            phase: entry.phase,
+            ended: entry.ended,
+            ..VolumeEntry::unobserved(entry.volume, entry.shard)
+        };
+        *entry == bare
+    }
+
+    /// Records the store alarms of `entries`, which a sealed report carried. None of them is owed a report any more.
+    fn carried_alarms(&mut self, entries: &[VolumeEntry]) {
+        self.told.iter_mut().for_each(|told| told.last = false);
+        for alarm in entries.iter().filter_map(Alarm::of) {
+            (self.owed).retain(|owed| !owed.same(&alarm));
+            let stands = |told: &Alarm| {
+                let row = |kept: &Received| kept.alarm.is_some_and(|own| own.same(told));
+                self.statuses.iter().any(row)
+            };
+            (self.told).retain(|Told { alarm: told, .. }| {
+                told.volume != alarm.volume || (!told.same(&alarm) && stands(told))
+            });
+            self.told.push(Told { alarm, last: true });
+        }
     }
 
     fn leave(&mut self, status: &Status, now: u64) {
         let own = Self::own_entry(status);
-        let held = |left: &Left| {
-            left.volume == status.volume
-                && matches!(left.kept, Stays::Final(..))
-                && left.claim == Claim::Fresh
-        };
+        let held =
+            |left: &Left| left.volume == status.volume && matches!(left.kept, Stays::Final(..));
         if Self::held_short(status) {
             (self.left).retain(|left| !held(left));
             if own.is_some_and(|entry| Self::stamped(status, entry).encode().is_ok()) {
@@ -1927,7 +2008,6 @@ impl Agent {
                     incarnation: status.incarnation,
                     kept: Stays::Final(Box::new(*status), now),
                     sealed: false,
-                    claim: Claim::Fresh,
                 });
             }
         } else if status.tenure.is_some() {
@@ -1964,7 +2044,6 @@ impl Agent {
                     withdrawal: entry.withdrawal,
                 }),
                 sealed: false,
-                claim: Claim::Fresh,
             });
         let view = self.synced.as_deref().unwrap_or_default();
         let admitted = |left: &Left| !view.iter().any(|listed| Self::passed(left, listed));
