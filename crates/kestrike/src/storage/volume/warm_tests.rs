@@ -5924,7 +5924,9 @@ fn drawn(seed: u64) -> Drawn {
 /// saturated pages, omits those on them and leaves one unit free for each omitted entry. Asserts as premises that
 /// each page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, and that the seeds
 /// give each of four kinds of draw: two entries on a saturated page, two on an unsaturated page beside a saturated
-/// one, a later version off the saturated pages, and both pages saturated. Held to published bytes that differ in
+/// one, a later version off the saturated pages, and both pages saturated. Asserts as a premise of each seed that the
+/// same capture, loaded under empty coverage, omits nothing and serves every drawn entry its bytes, so no entry is
+/// live-only or expired, which a load sets aside whatever its page. Held to published bytes that differ in
 /// one byte of one drawn entry off the saturated pages, the first load fails by the judge's second rule. A storage
 /// draws its hash keys from the host when it starts, so a seed fixes the draw and not the routing of its entries.
 #[test]
@@ -5942,8 +5944,8 @@ fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_th
             false => CoveragePage::default(),
         };
         let pages = paged(value(1, two), value(0, one));
-        let (store, entries, writer) = written_at(&draw.keyed);
-        let mut captured: Vec<_> = (entries.iter())
+        let written = written_at(&draw.keyed);
+        let mut captured: Vec<_> = (written.1.iter())
             .map(|entry| (entry.key, entry.version))
             .collect();
         captured.sort();
@@ -5955,7 +5957,17 @@ fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_th
         let mut published: Vec<_> = (keyed.clone())
             .map(|&(n, _, len)| (key(n), payload(&key(n), &vec![n; len])))
             .collect();
-        let (counts, shown) = loaded_on(narrow, (store, entries, writer), &pages);
+        let empty = paged(CoveragePage::default(), CoveragePage::default());
+        let (counts, shown) = loaded_on(narrow, written.clone(), &empty);
+        assert_eq!(
+            (
+                (counts.installed, counts.omitted, counts.freed),
+                judged(&shown, &empty, &published)
+            ),
+            ((draw.keyed.len() as u64, 0, 0), Ok(())),
+            "premise: every drawn entry is served under empty coverage, seed {seed}: {draw:?}"
+        );
+        let (counts, shown) = loaded_on(narrow, written, &pages);
         assert_eq!(
             judged(&shown, &pages, &published),
             Ok(()),
