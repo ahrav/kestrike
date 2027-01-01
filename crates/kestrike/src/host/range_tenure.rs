@@ -34,8 +34,8 @@ pub const TABLE_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
 pub enum Place {
     Volume,
     Owner,
-    /// The release of the volume or of the owner unwound and dropped the driver, or the connect unwound and
-    /// returned none.
+    /// The release of the volume or of the owner unwound and dropped the driver, or the connect unwound behind
+    /// its take of the leased driver and dropped it.
     Unwound,
     Driver,
     Port,
@@ -189,8 +189,17 @@ where
             (None, None)
         }
         Held::Unwound(transport) => {
-            stuck.push(Stuck::at(Place::Unwound, None));
-            (None, transport)
+            // The frame that unwound dropped what it held. A connect that unwound ahead of its take of the
+            // leased driver left that driver with the lender: the connect attaches no other controller, so
+            // the stop of that driver is the range's whole proof. Where the lender holds none, a release
+            // or a connect took the driver and dropped it, and no stop of it is proven.
+            match devices.unconnected() {
+                Some(disk) => (Some(devices.driver(disk)), transport),
+                None => {
+                    stuck.push(Stuck::at(Place::Unwound, None));
+                    (None, transport)
+                }
+            }
         }
     };
     let proof = match driver.transpose() {
@@ -313,3 +322,7 @@ impl<'b, 'e> From<Handed<Burst<'b, EnaPort<'e>>, EnaPort<'e>>> for Returned<'b, 
         }
     }
 }
+
+#[cfg(test)]
+#[path = "range_tenure_tests.rs"]
+mod tests;

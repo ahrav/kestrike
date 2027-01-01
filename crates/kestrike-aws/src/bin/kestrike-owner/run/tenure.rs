@@ -1009,9 +1009,19 @@ where
                     Held::Owner(_) => {
                         unproven.hold("an owner that did not shut down keeps its driver")
                     }
-                    Held::Unwound(_) => {
-                        unproven.hold("a release or a connect that unwound left no proven stop")
-                    }
+                    // A frame that unwound dropped what it held. A connect reads ahead of its take of the
+                    // stage's handle and attaches no controller of its own, so a handle the stage still
+                    // holds is the one controller of this run, and its stop below is the whole proof. Where
+                    // the stage holds none, a release or a connect took the handle and dropped its driver
+                    // unstopped.
+                    Held::Unwound(transport) => match (stage.take(), transport) {
+                        (Some(pending), Some(transport)) => {
+                            (Some(LabHanded::Pending(pending)), transport)
+                        }
+                        _ => {
+                            unproven.hold("a release or a connect that unwound left no proven stop")
+                        }
+                    },
                 };
                 if let Some(handed) = handed
                     && let Err(cause) = stage.halt(handed)

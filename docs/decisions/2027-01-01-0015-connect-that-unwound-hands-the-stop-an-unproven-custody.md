@@ -32,9 +32,16 @@ What a caller sees, each a change of behavior:
   program's lab build compiles) reads
   `a release or a connect that unwound left no proven stop`, and the stop
   of several owners (`crates/kestrike/src/host/range_tenure.rs`) reads
-  `the release of its volume or its owner, or its connect, unwound`. An
-  owner program whose connect unwound keeps its custody in its stop, where
-  it returned its transport to its release before.
+  `the release of its volume or its owner, or its connect, unwound`. Each
+  of the two first asks for the handle that no connect took: the stop of
+  several owners asks its lender for the leased driver, stops it ahead of
+  the port and credits its proof, and the owner program's stop halts the
+  handle that its stage still holds. Where the handle is there, the connect
+  unwound ahead of its take and attached no other controller, so the stop
+  goes on as behind a connect that never ran. Where it is gone, a release
+  or a connect took it and dropped its driver: the stop of several owners
+  reports the unwind, and the owner program keeps its custody, where it
+  returned its transport to its release before.
 
 What stays: an end whose connect never ran hands no custody of a disk and,
 where it does not park, runs no stop; an end whose connect returned an

@@ -53,7 +53,7 @@ use crate::net::owner_tests::{Mux, collect, sourced_client};
 use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Client as Peer, Outcome as Fetched, Releases, RequestId, SessionState};
 use crate::storage::device::DeviceStatus;
-use crate::storage::device::connect::ConnectError;
+use crate::storage::device::connect::{ConnectError, SingleConnected};
 use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
 use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Interval};
@@ -254,10 +254,26 @@ fn bare(disk: SimDisk, own: Pair, connects: Rc<Cell<u32>>) -> impl Connect<SimDi
     }
 }
 
+/// An admitted connector that counts its call and unwinds with the driver in hand: it returns neither a
+/// driver nor an attach error.
+fn unwinding(disk: SimDisk, _: Pair, connects: Rc<Cell<u32>>) -> impl Connect<SimDisk> {
+    Admitted(move |_| -> SingleConnected<SimDisk> {
+        let _in_hand = &disk;
+        connects.set(connects.get() + 1);
+        std::panic::resume_unwind(Box::new("the connect unwound"))
+    })
+}
+
 struct Sours;
+
+thread_local! {
+    /// The drops of [`Sours`] on this thread, each of which unwound.
+    static SOURED: Cell<u32> = const { Cell::new(0) };
+}
 
 impl Drop for Sours {
     fn drop(&mut self) {
+        SOURED.set(SOURED.get() + 1);
         panic!("the drop of the admission's capture unwinds");
     }
 }
@@ -660,8 +676,10 @@ where
             Held::Table { .. } => ("table", false),
             Held::Volume { .. } => ("volume", false),
             Held::Owner(_) => ("owner", false),
-            Held::Unwound(_) => ("unwound", false),
+            Held::Unwound(Some(_)) => ("unwound", false),
+            Held::Unwound(None) => ("unwound, with no transport", false),
         };
+        assert!(custody.get().is_none(), "the caller's stop ran twice");
         custody.set(Some(name));
         let status = *link.status.hold();
         told_ahead.set(status.is_some_and(|status| status.phase == Phase::Parked));
@@ -1879,6 +1897,42 @@ fn an_early_end_drops_its_clock_connect_and_admission_in_order_and_counts_on_the
             );
             assert_eq!(ran.unheld, quietly.then_some(parked), "{arm}");
         }
+    }
+}
+
+/// The mark of a connect that unwound reaches the caller's stop through an end that a second unwind changes.
+/// A fresh role of single reach runs an admitted connector that counts its call and unwinds, behind the
+/// admission that its sequence called ahead of its bump. The recovery then drops the admission closure inside a
+/// boundary of its own, and that capture's drop unwinds too: the end is built again with what it carried. The
+/// caller is told of the refused open, and its stop runs once with the custody of an unwind and the transport,
+/// on each reach. An incarnation whose fencer marks the connect of a reserving fencer alone, or whose end loses
+/// the mark as that second unwind changes it, reads the connect as one that never ran and runs no stop here.
+#[test]
+fn an_admitted_connect_that_unwinds_reaches_the_stop_beside_an_admission_whose_drop_unwinds() {
+    for reach in [instance(), attached()] {
+        let (store, mut local) = fresh_at(reach);
+        let device = media(MEDIA);
+        let handed = (Handed::Single(reach), true);
+        let world = (&store, &device);
+        let soured = SOURED.get();
+        let ran = incarnation_over(world, &mut local, handed, Drive::Stops, unwinding);
+        assert_eq!(
+            (ran.admits, ran.connects, SOURED.get() - soured),
+            (1, 1, 1),
+            "{reach:?}: premise: the sequence admitted, its connect ran once, and the admission's capture \
+             unwound as it dropped"
+        );
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Unwound), "{reach:?}");
+        assert_eq!(
+            ran.open,
+            Opening::Refused(Cause::Exit(Exit::Rerun(Rerun::Unwound))),
+            "{reach:?}: the refused open's cause is the exit under both unwinds"
+        );
+        assert_eq!(
+            ran.custody,
+            Some("unwound"),
+            "{reach:?}: one stop, with the custody of an unwind and the transport"
+        );
     }
 }
 
