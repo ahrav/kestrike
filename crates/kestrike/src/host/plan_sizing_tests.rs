@@ -5653,7 +5653,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
     }
 
     let ends = delta - margin;
-    let paced_s = ends / 6;
     page.states(&format!(
         "**The changes that end a tenure that takes each block once:** {} over a region of {}, one for each delta \
          block ahead of the roll's {}, where each change takes a block of its own, and {} over one of {}.",
@@ -5881,23 +5880,29 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(bytes, million),
         grouped(writes)
     ));
-    let rent = |start: u64| (owners * start + paced_s / 2) / paced_s;
+    let worked_s = (example.delta_blocks - margin) / 6;
+    let rent = |start: u64| (owners * start + worked_s / 2) / worked_s;
     let quota = 40_000_u64;
     page.states(&format!(
         "so `N` owners whose tenures last `T` seconds ask the table `N x U / T` write units a second for their \
          starts, where `U` is the write units of one start: {} on 430 full pages and {} at three quarters. For the \
-         {owners} owners at 6 blocks a second, tenures of {} s, that is {} write units a second on full pages and {} at \
-         three quarters, beside the writes of their changes. The provider's default quota for one table is {} \
-         write units a second, by its quotas page as read on 28 December 2026, and it is adjustable: it carries \
+         {owners} owners at 6 blocks a second over their {} delta blocks, tenures of {} s, that is {} write units a \
+         second on full pages and {} at three quarters, beside the writes of their changes. The provider's default quota for one table is {} \
+         write units a second, by its quotas page of 28 December 2026, and it is adjustable: it carries \
          the starts of {} such owners on full pages and of {} at three quarters.",
         grouped(whole),
         grouped(quarters),
-        grouped(paced_s),
+        grouped(example.delta_blocks),
+        grouped(worked_s),
         grouped(rent(whole)),
         grouped(rent(quarters)),
         grouped(quota),
-        quota * paced_s / whole,
-        quota * paced_s / quarters
+        grouped(quota * worked_s / whole),
+        grouped(quota * worked_s / quarters)
+    ));
+    page.states(&format!(
+        "at 54 blocks a second they ask nine times as much, {} write units a second on full pages",
+        grouped(owners * whole * 54 / (example.delta_blocks - margin))
     ));
     let sparse = (3 * (coverage_ceiling() / 2_400) / 4) as usize;
     let prices = [6_401, 2_688, sparse].map(|entries| units(1, entries, 1024));
