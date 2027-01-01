@@ -30,8 +30,15 @@ use super::{
     Builder, EXTENT_PAYLOAD, PromiseError, ReserveError, SLOTS, TestPlatform, budget, one,
 };
 use super::{Storage, WorkBudget, counts, snapshot, storage_with};
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/escrow.qnt");
+/// The model's `step`, whose seven choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet k = BUILDERS.oneOf()
+    nondet n = SIZES.oneOf()
+    any {promise(k, n), place(k), cancel(k), release(k), service, claim, unclaim}
+  }";
 const STATE: &str = "escrowCase::escrow::st";
 const EVENT: &str = "escrowCase::escrow::ev";
 const FIXTURES: [(&str, &str); 14] = [
@@ -383,8 +390,17 @@ fn cut(ev: &Event) -> &'static str {
     }
 }
 
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed
+/// declaration in a comment.
+#[test]
+fn an_escrow_step_that_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
 #[test]
 fn committed_escrow_traces_replay_and_reach_every_step_choice() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let events = replay(json, Driver::Faithful).unwrap_or_else(|e| panic!("{name}: {e}"));

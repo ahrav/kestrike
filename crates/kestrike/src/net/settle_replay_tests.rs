@@ -38,6 +38,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::replay_trace;
 use crate::storage::EngineBudget;
 
 use super::datagram::PeerId;
@@ -45,6 +46,38 @@ use super::namespace::{Cached, Namespace, Operated, Operation, Refusal, Route};
 use super::requests::{GENERATION_LIMIT, RequestId, RequestPressure, RequestTable};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/settle.qnt");
+/// The model's `step`, whose nine choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = any {
+    {
+      nondet g = GENS.oneOf()
+      nondet h = HANDLES.oneOf()
+      admit(g, h)
+    },
+    {
+      nondet g = GENS.oneOf()
+      refuse(g)
+    },
+    {
+      nondet g = GENS.oneOf()
+      nondet keep = Set(false, true).oneOf()
+      settle(g, keep)
+    },
+    end,
+    unbind,
+    {
+      nondet h = HANDLES.oneOf()
+      release(h)
+    },
+    replace,
+    {
+      nondet g = GENS.oneOf()
+      route(g)
+    },
+    {
+      nondet g = GENS.oneOf()
+      supersede(g)
+    },
+  }";
 
 /// The model's `HANDLES` size and its `LIMIT`.
 const TABLE: u32 = 2;
@@ -398,9 +431,12 @@ fn trace(name: &str) -> &'static str {
 }
 
 /// Every committed trace replays with the namespace equal to the model after every action, and together the traces
-/// take `init`, every choice of the model's `step` and every outcome an action records.
+/// take `init`, every choice of the model's `step` and every outcome an action records. The model's text holds the
+/// `step` that [`ACTIONS`] is written for.
 #[test]
 fn committed_settle_traces_replay() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let mut taken: Vec<(String, String)> = Vec::new();
     for (name, trace) in TRACES {
         let actions =
@@ -419,6 +455,13 @@ fn committed_settle_traces_replay() {
             "{outcome} is replayed"
         );
     }
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn a_settle_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Planted `Settling::WhenFree`: a driver that drops a settle while a request holds the binding records no refused

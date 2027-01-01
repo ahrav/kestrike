@@ -99,20 +99,62 @@ const MODEL: &[u8] = include_bytes!("../../../../quint/standbys.qnt");
 /// The model's `step`, whose ten choices the replay drives.
 const STEP: &str = "  action step = any {beginStep, procStep, faultStep, deliver, hostStep, evidenceStep, attachStep, endStep,
     tenureStep, flipStep}";
-/// The lines under each action that `step` names, but `deliver`, behind the action's name.
+/// The body of each action that `step` names, but `deliver`, which draws nothing, behind the action's name.
 const WRAPPED: [(&str, &str); 9] = [
-    ("beginStep", "    begin(r, op, s, h)"),
-    ("procStep", "    any {request(r), crash(r)}"),
-    ("faultStep", "    unknown(r, fault)"),
-    ("hostStep", "    any {lose(h), occupy(h)}"),
-    ("evidenceStep", "    any {learn(r, h), suspect(r, h)}"),
-    ("attachStep", "    attachEnds(s, h, completes)"),
-    ("endStep", "    any {endRead(s, h), endWrite(s, h)}"),
+    (
+        "beginStep",
+        "    nondet r = RECS.oneOf()
+    nondet op = OPS.oneOf()
+    nondet s = SHARDS.oneOf()
+    nondet h = hostArgs(op).oneOf()
+    begin(r, op, s, h)",
+    ),
+    (
+        "procStep",
+        "    nondet r = RECS.oneOf()
+    any {request(r), crash(r)}",
+    ),
+    (
+        "faultStep",
+        "    nondet r = RECS.oneOf()
+    nondet fault = FAULTS.oneOf()
+    unknown(r, fault)",
+    ),
+    (
+        "hostStep",
+        "    nondet h = HOSTS.oneOf()
+    any {lose(h), occupy(h)}",
+    ),
+    (
+        "evidenceStep",
+        "    nondet r = RECS.oneOf()
+    nondet h = HOSTS.oneOf()
+    any {learn(r, h), suspect(r, h)}",
+    ),
+    (
+        "attachStep",
+        "    nondet s = SHARDS.oneOf()
+    nondet h = HOSTS.oneOf()
+    nondet completes = Set(true, false).oneOf()
+    attachEnds(s, h, completes)",
+    ),
+    (
+        "endStep",
+        "    nondet s = SHARDS.oneOf()
+    nondet h = HOSTS.oneOf()
+    any {endRead(s, h), endWrite(s, h)}",
+    ),
     (
         "tenureStep",
-        "    any {bump(s), fresh(s), takeover(s), transfer(s)}",
+        "    nondet s = SHARDS.oneOf()
+    any {bump(s), fresh(s), takeover(s), transfer(s)}",
     ),
-    ("flipStep", "    flip(s, h)"),
+    (
+        "flipStep",
+        "    nondet s = SHARDS.oneOf()
+    nondet h = HOSTS.oneOf()
+    flip(s, h)",
+    ),
 ];
 const ST: &str = "standbysCase::standbys::st";
 const EV: &str = "standbysCase::standbys::ev";
@@ -2191,8 +2233,8 @@ fn negative_control_a_standbys_model_whose_step_holds_one_more_choice_is_refused
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
-/// A text of the model that keeps the lines under an action of `step` in a comment or in another action alone, or
-/// whose named action holds them twice, is refused.
+/// A text of the model that keeps the body of an action of `step` in a comment or in another action alone, or
+/// whose named action holds it twice or with another line, is refused.
 #[test]
 fn negative_control_a_standbys_model_whose_wrapped_choice_is_a_comment_is_refused() {
     replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);

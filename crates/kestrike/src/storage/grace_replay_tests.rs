@@ -303,13 +303,33 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 
 /// The line of the model's `step`: the eleven choices that `committed_grace_traces_replay_against_the_grace_words` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {somePin, someObserve, someUnpin, remove, retire, elsewhere, begin, visit, complete, release, reuse}";
+/// The body of each action that draws its reader for `step`, behind the action's name.
+const WRAPPED: [(&str, &str); 3] = [
+    (
+        "somePin",
+        "    nondet r = READERS.oneOf()
+    pin(r)",
+    ),
+    (
+        "someObserve",
+        "    nondet r = READERS.oneOf()
+    observe(r)",
+    ),
+    (
+        "someUnpin",
+        "    nondet r = READERS.oneOf()
+    unpin(r)",
+    ),
+];
 
-/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
+/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for and the bodies of the actions that `step` wraps its choices in.
 #[test]
 fn committed_grace_traces_replay_against_the_grace_words() {
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     assert_eq!(
-        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
-        Ok(())
+        WRAPPED.map(|body| replay_trace::wrapped_choice(model, body)),
+        [Ok(()); WRAPPED.len()]
     );
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
@@ -619,10 +639,11 @@ fn negative_control_a_negative_release_stamp_fails_at_its_step() {
     }
 }
 
-/// A text of the model whose `step` holds one more choice is refused, also beside the committed line in a comment.
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed line in a comment. So is one whose `step` names an action of another body than its wrapper's.
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 /// The steps of a trace that `grace_fixtures` writes under a seed.

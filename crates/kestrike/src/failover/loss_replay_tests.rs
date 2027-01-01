@@ -55,14 +55,44 @@ use crate::storage::store_tests::record;
 const MODEL: &[u8] = include_bytes!("../../../../quint/loss.qnt");
 /// The model's `step`, whose six choices the replay drives.
 const STEP: &str = "  action step = any {starts, requests, calls, health, hosts, hands}";
-/// The lines under each action that `step` names, behind the action's name.
+/// The body of each action that `step` names, behind the action's name.
 const WRAPPED: [(&str, &str); 6] = [
-    ("starts", "    begin(p, op, shard)"),
-    ("requests", "    any {request(p), unknown(p), crash(p)}"),
-    ("calls", "    call(p, result, reply)"),
-    ("health", "    any {lose(v), impair(v), recover(v)}"),
-    ("hosts", "    hostLoss(h)"),
-    ("hands", "    typed(op, shard, vol)"),
+    (
+        "starts",
+        "    nondet p = PROCS.oneOf()
+    nondet op = OPS.oneOf()
+    nondet shard = SHARDS.oneOf()
+    begin(p, op, shard)",
+    ),
+    (
+        "requests",
+        "    nondet p = PROCS.oneOf()
+    any {request(p), unknown(p), crash(p)}",
+    ),
+    (
+        "calls",
+        "    nondet p = PROCS.oneOf()
+    nondet result = RESULTS.oneOf()
+    nondet reply = Set(true, false).oneOf()
+    call(p, result, reply)",
+    ),
+    (
+        "health",
+        "    nondet v = volumes.keys().oneOf()
+    any {lose(v), impair(v), recover(v)}",
+    ),
+    (
+        "hosts",
+        "    nondet h = HOSTS.oneOf()
+    hostLoss(h)",
+    ),
+    (
+        "hands",
+        "    nondet op = TYPED.oneOf()
+    nondet shard = SHARDS.oneOf()
+    nondet vol = volumes.keys().oneOf()
+    typed(op, shard, vol)",
+    ),
 ];
 const ST: &str = "lossCase::loss::st";
 macro_rules! fixtures {
@@ -1874,8 +1904,8 @@ fn negative_control_a_loss_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
-/// A text of the model that keeps the lines under an action of `step` in a comment or in another action alone, or
-/// whose named action holds them twice, is refused.
+/// A text of the model that keeps the body of an action of `step` in a comment or in another action alone, or
+/// whose named action holds it twice or with another line, is refused.
 #[test]
 fn negative_control_a_loss_model_whose_wrapped_choice_is_a_comment_is_refused() {
     replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);

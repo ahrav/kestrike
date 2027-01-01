@@ -30,6 +30,20 @@ use crate::replay_trace::{self, Trace, fixtures, n, step_line};
 const MODEL: &[u8] = include_bytes!("../../../../../quint/extent.qnt");
 /// The model's `step`, whose two choices the replay drives.
 const STEP: &str = "  action step = any {someReserve, someRelease}";
+/// The body of both, behind each one's name.
+const WRAPPED: [(&str, &str); 2] = [
+    (
+        "someReserve",
+        "    nondet n = Set(1, 2, 3).oneOf()
+    reserve(n)",
+    ),
+    (
+        "someRelease",
+        "    nondet start = 0.to(N).oneOf()
+    nondet len = Set(1, 2, 3).oneOf()
+    release(start, len)",
+    ),
+];
 const STATE: &str = "extentCase::extent::st";
 /// The model's volume, in units.
 const UNITS: u64 = 8;
@@ -303,7 +317,12 @@ fn committed_extent_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init` and both choices of the model's `step`, each a wrapper that draws its action's arguments.
-    assert_eq!(step_line(std::str::from_utf8(MODEL).unwrap(), STEP), Ok(()));
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(step_line(model, STEP), Ok(()));
+    assert_eq!(
+        WRAPPED.map(|body| replay_trace::wrapped_choice(model, body)),
+        [Ok(()); WRAPPED.len()]
+    );
     assert_eq!(
         reached,
         BTreeSet::from(
@@ -322,10 +341,11 @@ fn committed_extent_traces_replay_and_reach_every_step_choice() {
 }
 
 /// A text of the model whose `step` holds one more choice is refused, also beside the committed
-/// declaration in a comment.
+/// declaration in a comment. So is one whose `step` names a wrapper of another body.
 #[test]
 fn negative_control_an_extent_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 #[test]
