@@ -1,6 +1,6 @@
-//! The record write that asks the allocator for nothing ([`Mappings::write_bytes_unowned`]): the steps it reaches and the entry it leaves beside the held directory's write, the thread's count of allocation calls across it and across each of its refusals, what a refused step leaves at the record's name and at the staging name, and the names it refuses ahead of every step.
+//! The record write that asks the allocator for nothing ([`Mappings::write_bytes_unowned`]): the steps it reaches and the entry it leaves beside the held directory's write, what a refused step leaves at the record's name and at the staging name, and the names it refuses ahead of every step.
 //!
-//! Each case counts the calling thread's allocation calls around the write. The script of record steps that a case installs has its room made ahead of the count, so the count is the write's own.
+//! The calling thread's allocation calls are counted around a write whose every step answers, around each write that a scripted step refuses and the write behind it, around the write into a directory that is gone, and around the write that meets a staging name another file took ahead of it. The script of record steps that such a case installs has its room made ahead of the count, so the count is the write's own. No count stands around a name the write refuses, around the longest name it takes, or around the write whose staging name another file takes behind its link.
 
 use std::fs;
 
@@ -8,7 +8,7 @@ use super::super::held_directory::HeldDirectory;
 use super::super::record_step::{Reached, RecordStep, SCRIPT, Script, Scripted};
 use super::{LINKED, Mappings};
 
-/// A scratch directory of one case's own, of mode 0700, under the cases' base. The helper of this form in `bind::mappings_tests` is private to its file, which `verification/recovery-and-handoff/project.yaml` lists among its frozen paths, so this file holds its own.
+/// A scratch directory of one case's own, of mode 0700, under the cases' base.
 fn scratch(name: &str) -> std::path::PathBuf {
     crate::scratch::own_dir(
         &super::super::fixture::temp_base(),

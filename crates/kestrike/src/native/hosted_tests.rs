@@ -2408,6 +2408,11 @@ fn a_start_whose_function_s_clear_cannot_be_shown_is_contained_and_parks_behind_
         let ended = started_over(unwritable, false, start, &state, UNROUTED, held_pool, &four);
         let named = ["Stations", "HeaderPool"];
         let parked = contained(ended, &state, named, "behind an attached port");
+        assert_eq!(
+            value(&record(&state, "end"), "second"),
+            "2048kB:6,1048576kB:0",
+            "behind an attached port: the second count, read where the release began"
+        );
         assert_eq!(parked.command, Some(QUIET), "the port's own clear");
         let _ = std::fs::remove_dir_all(&state);
 

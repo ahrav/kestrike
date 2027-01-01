@@ -50,6 +50,10 @@ const REFUSED: &str = "native::hosted_tests::boot_mark::a_failed_start_over_a_li
 #[cfg(all(debug_assertions, not(loom)))]
 const RECORDED: &str = "native::hosted_tests::boot_mark::a_refused_attach_over_a_live_function_publishes_its_end_record_with_every_allocation_refused";
 #[cfg(all(debug_assertions, not(loom)))]
+const COUNTED: &str = "native::hosted_tests::boot_mark::a_refused_registration_over_a_live_function_publishes_its_end_record_with_every_allocation_refused_from_the_count_behind_the_probe";
+#[cfg(all(debug_assertions, not(loom)))]
+const SERVED: &str = "native::hosted_tests::boot_mark::a_serve_whose_attach_is_refused_over_a_live_function_publishes_its_end_record_with_every_allocation_refused";
+#[cfg(all(debug_assertions, not(loom)))]
 const UNPUBLISHED: &str = "native::hosted_tests::boot_mark::a_contained_start_whose_record_s_publication_fails_parks_both_its_threads_with_a_whole_record_or_none";
 #[cfg(all(debug_assertions, not(loom)))]
 const SWEPT: &str = "native::hosted_tests::boot_mark::a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base";
@@ -82,7 +86,12 @@ struct Site {
 
 impl Site {
     fn new() -> Self {
-        let client = Client::new("start-fail", false);
+        Self::of("start-fail")
+    }
+
+    /// [`Site::new`] for a client of the step `word`.
+    fn of(word: &str) -> Self {
+        let client = Client::new(word, false);
         let inventory = mappings(false).write(&client.bound.join("mappings"));
         inventory.expect("the case writes its own inventory");
         let (host, root) = host();
@@ -184,6 +193,19 @@ fn started_over(
     script: (Stage, Option<Plant>),
     outcomes: Vec<(RecordStep, Outcome)>,
 ) -> Exited {
+    let counts = counted(site.entry());
+    started_counting(site, words, scene, script, outcomes, counts)
+}
+
+/// [`started_over`] with `counts` as the start's count reader and the marks that reader notes.
+fn started_counting(
+    site: &Site,
+    words: &Start,
+    scene: Scene,
+    script: (Stage, Option<Plant>),
+    outcomes: Vec<(RecordStep, Outcome)>,
+    (counts, marks): (super::Counts, Marks),
+) -> Exited {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let listener = Rc::clone(&heard);
     HEARD.set(Some(Box::new(move |line: &str| {
@@ -191,9 +213,8 @@ fn started_over(
     })));
     let ((out, _), (err, said)) = (Kept::over(&words.state), Kept::over(&words.state));
     let scene = Arc::new(scene);
-    let (counts, marks) = counted(site.entry());
     let prepare = scripting(&scene, script, outcomes);
-    let start = (Kind::StartFail, words);
+    let start = (site.client.kind, words);
     let swept = Box::new(std::io::sink());
     let streams = Streams { out, err, swept };
     let status = hosted_native(
@@ -546,6 +567,10 @@ fn parked_in_reach(fault: Option<Plant>) -> ([Park; 2], usize, [String; 2]) {
     );
     let published = record(state, "end");
     let named = ["failed", "held"].map(|key| value(&published, key));
+    assert!(
+        !state.join("ready").exists(),
+        "a start that did not come up leaves no ready record"
+    );
     assert!(!start.is_finished(), "the start ended behind its park");
     std::mem::forget(start);
     (parks, given_back, named)
@@ -634,6 +659,16 @@ struct Parks {
     steps: OnceLock<Arc<Steps>>,
 }
 
+/// A case's act at a count reader's read, with the reads of its thread that stand ahead of that read.
+#[cfg(all(debug_assertions, not(loom)))]
+type AtCount = (usize, Box<dyn FnMut()>);
+
+#[cfg(all(debug_assertions, not(loom)))]
+thread_local! {
+    /// A case's act as the last act of a count reader's read on this thread, with the reads of this thread that stand ahead of that one: [`parks_under_a_refusal`]'s reader counts them down and makes the act once.
+    static AT_COUNT: RefCell<Option<AtCount>> = const { RefCell::new(None) };
+}
+
 /// A park's notice as a number: 1 for a function in reach, 2 for a containment, 3 for another.
 #[cfg(all(debug_assertions, not(loom)))]
 fn notice(why: &str) -> usize {
@@ -688,9 +723,10 @@ fn file_size_limit(to: Option<libc::rlim_t>) -> libc::rlim_t {
     stood
 }
 
-/// Runs a `start-fail` through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on, with `script` as the stage that refuses and what the script plants. `armed` runs on the polling thread where it has built its scripted process, and sets the place at which the case refuses every allocation of the process; the refusal then stands until both threads have parked. The start's function answers that it is not shown stopped, so the start is contained. Asserts what the claim of such a start is: the polling thread parks with the notice of a function in reach and the starter with the contained notice; the starter had parked, which it does only behind the containment's notice, where the record's write reached its first step; the polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked; none of the starter's requests was refused, and each one it made under the refusal would have been; the function was asked once and reads as it stood; and the mark stands. `named` is the stage that the start's `end` record names as refused and the stage it names as held, `none` for a release that ran to its end. `unwritten` is what the case has the record's publication meet, `None` for a publication whose every step answers: the state directory then holds that record where both threads have parked, and the program's one reader takes it as whole. A step that refuses ahead of the rename, the file size limit and a sync that never returns leave no record and no staged file; a step that refuses behind the rename leaves the record whole. In a sync that never returns the polling thread stands for good in the place of parking, and the starter has parked all the same. `whole` says what the release gave back by then, read from the stages' record of their release steps and from the platform of the start's arena: with it, the release ran to its end ahead of the asking, the arena given back and no range of it left mapped; without it, the release is held at its port's stop, with no release step of the stages recorded, so no finish of the environment, no arena given back, no unmap taken, and the arena mapped.
+/// Runs the start that `word` names, a `start-fail` or a `serve`, through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on, with `script` as the stage that refuses and what the script plants. `armed` runs on the polling thread where it has built its scripted process, and sets the place at which the case refuses every allocation of the process; the refusal then stands until both threads have parked. The start's function answers that it is not shown stopped, so the start is contained. Asserts what the claim of such a start is: the polling thread parks with the notice of a function in reach and the starter with the contained notice; the starter had parked, which it does only behind the containment's notice, where the record's write reached its first step; the polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked; none of the starter's requests was refused, and each one it made under the refusal would have been; the function was asked once and reads as it stood; and the mark stands. `named` is the stage that the start's `end` record names as refused and the stage it names as held, `none` for a release that ran to its end. `unwritten` is what the case has the record's publication meet, `None` for a publication whose every step answers: the state directory then holds that record where both threads have parked, and the program's one reader takes it as whole. A step that refuses ahead of the rename, the file size limit and a sync that never returns leave no record and no staged file; a step that refuses behind the rename leaves the record whole. In a sync that never returns the polling thread stands for good in the place of parking, and the starter has parked all the same. `whole` says what the release gave back by then, read from the stages' record of their release steps and from the platform of the start's arena: with it, the release ran to its end ahead of the asking, the arena given back and no range of it left mapped; without it, the release is held at its port's stop, with no release step of the stages recorded, so no finish of the environment, no arena given back, no unmap taken, and the arena mapped.
 #[cfg(all(debug_assertions, not(loom)))]
 fn parks_under_a_refusal(
+    word: &'static str,
     script: (Stage, Option<Plant>),
     armed: impl FnOnce(&Process, Box<dyn FnMut()>) + Send + 'static,
     whole: bool,
@@ -703,7 +739,7 @@ fn parks_under_a_refusal(
     const ORDER: Ordering = Ordering::SeqCst;
     /// The polling thread's word where it stands in a sync that never returns, in the place of a park's notice.
     const IN_ITS_SYNC: usize = 4;
-    let site = Arc::new(Site::new());
+    let site = Arc::new(Site::of(word));
     let parks = Arc::new(Parks::default());
     // The process's file size limit as it stands, which the case puts back behind both parks.
     let limit = file_size_limit(None);
@@ -776,7 +812,25 @@ fn parks_under_a_refusal(
             built: Mutex::new(Some(Box::new(built))),
             ..Scene::default()
         };
-        started_over(&given, &given.client.start, live, script, outcomes);
+        let (counts, marks) = counted(given.entry());
+        // The count reader's last act on this start's polling thread, where a case armed one there: the act stands behind the read and ahead of everything the start does with the count.
+        let counts = reader(move || {
+            let read = (counts.lock().unwrap())();
+            let due = AT_COUNT.with_borrow_mut(|armed| match armed {
+                Some((0, _)) => armed.take(),
+                Some((ahead, _)) => {
+                    *ahead -= 1;
+                    None
+                }
+                None => None,
+            });
+            if let Some((_, mut act)) = due {
+                act();
+            }
+            read
+        });
+        let words = &given.client.start;
+        started_counting(&given, words, live, script, outcomes, (counts, marks));
     });
     let parked = |thread: &AtomicUsize| thread.load(ORDER) != 0;
     let both = super::reaches(|| parked(&parks.polling) && parked(&parks.starter));
@@ -876,10 +930,11 @@ fn parks_under_a_refusal(
             "the start's end record stands where both threads have parked"
         );
         let published = record(state, "end");
+        let [refused, kept] = named;
         assert_eq!(
-            ["failed", "held"].map(|key| value(&published, key)),
-            named,
-            "the stage the record names as refused and the stage it names as held"
+            ["word", "ready", "failed", "held"].map(|key| value(&published, key)),
+            [word, "false", refused, kept],
+            "the record's word, that the start was not ready, the stage it names as refused and the stage it names as held"
         );
         // The program's one reader takes the record as whole: `check`, over the start's first count as the host's, judges the record's release where it names a stage as held and the start's own rule where it names none. A record the reader rejects reads `check:record`.
         let (_, said) = check(Ok((&held(state), trusted())), &mut || free(10));
@@ -896,6 +951,10 @@ fn parks_under_a_refusal(
         let stands = ["end", "end.tmp"].map(|name| state.join(name).exists());
         assert_eq!(stands, [false; 2], "no record and no staged file");
     }
+    assert!(
+        !state.join("ready").exists(),
+        "a start that did not come up leaves no ready record"
+    );
     assert!(!start.is_finished(), "the start ended behind its park");
     std::mem::forget(start);
 }
@@ -919,7 +978,8 @@ fn a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocat
             process.script.initialization.replace(Some(initialization));
         };
         let named = ["Environment", "none"];
-        parks_under_a_refusal((Stage::Environment, None), armed, true, named, None);
+        let failed = (Stage::Environment, None);
+        parks_under_a_refusal("start-fail", failed, armed, true, named, None);
     });
 }
 
@@ -939,7 +999,57 @@ fn a_refused_attach_over_a_live_function_publishes_its_end_record_with_every_all
         };
         let identity = Some(Plant::Attach(PortError::Identity));
         let named = ["PortAttach", "PortStop"];
-        parks_under_a_refusal((Stage::PortAttach, identity), armed, false, named, None);
+        let refused = (Stage::PortAttach, identity);
+        parks_under_a_refusal("start-fail", refused, armed, false, named, None);
+    });
+}
+
+/// From the count behind its environment's stage on, a start asks the allocator for nothing for the record it set aside, and a start whose registration is then refused over a function that is not shown stopped publishes its `end` record and parks both its threads. The environment's probe turns the function's bus mastering on, so from that stage's return an allocation that fails ends the process with the function live, nothing asked of it and nothing parked. In a child process of the case's own, a `start-fail` runs as [`parks_under_a_refusal`] runs it, and the test allocator refuses every allocation of the process from the last act of the count reader's read behind the environment's stage on: the refusal stands ahead of everything the start does with that count. The registration's stage then refuses, the release is held at the port's stop, where the function answers that it is not shown stopped, and the start is contained. The polling thread's count of allocation calls is the same where the refusal was set, at the function's answer and at its park, and so at the entry into the registration's stage, which stands between the first two.
+///
+/// The case rejects a record set aside that takes each count as the start's observer reads it: a copy of the count's map and pairs formed as owned strings behind the environment's stage meet the refusal and end the child ahead of the registration, with the function live.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_registration_over_a_live_function_publishes_its_end_record_with_every_allocation_refused_from_the_count_behind_the_probe()
+ {
+    run_in_scratch(COUNTED, DEADLINE, || {
+        let armed = |process: &Process, mut refuse: Box<dyn FnMut()>| {
+            let steps = Arc::clone(&process.script.counted);
+            // The polling thread reads the count behind the arena's stage first, so the act stands behind its next read, the count behind the environment's stage: the scripted stages have recorded two acquisition steps there and no release step.
+            let at_the_count = Box::new(move || {
+                let recorded = steps.read();
+                assert_eq!(recorded, (2, 0), "premise: the environment's stage is done");
+                refuse();
+            });
+            AT_COUNT.set(Some((1, at_the_count)));
+        };
+        let named = ["Registration", "PortStop"];
+        let refused = (Stage::Registration, None);
+        parks_under_a_refusal("start-fail", refused, armed, false, named, None);
+    });
+}
+
+/// A `serve` whose port's attach is refused ahead of ready, over a function that is not shown stopped, publishes its `end` record and parks both its threads, as a `start-fail` does. The case of a refused attach above runs here as a `serve`, in a child process of its own, with every allocation of the process refused from the attach's refusal until both threads have parked. The polling thread parks with the line of a function in reach and the starter with the line of a contained client, the state directory holds no `ready` record, and the `end` record reads `word=serve`, `ready=false`, `failed=PortAttach` and `held=PortStop`.
+///
+/// The case rejects a record that is set aside for a `start-fail` alone: a `serve` that is contained ahead of ready then leaves no record, and the service loses the one word that names its run and its stages.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_serve_whose_attach_is_refused_over_a_live_function_publishes_its_end_record_with_every_allocation_refused()
+ {
+    run_in_scratch(SERVED, DEADLINE, || {
+        let armed = |process: &Process, refuse: Box<dyn FnMut()>| {
+            process.script.at_refused_attach.replace(Some(refuse));
+        };
+        let refused = (Stage::PortAttach, Some(Plant::Attach(PortError::Identity)));
+        let named = ["PortAttach", "PortStop"];
+        parks_under_a_refusal("serve", refused, armed, false, named, None);
     });
 }
 
@@ -1035,7 +1145,7 @@ fn a_contained_start_whose_record_s_publication_fails_parks_both_its_threads_wit
         };
         let script = (Stage::PortAttach, Some(Plant::Attach(PortError::Identity)));
         let named = ["PortAttach", "PortStop"];
-        parks_under_a_refusal(script, armed, false, named, Some(unwritten));
+        parks_under_a_refusal("start-fail", script, armed, false, named, Some(unwritten));
     });
 }
 
@@ -1057,7 +1167,7 @@ fn a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base() {
             names.collect::<Vec<_>>()
         };
         assert_eq!(stands(), [""; 0], "premise: the base holds nothing else");
-        let cases: [(&str, fn()); 6] = [
+        let cases: [(&str, fn()); 8] = [
             (
                 PARKED,
                 a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end,
@@ -1073,6 +1183,14 @@ fn a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base() {
             (
                 RECORDED,
                 a_refused_attach_over_a_live_function_publishes_its_end_record_with_every_allocation_refused,
+            ),
+            (
+                COUNTED,
+                a_refused_registration_over_a_live_function_publishes_its_end_record_with_every_allocation_refused_from_the_count_behind_the_probe,
+            ),
+            (
+                SERVED,
+                a_serve_whose_attach_is_refused_over_a_live_function_publishes_its_end_record_with_every_allocation_refused,
             ),
             (
                 UNPUBLISHED,

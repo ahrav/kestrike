@@ -286,9 +286,9 @@
 //!   ahead of the change and of every lock, and takes no live start's
 //!   handler away.
 //!   The polling thread of the start's runtime holds the port, runs the
-//!   stages and the release, and writes no line and one record alone: the
+//!   stages and the release, and writes one record alone: the
 //!   end record of a start that is contained where it did not come up,
-//!   named below. The
+//!   named below. It writes no line but the lines of its park. The
 //!   starter's thread publishes every other record, and the release and the end
 //!   record's publication stand inside a bound that no reader of the
 //!   start's two output streams can extend: each wait of the starter on a
@@ -298,7 +298,10 @@
 //!   thread polls no port.
 //!   Between its first stage and its end record's
 //!   publication a start writes no line on the error stream, the kept
-//!   log of a start asked to contain apart, which is named below, and its one
+//!   log of a start asked to contain apart, which is named below, and
+//!   the park's line of the starter of a start that is contained where it
+//!   did not come up, which that starter can attempt ahead of the
+//!   record's first step; its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
 //!   most `TOLD`. A line that did not go out whole in that time, by the
@@ -363,15 +366,36 @@
 //!   did not come up is contained, with its polling thread parked behind
 //!   its own attempt at the end record. That attempt asks the allocator
 //!   for nothing, since a refused allocation ends the process and the
-//!   device may still reach memory the process hands back at its exit:
-//!   the start sets the record aside ahead of its first stage, as far as
-//!   it stands, and forms it again behind each count it reads, and the
-//!   polling thread puts the stage that refused, the stage its release is
-//!   held at and the stages' times into that room and publishes it by the
-//!   record writer's form that copies no name ([`set_aside`]). The
-//!   containment is told ahead of the record's first step, so the starter
-//!   has its answer and parks whatever a step of the record does, and a
-//!   publication that fails loses the record and nothing else. The record
+//!   device may still reach memory the process hands back at its exit.
+//!   Whatever the record asks of the allocator it asks ahead of the
+//!   start's first stage, and so ahead of the environment's probe: room
+//!   for one record and a descriptor of the state directory. From the
+//!   probe on the start takes nothing for it, and the polling thread
+//!   writes the record into that room from the counts its observer
+//!   holds, the stage that refused, the stage its release is held at and
+//!   the stages' times, and publishes it by the record writer's form
+//!   that copies no name ([`set_aside`]). THE CONTAINMENT'S NOTICE IS NO
+//!   LINE: the notice is the runtime's word to the thread that waits on
+//!   the start, and no operator sees it. The polling thread gives it
+//!   ahead of the record's first step, so the starter has its answer
+//!   and attempts the line of its own park whatever a step of the record
+//!   does, and the polling thread attempts its park's line only behind
+//!   the record's last step. So the starter's line in a journal shows no
+//!   record published, and it can stand there alone while the polling
+//!   thread waits in a step. What an attempt at the record leaves has
+//!   four parts. Confirmed is a record whose every step answered, the
+//!   look at the record's name and the directory's sync among them.
+//!   Visible is a whole record under the record's name from its rename
+//!   on, also where a later step failed, and the admission of a later
+//!   start reads it. Durable is only what the directory's sync answered
+//!   for: a record that is visible and not confirmed need not outlast a
+//!   crash of the host. A step that failed ahead of the rename leaves the
+//!   record's name as it stood, and can leave the staging file, which
+//!   the write removes only where a look shows that the staging name
+//!   links it. And the custody is the same in each: the thread parks,
+//!   and the process stays with its memory, its locks and the mark of
+//!   the boot. A start whose state directory gave no second descriptor
+//!   ahead of its stages attempts no record. The record
 //!   names `failed` and `held` as a start that returns names them, reads
 //!   `ready=false`, `third=unread` and `ok=false`, and is the one word
 //!   such a start leaves that names its run and its stages. A contained
@@ -467,9 +491,9 @@
 //! that attempt published the record; one whose polling thread unwound
 //! inside its bring-up parks its starter with no attempt at that record;
 //! and one that did not come up is contained as above, by its polling
-//! thread, which publishes the start's end record behind the
-//! containment's notice and ahead of its own park, with nothing asked of
-//! the allocator.
+//! thread, which attempts the start's end record behind the
+//! containment's notice to the starter and ahead of its own park, with
+//! nothing asked of the allocator.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, whose rig lends a transport no datagram crosses, and a scripted
 //! count reader.
@@ -534,6 +558,8 @@ pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
 mod set_aside;
+#[cfg(all(test, not(loom)))]
+mod set_aside_tests;
 pub(crate) mod trust;
 mod worded;
 #[cfg(all(test, not(loom)))]
@@ -1274,24 +1300,48 @@ fn lower(second: &Free, first: &Free) -> bool {
     second.keys().eq(first.keys()) && !above(second, first) && second != first
 }
 
+/// What each page size of `count` holds above `taken`, size by size; `None` where the two name other page
+/// sizes or a size holds fewer pages than were taken. It asks the allocator for nothing.
+fn lessened<'c>(count: &'c Free, taken: &'c Free) -> Option<impl Iterator<Item = (u64, u64)> + 'c> {
+    let pages = move || count.iter().zip(taken.values());
+    let whole = count.keys().eq(taken.keys()) && pages().all(|((_, pages), taken)| pages >= taken);
+    whole.then(move || pages().map(|((size, pages), taken)| (*size, pages - taken)))
+}
+
 fn less(count: &Free, taken: &Free) -> Option<Free> {
-    if !count.keys().eq(taken.keys()) {
-        return None;
+    lessened(count, taken).map(Iterator::collect)
+}
+
+/// Writes `sizes` as one record value: `<size>kB:<pages>` for each page size, joined by commas.
+fn sized(
+    f: &mut std::fmt::Formatter<'_>,
+    sizes: impl Iterator<Item = (u64, u64)>,
+) -> std::fmt::Result {
+    for (at, (size, pages)) in sizes.enumerate() {
+        let comma = if at == 0 { "" } else { "," };
+        write!(f, "{comma}{size}kB:{pages}")?;
     }
-    let pages = count.iter().zip(taken.values());
-    let rest = pages.map(|((size, pages), taken)| Some((*size, pages.checked_sub(*taken)?)));
-    rest.collect()
+    Ok(())
 }
 
 /// A count as one record value: `<size>kB:<pages>` for each page size,
 /// joined by commas, or `unread`. An end record writes `unasked` for a
-/// count its start never asked for.
+/// count its start never asked for. Writing it asks the allocator for
+/// nothing.
+struct Counted<'c>(Option<&'c Free>);
+
+impl Display for Counted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(free) => sized(f, free.iter().map(|(size, pages)| (*size, *pages))),
+            None => f.write_str("unread"),
+        }
+    }
+}
+
+/// [`Counted`] as an owned value.
 fn counted(free: Option<&Free>) -> String {
-    let Some(free) = free else {
-        return "unread".to_owned();
-    };
-    let sizes = free.iter().map(|(size, count)| format!("{size}kB:{count}"));
-    sizes.collect::<Vec<_>>().join(",")
+    Counted(free).to_string()
 }
 
 /// The count a record value holds: `Some(None)` for `unread`, and `None`
@@ -1310,11 +1360,19 @@ fn count_of(value: &str) -> Option<Option<Free>> {
     (counted(Some(&free)) == value).then_some(Some(free))
 }
 
-fn remainder(count: Option<&Free>, taken: Option<&Free>) -> String {
-    let remainder = count
-        .zip(taken)
-        .and_then(|(count, taken)| less(count, taken));
-    counted(remainder.as_ref())
+/// What `count` holds above `taken` as one record value, by [`lessened`]:
+/// `unread` where either count is unread or the two give no difference.
+/// Writing it asks the allocator for nothing.
+struct Remainder<'c>(Option<&'c Free>, Option<&'c Free>);
+
+impl Display for Remainder<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rest = self.0.zip(self.1);
+        match rest.and_then(|(count, taken)| lessened(count, taken)) {
+            Some(rest) => sized(f, rest),
+            None => Counted(None).fmt(f),
+        }
+    }
 }
 
 /// `page`'s size in kB, the key a count holds that size's pool under.
@@ -1576,10 +1634,107 @@ fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<Up> {
 }
 
 /// The end record distinguishes an unrequested count (`unasked`) from a requested but unread count (`unread`).
+/// Writing it asks the allocator for nothing.
+struct AskedCount<'c>(Option<Option<&'c Free>>);
+
+impl Display for AskedCount<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(count) => Counted(count).fmt(f),
+            None => f.write_str("unasked"),
+        }
+    }
+}
+
+/// [`AskedCount`] as an owned value.
 fn asked(count: &Option<Option<Free>>) -> String {
-    match count {
-        Some(count) => counted(count.as_ref()),
-        None => "unasked".to_owned(),
+    AskedCount(count.as_ref().map(Option::as_ref)).to_string()
+}
+
+/// The environment's share as one record value: what the count behind the
+/// arena's stage holds above the count behind the environment's, and
+/// `unasked` for a start that read no count behind the environment's
+/// stage. Writing it asks the allocator for nothing.
+struct Share<'c> {
+    arena: Option<Option<&'c Free>>,
+    environment: Option<Option<&'c Free>>,
+}
+
+impl Display for Share<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.environment {
+            Some(environment) => Remainder(self.arena.flatten(), environment).fmt(f),
+            None => f.write_str("unasked"),
+        }
+    }
+}
+
+/// What an end record holds, borrowed from where it stands: the facts of
+/// an [`End`], or those of a start that is contained where it did not come
+/// up, whose counts stand with its observer.
+struct Pairs<'e> {
+    kind: Kind,
+    run: &'e str,
+    ready: bool,
+    failed: &'e dyn Display,
+    held: &'e dyn Display,
+    page: HugepageSize,
+    backing: Option<u64>,
+    first: Option<&'e Free>,
+    arena: Option<Option<&'e Free>>,
+    environment: Option<Option<&'e Free>>,
+    second: Option<Option<&'e Free>>,
+    view: Option<(bool, Option<&'e Free>)>,
+    third: Option<&'e Free>,
+    ok: bool,
+}
+
+impl Pairs<'_> {
+    /// ONE FORMAT: each pair of the record, in the record's order, given to
+    /// `pair` as its key and its value, with `times` as the time of each
+    /// stage that completed. Every end record is written through this one
+    /// list, the starter's as owned pairs and a contained start's into room
+    /// set aside. The call asks the allocator for nothing: each key and each
+    /// value writes itself.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `pair`, with no further pair given.
+    fn each<E>(
+        &self,
+        times: &[(bringup::Stage, u64)],
+        mut pair: impl FnMut(&dyn Display, &dyn Display) -> Result<(), E>,
+    ) -> Result<(), E> {
+        pair(&"format", &FORMAT)?;
+        pair(&"word", &self.kind.word())?;
+        pair(&"run", &self.run)?;
+        pair(&"ready", &self.ready)?;
+        pair(&"failed", self.failed)?;
+        pair(&"held", self.held)?;
+        pair(&"page", &format_args!("{}kB", kilobytes(self.page)))?;
+        match self.backing {
+            Some(pages) => pair(&"backing", &pages)?,
+            None => pair(&"backing", &UNBACKED)?,
+        }
+        pair(&"first", &Counted(self.first))?;
+        pair(&"arena", &AskedCount(self.arena))?;
+        pair(&"environment", &AskedCount(self.environment))?;
+        let (arena, environment) = (self.arena, self.environment);
+        pair(&"share", &Share { arena, environment })?;
+        pair(&"second", &AskedCount(self.second))?;
+        // COUNTS: the key tells a start that made a view from one that made none, and a start whose release made no reading writes `view` as unasked.
+        match self.view {
+            Some((false, count)) => pair(&"noview", &Counted(count))?,
+            Some((true, count)) => pair(&"view", &Counted(count))?,
+            None => pair(&"view", &AskedCount(None))?,
+        }
+        pair(&"third", &Counted(self.third))?;
+        pair(&"stayed", &Remainder(self.first, self.third))?;
+        for (stage, took) in times {
+            pair(&TimeOf(*stage), took)?;
+        }
+        // RECORDS: the verdict is the last pair.
+        pair(&"ok", &self.ok)
     }
 }
 
@@ -1717,60 +1872,45 @@ impl End {
     }
 
     fn share(&self) -> String {
-        let Some(environment) = &self.environment else {
-            return "unasked".to_owned();
-        };
-        let arena = self.arena.as_ref().and_then(Option::as_ref);
-        remainder(arena, environment.as_ref())
+        let arena = self.arena.as_ref().map(Option::as_ref);
+        let environment = self.environment.as_ref().map(Option::as_ref);
+        Share { arena, environment }.to_string()
     }
 
     fn stayed(&self) -> String {
-        remainder(self.first.as_ref(), self.third.as_ref())
+        Remainder(self.first.as_ref(), self.third.as_ref()).to_string()
     }
 
-    /// The record's pairs ahead of the stage that refused: what the start is, whatever its end.
-    fn opening(&self) -> Record {
-        Record::default()
-            .with("format", FORMAT)
-            .with("word", self.kind.word())
-            .with("run", &self.run)
-            .with("ready", self.ready)
+    /// The record's facts, borrowed from this value, with `ok` as its verdict.
+    fn pairs(&self, ok: bool) -> Pairs<'_> {
+        let view = self.view.as_ref();
+        Pairs {
+            kind: self.kind,
+            run: &self.run,
+            ready: self.ready,
+            failed: &self.failed,
+            held: &self.held,
+            page: self.page,
+            backing: self.backing,
+            first: self.first.as_ref(),
+            arena: self.arena.as_ref().map(Option::as_ref),
+            environment: self.environment.as_ref().map(Option::as_ref),
+            second: self.second.as_ref().map(Option::as_ref),
+            view: view.map(|(view, count)| (*view, count.as_ref())),
+            third: self.third.as_ref(),
+            ok,
+        }
     }
 
-    /// `record` with the pairs that stand between the stage held and the stages' times: the page size, the backing and the counts.
-    fn with_counts(&self, record: Record) -> Record {
-        // COUNTS: the key tells a start that made a view from one that made none, and a start whose release made no reading writes `view` as unasked.
-        let (key, view) = match &self.view {
-            Some((false, count)) => ("noview", counted(count.as_ref())),
-            Some((true, count)) => ("view", counted(count.as_ref())),
-            None => ("view", "unasked".to_owned()),
-        };
-        record
-            .with("page", format_args!("{}kB", kilobytes(self.page)))
-            .with(
-                "backing",
-                self.backing
-                    .map_or(UNBACKED.to_owned(), |pages| pages.to_string()),
-            )
-            .with("first", counted(self.first.as_ref()))
-            .with("arena", asked(&self.arena))
-            .with("environment", asked(&self.environment))
-            .with("share", self.share())
-            .with("second", asked(&self.second))
-            .with(key, view)
-            .with("third", counted(self.third.as_ref()))
-            .with("stayed", self.stayed())
-    }
-
-    /// The record in its parts, which the record a contained start sets aside ([`set_aside::SetAside`]) is formed from as well: the opening, the stage that refused and the stage held, the counts, the stages' times and the verdict.
+    /// The record as owned pairs, by the one list of an end record's pairs ([`Pairs::each`]).
     fn record(&self, times: &[(bringup::Stage, u64)]) -> Record {
-        let named = (self.opening())
-            .with("failed", &self.failed)
-            .with("held", &self.held);
-        self.with_counts(named)
-            .timed(times)
-            // RECORDS: the verdict is the last pair.
-            .with("ok", self.ok())
+        let mut record = Record::default();
+        let pairs = self.pairs(self.ok());
+        let Ok(()) = pairs.each(times, |key, value| {
+            record.0.push((key.to_string(), value.to_string()));
+            Ok::<(), std::convert::Infallible>(())
+        });
+        record
     }
 
     /// The end record of `state`, held to `trusted`'s rule of owner, where
@@ -1923,10 +2063,10 @@ fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
 /// between the finish and the arena's release, for a start whose release
 /// got that far. That last count shows what is still out with every
 /// release stage run but the arena's unmap; it is one observation, and no
-/// verdict reads it. Behind each count it gives the counts to the end
-/// record the start set aside, and where the start is contained with its
-/// network function in reach and did not come up, it publishes that
-/// record, behind the containment's notice and ahead of the thread's park.
+/// verdict reads it. Where the start is contained with its network
+/// function in reach and did not come up, it publishes the end record
+/// the start set aside, behind the containment's word to the starter and
+/// ahead of the thread's park.
 struct Probe {
     /// The starter's clock read behind its first count.
     began: Instant,
@@ -1936,42 +2076,28 @@ struct Probe {
     aside: Option<SetAside>,
 }
 
-impl Probe {
-    /// The counts read so far, given to the record set aside: each read stands ahead of the asking a failed start owes its network function, where the allocator may still be asked.
-    fn recount(&mut self) {
-        if let Some(aside) = &mut self.aside {
-            aside.recount(&shared(&self.seen));
-        }
-    }
-}
-
 impl Observer for Probe {
     /// The arena maps its hugepages first, so the drop in free pages from `Stage::Arena` to `Stage::Environment` measures the environment's share.
     fn completed(&mut self, stage: bringup::Stage) {
-        {
-            let mut seen = shared(&self.seen);
-            seen.took = Some(self.began.elapsed());
-            let read = match stage {
-                bringup::Stage::Arena => &mut seen.arena,
-                bringup::Stage::Environment => &mut seen.environment,
-                _ => return,
-            };
-            *read = Some(count(&self.counts));
-        }
-        self.recount();
+        let mut seen = shared(&self.seen);
+        seen.took = Some(self.began.elapsed());
+        let read = match stage {
+            bringup::Stage::Arena => &mut seen.arena,
+            bringup::Stage::Environment => &mut seen.environment,
+            _ => return,
+        };
+        *read = Some(count(&self.counts));
     }
 
     /// Where the runtime tells that the release begins, the release has given nothing back: everything the start acquired is still held.
     fn release_begins(&mut self) {
         second_count(&self.seen, &self.counts);
-        self.recount();
     }
 
     /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line.
     fn ahead_of_arena_release(&mut self, view: bool) {
         let read = count(&self.counts);
         shared(&self.seen).view = Some((view, read));
-        self.recount();
     }
 
     fn released(&mut self, native_log: Option<String>) {
@@ -1982,7 +2108,7 @@ impl Observer for Probe {
         shared(&self.seen).unlifted = Some(refused.to_string());
     }
 
-    /// RECORDS: the end record of a start that did not come up and is contained with its network function in reach, published here, on the polling thread, behind the containment's notice and ahead of that thread's park, from what the start set aside. Nothing is asked of the allocator ([`SetAside`]). A publication that fails loses the record and nothing else: the thread goes on to its park, and the process stays.
+    /// RECORDS: the end record of a start that did not come up and is contained with its network function in reach, attempted here, on the polling thread, behind the containment's notice to the starter and ahead of that thread's park, from what the start set aside. Nothing is asked of the allocator ([`SetAside`]). The thread goes on to its park and the process stays whatever the attempt answers: it answers for a record that is confirmed, and a record can stand under its name, or a staging file beside it, where it answers no.
     fn contained(
         &mut self,
         failed: Stage,
@@ -1990,7 +2116,7 @@ impl Observer for Probe {
         times: &[(bringup::Stage, u64)],
     ) {
         if let Some(aside) = &mut self.aside {
-            let _published = aside.publish(failed, held, times);
+            let _published = aside.publish(&self.seen, failed, held, times);
         }
     }
 }
@@ -2715,10 +2841,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// call sets the record aside ahead of the runtime's start, as far as it
 /// stands, with room for the whole of it and a descriptor of the state
 /// directory ([`SetAside`]), and the start's observer publishes it from
-/// there with nothing asked of the allocator. A publication that fails
-/// loses the record, and what such a start then leaves for its reader is
-/// the
-/// park's line and the mark of the boot.
+/// there with nothing asked of the allocator. Whatever that attempt
+/// answers, such a start leaves for its reader the
+/// park's line and the mark of the boot, and its record where the
+/// record's rename was made.
 ///
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose

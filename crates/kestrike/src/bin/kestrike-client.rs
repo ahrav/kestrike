@@ -761,12 +761,16 @@
 //! unwind, whether or not that record's publication succeeded, and with
 //! no attempt at the record where the starter unwinds. A start that did
 //! not come up, a `start-fail` and a `serve` that a stage refused,
-//! publishes no `end` record: its polling thread parks with the line
-//! below, and its starter parks with the line of a client asked to
-//! contain. The record's attempt asks the allocator, and with the
-//! function in reach a refused allocation would end the process over a
-//! device that can still write memory, so the record gives way to the
-//! park and the custody is the same. The starter can
+//! attempts its `end` record as well, on its polling thread: that
+//! thread gives its starter the containment's word, which no operator
+//! sees, writes the record from room set aside ahead of the start's
+//! stages, with nothing asked of the allocator, and then parks with the
+//! line below, whether or not the record was published; its starter
+//! parks with the line of a client asked to contain, which it can
+//! attempt ahead of the record's first step. With the function in reach
+//! a refused allocation would end the process over a device that can
+//! still write memory, so nothing on that road asks for any, and the
+//! custody is the same with the record and without it. The starter can
 //! park so with no attempt at the record and no unwind of its own as
 //! well: where its start or its stop returned on a containment's notice
 //! and the polling thread had armed the hold by then, as it does behind
