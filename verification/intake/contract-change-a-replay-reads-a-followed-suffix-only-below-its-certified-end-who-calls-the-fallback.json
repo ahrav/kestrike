@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-who-calls-the-fallback",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end changes, and no other sentence changes. It read: \"A start opens cold behind it only behind the cold fallback: the record leaves an LSN for a suffix of the refusing tenure, the fallback's clear commits, and the owner's composition calls the fallback, which the gated composition of the crate's test build alone does.\" It reads: \"With no recorded cause, decide returns Hold(Cause) for this refusal; the fallback issues no clear and leaves the checkpoint named.\" The old sentence told of a clear and a cold start behind a refusal that the fallback holds: decide of crates/kestrike/src/host/fallback.rs returns Drop only for a load whose cause is droppable, and this load records none. No code and no test changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record told of a cold start behind the refusal, and none follows it while the checkpoint stays named. What the record claims of the replay and of the load does not move, and no test, control, judgment or test outcome changes."
+  }
+}

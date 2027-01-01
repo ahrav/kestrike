@@ -7,8 +7,10 @@ No tool that checks the citations of the formal ledger is built while
 `formal/project.yaml` pins, and no check of the repository asks for its run
 when the pin or a cited line moves. Six citations gave rise to that finding.
 They stood under two hypotheses, which left the ledger on 2026-12-28, and
-since then the ledger holds no citation of that form. It holds no hypothesis
-and no property today, so nothing can go stale in that way.
+since then the ledger holds no citation of that form. It held no hypothesis
+and no property on that day, and the two properties that it holds since
+31 December 2026 name their source by `ref` alone, with no path, line and
+quote, so nothing can go stale in that way.
 
 From now on a change that brings such a citation into the ledger runs `formal
 validate` with the pinned build on the tree that lands, records the result on

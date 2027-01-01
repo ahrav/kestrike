@@ -1730,13 +1730,13 @@ fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, 
     rows_fired(catalog, &accepted("the report rows", steps))
 }
 
-/// Each shipped report row that fires over the decoded `reports`, each beside the time it was sealed at, with its
-/// count of firings, in catalog order.
+/// Each shipped report row that fires over the decoded `reports`, each a pair `(received_at_us, report)` on the
+/// receiver's clock, with its count of firings, in catalog order.
 pub(crate) fn report_rows_over<'a>(
     reports: impl IntoIterator<Item = (u64, &'a crate::failover::report::HostReport)>,
 ) -> Vec<(String, usize)> {
-    let read = |(at_us, report)| Input::Record {
-        at_us,
+    let read = |(received_at_us, report)| Input::Record {
+        at_us: received_at_us,
         source: "report",
         view: crate::failover::report::tests::view(report),
     };
