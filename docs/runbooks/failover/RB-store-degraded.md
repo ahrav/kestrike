@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -988,7 +988,8 @@ them.
 - **Rollback or roll-forward:** before a planned restore, and for a zone taken out of service, while
   `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
   Action's rule states. Cut a torn tail and read the holds. One of four cases holds for the unit, and the
-  rollback changes the unit in the last alone. This run's `end` line stands: the rollback is complete. No
+  rollback changes the unit in the last alone. This run's `end` line stands: the rollback is complete,
+  and an outstanding return of the boot setting alone stays on record until that start. No
   `hold` line of this run stands: the run made no act on the unit, and there is nothing to return. In both,
   enable nothing, start nothing and write no line. This run's own hold stands and a hold of another run stands beside it: the rollback enables nothing and
   starts nothing, and writes this run's `end` line with `left` and both values read: the rollback that ends
@@ -1007,7 +1008,10 @@ them.
   Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
   `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
   neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
-  an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. For an
+  an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. Where
+  the table check refuses that return, record an outstanding return of the boot setting alone and enable nothing. The
+  unit stays `disabled` and inactive, and its saved setting comes back at the next start that RB-control-plane step 3
+  permits, by that step's own enable, sync and read-back. For an
   allowed return restore the saved setting as follows. A unit that line reads `enabled`:
   `sudo systemctl enable kestrike-reconciler`, `sync -f /etc/systemd/system`, and
   `systemctl is-enabled kestrike-reconciler` prints `enabled`. Where the `enable` or its `sync` fails, or

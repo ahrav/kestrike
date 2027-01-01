@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -289,9 +289,11 @@
   [what a restart costs](RB-control-plane.md#what-the-code-does) states what such a count asks on a tree whose
   reconciler takes no step of a fence.
   Read it again at each new document. A fence that does not end is the page of its own alarm, `fence-overdue`
-  ([RB-retirement](RB-retirement.md)), and this step waits for it. Read the count once more directly ahead of the restart: where it
-  stands above 0 there, make no restart, restore the previous file under the locks as the Rollback does beside a
-  standing hold, release what this step took, and return to this line.
+  ([RB-retirement](RB-retirement.md)), and this step waits for it. Read the count once more directly ahead of the
+  restart: where it stands above 0 there, make no restart. Where this pass renamed no file, release what this step
+  took and return to this line. Behind a rename, restore the previous file under the locks as the Rollback does
+  beside a standing hold, release what this step took and escalate to `{escalation_owner}` with the count: that
+  rename fails the Target proof of every new pass until the unit runs under another `InvocationID`.
   No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
   phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
   ([the reconciler guide](../../agents/reconciler.md#status-output)). The check passes on `gate` null; on
@@ -391,7 +393,10 @@
   where the holds are clear and the state and `InvocationID` match. Before the rename, remove the proposed file if one
   was made. After the rename, identify this pass's install, put the kept copy back under the unit's lock and show
   `{config}` equal to it. If that cannot be shown, escalate to `{escalation_owner}` and do not call the raise
-  withdrawn. The rename itself waits for the comparison of the proposed file with the copy and with the approved cap.
+  withdrawn. After the releases that the Deviation names, go to
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) where an entry point of
+  that runbook fired, and otherwise escalate the stopped publication to `{escalation_owner}`. The rename itself
+  waits for the comparison of the proposed file with the copy and with the approved cap.
   Only behind that comparison, and under the unit's lock taken ahead of the rename as stated below, give the
   proposed file the owner and the mode of `{config}` and rename it over `{config}`. The unit's next start, whoever
   makes it, loads what stands at that name. Before the rename, after setting the proposed file's owner and mode,
@@ -559,8 +564,9 @@
   previous `{config}` from the kept copy and show equality. If the install differs or is unreadable, overwrite
   nothing; escalate any restore not shown. Send the state or failed read to `{escalation_owner}`, not to the
   stopped-unit referral on an assumed exit. The directory proof fails: stop. Every stop of this step ahead of the
-  restart resumes the deploy dispatch
-  from the stop that this step set. The proof's baseline is the first document read under `{directory_lock}` whose
+  restart releases the unit's lock and `{directory_lock}`, where held, behind its restore or at once where none is
+  owed, and resumes the deploy dispatch from the stop that this step set. The proof's baseline is the first document
+  read under `{directory_lock}` whose
   `run.invocation` equals the `InvocationID` of the `active` reply. One deadline holds for each later reading of
   this proof: three tick periods behind the read of that baseline. At it, and where the unit has started again under
   another `InvocationID`, release `{directory_lock}`, change nothing, and escalate to `{escalation_owner}` with the
@@ -612,7 +618,8 @@
   `{config}` untouched and starts nothing; report the edit as still installed only if shown. If the lock is taken and
   a hold stands by step R1's rule, identify this pass's install, put the kept copy back under the lock, show equality
   and start nothing. The second stop is after the put-back and the wait, at the locked hold read immediately ahead of
-  the start. If a hold stands or the lock is not taken, this step leaves the returned file untouched and gives no
+  the start. If a hold stands, the lock is not taken, or an `end` line marked `left` stands there for whose run no
+  later checked start of this unit on this host is recorded, this step leaves the returned file untouched and gives no
   start. After either stop, once every hold has ended and no restore is owed, if the unit is still stopped, go to
   [RB-control-plane](RB-control-plane.md) step 3 by exit status. Before a start it calls for, that step must obtain
   `Table.TableId` matching the recorded `TableId` for each outstanding `left` run where due. An unidentified run, a

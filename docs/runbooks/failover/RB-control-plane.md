@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1097,8 +1097,14 @@
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
 
     The start rule, for every start of this step. While a return of R1 that an exit refused is outstanding, a later
-    exit does not clear that exit: start only where the branches of both permit it. If R1 recorded a boot setting
-    withheld on refusal, include that run
+    exit does not clear that exit: start only where the branches of both permit it. Where the unit's journal, or a
+    label that [RB-route-store](RB-route-store.md) kept, shows an earlier run that withdrew under `Log`, and either
+    this start follows that kept label or no start since then is shown to have met the `Log` branch's three
+    conditions, those conditions hold for this start too, over the whole time from the start of that run to this
+    reading. With one of them open or failed, issue no start and leave the unit stopped. A lost or replaced watermark
+    file, or a cause of the failed write that you cannot confirm, goes to the step that the `Log` branch names for it.
+    Every other case of a start refused on these conditions goes to `{escalation_owner}` with the reason, the
+    journal's line and the readings. If R1 recorded a boot setting withheld on refusal, include that run
     in the table check while its return for this unit on this host is outstanding. For that return, keep the setting
     deferred through the hold, table, other-reconciler and branch checks. If the saved setting is unknown, do not
     enable or start; record this and escalate to `{escalation_owner}`. A saved `disabled` stays disabled. Restore a
