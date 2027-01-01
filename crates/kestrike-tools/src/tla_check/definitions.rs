@@ -271,7 +271,7 @@ pub fn safety(module: &str) -> Result<Option<Vec<String>>, Error> {
     safety_conjuncts(&def.body).map(Some)
 }
 
-pub(super) fn safety_conjuncts(body: &str) -> Result<Vec<String>, Error> {
+pub fn safety_conjuncts(body: &str) -> Result<Vec<String>, Error> {
     let mut parts = body.split("/\\").map(text::strip_str).peekable();
     parts.next_if_eq(&"");
     parts

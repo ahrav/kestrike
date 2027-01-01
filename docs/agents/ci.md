@@ -8774,8 +8774,9 @@ the printed one already holds the weakened state.
 
 A change that ignores an existing test or changes the condition of its
 conditional ignore (`ignore-existing`), lowers a declared test budget
-(`budget-lowered`), removes a case of the tools crate (`case-removed`), or
-leaves a standing test case without its `#[test]` (`attribute-lost`),
+(`budget-lowered`), removes a case of the tools crate (`case-removed`),
+leaves a standing test case without its `#[test]` (`attribute-lost`), or
+leaves a proof under its name with less to prove (`statement-emptied`),
 fails the push, and the CI step where `agent-checks` is enabled, until a commit
 in the scanned range carries this line, with the `CLASS:PATH` key the report
 prints and a nonempty reason:
@@ -8868,6 +8869,32 @@ as `$(#[$meta])*`. It passes a repetition whole, with the attributes inside it,
 since a repetition can expand to nothing. `ignore-existing` and the report of
 a new ignored test read an ignore attribute ahead of a template's function
 under the same written name.
+
+`statement-emptied` reads the texts of the five proof lanes, which hold a
+harness, a kernel, a case or a property by its name and its outcome: one that
+keeps its name and states less passes its lane.
+
+- **Kani, GenMC and Loom.** The class counts what each function asserts, in a
+  module that holds a `kani::proof` or starts a `loom::model`, and in every file
+  under `verification/genmc/packages/`. It counts `assert!` and its kin,
+  `check!`, `panic!` and `unreachable!`, and each mention of a function of the
+  same proof that asserts. An assertion of `true`, and one that compares a text
+  with the same text, count as none. A count that falls blocks, and so does a
+  function that leaves, unless a changed file gains one of its name that asserts
+  as much.
+- **TLC.** It counts the conjuncts of each name that `verification/tlc/expected.json`
+  lists for a case at the merge base, and of each name that such a one joins. A
+  body of `TRUE` counts as none. A name that a case of that registry no longer
+  checks blocks as well.
+- **Quint.** It counts the conjuncts of each `val` and `temporal` that a module
+  of `quint/` declares at its top. A body of `true` counts as none.
+
+A conjunct or an assertion that moves to another statement of the same proof is a
+right change, and the class blocks it: the reason of the `Weakens-Test` line names
+the statement that took it. The class reads counts and no meaning. It passes a
+narrower assumption, a smaller set under a quantifier, another order of the
+threads and a weaker condition in a standing assertion. No check of the
+repository holds those, so a review reads each changed line of a proof for them.
 
 A loss is seen only where the merge base that the scan compares holds the case.
 The hook compares with the old remote tip, or with the merge base with

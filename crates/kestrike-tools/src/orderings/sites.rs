@@ -315,7 +315,7 @@ pub(crate) fn opener(scanned: &str, offset: usize) -> Option<usize> {
 
 /// The offset of the `{` that opens the body of an item whose header continues at `index`, or `None` when
 /// a `;` outside brackets ends it as a declaration.
-pub(super) fn body_open(text: &str, index: usize) -> Option<usize> {
+pub(crate) fn body_open(text: &str, index: usize) -> Option<usize> {
     let mut depth = 0_isize;
     for (position, &byte) in text.as_bytes().iter().enumerate().skip(index) {
         match byte {

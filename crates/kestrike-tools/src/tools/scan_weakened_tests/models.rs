@@ -1,0 +1,248 @@
+//! What the models of the lanes `tlc` and `quint` state, at the merge base and at the head.
+//!
+//! Both lanes hold a property by its name and its case's outcome, so a property that reads true, or that
+//! lost one of its conjuncts, passes them. In a TLA+ module the properties are the names that the base's
+//! registry lists for a case, with the names that such a one joins. In a Quint module they are the values
+//! and temporal formulas that the module declares at its top, its witnesses among them.
+//!
+//! The count of conjuncts says how many stand and not what they state: a smaller set under a quantifier
+//! keeps it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::classes::{SPACE, WORD, compiled};
+use crate::json::{self, Value};
+use crate::rust_text::code;
+use crate::text::words;
+use crate::tla_check::{definitions, safety_conjuncts, unquoted};
+
+use super::statements::{fell, last};
+use super::{Change, Class, Failure, Shown};
+
+/// The TLC lane's registry, which lists each case's invariants and properties.
+pub const TLC: &str = "verification/tlc/expected.json";
+
+static MODULE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?m)^module{SPACE}+({WORD}+)")));
+
+static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^([ \t]+)(?:pure{SPACE}+)?(?:const|type|import|export|assume|var|val|def|action|temporal|run)\b"
+    ))
+});
+
+static VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^([ \t]*)(?:val|temporal){SPACE}+({WORD}+)[^=\n]*="
+    ))
+});
+
+static AND: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\band\b({SPACE}*\{{)?")));
+
+/// `model` holds for a module that [`tla`] or [`quint`] reads.
+pub fn model(path: &str) -> bool {
+    let within = |root: &str, kind: &str| {
+        path.strip_prefix(root)
+            .and_then(|name| name.strip_suffix(kind))
+            .is_some_and(|name| !name.contains('/'))
+    };
+    within("tla/", ".tla") || within("quint/", ".qnt")
+}
+
+/// A case's invariants and properties, by the case's name.
+pub type Listed = BTreeMap<String, BTreeSet<String>>;
+
+/// `listed` reads the registry's text, empty at a commit that lacks it.
+pub fn listed(text: &str) -> Result<Listed, Failure> {
+    let mut found = Listed::new();
+    if text.is_empty() {
+        return Ok(found);
+    }
+    let registry =
+        json::parse(text).map_err(|error| Failure::Refused(format!("{TLC}: {error}")))?;
+    let member = |value: &Value, name: &str| match value {
+        Value::Object(object) => object.get(name).cloned(),
+        _ => None,
+    };
+    if let Some(Value::Object(cases)) = member(&registry, "cases") {
+        for (case, pin) in cases.iter() {
+            let names = ["invariants", "properties"]
+                .iter()
+                .filter_map(|kind| member(pin, kind))
+                .filter_map(|names| match names {
+                    Value::Array(names) => Some(names),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|name| match name {
+                    Value::String(name) => Some(name.to_string()),
+                    _ => None,
+                });
+            found.insert(case.to_string(), names.collect());
+        }
+    }
+    Ok(found)
+}
+
+/// `dropped` reports each name that a case of the base's registry checks and the same case of the head's
+/// does not.
+pub fn dropped(old: &Listed, new: &Listed) -> Vec<Change> {
+    let mut found = Vec::new();
+    for (case, names) in old {
+        let Some(kept) = new.get(case) else {
+            continue;
+        };
+        for name in names.difference(kept) {
+            found.push(Change::new(
+                Class::StatementEmptied,
+                format!("{case} {name}"),
+                Shown::Word("checked".to_owned()),
+                Shown::absent(),
+            ));
+        }
+    }
+    found
+}
+
+/// `tla` reports each property of a TLA+ module whose conjuncts fell in number. A text that the reader of
+/// definitions refuses declares none.
+pub fn tla(old: &str, new: &str, named: &BTreeSet<String>) -> Vec<Change> {
+    let (old, new) = (
+        definitions(old).unwrap_or_default(),
+        definitions(new).unwrap_or_default(),
+    );
+    let mut pending: Vec<String> = named.iter().cloned().collect();
+    let mut properties = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if let Some(stated) = old.get(&name)
+            && properties.insert(name)
+        {
+            pending.extend(safety_conjuncts(&stated.body).unwrap_or_default());
+        }
+    }
+    let count = |body: &str| {
+        let plain = unquoted(body);
+        let joined = plain.matches("/\\").count();
+        let leads = plain.trim_start().starts_with("/\\");
+        usize::from(!leads) + joined
+    };
+    properties
+        .iter()
+        .filter_map(|name| {
+            let before = conjuncts(&old.get(name)?.body, "TRUE", count);
+            let after = new.get(name).map(|def| conjuncts(&def.body, "TRUE", count));
+            (after.unwrap_or(0) < before).then(|| fell(format!("{name} conjuncts"), before, after))
+        })
+        .collect()
+}
+
+/// `quint` reports each value of a Quint module whose conjuncts fell in number. A value that left its
+/// module is no finding where the text gains one of that name, in another module, with as many.
+pub fn quint(old: &str, new: &str) -> Vec<Change> {
+    let (before, after) = (values(old), values(new));
+    let held: BTreeSet<&str> = before.iter().map(|(name, _)| name.as_str()).collect();
+    let kept = |name: &String, count: usize| {
+        after
+            .iter()
+            .filter(|(gained, _)| !held.contains(gained.as_str()) && last(gained) == last(name))
+            .any(|&(_, gained)| gained >= count)
+    };
+    before
+        .iter()
+        .filter_map(|(name, count)| {
+            let now = after.iter().find(|(held, _)| held == name);
+            let now = now.map(|(_, count)| *count);
+            let stands = now.map_or_else(|| kept(name, *count), |now| now >= *count);
+            (!stands).then(|| fell(format!("{name} conjuncts"), *count, now))
+        })
+        .collect()
+}
+
+fn conjuncts(body: &str, holds: &str, count: impl Fn(&str) -> usize) -> usize {
+    if words(body).eq([holds]) {
+        0
+    } else {
+        count(body)
+    }
+}
+
+/// `values` gives each value and temporal formula that a module of `text` declares at its top, as
+/// `module::name`, with its count of conjuncts, in order. The first declaration sets the indentation of a
+/// module's top.
+fn values(text: &str) -> Vec<(String, usize)> {
+    let view = code(text);
+    let top = DECLARATION
+        .captures(&view)
+        .map_or(0, |first| first[1].len());
+    let modules: Vec<(usize, &str)> = MODULE
+        .captures_iter(&view)
+        .filter_map(|module| Some((module.get(0)?.start(), module.get(1)?.as_str())))
+        .collect();
+    let mut found = Vec::new();
+    for value in VALUE.captures_iter(&view) {
+        if value[1].len() != top {
+            continue;
+        }
+        let whole = value.get(0).expect("group 0 is the match");
+        let holder = modules.partition_point(|(at, _)| *at < whole.start());
+        let module = holder.checked_sub(1).map_or("", |at| modules[at].1);
+        let rest = &view[whole.end()..];
+        let body = &rest[..end(rest, top)];
+        let name = format!("{module}::{}", &value[2]);
+        found.push((name, conjuncts(body, "true", joined)));
+    }
+    found
+}
+
+/// `end` is where the declaration whose body `rest` starts with ends: at the next line that starts at
+/// `indent` or ahead of it with another character than a closing bracket.
+fn end(rest: &str, indent: usize) -> usize {
+    let mut at = rest.find('\n').map_or(rest.len(), |line| line + 1);
+    for line in rest[at..].split_inclusive('\n') {
+        let text = line.trim_start();
+        if !text.is_empty()
+            && line.len() - text.len() <= indent
+            && !text.starts_with([')', ']', '}'])
+        {
+            return at;
+        }
+        at += line.len();
+    }
+    rest.len()
+}
+
+/// `joined` counts the conjuncts of a Quint expression: one, and one for each `and` between two of them and
+/// for each further member of an `and { .. }` block.
+fn joined(body: &str) -> usize {
+    let mut count = 1;
+    for and in AND.find_iter(body) {
+        if and.as_str().ends_with('{') {
+            count += members(&body[and.end()..]).saturating_sub(1);
+        } else {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn members(block: &str) -> usize {
+    let (mut depth, mut count, mut held) = (0_usize, 0, false);
+    for c in block.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            '}' if depth == 0 => break,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                count += usize::from(held);
+                held = false;
+                continue;
+            }
+            _ => {}
+        }
+        held |= !c.is_whitespace();
+    }
+    count + usize::from(held)
+}
