@@ -9,8 +9,12 @@ line that opens with the program's name, then one search held to the
 line's start and to that whole opening. Where that prints nothing, the
 counted line stands behind the program's first line, and the capture
 takes the rule of the withheld diagnostic.
-With any other count no line of the file is printed, and the rest of
-`$refusal` stays unread and is removed, as before. This extends the
+With any other count no line of the file is printed. The first form of
+this decision had the rest of `$refusal` removed unread there, as
+before it; that disposition is superseded by the paragraphs below on a
+record that no line feed ends and on the counts held together: a count
+above 1, two counts above 0 and an exit that a case does not name keep
+the capture unread, and no file is removed. This extends the
 entry of 2026-12-26 in `docs/DECISIONS.md` that opens "The directory
 edit of `docs/runbooks/failover/README.md` counts, beside the lines of
 `check` and `install` that open with `kestrike-reconciler: candidate`";
@@ -66,14 +70,19 @@ of its two lines by the first line and the other whole.
 
 A record that no line feed ends. The program does not retry a failed
 write of a line, so a capture can end in the middle of its first
-record. A `candidate` line of an exit 9 or 10 ends in the name of the
-copy that `install` made, and a name cut short can be the name of
-another kept copy, which the edit's cleanup would then remove. So each
-of the three commands passes on only the records of the capture that a
-line feed ends (`head -n` with the capture's count of line feeds) and
-takes the program's first of those. A record cut short shows nothing:
-the capture is kept unread, no file that it names is removed, and the
-edit's files are kept.
+record. The line of an exit 9 ends in the name of the copy that
+`install` made where it reports one, and the line of an exit 10, as the
+line on a refused standard output, ends in the former file's digest or
+in `no file stood there before`. A name or a digest cut short can be
+that of another kept copy, which the edit's cleanup would then remove.
+So each of the four commands passes on only the records of the capture
+that a line feed ends (`head -n` with the capture's count of line
+feeds) and takes the program's first of those. A record cut short shows
+nothing: the capture is kept unread, no file that it names is removed,
+and the edit's files are kept. The exit status and the counts are held
+together ahead of any print and any removal: a case holds only where
+its own count is 1, every other count is 0 and the exit is one the case
+names.
 
 The `unknown command` line. Its case decided from the count alone and
 had the capture removed unread. A configuration's refusal whose later
