@@ -1351,7 +1351,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let mut block = 0..0;
         if fetch.marked() {
             let mut get_staged = false;
-            fetch.poll(
+            fetch.stage(
                 requests,
                 now_us,
                 fetch_budget,

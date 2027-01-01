@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-client-stages-its-fetch-frames-through-the-fetch-core-s-staging-hand-out",
+  "kind": "contract-change",
+  "changed": "An item that a row of verification/models/links.json cites changed. send_batch of crates/kestrike/src/net/client.rs stages the poll's fetch frames through FetchCore::stage where it called FetchCore::poll: the fetch core has two entries over one hand-out, and the staging entry leaves the drop of a wire slot's kept receipt to the transport's verdict, which send_batch reports through FetchCore::taken as before, where poll drops it once its send took the later request's first GET. The call's arguments, the closure that stages each frame, the GET block, the send calls and the handed comparisons stand as they were. The row of tla/Lifecycle.tla's CSend keeps its pairing and its note, and the digest of send_batch is recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The action CSend reads the staging and the hand-over of PUT DATA frames and the place of the GET block among the poll's frames. Which entry of the fetch core hands the fetch frames out changes none of them, and the model holds no kept receipt."
+  }
+}

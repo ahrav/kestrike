@@ -183,6 +183,16 @@ impl<'p> Fetcher<'p> {
         self.core.taken(&mut self.requests, gets, now_us);
     }
 
+    /// Hands frames out as the client's send path does: `send` stages a frame ahead of the transport's verdict, which the case then reports by [`taken`](Self::taken) or [`unsend`](Self::unsend).
+    pub(super) fn stage(
+        &mut self,
+        now_us: u64,
+        budget: usize,
+        send: impl FnMut(super::fetch::Ask) -> bool,
+    ) -> usize {
+        self.core.stage(&mut self.requests, now_us, budget, send)
+    }
+
     pub(super) fn poll(
         &mut self,
         now_us: u64,
@@ -1545,11 +1555,9 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
         .unwrap();
     let mut sent = Vec::new();
-    let mut gets = Vec::new();
     client.tick(100);
     client.poll(100, 4, |ask| {
         sent.push((ask.header.kind, ask.header.request >> 48));
-        gets.push(Asked::from(&ask));
         true
     });
     assert_eq!(
@@ -1557,7 +1565,6 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         [(Kind::Get, get.request >> 48)],
         "the GET on the same wire slot leaves alone"
     );
-    client.taken(&gets, 100);
     client.tick(GAP_WAIT_US);
     assert_eq!(
         client.poll(GAP_WAIT_US, 4, |_| true),
@@ -1573,6 +1580,85 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
     );
     assert_eq!(client.outcome(next), None);
     client.check_timers();
+}
+
+/// Two hits follow each other on one wire slot, driven through `poll` alone, whose `send` returns true for a frame the transport took. The first hit retires while its final ACK waits. The second takes its wire slot under another key, and its one DATA frame, under another manifest, completes it ahead of the first hit's final ACK time. The slot then sends one final ACK, at the second hit's time, and that ACK names the second hit: its wire ID as its GET carried it, its key, its session epoch, and its manifest with the receipt index at the manifest's fragment count.
+///
+/// The case rejects a core whose `poll` keeps the first hit's receipt behind a GET of the second that its `send` took: the slot then holds the first hit's identity beside the second hit's receipt, and the final ACK carries the first hit's wire ID and key with the second hit's manifest, on which the owner completes neither.
+#[test]
+fn a_final_ack_behind_two_hits_on_one_wire_slot_names_the_second_hit_and_its_manifest() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let first = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let first_get = last_sent(&mut client, 0);
+    let bytes = datagram(crc, hit_for(&first_get, 1000), 3, 1, [&[7; 1000], &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(first), Some(Outcome::Complete));
+    drop(client.take(first).expect("the fragment"));
+    assert!(
+        client.close(first),
+        "premise: the first hit retires while its final ACK waits"
+    );
+    let second = client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
+        .unwrap();
+    client.tick(100);
+    let second_get = last_sent(&mut client, 100);
+    assert_eq!(
+        (
+            second_get.kind,
+            second_get.request >> 48,
+            second_get.request == first_get.request
+        ),
+        (Kind::Get, first_get.request >> 48, false),
+        "premise: the second hit's GET leaves on the first hit's wire slot under a wire ID of its own"
+    );
+    let hit = Header {
+        allocation: 11,
+        ..hit_for(&second_get, 500)
+    };
+    let bytes = datagram(crc, hit, 3, 2, [&[8; 500], &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 100);
+    assert_eq!(client.outcome(second), Some(Outcome::Complete));
+    drop(client.take(second).expect("the fragment"));
+    assert!(client.close(second));
+    let mut sent = |now_us: u64| {
+        let mut acks = Vec::new();
+        client.tick(now_us);
+        client.poll(now_us, 4, |ask| {
+            let header = ask.header;
+            acks.push((
+                (header.kind, header.request, header.key, ask.epoch),
+                (header.allocation, header.metadata_len, header.body_len),
+                (header.total, header.count, header.index),
+            ));
+            true
+        });
+        acks
+    };
+    assert_eq!(
+        sent(GAP_WAIT_US),
+        [],
+        "no final ACK leaves at the first hit's time: its receipt went with the second hit's taken GET"
+    );
+    assert_eq!(
+        sent(100 + GAP_WAIT_US),
+        [(
+            (Kind::Ack, second_get.request, [8; 32], SESSION.epoch),
+            (11, 0, 500),
+            (500, 1, 1),
+        )],
+        "the final ACK names the second hit and carries the second hit's manifest"
+    );
+    assert_eq!(sent(100 + 2 * GAP_WAIT_US), [], "and it leaves once");
 }
 
 #[test]
@@ -1695,17 +1781,11 @@ fn gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_on
                 unretired.drain(..).for_each(|id| assert!(client.close(id)));
             }
             let mut asks = Vec::new();
-            let mut gets = Vec::new();
             client.tick(now);
             client.poll(now, 32, |ask| {
                 asks.push(ask.header);
-                if ask.header.kind == Kind::Get {
-                    gets.push(Asked::from(&ask));
-                }
                 true
             });
-            // The owner below receives each GET, so the transport took the round's GETs as one datagram.
-            client.taken(&gets, now);
             unretired.drain(..).for_each(|id| assert!(client.close(id)));
             let kinds: Vec<Kind> = asks.iter().map(|ask| ask.kind).collect();
             let ahead = if retire == Retire::AtOutcome || round == 0 {
@@ -5813,7 +5893,7 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
     }
     // A CANCEL is owed only for a request of which a GET stands with the transport. The poll hands the three GETs over and its send refuses the ACK selected behind them, which leaves that ACK due and the cursor at slot 1. The first and the third GET are then put back, so the second request alone has a GET out when it is cancelled.
     let mut gets = Vec::new();
-    client.poll(2 * GAP_WAIT_US, 4, |ask| {
+    client.stage(2 * GAP_WAIT_US, 4, |ask| {
         let get = ask.header.kind == Kind::Get;
         if get {
             gets.push(Asked::from(&ask));

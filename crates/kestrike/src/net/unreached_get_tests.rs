@@ -1,6 +1,6 @@
 //! A get that reached no owner owes no CANCEL: the fetch core queues a CANCEL, and leaves the request's wire identity with its wire slot, only for a request of which a GET frame stands with the transport, handed to a send and not put back.
 //!
-//! The tests sit at the fetch core (`net::fetch_tests::Fetcher`, which pairs `FetchCore` with its request namespace). One function, `ended`, brings a GET to one of three standings of its first GET frame and ends it by one of three causes; each expected reading is written out by hand beside its row. The last case holds what the wire slot keeps of the request ahead of such a get.
+//! The tests sit at the fetch core (`net::fetch_tests::Fetcher`, which pairs `FetchCore` with its request namespace) and drive it as the client does: each poll is the staging hand-out, `FetchCore::stage`, behind which a case reports the transport's verdict on a frame by `taken` or `unsend`, or leaves it unreported as a call that failed. One function, `ended`, brings a GET to one of three standings of its first GET frame and ends it by one of three causes; each expected reading is written out by hand beside its row. The last case holds what the wire slot keeps of the request ahead of such a get.
 
 use super::datagram::PeerId;
 use super::fetch::{Asked, GAP_WAIT_US, Outcome, Releases};
@@ -56,7 +56,7 @@ fn one_slot(releases: &Releases) -> Fetcher<'_> {
 /// The header of the one frame a poll of `client` at time zero hands to its send, with what puts that frame back.
 fn handed(client: &mut Fetcher<'_>) -> (Header, Asked) {
     let mut frame = None;
-    client.poll(0, 4, |ask| {
+    client.stage(0, 4, |ask| {
         frame = Some((ask.header, Asked::from(&ask)));
         true
     });
@@ -90,7 +90,7 @@ fn ended(get: Get, end: End) -> Read {
     let (outcome, due) = (client.outcome(id), client.due());
     let retired_at_once = client.close(id);
     let mut frames = Vec::new();
-    client.poll(WAIT_US, 4, |ask| {
+    client.stage(WAIT_US, 4, |ask| {
         frames.push((ask.header.kind, ask.header.status));
         true
     });
@@ -190,7 +190,7 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
     let late = parse(crc, &bytes, false).unwrap().header();
     client.data(SESSION, &late, lease_of(&pool, &bytes), WAIT_US);
     let mut frames = Vec::new();
-    client.poll(WAIT_US, 4, |ask| {
+    client.stage(WAIT_US, 4, |ask| {
         let header = ask.header;
         frames.push((header.kind, header.request, header.status));
         true
@@ -211,7 +211,7 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
 fn sent(client: &mut Fetcher<'_>, now_us: u64) -> Vec<(Kind, u64)> {
     client.tick(now_us);
     let mut frames = Vec::new();
-    client.poll(now_us, 4, |ask| {
+    client.stage(now_us, 4, |ask| {
         frames.push((ask.header.kind, ask.header.request));
         true
     });
@@ -378,7 +378,7 @@ fn in_one_poll(verdict: Verdict) -> Together {
         .unwrap();
     client.tick(GAP_WAIT_US);
     let mut handed = Vec::new();
-    client.poll(GAP_WAIT_US, 4, |ask| {
+    client.stage(GAP_WAIT_US, 4, |ask| {
         handed.push((ask.header.kind, ask.header.request, Asked::from(&ask)));
         true
     });
