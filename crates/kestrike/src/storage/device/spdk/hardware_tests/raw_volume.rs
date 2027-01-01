@@ -17,7 +17,7 @@
 //! leave the file at the path. `measure-raw-pair lines` is given the file of a case that exited 0, and no
 //! other.
 //! The file's directory and every directory above it, on the path as given and on its canonical form, is owned by
-//! root or the running user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a
+//! root or the running user and writable by neither its group nor others, as [`Trusted`] checks it, so a
 //! private directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where
 //! root or the running user owns it, and every entry its target leads through is held to the same rule. The path
 //! ends in the file's name: one that goes on behind it, by a separator or a `.`, is refused, and so is one whose
@@ -197,6 +197,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -206,7 +207,7 @@ use sha2::{Digest, Sha256};
 use super::super::connect;
 use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
-use crate::bind::{HeldDirectory, private_state_dir};
+use crate::bind::{HeldDirectory, Trusted};
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
@@ -1780,7 +1781,7 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 }
 
 /// Checks the samples path ahead of the attach: an absolute path with no entry, whose directory and every
-/// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
+/// directory above it root and the running user alone own and can write, as [`Trusted`] checks them, so
 /// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
 /// where root or the running user owns it and holds every entry the link's target leads through to the same
 /// rule. The path is itself no second name: one whose file name ends in [`PENDING`] is refused ahead of every
@@ -1788,30 +1789,38 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 /// which `measure-raw-pair lines` refuses. The file's second name, [`pending`] of the path, lies in the same
 /// directory and is held to the same reading: it holds no entry. The creation refuses an entry that stands at
 /// the second name all the same, and the link that gives the file its final name one that stands there. Returns
-/// the path's directory, opened behind those readings, and the second name. The directories' check hands back no
-/// handle, so that check and the open are two looks an instant apart, ahead of any file of the case.
+/// the path's directory and the second name. The directory is the one the check's own walk ended at, by that
+/// walk's descriptor, and the case makes, links and syncs its file through this handle alone: a path that leads
+/// elsewhere behind the check puts no entry into a directory the check did not pass.
 ///
 /// # Errors
 ///
 /// The sentence of the first check the path fails: a relative path, a path whose file name ends in [`PENDING`],
 /// a directory on the path that is unread or that another user owns or can write, what [`vacant`] refuses of
-/// the path, what it refuses of the second name, with that name, and a directory that is not opened.
+/// the path, and what it refuses of the second name, with that name.
 fn placed(samples: &Path) -> Result<(HeldDirectory, PathBuf), String> {
     // SAFETY: reads the effective user ID.
     let user = unsafe { libc::geteuid() };
-    placed_below(samples, |parent| private_state_dir(parent, user))
+    placed_below(samples, |parent| {
+        let unread = |_| parent.to_owned();
+        let trusted = Trusted::read(user).map_err(unread)?;
+        let walked = trusted.judged_outside_proc(parent);
+        let (_, held) = walked.map_err(|refused| refused.path)?;
+        HeldDirectory::duplicate(held.as_fd()).map_err(unread)
+    })
 }
 
-/// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
-/// the path is absolute and its file name does not end in [`PENDING`], its directory passes `private`, and then
-/// the readings of the path and of its second name, [`vacant`], decide, ahead of the directory's open.
+/// [`placed`] by the check `private` makes of the path's directory, which gives the directory it passed, held
+/// open, or names the first directory it refuses: the path is absolute and its file name does not end in
+/// [`PENDING`], its directory passes `private`, and then the readings of the path and of its second name,
+/// [`vacant`], decide.
 ///
 /// # Errors
 ///
 /// As for [`placed`], in that order.
 fn placed_below(
     samples: &Path,
-    private: impl FnOnce(&Path) -> Result<(), PathBuf>,
+    private: impl FnOnce(&Path) -> Result<HeldDirectory, PathBuf>,
 ) -> Result<(HeldDirectory, PathBuf), String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
@@ -1823,19 +1832,15 @@ fn placed_below(
              passed"
         ));
     }
-    let parent = samples.parent().unwrap_or(samples);
-    if let Err(shared) = private(parent) {
-        return Err(format!(
+    let directory = private(samples.parent().unwrap_or(samples)).map_err(|shared| {
+        format!(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
-        ));
-    }
+        )
+    })?;
     vacant(samples)?;
     let second = pending(samples);
     vacant(&second).map_err(|reason| {
         format!("{reason}: {second:?}, the name the file holds until the case passed")
-    })?;
-    let directory = HeldDirectory::open(parent).map_err(|error| {
-        format!("KESTRIKE_RAW_SAMPLES lies under {parent:?}, which is not opened: {error}")
     })?;
     Ok((directory, second))
 }
@@ -1869,19 +1874,17 @@ fn vacant(samples: &Path) -> Result<(), String> {
     }
 }
 
-/// Creates the samples file at `path`, its second name, for its owner alone. The open fails for an existing
-/// entry, a link at the path included, so an earlier run's file keeps its bytes.
-fn created(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+/// Creates the samples file in `directory`, the one the path's check holds, at the name of `second`, its second
+/// name, for its owner alone. The open fails for an existing entry, a link at the name included, so an earlier
+/// run's file keeps its bytes.
+fn created(directory: &HeldDirectory, second: &Path) -> std::io::Result<std::fs::File> {
+    let (_, name) = HeldDirectory::split(second)?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+    directory.entry(name, flags, 0o600)
 }
 
 /// Gives `file`, the samples file the case wrote and synced, its final name `samples`, beside its second name
-/// `second`, with no replacement. Both are names in `directory`, which the path's check opened. The act first
+/// `second`, with no replacement. Both are names in `directory`, which the path's check holds. The act first
 /// requires, each by device and inode, that the samples path still leads to that directory and that the entry
 /// at the second name, read as the link itself, is `file`. Where either is another, as behind a link on the path
 /// that was pointed elsewhere, it makes no entry and removes none.
@@ -2044,13 +2047,13 @@ unsafe fn timed<D: Disk>(
     arena: &BufferArena<TestPlatform>,
     (plan, tape, commit, arm): (&Plan, &Tape, &str, Arm),
     rows: Vec<Stamp>,
-    second: &Path,
+    (directory, second): (&HeldDirectory, &Path),
     clock: &impl Fn() -> u64,
 ) -> Result<std::fs::File, String> {
     durable(disk.attach_facts())?;
     let shape = Shape::of(plan, tape, disk.geometry())?;
     arm.fits(&shape, disk.geometry().queue_depth)?;
-    let file = created(second);
+    let file = created(directory, second);
     let file = file.map_err(|error| format!("the samples file is not created: {error}"))?;
     let mut out = Settled(std::io::BufWriter::new(file));
     let inputs = (plan, tape, commit, arm);
@@ -2282,7 +2285,16 @@ fn the_raw_volume_is_timed() {
     // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
     // `guard` aborts the process on an unwind out of the call, before any code of the case acquires a buffer of
     // the arena again or releases the arena.
-    let ended = unsafe { timed((&mut disk, &pages), &arena, inputs, rows, &second, &clock) };
+    let ended = unsafe {
+        timed(
+            (&mut disk, &pages),
+            &arena,
+            inputs,
+            rows,
+            (&directory, &second),
+            &clock,
+        )
+    };
     drop(guard);
     // The call returned with no row's command and no held read outstanding, so a refusal reaches the stop and
     // the teardown as a whole run does; a page request that a reading left with the driver, one that did not

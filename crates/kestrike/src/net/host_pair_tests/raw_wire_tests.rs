@@ -17,6 +17,7 @@ use super::{
 };
 use super::{ASK, BOUNDS, Beside, COUNTERS, COUNTS_AT, Counters, Snapshot, TOLD};
 use super::{DRAIN_TURNS, Drops, closing};
+use crate::bind::HeldDirectory;
 use crate::native::OpsReport;
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -2602,7 +2603,7 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         relative.unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
     );
-    let passed = |_: &Path| Ok(());
+    let passed = held_open;
     assert_eq!(
         placed_below(Path::new("wire.samples"), passed).unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
@@ -2649,16 +2650,15 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         )
     );
     refused_above(&free);
+    let below = placed_below(&held.join("wire.samples"), passed);
+    assert_eq!(below.map(drop), Err(shared_by(&held)), "no directory");
+    let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
     for path in [held.join("wire.samples"), dir.join("s".repeat(300))] {
         let refused = vacant(&path).unwrap_err();
-        let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
         assert!(refused.starts_with(unread), "{path:?}: {refused}");
-        assert_eq!(
-            placed_below(&path, passed).map(drop),
-            Err(refused),
-            "{path:?}"
-        );
     }
+    let long = placed_below(&dir.join("s".repeat(300)), passed).unwrap_err();
+    assert!(long.starts_with(unread), "{long}");
     // A path that goes on behind its file's name is refused ahead of its lstat, which would follow the link at
     // the name and find no entry behind a link without a target.
     let unnamed = Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
@@ -2715,8 +2715,8 @@ fn a_samples_path_that_is_itself_a_second_name_is_refused() {
     let dir = scratch("raw-wire-second");
     let refused = "KESTRIKE_RAW_SAMPLES ends in .pending, the suffix of the name the file holds until the case \
                    passed";
-    let passed = |_: &Path| Ok(());
-    let unreached = |parent: &Path| -> Result<(), PathBuf> {
+    let passed = held_open;
+    let unreached = |parent: &Path| -> Result<HeldDirectory, PathBuf> {
         panic!("the directories' check is not reached: {parent:?}")
     };
     let failed = dir.join("wire.samples.pending");
@@ -2758,10 +2758,12 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     use std::io::Write;
     let dir = scratch("raw-wire-named");
     let samples = dir.join("wire.samples");
-    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
     assert_eq!(second, dir.join("wire.samples.pending"));
     let written = |lines: &[u8]| {
-        let mut settled = Settled(std::io::BufWriter::new(created(&second).unwrap()));
+        let mut settled = Settled(std::io::BufWriter::new(
+            created(&directory, &second).unwrap(),
+        ));
         settled.write_all(lines).unwrap();
         settled.flush().unwrap();
         settled.0.into_inner().unwrap()
@@ -2804,6 +2806,12 @@ fn a_samples_file_takes_its_final_name_only_behind_a_verdict_that_passed() {
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
+/// The directory of a case's samples path as its check gives it, held open, with no look at who can write the
+/// way down to it: a host's temporary directory may lie below one that others can write.
+fn held_open(parent: &std::path::Path) -> Result<HeldDirectory, std::path::PathBuf> {
+    HeldDirectory::open(parent).map_err(|_| parent.to_owned())
+}
+
 /// What the directory `dir` holds: each entry's name and bytes, in the order of the names.
 fn held_in(dir: &std::path::Path) -> Vec<(String, String)> {
     let entries = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
@@ -2831,8 +2839,8 @@ fn a_file_the_pinger_did_not_write_takes_no_final_name_and_keeps_its_own() {
     std::fs::create_dir(&other).unwrap();
     symlink(&checked, &way).unwrap();
     let samples = way.join("wire.samples");
-    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
-    let mut file = created(&second).unwrap();
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
     file.write_all(b"a run's lines").unwrap();
     file.sync_all().unwrap();
     let own = held_in(&checked);
@@ -2885,8 +2893,8 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
     let closed = dir.join("closed");
     std::fs::create_dir(&closed).unwrap();
     let samples = closed.join("wire.samples");
-    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
-    let mut file = created(&second).unwrap();
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
     let moded = |mode: u32| {
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -2930,8 +2938,8 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     use std::io::Write;
     let dir = scratch("raw-wire-settled");
     let samples = dir.join("wire.samples");
-    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
-    let mut file = created(&second).unwrap();
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
     let (kept, names) = ((&directory, &file), (&*second, &*samples));
     let held = |name: &str| Err(std::io::Error::other(format!("the {name} name is held")));
@@ -2985,6 +2993,75 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
+/// The pinger makes its file in the directory that passed the check, and in no other. The path leads through a
+/// link that is pointed at a second directory once behind the check, ahead of the check's return, and once behind
+/// the whole reading of the path, ahead of the file's creation. In both rows the file stands in the first
+/// directory alone, and the last act, over a path that leads elsewhere, refuses and leaves it under its second
+/// name. An open of the path behind the check takes the second directory for the checked one, and a creation by
+/// path puts the file there.
+#[test]
+fn the_samples_file_is_made_in_the_directory_that_passed_the_check() {
+    use std::os::unix::fs::symlink;
+    for behind_the_check in [true, false] {
+        let dir = scratch("raw-wire-made");
+        let (checked, other, way) = (dir.join("checked"), dir.join("other"), dir.join("way"));
+        std::fs::create_dir(&checked).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        symlink(&checked, &way).unwrap();
+        let samples = way.join("wire.samples");
+        let pointed = || {
+            std::fs::remove_file(&way).unwrap();
+            symlink(&other, &way).unwrap();
+        };
+        let checking = |parent: &std::path::Path| {
+            let held = held_open(parent);
+            if behind_the_check {
+                pointed();
+            }
+            held
+        };
+        let (directory, second) = placed_below(&samples, checking).unwrap();
+        if !behind_the_check {
+            pointed();
+        }
+        let file = created(&directory, &second).unwrap();
+        let own = [("wire.samples.pending".to_owned(), String::new())];
+        assert_eq!(held_in(&checked), own, "{behind_the_check}");
+        assert_eq!(held_in(&other), [], "{behind_the_check}");
+        let refused = concluded(Ok(file), &directory, &second, &samples).unwrap_err();
+        assert!(
+            refused.ends_with("its path leads to another directory than the checked one"),
+            "{refused}"
+        );
+        assert_eq!(held_in(&checked), own, "{behind_the_check}");
+        let pending = checked.join(&own[0].0);
+        cleared(&[&pending, &way], &[&checked, &other, &dir]).unwrap();
+    }
+}
+
+/// The crate's own check hands back the directory its walk ended at. A host whose temporary directory lies below
+/// one that others can write has no path that the check passes: the case then holds the refusal to the one that
+/// names that directory, and writes that the handle was not read.
+#[test]
+fn the_path_s_check_hands_back_the_directory_its_walk_ended_at() {
+    use std::os::unix::fs::symlink;
+    let dir = std::fs::canonicalize(scratch("raw-wire-walked")).unwrap();
+    let (checked, way) = (dir.join("checked"), dir.join("way"));
+    std::fs::create_dir(&checked).unwrap();
+    symlink(&checked, &way).unwrap();
+    match placed(&way.join("wire.samples")) {
+        Ok((directory, second)) => {
+            assert!(directory.is(&std::fs::metadata(&checked).unwrap()).unwrap());
+            assert_eq!(second, way.join("wire.samples.pending"));
+        }
+        Err(refused) => {
+            eprintln!("not read: {refused}");
+            assert!(refused.contains(" lies under ") && !refused.contains("raw-wire-walked"));
+        }
+    }
+    cleared(&[&way], &[&checked, &dir]).unwrap();
+}
+
 /// A sync that fails behind the second name's removal leaves the samples file under its final name, its one
 /// name: a run that passed keeps its samples. The removal is the file system's, and the directory's sync is the
 /// case's own, which fails. The refusal says that the file stands under that name alone with its directory
@@ -2995,8 +3072,8 @@ fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_n
     use std::io::Write;
     let dir = scratch("raw-wire-unsynced");
     let samples = dir.join("wire.samples");
-    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
-    let mut file = created(&second).unwrap();
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
     let (kept, names) = ((&directory, &file), (&*second, &*samples));
     let removed = |entry: &OsStr| directory.unlink(entry);
@@ -3030,8 +3107,8 @@ fn a_second_name_that_is_gone_at_its_removal_leaves_the_final_name_standing() {
     use std::io::Write;
     let dir = scratch("raw-wire-gone");
     let samples = dir.join("wire.samples");
-    let (directory, second) = placed_below(&samples, |_| Ok(())).unwrap();
-    let mut file = created(&second).unwrap();
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
     file.write_all(b"a run's lines\n").unwrap();
     let gone = |entry: &OsStr| {
         directory.unlink(entry)?;
@@ -3066,7 +3143,8 @@ fn a_flush_of_the_samples_file_hands_its_lines_over_and_syncs_the_file() {
     assert_eq!(handed, "a part's lines\n");
     let dir = scratch("raw-wire-settled");
     let path = dir.join("wire.samples");
-    let mut settled = Settled(std::io::BufWriter::new(created(&path).unwrap()));
+    let held = held_open(&dir).unwrap();
+    let mut settled = Settled(std::io::BufWriter::new(created(&held, &path).unwrap()));
     settled.write_all(b"a part's lines\n").unwrap();
     assert_eq!(
         std::fs::read(&path).unwrap(),
@@ -3238,14 +3316,18 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("raw-wire-samples");
     let path = dir.join("wire.samples");
-    drop(created(&path).expect("a path with no entry is created"));
+    let held = held_open(&dir).unwrap();
+    drop(created(&held, &path).expect("a path with no entry is created"));
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    assert!(created(&path).is_err(), "an existing file is refused");
+    assert!(
+        created(&held, &path).is_err(),
+        "an existing file is refused"
+    );
     let (target, link) = (dir.join("target"), dir.join("link.samples"));
     std::fs::write(&target, "kept").unwrap();
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    assert!(created(&link).is_err(), "a link is refused");
+    assert!(created(&held, &link).is_err(), "a link is refused");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     cleared(&[&path, &target, &link], &[&dir]).unwrap();
     assert!(hexadecimal(COMMIT, 40));
@@ -3287,7 +3369,7 @@ fn crate_uses(text: &str) -> Vec<String> {
 #[test]
 fn the_cases_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_wire.rs");
-    let named = "use crate::bind::{HeldDirectory, private_state_dir};
+    let named = "use crate::bind::{HeldDirectory, Trusted};
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
 use crate::net::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
@@ -3503,7 +3585,7 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "stations(&mappings, ",
             "served_under(",
             "end.name_pinger(word);",
-            "created(&second)",
+            "created(&directory, &second)",
             "Settled(",
             "run(",
             "|link| link.port().allowances(),",
