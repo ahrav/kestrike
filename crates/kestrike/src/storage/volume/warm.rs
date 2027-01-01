@@ -186,8 +186,8 @@ pub struct WarmSource {
 impl WarmSource {
     /// The source `record` names under `layout` for the tenure of `session`, with a copy of `coverage`, or `None` for a
     /// record naming no checkpoint, whose tenure starts cold; a step-1 record of that kind holds no suffix, since
-    /// restart and takeover refuse a suffix-only record at step 1, and a record that a later read returns is not
-    /// judged for it again. Only a restart's or takeover's step 9 builds one in production.
+    /// restart and takeover refuse a suffix-only record at step 1. Only a restart's or takeover's step 9 builds one in
+    /// production.
     pub(crate) fn new(
         record: &ShardRecord,
         layout: Layout,
