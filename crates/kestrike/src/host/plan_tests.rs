@@ -11005,7 +11005,9 @@ fn warm_open_failing(
             control.tick(64);
             set_clock(&storage, &[Some(now * 1_000)]);
             let _ = volume.poll_storage(now, &mut out);
-            for event in control.capture().events {
+            let capture = control.capture();
+            assert!(!capture.overflow, "premise: a poll's capture is whole");
+            for event in capture.events {
                 let Captured::Submitted {
                     token,
                     operation: Operation::Read,
@@ -11029,6 +11031,11 @@ fn warm_open_failing(
             held = held.max(control.outstanding());
         }
         let report = volume.recovery_report();
+        assert_eq!(
+            reads,
+            control.accepted(Operation::Read) as u64,
+            "premise: the captures of the polls hold every read the device accepted"
+        );
         WarmOpen {
             outcome: volume.metadata_outcome(),
             held: (held, report.warm_reads_peak),
