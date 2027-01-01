@@ -1012,19 +1012,30 @@
   each start that a responder issues in this step, with the locked read for that start still required, read whether
   another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
   ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
-  directory's lock refuses a second run on the same directory alone. Read the deployment's record of the
+  directory's lock refuses a second run on the same directory alone. So a zone's start has one holder. Ahead of
+  each such start, the restart of a running unit among them, `{escalation_owner}` gives that responder the start
+  of the zone's reconciler by name, in this step's evidence, and gives it to no second responder until the started
+  unit reads `active` or the first responder gives the start up there. A responder with no such word starts
+  nothing and escalates to `{escalation_owner}`. Under that word, read the deployment's record of the
   zone's reconciler units, which names each unit by its host and its unit name, and for each unit it names
   other than this one, a second unit of this host among them, read that unit on its host by the name the
-  record gives: `systemctl show -p LoadState -p ActiveState <unit>` prints `LoadState=loaded` and
-  `ActiveState=inactive` or `ActiveState=failed` for a unit that does not run. Where another reconciler of
-  the zone runs, by an `ActiveState` of `active`, `activating`, `reloading` or `deactivating`, start nothing:
-  this unit stays as it is, and which of the two serves the zone is `{escalation_owner}`'s to rule, with the
+  record gives: `systemctl show -p LoadState -p ActiveState -p Job <unit>` prints `LoadState=loaded`,
+  `ActiveState=inactive` or `ActiveState=failed`, and `Job=` with nothing behind it for a unit that does not
+  run and has no job queued. Where another reconciler of
+  the zone runs, by an `ActiveState` of `active`, `activating`, `reloading` or `deactivating`, or has a job
+  queued, by a `Job` that is not empty, start nothing: a unit with a queued job counts as one that runs.
+  This unit stays as it is, and which of the two serves the zone is `{escalation_owner}`'s to rule, with the
   record and each unit's state. Where the read shows no answer, because the deployment's record cannot be
-  read or does not name this unit among the zone's, because a host it names cannot be reached, because a unit
+  read or does not name this unit among the zone's, because a host it names cannot be reached, because a
+  reply does not print all three names, because a unit
   reads another `LoadState` than `loaded`, as a unit its host does not know does, or because a unit reads an
   `ActiveState` outside those six, start nothing and escalate to
-  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. A
-  restart that the service manager makes by itself takes no such read, and this step issues none. Two
+  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. The
+  read does not find a run of the program that stands in no unit of the deployment's record, as a run by hand
+  over another state directory. The holder's word covers it: a run by hand on the zone is started under the
+  same word as a unit's start. A
+  restart that the service manager makes by itself takes no such read and no such word, and this step issues
+  none. Two
   reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
   under the `writer` of its configuration and the boot nonce of its start, so under two writer numbers they
   show as two writer hosts that each seal the zone's part at every tick, and under one writer number as two
@@ -1111,7 +1122,9 @@
     make the read again directly ahead of it, under the lock that the Action takes for a start. Start the unit
     (`sudo systemctl start kestrike-reconciler`) only where that reply reads `inactive` or `failed` with an
     empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
-    reply that selected the branch. A start behind a repair of row 6 takes the same read and goes only
+    reply that selected the branch. Neither this start nor the restart of a running unit goes without the
+    word that gives its responder the zone's start, by the rule on another reconciler of the zone above.
+    A start behind a repair of row 6 takes the same read and goes only
     to the run whose line the repair answers. Where the `InvocationID` has no value, start only where the journal
     read, made again, also prints the recorded `Started` line as its last one. Every other reply gets no
     start: record it in place of the earlier one and take the table from its first row. A start is tried
@@ -2090,7 +2103,10 @@
   file's owner and permissions, whatever the reading shows, the report to
   `{escalation_security}` and `{key_custodian}` with its request to replace the keys. For a removed name of the
   watermark file, the link count and the listing of the names before, each removed name, both persons, and the
-  count after. For each intended repair and each intended start not already refused by the table check, the
+  count after. For each start that a responder issued, the restart of a running unit among them, the word
+  that gave that responder the zone's start: who gave it, to whom and its time, and where the responder gave
+  the start up, that and its time.
+  For each intended repair and each intended start not already refused by the table check, the
   time the Action took the unit's lock
   immediately ahead of it and the content of `{hold_file}` read under it; where a hold stood or the lock was
   not taken, each repair that this step made earlier and the words that neither a repair nor a start followed;
