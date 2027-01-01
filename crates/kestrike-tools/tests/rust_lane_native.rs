@@ -5192,6 +5192,75 @@ fn a_header_of_native_that_the_include_root_holds_as_well_is_refused_by_its_name
     );
 }
 
+/// Row C4 holds for every directory that an `-I` of the caller's words names, and not for the
+/// include root alone. `regenerate.sh` puts each of those directories ahead of `-Inative`, so
+/// for a name that `native/` and one of them hold, its compile reads the directory's file where
+/// the digest's reads the file of `native/`: a script that looked in the include root alone
+/// would print the digest of the install's three headers, which leaves that file out.
+/// `native/bindings.h` includes `t.h`, which stands in `native/`, and the words name the include
+/// root, a second directory below it and a third beside the install. With a `t.h` in the second
+/// directory alone, and then in the third alone, the script exits 1, prints no digest and names
+/// the file of `native/`, the directory that holds the other and row C4. With `t.h` in no
+/// directory of the words, before and after, the digest is the one computed here from the
+/// install's three headers.
+#[test]
+fn a_header_of_native_that_a_further_search_directory_holds_as_well_is_refused_by_that_directory() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    written(
+        &krate.join("native/bindings.h"),
+        "#include <t.h>\n#include <spdk/version.h>\n",
+    );
+    written(&krate.join("native/t.h"), "#define T_OWN 1\n");
+    let second = root.join("vendor");
+    let third = lane.path("third");
+    made(&second);
+    made(&third);
+    let run = || {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .args([&root, &second, &third].map(|directory| format!("-I{}", shown(directory))))
+            .args(RELOCATABLE_FLAGS.split(' '));
+        lane.run(command)
+    };
+    let plain = format!("{}\n", summed(&install, None));
+    let none = run();
+    assert_eq!(none.code, Some(0), "{}", none.stderr);
+    assert_eq!(none.stdout, plain);
+    let mut passed_over = Vec::new();
+    for directory in [&second, &third] {
+        let other = directory.join("t.h");
+        written(&other, "#define T_INSTALLED 1\n");
+        let step = run();
+        let reason = format!(
+            "header-digest.sh: the compiler reads native/t.h, and the search directory {} holds t.h as well (row C4)\n",
+            shown(directory)
+        );
+        if step.code != Some(1) || !step.stdout.is_empty() || !step.stderr.contains(&reason) {
+            passed_over.push(format!(
+                "{}: exit {:?}, printed {:?}, wrote {:?}",
+                other.display(),
+                step.code,
+                step.stdout,
+                step.stderr
+            ));
+        }
+        fs::remove_file(&other).unwrap_or_else(|error| panic!("{}: {error}", other.display()));
+    }
+    assert!(
+        passed_over.is_empty(),
+        "the script did not refuse each install by the file of native/, the directory that holds the other and row C4:\n{}",
+        passed_over.join("\n")
+    );
+    let none = run();
+    assert_eq!(none.code, Some(0), "{}", none.stderr);
+    assert_eq!(none.stdout, plain);
+}
+
 /// The digest script refuses an include root that does not open with `/`. The compiler reads a
 /// relative root from its working directory: the crate holds the headers under `include` and,
 /// with another `spdk/version.h`, under `native/include`, and a script that started its compiler

@@ -55,10 +55,12 @@
 #       compiler read in the install's place and the digest does not cover, and is refused by the
 #       flag's file and the name.
 #   C4  No file of `native/` that the listing names stands under the same name below the include
-#       root. This compile and the shim's look a name up in `native/` ahead of the root, and the
-#       compile of regenerate.sh in the root first: for such a name the two orders read two files,
-#       and the digest would leave the install's out. The install is refused by the file and the
-#       root, so the order of the directories decides nothing.
+#       root or below a directory that an `-I` of the caller's words names. This compile and the
+#       shim's look a name up in `native/` ahead of those directories, and the compile of
+#       regenerate.sh in each of them first: for such a name the two orders read two files, and
+#       the digest would leave the other file out. The install is refused by the file of
+#       `native/` and the directory that holds the other, so the order of the directories decides
+#       nothing.
 #
 # Of the driver:
 #
@@ -142,11 +144,13 @@ shift
 }
 physical=$(cd -P -- "$includedir" && pwd) \
   || { echo "header-digest.sh: $includedir is no directory this user can enter" >&2; exit 1; }
-# Row C2. The forced files, each behind a line feed.
-words=("$@") forced=
+# Row C2. The forced files, each behind a line feed, and the directories of row C4: the include root and behind
+# it the directory of each `-I`.
+words=("$@") forced='' searched=("$includedir")
 for ((word = 0; word < ${#words[@]}; word++)); do
   case ${words[word]} in
-    -I/* | -m?*) ;;
+    -m?*) ;;
+    -I/*) searched+=("${words[word]#-I}") ;;
     -include)
       word=$((word + 1))
       behind='no word'
@@ -227,10 +231,15 @@ relative=
 while IFS= read -r name; do
   if [[ $name != 'native '* ]]; then
     relative+=${relative:+$'\n'}$name
-  elif [ -e "$includedir/${name#native }" ]; then
-    echo "header-digest.sh: the compiler reads native/${name#native }, and the include root $includedir holds ${name#native } as well (row C4)" >&2
-    exit 1
+    continue
   fi
+  for ((directory = 0; directory < ${#searched[@]}; directory++)); do
+    [ -e "${searched[directory]}/${name#native }" ] || continue
+    holder='the search directory'
+    ((directory)) || holder='the include root'
+    echo "header-digest.sh: the compiler reads native/${name#native }, and $holder ${searched[directory]} holds ${name#native } as well (row C4)" >&2
+    exit 1
+  done
 done <<<"$listed"
 [ -n "$relative" ] || {
   echo "header-digest.sh: the compiler names no header of native/bindings.h under $includedir or $physical" >&2
