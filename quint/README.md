@@ -17711,12 +17711,16 @@ Abstractions:
   each with no `settle`. Such an unwind has two sources of a notice of its
   own. A port that the thread still held started asks the supervisor to
   contain from its drop where its stop stays unproven, and behind a
-  supervisor that returns the thread goes on with its unwind. The thread
-  itself, behind its caught unwind, contains the shell and parks where its
-  network function is in reach and its rig holds no starter's hold, as the
-  public start's rig holds none; `hold` stands there for the thread's own
-  park. Where the rig holds a starter's hold, as the client program's does,
-  the thread arms that hold, tells no notice and resumes its panic. A stop
+  supervisor that returns the thread goes on with its unwind. Behind its
+  caught unwind the thread then asks whether its network function is still
+  in reach, and only where it is does the rig select the end. With no
+  starter's hold in its rig, as in the public start's, the thread contains
+  the shell and parks, and `hold` stands there for the thread's own park.
+  With one, as in the client program's, the thread arms that hold, tells no
+  notice and resumes its panic. Where the function is shown quiet, nothing
+  is armed and the panic resumes under either rig. A notice told earlier,
+  as by the port's drop under a supervisor that parks, stands whatever the
+  rig. A stop
   that joins a thread that returned is `settle`, which over a release with
   no proven stop contains the shell itself and keeps that release in its
   report.

@@ -297,7 +297,7 @@ impl Steps {
         self.clears.load(Ordering::SeqCst)
     }
 
-    /// The release steps recorded where a start first asked the stages to show the scripted function stopped, its bus mastering off and no request of its own pending: zero for an ask ahead of everything the release gives back. `None` where no start asked.
+    /// The release steps recorded ahead of the first ask of the stages to show the scripted function stopped, its bus mastering off and no request of its own pending: `Some(0)` where no release step was recorded ahead of that ask. The count holds each recorded step, a refused one among them, and not what the release gave back. `None` where no start asked.
     pub(super) fn asked_at(&self) -> Option<usize> {
         self.asked.load(Ordering::SeqCst).checked_sub(1)
     }

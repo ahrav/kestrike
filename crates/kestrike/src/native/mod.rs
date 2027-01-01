@@ -48,11 +48,13 @@
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
 //!   arena stays mapped. Where the release's own stop of the port asks the
-//!   supervisor, the release returns only if that `contain` returns, and a
-//!   port that reaches the release lost is asked for nothing again and
-//!   holds it as unproven. A release held behind an expired teardown
-//!   watchdog returns once the supervisor's `contain` has returned or
-//!   unwound on the watchdog's thread. Under a supervisor that parks, a
+//!   supervisor, the release returns only if that `contain` returns. Where
+//!   the release reaches the port's stop with the port lost, that stage
+//!   returns unproven, with the device untouched and the supervisor asked
+//!   for nothing again. A release held behind an expired teardown watchdog
+//!   cannot return before the watchdog's worker has ended, behind a
+//!   `contain` that returned or unwound on that thread, and an expiry
+//!   interrupts no call in flight. Under a supervisor that parks, a
 //!   release that asks or waits so does not return. One held
 //!   where a start that claimed no function and attached no port could not
 //!   prove the stop of a
