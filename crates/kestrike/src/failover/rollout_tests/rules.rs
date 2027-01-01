@@ -1299,7 +1299,8 @@ fn a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_
 
 /// A gate sets `saved` for each transfer it admits, and a grade reads a cold open of the target as load damage only
 /// under it. A rebuild refuses a logged transfer without it on a gate that holds no row, as a copy of the held row and
-/// as a copy of a handed row. A restart admitted ahead of its shard's first checkpoint is logged without it.
+/// as a copy of a handed row. A restart admitted ahead of its shard's first checkpoint is logged without it. Its row
+/// rebuilds a new gate, and it still repeats the held row once a tick has set that row's reading, which stays set.
 #[test]
 fn a_rebuild_refuses_a_logged_transfer_that_does_not_hold_its_checkpoint_reading() {
     let mut world = World::new();
@@ -1342,11 +1343,24 @@ fn a_rebuild_refuses_a_logged_transfer_that_does_not_hold_its_checkpoint_reading
 
     let mut world = solo();
     let command = start(A, release(1, NEW));
-    let restart = tick(&mut gate(), &mut world, vec![command]).admitted[0];
+    let mut admitting = gate();
+    let restart = tick(&mut admitting, &mut world, vec![command]).admitted[0];
     assert!(!restart.saved);
     let mut restarted = Gate::new(bounds());
     let rebuilt = restarted.rebuild([restart], [], None, world.now_us);
     assert_eq!((rebuilt, restarted.rebuilt()), (Ok(()), true));
+
+    super::handed::checkpoint_shard_1(&mut world);
+    world.later(1);
+    tick(&mut admitting, &mut world, Vec::new());
+    let readings = |gate: &Gate| -> Vec<_> {
+        let held = gate.unreleased();
+        held.map(|action| (action.id, action.saved)).collect()
+    };
+    assert_eq!(readings(&admitting), [(restart.id, true)], "the tick's");
+    let rebuilt = admitting.rebuild([restart], [], None, world.now_us);
+    assert_eq!((rebuilt, admitting.rebuilt()), (Ok(()), true));
+    assert_eq!(readings(&admitting), [(restart.id, true)]);
 }
 
 #[test]
