@@ -1369,12 +1369,14 @@ fn a_flagged_set_replayed_in_every_order_at_a_live_upload_begins_no_second_one()
 }
 
 /// Both clients name the same key, the same request number and allocation 0, so the sending client alone tells their
-/// frames apart.
+/// frames apart. Each client's frames stand in a queue of its own, so with no turn between two frames every order fills
+/// the two queues alike, and one order stands for all.
 #[test]
 fn two_clients_that_send_ahead_for_one_key_store_the_bytes_of_the_one_told_it_published() {
     let object = |peer: usize| payload(1000, 74 + peer as u64);
-    for places in (0..1_u32 << 6).filter(|places| places.count_ones() == 3) {
-        for turns in [0, 1, 6] {
+    let orders = (0..1_u32 << 6).filter(|places| places.count_ones() == 3);
+    for (nth, places) in orders.enumerate() {
+        for turns in [0, 1, 6].into_iter().skip(usize::from(nth > 0)) {
             scene_with(acting(OWNER.put.run_wait_us), &PRINCIPALS, |mut scene| {
                 let at = request(1, 1);
                 let mut sets = [0, PEER].map(|peer| {
