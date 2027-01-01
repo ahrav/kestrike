@@ -1288,10 +1288,10 @@ fn a_compact_slot_past_its_room_decodes_within_its_charged_bytes() {
         let live = crate::instrument::live_bytes();
         crate::instrument::reset_peak();
         let mut fed = Fed::in_slot(write, (units, named), (READER, CAPTURE));
-        for at in 0..units {
+        for (at, unit) in slot.units.iter().enumerate() {
             match at == 0 && unread {
                 true => fed.land(at, &[]),
-                false => fed.land(at, &slot.units[at][..]),
+                false => fed.land(at, &unit[..]),
             }
             assert_eq!(fed.decode.released(), at + 1, "unread {unread}, unit {at}");
         }
@@ -1817,8 +1817,8 @@ fn an_entry_that_resumes_in_a_window_s_lead_reserves_the_rows_of_that_lead() {
         slot.units[2][UNIT_LEN - 1] ^= 1;
         let place = (slot.units.len(), units_of_rows(&entries));
         let mut fed = Fed::in_slot(write, place, (READER, CAPTURE));
-        for at in 0..3 {
-            fed.land(at, &slot.units[at][..]);
+        for (at, unit) in slot.units[..3].iter().enumerate() {
+            fed.land(at, &unit[..]);
         }
         assert_eq!(
             fed.decode.open_capacity(),
