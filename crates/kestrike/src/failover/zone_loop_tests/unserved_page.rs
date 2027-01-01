@@ -1028,6 +1028,36 @@ fn a_shard_whose_volume_record_does_not_read_pages_at_the_bound_once_its_owner_s
     fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
 }
 
+/// The loop refuses the owner's last report for its schema, on every tick from the one ahead of the loss. Beside the
+/// running host the refused report stops the clock.
+#[test]
+fn a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host_is_gone() {
+    let mut cell = served_cell(1);
+    let owner = cell.shard(1).owner;
+    let mut parts = Vec::new();
+    for at in 0..2 * BOUND_TICKS {
+        publish(&mut cell, |_, _| Vec::new());
+        cell.fixture.world.reports.get_mut(&owner).unwrap()[5] += 1;
+        let tick = acted(&mut cell);
+        assert_eq!(clock(&tick), None, "tick {at}");
+        parts.push(tick.part);
+    }
+    cell.lose(owner.get());
+    let (lost, mut first) = (parts.len(), None);
+    for at in lost..lost + 2 * BOUND_TICKS {
+        publish(&mut cell, |_, _| Vec::new());
+        let tick = acted(&mut cell);
+        let hosts = &tick.survey.observation().zone.as_ref().unwrap().hosts;
+        let held = hosts.iter().find(|held| held.entry.host == owner).unwrap();
+        let gone = held.verdict == HostEvidence::Lost && held.down;
+        first = first.or(gone.then_some(at));
+        parts.push(tick.part);
+    }
+    assert_eq!(cell.shard(1).owner, owner);
+    let first = first.expect("the owner's host reads lost and down");
+    fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+}
+
 #[test]
 fn a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread() {
     for (silent, ended) in [(true, false), (false, false), (false, true)] {
