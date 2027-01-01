@@ -1,9 +1,9 @@
 {
   "id": "contract-change-two-single-reach-long-run-records-say-what-a-seed-determines",
   "kind": "contract-change",
-  "changed": "The invariants of single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger and of single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device no longer say that a seed replays its choices, its cuts and its printed lines. They say that the seed initializes the driver's choices and does not determine the enrolled format ID and the owners' boot nonces, which each run draws from the host's entropy. The first invariant also says that the workspace case pins the identity of seed 1 in a run whose caller never maintains the storage, so a run of the record can read another identity for that seed.",
+  "changed": "The invariants of single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger and of single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device no longer say that a seed replays its choices, its cuts and its printed lines. They say that the seed initializes the driver's choices and does not determine the enrolled format ID and the owners' boot nonces, which each run draws from the host's entropy. The first invariant also says that the workspace case pins the identity of seed 1 in a run whose caller never maintains the storage, so a run of the record can read another identity for that seed. It also names each kind of line that the identity hashes, where it named the line of a judged cut alone: a header line for each sweep, a line for each tenure of the chain with fewer of the values of a cut's line, and a line for each judged cut of a sweep, whose seed, regions, floors, checkpoint and counts of covers it now names.",
   "property_action": {
     "action": "none",
-    "reason": "These edits qualify the seed's role and the scope of the existing workspace seed-1 identity pin; they add no property to judge. The tests, planted defects, seed lists and judged marks of both records stay unchanged."
+    "reason": "These edits qualify the seed's role, the scope of the existing workspace seed-1 identity pin and the lines that the identity hashes; they add no property to judge, and the identity and its pins stay. The tests, planted defects, seed lists and judged marks of both records stay unchanged."
   }
 }
