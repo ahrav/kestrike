@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-replay-pin-remove-of-a-later-tenures-identity-counts-one-pair",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of replay-pin-remove-of-a-later-tenures-identity changes, and no other clause changes. It read: \"and the report equals a default report beside its exclusion, so it holds no damage hole\". It reads: \"and the report equals a default report beside its exclusion and its count of one for the excluded insert's present expiry pair, so it holds no damage hole\". The named test requires the count of one and clears it ahead of its comparison with a default report. No code and no test changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record left out one count that its test asserts. The history, the loss of the later tenure's entry and the report's silence on damage stand as they stood, and no test, control, judgment or test outcome changes."
+  }
+}
