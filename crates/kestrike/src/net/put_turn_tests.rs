@@ -3955,6 +3955,39 @@ fn a_put_that_finds_no_run_beside_a_stream_has_a_call_in_the_turn_of_its_prepare
 }
 
 #[test]
+fn a_put_that_waits_for_the_journal_alone_beside_a_stream_has_one_call_and_not_one_a_turn() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let object = payload(253_888, 4529);
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let serial = scene.begin(PEER, request(1, 1), 6);
+        let mut now = scene.turn * 100 + DUE_US;
+        assert_eq!(poll_with(&mut scene, None, now).2, 1, "premise: a call");
+        let domain = scene.storage.domain_report().expect("a live storage");
+        assert!(
+            domain.claimable_units > 2 * domain.charge_units && domain.longest_run >= 63,
+            "premise: a run for the PUT's 63 units: {domain:?}"
+        );
+        (scene.storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
+        let shape = prepare(serial, 253_888, 60_000);
+        let header = scene.frame(PEER, Kind::PutPrepare, request(1, 1), 6, shape);
+        scene.inject(PEER, &header);
+        let turns = [0, 1, 2, 3, 4].map(|index| {
+            now += DUE_US;
+            let calls = poll_with(&mut scene, Some((stream, &object[..], index)), now).2;
+            let report = scene.owner.put_report();
+            (calls, report.run_waiters, report.journal_waits)
+        });
+        assert_eq!(
+            turns,
+            [(1, 1, 1), (0, 1, 1), (0, 1, 1), (0, 1, 1), (0, 1, 1)],
+            "maintenance calls, waiting PUTs and PUTs that began to wait for the journal. The wrong form reads \
+             the count of waiting PUTs in the place of the marks of those that found no run, and makes a call \
+             in each turn"
+        );
+    });
+}
+
+#[test]
 fn a_turn_whose_one_command_is_spent_leaves_the_other_body_s_command_its_verdicts_and_its_call_to_the_next()
  {
     scene_of_sixteen_with_commands(1, 1, |mut scene| {
