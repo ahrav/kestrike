@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-recovery-trace-correspondence",
+  "kind": "contract-change",
+  "changed": "Four places of the invariant of the record recovery-trace-correspondence; its other words stand as they were. A granted lease \"names the allocation, the session and the version that the bound record's fill took\" and its slot \"names the extent that that fill reserved\" now read on the request that the volume's own conversion builds from the lease: it names the key, the allocation, the session, the version and the extent of that fill, and the end of the record's last sector, 512 bytes into the extent. The record header on a unit's extent is one that the record's own reader takes as the header of an object's sole extent, at index and payload offset zero. Each write command of the dead tenure carries such a header of its record and has a device range that begins and ends where the extent of its fill does. A behavior with a printed action whose two end states are not, in every variable, the numbered states beside it is refused. The three behaviors, their files and the model stay as they were, and the record gains a control for each of the five comparisons.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-trace-correspondence",
+    "reason": "The replay compared less than the step it replays. It held a late write to the start of its extent and not to its end, took a record's identity from a header that no read accepts, read the lease's identity from the slot's columns past the conversion that builds the read, dropped the locator's tail, and read past the end states that TLC printed with each action. A wrong form at any of the five places passed; each now fails its control."
+  }
+}
