@@ -892,3 +892,114 @@ fn an_opening_bound_of_several_snapshots_opens_its_phase_at_the_last() {
     };
     assert_eq!(read(&adapter.bound(Phase::Steady, Bound::End)), closed);
 }
+
+/// A double whose clock steps 10 at each reading from 1,000 and that makes no turn of its
+/// own: a case scripts each snapshot whole, the polling thread's count and longest turn among
+/// its members. Its read of the polling thread's clock answers as the read of [`waited`]
+/// does.
+fn scripted() -> (Adapter<Double>, Double) {
+    let (adapter, double) = rig(2, 8);
+    {
+        let mut table = double.0.borrow_mut();
+        (table.now_us, table.tick_us) = (1_000, 10);
+        table.cpu_us = Some(|read, snapshots| Some(1_000 * snapshots + 7 * read));
+    }
+    (adapter, double)
+}
+
+/// The snapshot of [`port_read`] that also counts `turns` turns of the polling thread and
+/// states `longest_us` as the longest turn of the open span, or states none.
+fn turned(turns: u64, longest_us: Option<u64>, port: (u64, u64)) -> Snapshot {
+    Snapshot {
+        turns: Some(turns),
+        longest_us: Some(longest_us),
+        ..port_read(port.0, port.1)
+    }
+}
+
+/// The count of the snapshots that `double` has answered.
+fn snapshots(double: &Double) -> usize {
+    let taken = |call: &&Call| **call == Call::Snapshot;
+    double.0.borrow().calls.iter().filter(taken).count()
+}
+
+/// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE, where a turn runs inside a closing
+/// bound's own wait. The phase opens at a count of 40, with a CPU time of 1,000. The closing
+/// bound's first snapshot counts 41 turns with the last of them under way, so it states no
+/// longest turn, and its read of the port is stale. Ahead of the second snapshot that turn
+/// returns and a further turn, of 90 microseconds, is counted and returns: the second
+/// snapshot counts 42 and states a longest turn of 90, over a turn that began behind the
+/// bound. The answer states the first snapshot's count, 41, and no longest turn, beside the
+/// CPU time of 1,007 that the bound read ahead of its first snapshot. An adapter that stated
+/// the first snapshot of the wait whose last counted turn has returned states 42 turns and a
+/// longest turn of 90, which charges the phase a turn of the bound's wait, and one that kept
+/// the first count beside the later snapshot's longest turn states 41 and 90.
+///
+/// The answer is the closing line of a phase that counted a turn, with a CPU time and no
+/// longest turn: the line at which the reader of a driver's file refuses the file.
+#[test]
+fn a_closing_bound_states_its_first_snapshot_s_count_and_no_longest_turn_behind_a_further_turn() {
+    let (mut adapter, double) = scripted();
+    // The opening bound reads the clock as 1,010.
+    double.0.borrow_mut().snapshots = [turned(40, None, (0, 1_010))].into();
+    let opened = Readings {
+        turns: Some(40),
+        cpu_us: Some(1_000),
+        longest_us: None,
+    };
+    assert_eq!(read(&adapter.bound(Phase::Steady, Bound::Begin)), opened);
+    // The closing bound reads the clock as 1,020.
+    let closing = [turned(41, None, (1, 900)), turned(42, Some(90), (2, 1_020))];
+    double.0.borrow_mut().snapshots = closing.into();
+    let answered = adapter.bound(Phase::Steady, Bound::End);
+    assert_eq!(
+        snapshots(&double),
+        3,
+        "the premise: a closing bound of two snapshots"
+    );
+    let closed = Readings {
+        turns: Some(41),
+        cpu_us: Some(1_007),
+        longest_us: None,
+    };
+    assert_eq!(read(&answered), closed);
+}
+
+/// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE, through a closing wait of three
+/// snapshots within the wait of 50 microseconds. The phase opens at a count of 40. The first
+/// closing snapshot counts 41 turns with the last of them under way, and its read of the
+/// port is stale. The second counts the same 41 and states the returned turn, a longest turn
+/// of 30, and its read of the port is still stale. The third holds a read of the port that
+/// reached the bound, and counts a further turn, of 90 microseconds. The answer states the
+/// count and the longest turn of the second snapshot together, 41 and 30, the CPU time of
+/// 1,007 that the bound read once, ahead of its first snapshot, and the port's counts of the
+/// third. An adapter that stated the last snapshot of the wait whose last counted turn has
+/// returned states 42 turns and a longest turn of 90; one that ended its wait at the second
+/// snapshot hands over no count of the port; and one that read the thread's clock behind the
+/// wait states a CPU time of 4,007.
+#[test]
+fn a_closing_bound_states_the_longest_turn_of_a_later_snapshot_of_the_same_count_alone() {
+    let (mut adapter, double) = scripted();
+    // The opening bound reads the clock as 1,010.
+    double.0.borrow_mut().snapshots = [turned(40, None, (0, 1_010))].into();
+    assert_eq!(
+        read(&adapter.bound(Phase::Steady, Bound::Begin)).turns,
+        Some(40)
+    );
+    // The closing bound reads the clock as 1,020.
+    let closing = [
+        turned(41, None, (1, 900)),
+        turned(41, Some(30), (2, 1_019)),
+        turned(42, Some(90), (3, 1_020)),
+    ];
+    double.0.borrow_mut().snapshots = closing.into();
+    let answered = adapter.bound(Phase::Steady, Bound::End);
+    assert_eq!(snapshots(&double), 4, "a closing bound of three snapshots");
+    let closed = Readings {
+        turns: Some(41),
+        cpu_us: Some(1_007),
+        longest_us: Some(30),
+    };
+    assert_eq!(read(&answered), closed);
+    assert_eq!(answered.port, port_read(3, 1_020).port);
+}

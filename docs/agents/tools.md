@@ -5370,8 +5370,12 @@ thread's turns and the longest turn of the phase from one snapshot of the handle
 span of turns the phase's opening snapshot began. A bound can wait for a read of the port, and what
 the thread runs in that wait is in no phase: an opening bound takes the count from its last
 snapshot and reads the clock behind it, and a closing bound reads the clock ahead of its first
-snapshot and takes the count and the longest turn from that one, or from the first whose last
-counted turn has published its length. The phase lines state them: `poll_turns`
+snapshot and takes the count from that one, whatever a later snapshot of the bound counts. It
+takes the longest turn for that count alone: from the first snapshot or, where the last turn that
+one counts has not published its length, from the first later snapshot that counts the same turns
+and whose last counted turn has. Where a later snapshot counts a further turn, or the wait ends
+first, the closing line states the first count and no longest turn, and `measure-pair` refuses a
+file that states the thread's times at such a line. The phase lines state them: `poll_turns`
 and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each closing line,
 each absent where it was not read and never 0 in its place.
 [The raw measure tools](#the-raw-measure-tools) states

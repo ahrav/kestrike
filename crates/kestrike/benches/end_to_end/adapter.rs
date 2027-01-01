@@ -48,11 +48,17 @@
 //!   first, so what the thread runs while a bound waits for a read of the port is in no
 //!   phase. THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: each snapshot of a phase's
 //!   begin opens a span of turns at its own count, so the span stands open at the count that
-//!   the opening line states, and the closing line states the count and the longest turn of
-//!   one snapshot, the bound's first. Where that snapshot counts a turn above the opening
-//!   line's count and states no longest turn, the last turn it counts has not published its
-//!   length, and the line states the first snapshot within `port_wait_us` whose last
-//!   counted turn has; where the wait ends first, the closing line states no longest turn. A
+//!   the opening line states, and the closing line states the count of one snapshot, the
+//!   bound's first, whatever a later snapshot of the bound counts, and a longest turn of
+//!   that count alone. Where the first snapshot counts a turn above the opening line's count
+//!   and states no longest turn, the last turn it counts has not published its length, and
+//!   the line states the longest turn of the first snapshot within `port_wait_us` that
+//!   counts the same turns and whose last counted turn has. A snapshot that counts a further
+//!   turn states its longest turn over a turn of the bound's wait, so behind it no snapshot
+//!   states the longest turn of the first count: the closing line then states the first
+//!   snapshot's count and no longest turn, as it does where the wait ends first. A closing
+//!   line that states a CPU time, a count above its opening line's and no longest turn is
+//!   one at which `measure-pair` refuses the driver's file, so such a run gives no record. A
 //!   reading the seam did not give is absent from the answer and never a zero.
 //! - AN OPEN IS ANSWERED OR STOPS: in a run with children the adapter returns from the ask of
 //!   the saturation's open behind the end of that edge's command alone: with the command's
@@ -204,7 +210,8 @@ pub(crate) struct Tuning {
     /// The time a request known unsent waits ahead of its next submit.
     pub(crate) pause_us: u64,
     /// The longest the adapter waits at a phase's bound for a read of the port that reaches
-    /// the bound, and at a closing bound for the return of the last turn its snapshot counts.
+    /// the bound, and at a closing bound for the return of the last turn its first snapshot
+    /// counts.
     pub(crate) port_wait_us: u64,
 }
 
@@ -542,13 +549,19 @@ impl<H: Hosted> Client for Adapter<H> {
     ///
     /// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: at a begin each snapshot opens a
     /// span of turns at its own count, and the answer states the count of the last and no
-    /// longest turn. At an end the answer states the count and the longest turn of one
-    /// snapshot: the bound's first, or, where that one counts a turn above the opening
-    /// answer's count and states no longest turn, since the last turn it counts has not
-    /// published its length, the first within the same wait whose last counted turn has. The
-    /// turns that later snapshots of the bound count, which wait for the port alone, are in no
-    /// phase. Where the wait ends ahead of that publication, the answer states the last
-    /// snapshot's count and no longest turn.
+    /// longest turn. At an end the answer states the count of the bound's first snapshot,
+    /// whatever a later snapshot of the same wait counts: the turns that later snapshots
+    /// count ran while the bound waited, and are in no phase. The longest turn is stated for
+    /// that count alone. The first snapshot gives it. Where that one counts a turn above the
+    /// opening answer's count and states no longest turn, the last turn it counts has not
+    /// published its length, and the first later snapshot that counts the same turns and
+    /// whose last counted turn has published gives it. A later snapshot that counts a
+    /// further turn states its longest turn over that turn, so the bound waits for the turn
+    /// no longer, and the answer states the first snapshot's count and no longest turn, as
+    /// it does where the wait ends ahead of the publication. The reader of a driver's file,
+    /// `measure-pair`, refuses a file at a closing line that states a CPU time, a count
+    /// above its opening line's and no longest turn: a run that such a bound closed gives no
+    /// record.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
         if bound == Bound::Begin && phase != Phase::ReadBack {
             self.statuses.push((phase, Statuses::new()));
@@ -569,25 +582,36 @@ impl<H: Hosted> Client for Adapter<H> {
                 && snapshot.longest_us == Some(None)
                 && counted.is_some_and(|(now, then)| now > then)
         };
-        // The thread's count and its longest turn as a closing bound states them.
-        let settled = |snapshot: &Snapshot| {
-            (!under_way(snapshot)).then(|| (snapshot.turns, snapshot.longest_us.flatten()))
-        };
+        // The longest turn that a closing snapshot states for its own count.
+        let settled =
+            |snapshot: &Snapshot| (!under_way(snapshot)).then(|| snapshot.longest_us.flatten());
         let mut snapshot = taken(&self.hosted);
+        // A closing bound states the count of its first snapshot, and a longest turn of that
+        // count alone.
+        let first_turns = snapshot.turns;
         let mut closed = settled(&snapshot);
-        while (stale(&snapshot) || closed.is_none())
+        // Whether the bound still waits for the last turn that its first snapshot counts.
+        let mut awaited = closed.is_none();
+        while (stale(&snapshot) || awaited)
             && self.hosted.now_us().saturating_sub(at_us) < self.tuning.port_wait_us
         {
             snapshot = taken(&self.hosted);
-            closed = closed.or_else(|| settled(&snapshot));
+            if awaited {
+                // A snapshot of another count states its longest turn over a further turn,
+                // which ran inside this wait: behind it no snapshot states the longest turn
+                // of the first count.
+                let same = snapshot.turns == first_turns;
+                closed = settled(&snapshot).filter(|_| same);
+                awaited = same && closed.is_none();
+            }
         }
         if opens {
             self.opened_turns = snapshot.turns;
         }
         let read = snapshot.port_read_us.is_some_and(|read| read >= at_us);
-        let (turns, longest_us) = match closed.filter(|_| !opens) {
-            Some(closed) => closed,
-            None => (snapshot.turns, None),
+        let (turns, longest_us) = match opens {
+            true => (snapshot.turns, None),
+            false => (first_turns, closed.flatten()),
         };
         Counters {
             port: if read { snapshot.port } else { Port::default() },
