@@ -1637,28 +1637,32 @@ fn the_loader_reads_the_calling_thread_s_user_and_opens_with_no_wait_in_its_sour
     assert_eq!(held(&waiting), ((1, 0), (0, 1)));
 }
 
-/// The reader names its path in one open, the open that opens nothing of the file, and reads through the
-/// entry of the descriptor that open gave it. A case that told that read from a second open of the path
-/// would need a step between the two that puts another file under the name, so the rule is held in the
-/// reader's source: one open of `path`, one entry built from the held descriptor, one open of that entry.
-/// Each control is the same source with the read taken by the path: at the open, and at the entry.
+/// The reader names its file in one lookup, below the directory its walk judged and kept, with an open that
+/// opens nothing of the file, and reads through the entry of the descriptor that lookup gave it. A case that
+/// told that read from a second open of the path would need a step between the two that puts another file
+/// under the name, so the rule is held in the reader's source: no open of `path`, one lookup of the name in
+/// the held directory, one entry built from the held descriptor, one open of that entry. Each control is the
+/// same source with the read taken by the path: at the open, at the entry, and at the lookup.
 #[test]
 fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
-    const NAMED: &str = "opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    const NAMED: &str = ".entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    const BY_PATH: &str = "opened_path(path";
     const BY_OPTIONS: &str = ".open(path)";
     const ENTRY: &str =
         r#"let held = PathBuf::from(format!("/proc/thread-self/fd/{}", named.as_raw_fd()));"#;
     const HELD: &str = ".open(held)";
     let opens = |source: &str| {
         let lines = |text: &str| code_lines(source, text);
-        (lines(NAMED), lines(BY_OPTIONS), lines(ENTRY), lines(HELD))
+        let by_path = lines(BY_PATH) + lines(BY_OPTIONS);
+        (lines(NAMED), by_path, lines(ENTRY), lines(HELD))
     };
     let source = include_str!("config.rs");
     assert_eq!(
         opens(source),
         (1, 0, 1, 1),
-        "(the bind module's open of `path` with `O_PATH | O_NOFOLLOW`, an open of `path` by the standard \
-         library's options, the entry of the held descriptor, the open of that entry)"
+        "(the lookup of the name in the held directory with `O_PATH | O_NOFOLLOW`, an open of `path` by the \
+         bind module's open or by the standard library's options, the entry of the held descriptor, the open \
+         of that entry)"
     );
     let named_twice = source.replace(HELD, BY_OPTIONS);
     assert_eq!(opens(&named_twice), (1, 1, 1, 0));
@@ -1672,6 +1676,14 @@ fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
         (0, 1, 1, 1),
         "control: the name held through the standard library's options, which clear `O_PATH` where the C \
          library's access mask holds it"
+    );
+    let whole = "crate::bind::opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0)";
+    let named_by_the_path = source.replace(NAMED, &format!(";{whole}"));
+    assert_eq!(
+        opens(&named_by_the_path),
+        (0, 1, 1, 1),
+        "control: the name held by an open of the whole path behind the walk, which names the file of \
+         whatever directory the path leads to by then"
     );
 }
 

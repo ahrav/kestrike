@@ -34,21 +34,22 @@
 //!   lab cfg opens no such store and refuses the key by its name.
 //! - PERIOD-ABOVE-SERVICE: `report_period_us` is at least [`DEVICE_REPORT_PERIOD_FLOOR_US`], twice the service of
 //!   one Report ([`REPORT_SERVICE_US`]).
+//!
+//! [`private_state_dir`]: crate::bind::private_state_dir
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::net::SocketAddrV4;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{
-    HeldDirectory, Mappings, named_volatile, opened_path, overflow_uid, private_state_dir,
-};
+use crate::bind::{HeldDirectory, Mappings, named_volatile, overflow_uid, private_held};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -106,7 +107,8 @@ pub enum ClockSource {
 pub enum FileError {
     /// The path is not absolute.
     Relative,
-    /// [`private_state_dir`] refused the file's parent, and this is the path that rule refused: the parent, a
+    /// [`private_state_dir`](crate::bind::private_state_dir) refused the file's parent, and this is the path
+    /// that rule refused: the parent, a
     /// directory above it, or an entry the resolution of the parent's path reads. The causes are that rule's:
     /// another user than root and the caller's can write or retarget the path; the path cannot be read, as
     /// that of a parent that does not exist; it stands on a file system of another type than the rule accepts;
@@ -133,8 +135,12 @@ pub enum FileError {
 
 /// The bytes of the file at the absolute `path`: a regular file of root or of the caller's user, which is
 /// [`user`]'s, closed to group and others, of at most [`FILE_BYTES`] bytes, opened without following a final
-/// link, in a directory that passes [`private_state_dir`], so no other user can give the file's name, or a name
-/// above it, to another file. The loader names the file with an open that opens nothing of it, judges its kind
+/// link, in a directory that passes [`private_state_dir`](crate::bind::private_state_dir), so no other user can
+/// give the file's name, or a name
+/// above it, to another file. The loader keeps the directory that rule's walk judged and names the file below
+/// it, as the one entry of that directory under the path's last component: the file it reads stands in the
+/// judged directory, whatever the path above the file names behind the walk. The loader names the file with an
+/// open that opens nothing of it, judges its kind
 /// and the file rules there and reads through that descriptor, so neither a refusal nor a load opens a device
 /// node or another special file, whatever the path names by then, and a file the rules refuse is refused by its
 /// rule with no open of it, which leaves a lease on it with its holder. That the read is of the named file and
@@ -149,9 +155,12 @@ pub enum FileError {
 /// The open that reads waits for no holder of a lease: a file the rules admit, under a lease that open would
 /// break, is refused as `Open`. `O_NONBLOCK`, which spares the open that wait, stays set on the descriptor the
 /// loader reads through, where it changes nothing: a read of a regular file waits for its file system with the
-/// flag as without it. Each of the loader's two opens still waits for the file system's own work, the look-up
+/// flag as without it. Each of the loader's opens still waits for the file system's own work, the look-up
 /// of the path's directories among it, and neither that wait nor the read of the file's bytes has a bound in
 /// time.
+///
+/// A path that ends in `/`, `.` or `..` names a directory or nothing: it is refused as `Kind` where that
+/// directory stands and as `Open` otherwise.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -159,18 +168,32 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     let user = user()?;
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
-    private_state_dir(above, user).map_err(FileError::Above)?;
-    // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a final
-    // link it holds the link itself.
-    let named =
-        opened_path(path, libc::O_PATH | libc::O_NOFOLLOW, 0).map_err(|_| FileError::Open)?;
-    read_named(&named, user)
+    let above = private_held(above, user).map_err(FileError::Above)?;
+    // The walk can end at an entry that is no directory, which holds no file.
+    let above = HeldDirectory::duplicate(above.as_fd()).map_err(|_| FileError::Open)?;
+    let spelled = path.as_os_str().as_bytes();
+    let last = path.file_name();
+    let Some(name) = last.filter(|name| spelled.ends_with(name.as_bytes())) else {
+        let directory = match last {
+            Some(name) => above
+                .entry(name, libc::O_PATH | libc::O_DIRECTORY, 0)
+                .map(drop),
+            None => above.parent().map(drop),
+        };
+        return Err(directory.map_or(FileError::Open, |()| FileError::Kind));
+    };
+    read_entry(&above, name, user)
 }
 
 /// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
 /// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
 pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
-    let user = user()?;
+    read_entry(directory, name, user()?)
+}
+
+fn read_entry(directory: &HeldDirectory, name: &OsStr, user: u32) -> Result<Vec<u8>, FileError> {
+    // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a
+    // link it holds the link itself.
     let named = directory
         .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
         .map_err(|_| FileError::Open)?;

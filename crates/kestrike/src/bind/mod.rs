@@ -616,7 +616,7 @@ pub use binder::{
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
-pub(crate) use binder::{Trusted, VFIO, owned};
+pub(crate) use binder::{Trusted, VFIO, owned, private_held};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
