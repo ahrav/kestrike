@@ -744,8 +744,10 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   `(g, 2(E + 1))`) with `entries.exit` null, this fits a same-host restart. Read any `entries.ended_exit` at its own
   operation and tenure. If the withdrawal was `planned` with no flip request and the owner could not submit the
   transfer job after closing admission, it requests the restart without a shard reread. The entry does not identify
-  the transfer outcome. Before any other act, take [RB-unknown-write](RB-unknown-write.md) steps 1 and 2 to capture
-  and decode the shard record for the current `(g, owner, E)`. Do not retry the transfer write.
+  the transfer outcome. Before any other act, read the shard record for the current `(g, owner, E)`, captured and
+  decoded as [RB-unknown-write](RB-unknown-write.md) steps 1 and 2 state. Take those two reads alone and not that
+  procedure: the evidence that opens it, an answer that never came or its alarm, can be absent here, since the owner
+  may never have sent the write. Do not retry the transfer write.
   `overtaken`: the owner read a later tenure of the shard, which another writer recorded, behind a first answer
   to its transfer write that was a refusal or in a view it sent ahead of that write and adopted while the write
   had no answer (Expected invariant). The label shows neither which of the two it was nor the write's own
