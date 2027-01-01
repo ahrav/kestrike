@@ -335,6 +335,47 @@ impl Attempt {
         load(store, job, &root, maximum).map(Some)
     }
 
+    /// [`Attempt::current`] for the recovery that a controller runs ahead
+    /// of its starts, under the store's lock and with no start of this job
+    /// in flight. A start makes an attempt's numbered directory ahead of
+    /// every record of the attempt, so a last number whose directory is
+    /// empty ran nothing, and as the last number it keeps the attempt ahead
+    /// of it from publishing. This removes that directory where a start
+    /// could have made it, as `mintable` reads: the attempt ahead of it
+    /// is the current one again and has nothing to publish, and the job's
+    /// next start takes the number. Any other empty last directory stays,
+    /// and its `attempt` record reads as missing.
+    pub(crate) fn recovered(
+        store: &Store,
+        job: Verified<Admission>,
+    ) -> Result<Option<Self>, Error> {
+        let Some((root, mut maximum)) = history(store, job.record())? else {
+            return Ok(None);
+        };
+        if maximum > 0 {
+            let entry = name(&format!("{maximum:04}"));
+            let last = store
+                .open_dir(&root, &entry)
+                .map_err(|error| held_read(error, "attempt unreadable"))?
+                .ok_or(Error::Held("attempt vanished"))?;
+            // A listing that the store refuses for an entry's name or for
+            // its length holds an entry.
+            let empty = match store.list(&last, crate::scan_bound()) {
+                Ok(entries) => entries.is_empty(),
+                Err(crate::store::Error::Foreign(_) | crate::store::Error::ScanBound) => false,
+                Err(error) => return Err(error.into()),
+            };
+            if empty && mintable(store, job.record(), &root, maximum)? {
+                store.rmdir(&root, &entry)?;
+                maximum -= 1;
+            }
+        }
+        if maximum == 0 {
+            return Ok(None);
+        }
+        load(store, job, &root, maximum).map(Some)
+    }
+
     pub fn identity(&self) -> &Text {
         &self.record.record().attempt
     }
@@ -344,6 +385,31 @@ impl Attempt {
 
     pub(crate) fn reservation(&self, store: &Store) -> Result<bool, Error> {
         Ok(crate::custody::charged(store, &self.directory, self.identity())?.is_some())
+    }
+
+    /// Whether the attempt holds its reservation, which this writes first
+    /// where the attempt's start was cut ahead of it: the attempt then
+    /// holds none of `reservation`, `intent`, `started` and `finished`. A
+    /// start writes the reservation ahead of the intent and the intent
+    /// ahead of the cgroup, so no cgroup and no worker of such an attempt
+    /// exist. A finish is durable before its reservation is released, so
+    /// no ended attempt is charged again. Reconciliation then goes on as
+    /// for a reservation alone.
+    pub(crate) fn recover_reservation(&self, store: &Store) -> Result<bool, Error> {
+        if self.reservation(store)? {
+            return Ok(true);
+        }
+        for record in ["intent", "started", "finished"] {
+            if store
+                .open_file(&self.directory, &name(record))
+                .map_err(|error| held_read(error, "attempt lifecycle unreadable"))?
+                .is_some()
+            {
+                return Ok(false);
+            }
+        }
+        crate::custody::charge(store, &self.directory, self.identity())?;
+        Ok(true)
     }
 
     pub(crate) fn output(&self) -> u64 {
@@ -608,6 +674,24 @@ pub(super) fn prior_finish(
         return Err(Error::Held("finished names another attempt"));
     }
     Ok((directory, finished))
+}
+
+/// Whether a start could have made the numbered directory `number` of
+/// `job`: no pin and no result stand, and each attempt ahead of `number` is
+/// finished in a class that is tried again. A settlement of the attempt
+/// ahead then publishes nothing, with that directory or without it.
+fn mintable(store: &Store, job: &Admission, root: &Dir, number: u64) -> Result<bool, Error> {
+    if settlement_entries(store, job)? {
+        return Ok(false);
+    }
+    for prior in 1..number {
+        match prior_finish(store, job, root, prior) {
+            Ok((_, finish)) if super::settle::retryable(finish.record().class) => {}
+            Ok(_) | Err(Error::Held(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn read_completed(

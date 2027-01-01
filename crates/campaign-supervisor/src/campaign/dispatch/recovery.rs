@@ -226,13 +226,20 @@ impl Jobs {
         }
     }
 
+    /// Reconciles the current attempt of job `id`, behind the two repairs
+    /// of a start that was cut ahead of its reservation: an empty last
+    /// numbered directory that a start could have made is removed, and an
+    /// attempt that holds its `attempt` record alone gets its reservation.
+    /// Nothing of such an attempt ran, so neither repair touches a cgroup.
+    /// The flag says whether this call found the attempt charged, behind
+    /// those repairs.
     pub(super) fn reconcile_job(
         &mut self,
         store: &Store,
         custody: &mut Custody,
         id: &str,
     ) -> Result<Option<(crate::attempt::Completed, bool)>, Error> {
-        let current = Attempt::current(store, self.read(store, id)?)?;
+        let current = Attempt::recovered(store, self.read(store, id)?)?;
         let Some(current) = current else {
             if crate::attempt::settlement_entries(
                 store,
@@ -248,7 +255,7 @@ impl Jobs {
             return Ok(None);
         };
         let count = current.number();
-        let charged = current.reservation(store);
+        let charged = current.recover_reservation(store);
         let completed = current.reconcile(store, custody, attempt::EVIDENCE_BOUND)?;
         self.counts.insert(id.to_owned(), count);
         Ok(Some((completed, charged?)))

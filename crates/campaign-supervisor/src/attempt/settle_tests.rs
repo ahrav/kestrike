@@ -1354,6 +1354,81 @@ fn new_attempt_before_retained_acknowledgement_keeps_records_and_refuses() {
     assert_eq!(fs::read(f.path("result")).unwrap(), result);
 }
 
+/// A numbered directory, also an empty one, keeps the attempt ahead of it
+/// from publishing. Recovery removes an empty last directory only where a
+/// start could have made it: the attempt ahead is finished in a class that
+/// is tried again, and no pin and no result stand. The settlement of that
+/// attempt then publishes nothing, as it did ahead of the directory. Where
+/// the attempt ahead holds a verdict, or its pin stands, recovery changes
+/// nothing, and the settlement of the attempt ahead stays refused.
+#[test]
+fn recovery_removes_an_empty_directory_only_behind_an_attempt_that_publishes_nothing() {
+    // The class of attempt 1, whether its pin stands when the empty
+    // directory of attempt 2 appears, and whether recovery removes it.
+    for (class, pinned, removed) in [
+        (Class::Incomplete, false, true),
+        (Class::Pass, false, false),
+        (Class::Violation, false, false),
+        (Class::Violation, true, false),
+    ] {
+        let row = format!("{class:?}, pinned {pinned}");
+        let f = Fixture::new(&[class]);
+        let next = f.attempt_path(2);
+        if pinned {
+            let completion = f.completion();
+            let (pin, made) = (f.path("pin"), next.clone());
+            let refused = observed(
+                move |step| {
+                    if step == Step::Sync && pin.exists() && !made.exists() {
+                        fs::create_dir(&made).unwrap();
+                    }
+                },
+                || settle(&f.store, verified_job(&f.store, &f.job), completion),
+            );
+            assert!(
+                matches!(
+                    refused,
+                    Err(crate::attempt::Error::Held(
+                        "attempt is not the current publish token"
+                    ))
+                ),
+                "{row}"
+            );
+        } else {
+            fs::create_dir(&next).unwrap();
+        }
+        assert_eq!(f.path("pin").exists(), pinned, "{row}");
+        let before = snapshot(&f.case.state);
+        let recovered = match Attempt::recovered(&f.store, verified_job(&f.store, &f.job)) {
+            Ok(current) => Ok(current.map(|attempt| attempt.number())),
+            Err(crate::attempt::Error::Held(reason)) => Err(reason),
+            Err(error) => panic!("{row}: {error:?}"),
+        };
+        let root = crate::layout::attempts(&f.store, &f.job.job().id().to_string())
+            .unwrap()
+            .unwrap();
+        let (_, _, completion) = crate::attempt::completed_at(&f.store, &f.job, &root, 1).unwrap();
+        let settled = settle(&f.store, verified_job(&f.store, &f.job), completion);
+        if removed {
+            assert_eq!(recovered, Ok(Some(1)), "{row}");
+            assert!(!next.exists(), "{row}");
+            assert!(settled.unwrap().is_none(), "{row}");
+            assert!(!f.path("pin").exists(), "{row}");
+        } else {
+            assert_eq!(recovered, Err("attempt record missing"), "{row}");
+            assert!(
+                matches!(
+                    settled,
+                    Err(crate::attempt::Error::Held("attempt record missing"))
+                ),
+                "{row}"
+            );
+            assert_eq!(snapshot(&f.case.state), before, "{row}");
+        }
+        assert!(!f.path("result").exists(), "{row}");
+    }
+}
+
 #[test]
 fn absent_and_partial_bundles_preserve_abort_pins_and_interrupted_retries() {
     for (class, partial) in [

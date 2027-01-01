@@ -379,6 +379,82 @@ fn malformed_number_histories_hold_without_writes() {
     }
 }
 
+/// A start that is cut ahead of its `attempt` record leaves the last
+/// number's directory empty, and nothing of that attempt ran. The
+/// directory has no record to read. Recovery removes the empty directory
+/// of a job's first number and nothing else, and the job then has no
+/// attempt. An empty directory behind an attempt that is not finished
+/// stays, since no start makes one there, and so does a last directory
+/// that holds an entry and no `attempt` record: both stay held.
+#[test]
+fn recovery_removes_an_empty_last_number_and_no_other_entry() {
+    // The numbers that hold an `attempt` record alone, the one entry of
+    // the number behind them, the current attempt's number or the hold
+    // behind recovery, and whether that last directory still stands.
+    for (recorded, entry, expected, stands) in [
+        (0, None, Ok(None), false),
+        (1, None, Err("attempt record missing"), true),
+        (0, Some("intent"), Err("attempt record missing"), true),
+    ] {
+        let case = Case::new();
+        let store = Store::open(&case.state).unwrap();
+        let job = job(&store);
+        let id = job.job().id().to_string();
+        let attempts = crate::layout::make_shard(&store, crate::layout::ATTEMPTS, &id).unwrap();
+        store.mkdir(&attempts, &name(&id)).unwrap();
+        let root = store.open_dir(&attempts, &name(&id)).unwrap().unwrap();
+        for number in 1..=recorded + 1 {
+            let entry = name(&format!("{number:04}"));
+            store.mkdir(&root, &entry).unwrap();
+            if number > recorded {
+                break;
+            }
+            let directory = store.open_dir(&root, &entry).unwrap().unwrap();
+            let record = AttemptRecord {
+                attempt: text(&format!("{id}-{number:04}")),
+                number,
+                file_bytes: BOUND,
+                job: job.job().id().digest(),
+                manifest: job.job().manifest_sha256(),
+            };
+            store
+                .create_record(&directory, &name("attempt"), &record)
+                .unwrap();
+        }
+        let last =
+            crate::campaign::state_fixture::attempts_dir(&id).join(format!("{:04}", recorded + 1));
+        if let Some(entry) = entry {
+            fs::write(case.state.join(&last).join(entry), b"").unwrap();
+        }
+        let current = |recovery: bool| {
+            let job = verified_job(&store, &job);
+            let found = if recovery {
+                Attempt::recovered(&store, job)
+            } else {
+                Attempt::current(&store, job)
+            };
+            match found {
+                Ok(current) => Ok(current.map(|attempt| attempt.number())),
+                Err(super::Error::Held(reason)) => Err(reason),
+                Err(error) => panic!("{error:?}"),
+            }
+        };
+        let row = format!("{recorded} recorded, {entry:?}");
+        assert_eq!(current(false), Err("attempt record missing"), "{row}");
+        let mut before = crate::store::fixture::snapshot(&case.state);
+        assert_eq!(current(true), expected, "{row}");
+        if !stands {
+            assert_eq!(before.remove(&last), Some(None), "{row}");
+        }
+        assert_eq!(
+            crate::store::fixture::snapshot(&case.state),
+            before,
+            "{row}"
+        );
+        assert_eq!(current(false), expected, "{row}");
+    }
+}
+
 #[test]
 fn evidence_walk_overflow_and_each_sync_error_keep_started_and_reservation() {
     let make = || {

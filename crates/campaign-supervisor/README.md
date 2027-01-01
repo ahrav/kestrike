@@ -2786,7 +2786,18 @@ grows with the store. Rerun dispatch to resume
 jobs that remain unsettled. A stopped collect pass resumes on its next
 pass or `campaign collect`. SIGKILL and other terminating signals besides
 SIGINT and SIGTERM preserve already durable records and release the lock,
-with no final report. A kill between cgroup creation and the `started`
+with no final report. A kill behind the creation of an attempt's numbered
+directory and ahead of its `reservation` record leaves that directory
+empty, or holding its `attempt` record alone. Nothing of that attempt ran:
+a start writes the reservation ahead of the `intent`, and the `intent`
+ahead of the cgroup. The job recovery of `dispatch`, `calibrate`,
+`corpus add` and `triage` removes a directory that the kill left empty,
+so the job's next start takes its number, which spends no attempt. If
+the `attempt` record stands alone, that recovery
+writes the reservation and records the attempt as interrupted, which
+spends one attempt as above. `dispatch` then applies its usual admission
+rules to the queued jobs, and the other three go on with their own work.
+A kill between cgroup creation and the `started`
 record can leave `cgroup lacks matching started`. The attempt's `intent`
 records ownership, so the ownership rule above blocks manual removal even
 when `cgroup.events` reports `populated 0`. That state remains held for its

@@ -270,7 +270,7 @@ fn reservation_only_recovery_converges_after_a_crash_at_every_recovery_sync() {
 
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
-fn a_crash_after_attempt_publication_and_before_charge_stays_held() {
+fn a_crash_after_attempt_publication_and_before_charge_is_recovered() {
     let _processes = processes();
     let baseline = Host::new("pre-charge-baseline");
     let store = Store::open(&baseline.case.state).unwrap();
@@ -325,11 +325,96 @@ fn a_crash_after_attempt_publication_and_before_charge_stays_held() {
     let store = Store::open(&host.case.state).unwrap();
     let mut custody = host.custody();
     let report = dispatch(&store, &mut custody, &host.options()).unwrap();
-    assert_eq!(report.exit(), crate::exit::Supervisor::Held);
+    assert_eq!(report.exit(), crate::exit::Supervisor::Success);
     assert_eq!(report.started, 0);
     assert!(attempt_path(&host, &job).join("attempt").exists());
     assert!(!attempt_path(&host, &job).join("reservation").exists());
-    assert!(!attempt_path(&host, &job).join("finished").exists());
+    assert!(attempt_path(&host, &job).join("finished").exists());
+}
+
+/// `dispatch` is killed at the first sync at which one job's numbered
+/// directory stands ahead of its reservation: at the cut `minted` the
+/// directory is empty, and at the cut `published` it holds the `attempt`
+/// record alone. No intent stands, so no cgroup and no worker of that
+/// attempt exist. The next `dispatch` starts the other job, finishes it and
+/// ends with success. It removes the `minted` directory and starts that
+/// number anew, and it ends the `published` attempt behind a reservation
+/// that it writes, with no worker run.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_kill_ahead_of_one_attempt_s_reservation_leaves_the_other_job_to_start() {
+    let _processes = processes();
+    // The cut, whether it holds the `attempt` record, and the attempts the
+    // next `dispatch` starts: both jobs' behind `minted`, the other job's
+    // alone behind `published`.
+    for (cut, published, started) in [("minted", false, 2), ("published", true, 1)] {
+        let host = Host::new(&format!("pre-reservation-{cut}"));
+        let store = Store::open(&host.case.state).unwrap();
+        host.config(&store, &[("slots", 1)]);
+        let paths = [0, 1].map(|run| {
+            attempt_path(
+                &host,
+                &host.job(&store, run, "upload", Purpose::Campaign, 1),
+            )
+        });
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (observed, witness) = (paths.clone(), seen.clone());
+        step::install(Some(Script {
+            observe: Some(Box::new(move |at| {
+                let minted = observed.iter().position(|path| {
+                    path.is_dir()
+                        && path.join("attempt").exists() == published
+                        && !path.join("reservation").exists()
+                });
+                if at == Step::Sync && minted.is_some() {
+                    witness.set(minted);
+                    std::panic::resume_unwind(Box::new(step::Killed));
+                }
+            })),
+            ..Script::default()
+        }));
+        let mut custody = host.custody();
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch(&store, &mut custody, &host.options())
+        }));
+        step::install(None);
+        assert!(
+            killed
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.is::<step::Killed>()),
+            "{cut}"
+        );
+        let index: usize = seen.get().expect("the kill names the cut attempt");
+        let (held, other) = (&paths[index], &paths[1 - index]);
+        assert_eq!(held.join("attempt").exists(), published, "{cut}");
+        for record in ["reservation", "intent", "started", "finished"] {
+            assert!(!held.join(record).exists(), "{cut}: {record}");
+        }
+        assert!(!other.exists(), "{cut}");
+        drop(custody);
+        drop(store);
+        let store = Store::open(&host.case.state).unwrap();
+        let mut custody = host.custody();
+        let report = dispatch(&store, &mut custody, &host.options()).unwrap();
+        assert!(
+            other.join("finished").exists(),
+            "{cut}: the other job never starts: {:?}",
+            report.refusals
+        );
+        assert_eq!(
+            report.exit(),
+            crate::exit::Supervisor::Success,
+            "{cut}: {report:?}"
+        );
+        assert_eq!(report.started, started, "{cut}: {report:?}");
+        assert!(other.join("worker-ran").exists(), "{cut}");
+        assert_eq!(held.join("worker-ran").exists(), !published, "{cut}");
+        for path in [held, other] {
+            assert!(path.join("finished").exists(), "{cut}");
+            assert!(!path.join("reservation").exists(), "{cut}");
+        }
+    }
 }
 
 #[test]
