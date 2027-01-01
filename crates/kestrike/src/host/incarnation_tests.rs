@@ -2964,15 +2964,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         let unbrought = ended_short(owner, exit, handover, at);
         let handing = (&link.status, NonZeroU32::MIN);
         let bounded = (&mut ticks, u64::MAX);
-        let settled = settle(
-            &gate,
-            unbrought,
-            &mut client,
-            given,
-            &mut status,
-            handing,
-            bounded,
-        );
+        let settled = settle(&gate, unbrought, &mut client, given, handing, bounded);
         (settled, turned)
     });
     assert!(turned > 1, "the rise took {turned} turns, one a call");
@@ -3332,7 +3324,6 @@ fn settled_short(world: &World, unwinds: bool, change: impl FnOnce(&mut Exit)) -
             unbrought,
             &mut client,
             given,
-            &mut status,
             handing,
             (now, u64::MAX),
         );
@@ -3384,8 +3375,8 @@ fn settle_hands_back_a_request_s_parked_status_only_for_the_exit_that_status_nam
 /// checkpoint its tenure's warm source names ahead of the bring-up, as [`incarnate`] does. Behind a bring-up held
 /// on a refused warm load, the settlement that is handed that checkpoint commits its one clear and hands no
 /// status over; the settlement that is handed another checkpoint, and the one that is handed none, is refused
-/// before any store request, the record keeps its checkpoint, the recovery status records no cold fallback, and
-/// the held final status, which the bring-up retained under its verdict of drop, reaches the cell.
+/// before any store request, the record keeps its checkpoint and takes no account, and the held final status, which
+/// the bring-up retained under its verdict of drop, reaches the cell.
 #[test]
 fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
     use crate::failover::records::NamedCheckpoint;
@@ -3441,15 +3432,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
             let at = asked();
             let handing = (&link.status, NonZeroU32::MIN);
             let bounded = (&mut ticks, u64::MAX);
-            let settled = settle(
-                &gate,
-                unbrought,
-                &mut client,
-                handed,
-                &mut status,
-                handing,
-                bounded,
-            );
+            let settled = settle(&gate, unbrought, &mut client, handed, handing, bounded);
             (settled, record, at)
         });
         assert!(
@@ -3460,7 +3443,7 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
         assert!(settled.unpublished.is_none(), "{row}");
         let (asked, after) = (asked(), shard_now(&world.store));
         let handed_over = link.status.take().is_some();
-        // The refusal and the cause of the load over the damaged suffix block, which a committed clear records.
+        // The refusal and the cause of the load over the damaged suffix block, which a committed clear stores.
         let damaged = crate::failover::report::FellBack {
             refusal: LoadRefusal::StaleWrite,
             cause: LoadCause::Saved,
@@ -3472,14 +3455,18 @@ fn settle_hands_the_fallback_the_checkpoint_its_caller_gave_it() {
                 settled.fallback
             );
             assert_eq!((asked, after.checkpoint), (at + 1, None), "one clear");
-            assert_eq!(status.fallen_back(), Some(damaged), "the clear's record");
+            assert_eq!(
+                after.ancestry.account(),
+                Some(damaged),
+                "the clear's account"
+            );
             assert!(!handed_over, "a committed clear hands no status over");
         } else {
             let refused = Fallback::Refused(StoreError::Stale(Stale::Target));
             assert_eq!(settled.fallback, Fell::Back(refused), "{row}");
             assert_eq!(asked, at, "{row}: the store received no request");
             assert_eq!(after, record, "{row}: the record as it stood");
-            assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
+            assert_eq!(after.ancestry.account(), None, "{row}: no account");
             assert!(handed_over, "{row}: the held final status reaches the cell");
         }
     }

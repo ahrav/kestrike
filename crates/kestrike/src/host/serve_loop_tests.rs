@@ -634,13 +634,11 @@ impl<'w, D: crate::storage::Disk> Shorted<'w, D> {
         link: &crate::host::link::Link,
         store: &Shared,
     ) -> crate::host::incarnation::Settled<'w, 'w, 'w, TestPlatform, D, Mux<'w>> {
-        let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
         let settled = crate::host::incarnation::settle(
             &HostGate::qualified(),
             self.unbrought,
             &mut store_client(store),
             self.given,
-            &mut recovery,
             (&link.status, std::num::NonZeroU32::MIN),
             (|| self.rounds.round(), 1_000_000),
         );

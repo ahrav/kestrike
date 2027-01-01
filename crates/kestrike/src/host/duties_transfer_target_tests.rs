@@ -10,11 +10,11 @@ use super::{
     Answer, Requested, Volume, at_open, own_alone, record_of, requested, transfer_request, warm,
 };
 use crate::failover::planned::ExitKind;
-use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, StatedLimits};
-use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
+use crate::failover::records::{NamedCheckpoint, ShardRecord, StatedLimits};
+use crate::failover::report::{ExitStatus, Resume};
 use crate::failover::takeover::tests::{c_host, rewrite_volume};
 use crate::host::fallback::reach_tests::Host;
-use crate::host::fallback::tests::owner;
+use crate::host::fallback::tests::{accounting, owner};
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::recover_tests::Identity;
 use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on};
@@ -594,7 +594,6 @@ fn refused_at_the_target(
     let (store, media) = &left.volume;
     let first = make();
     assert_eq!(limits(&first), wanted, "premise: the target's storage");
-    let mut status = RecoveryStatus::NO_ATTEMPT;
     let host =
         Host::over((store, &left.registry, media), &first).restarting_as(Identity::standby());
     host.run(|brought, _, _, given| {
@@ -607,7 +606,7 @@ fn refused_at_the_target(
             (owner.volume_metadata_outcome(), cause)
         };
         let gate = HostGate::qualified();
-        let returned = fall_back(&gate, unbrought, &mut client(store), given, &mut status);
+        let returned = fall_back(&gate, unbrought, &mut client(store), given);
         (
             refused.0,
             refused.1,
@@ -645,7 +644,7 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger
         let record = record_of(&left.volume.0);
         assert_eq!(
             (record.checkpoint, record.cut, record.ancestry),
-            (None, 0, Ancestry::default()),
+            (None, 0, accounting("LoadRefusal::Units cause=Limit")),
             "the shard record behind the fallback"
         );
         let target = restarted(Identity::standby(), &left, (make, raised), &held);

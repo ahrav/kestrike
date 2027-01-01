@@ -148,7 +148,7 @@ fn meets_over(plan: Plan, (store, media): (Shared, Media)) -> Met {
         rewrite(&store, |record| ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Ancestry::default(),
+            ancestry: crate::failover::records::Ancestry::default(),
             ..record
         });
     }
@@ -179,9 +179,7 @@ fn meets_over(plan: Plan, (store, media): (Shared, Media)) -> Met {
                         Custody::Driver { .. } => ("driver", None, None),
                         Custody::Volume { .. } => ("volume", None, None),
                     };
-                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                    });
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
                     Ended::Short {
                         exit,
                         custody,

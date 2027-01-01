@@ -3589,7 +3589,11 @@ fn a_flipped_record_stays_unnamed_behind_a_refused_foreign_name_and_its_fresh_ac
     let bumped = owner.bump(&read).unwrap();
     let committed = bumped.committed().clone();
     let session = crate::storage::Session::activate(bumped).unwrap();
-    let dropped = owner.drop_checkpoint(&committed, &session, named).unwrap();
+    let account = crate::failover::report::FellBack {
+        refusal: crate::storage::LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    let dropped = (owner.drop_checkpoint(&committed, &session, named, account)).unwrap();
     owner.flip(&dropped).unwrap();
     let unnamed = ShardRecord {
         generation: crate::net::ownership::ShardGeneration::new(4).unwrap(),

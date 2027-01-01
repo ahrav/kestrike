@@ -1196,7 +1196,13 @@ fn relaunch_over_a_cleared_record(world: &mut Mixed<'_, '_, '_>, now: u64) -> u6
             .zip(session.as_ref())
             .and_then(|(later, session)| {
                 let named = later.value().checkpoint?;
-                warm.host.drop_checkpoint(later, session, named).ok()
+                let account = crate::failover::report::FellBack {
+                    refusal: LoadRefusal::StaleWrite,
+                    cause: crate::storage::LoadCause::Saved,
+                };
+                (warm.host)
+                    .drop_checkpoint(later, session, named, account)
+                    .ok()
             });
         let planted = cleared.is_some();
         warm.read = cleared.or(later).or(Some(read));

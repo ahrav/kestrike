@@ -1,7 +1,6 @@
 //! Cold fallback follows a warm load's `LoadRefusal::Memory` refusal with cause `LoadCause::Limit`.
 
 use super::*;
-use crate::failover::report::RecoveryStatus;
 use crate::failover::retire::{Stale, Target};
 use crate::storage::OpenReason;
 use crate::storage::device::BlockWrite;
@@ -80,8 +79,7 @@ fn fallen(
             "a load that read nothing has no account"
         );
         ahead();
-        let status = &mut { RecoveryStatus::NO_ATTEMPT };
-        fall_back(&gate, unbrought, &mut client(world.0), given(named), status)
+        fall_back(&gate, unbrought, &mut client(world.0), given(named))
     })
 }
 
@@ -116,7 +114,15 @@ fn a_warm_plan_past_the_budget_drops_once_and_the_next_incarnation_opens_cold() 
                 let confirmed = area == BlockWrite::Sealed;
                 assert_eq!(reads.get() > 2, confirmed, "{row}: the root reads");
                 let opened = the_next_incarnation_opens_cold(world, &row);
-                assert_eq!(opened, cleared(before, before.attempts + 2), "{row}");
+                assert_eq!(
+                    opened,
+                    cleared(
+                        before,
+                        before.attempts + 2,
+                        "LoadRefusal::Memory cause=Limit"
+                    ),
+                    "{row}"
+                );
             });
         }
     }
@@ -140,8 +146,7 @@ fn a_budget_no_plan_fits_faults_each_restart_and_keeps_the_checkpoint() {
                     "{:?}",
                     unbrought.exit
                 );
-                let status = &mut { RecoveryStatus::NO_ATTEMPT };
-                fall_back(&gate, unbrought, &mut client(&store), given, status)
+                fall_back(&gate, unbrought, &mut client(&store), given)
             })
         });
         assert_eq!(kept, Fallback::Kept, "restart {restart}");
@@ -385,7 +390,14 @@ fn a_standby_that_took_the_volume_over_drops_once_and_its_next_incarnation_opens
         let restarting = &mut client(&store);
         incarnation_through(world, restarting, taker(), |brought, read, _, _, _| {
             let read = read.expect("a restart returns its committed read");
-            assert_eq!(*read.value(), cleared(before, before.attempts + 2));
+            assert_eq!(
+                *read.value(),
+                cleared(
+                    before,
+                    before.attempts + 2,
+                    "LoadRefusal::Memory cause=Limit"
+                )
+            );
             let Ok(owner) = brought else {
                 panic!("the cold incarnation ended short of Live");
             };

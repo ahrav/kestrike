@@ -4067,7 +4067,8 @@ struct Due {
 
 /// The clear the clock-clear script plants behind a cold fallback that holds on its load's cause: a read of
 /// `shard`'s record through `client` and a drop of the checkpoint it names, conditioned on that read and on
-/// `session`, the refusing tenure's. The result is `Dropped` on success, `Refused` on a store error and `Kept` for
+/// `session`, the refusing tenure's. No clear stores the cause of that load, so the plant names `Saved` in its place.
+/// The result is `Dropped` on success, `Refused` on a store error and `Kept` for
 /// a record that names no checkpoint.
 fn clear_behind_hold<S, L>(
     client: &mut crate::storage::store::Client<S, L>,
@@ -4086,7 +4087,11 @@ where
     let Some(named) = read.value().checkpoint else {
         return Fallback::Kept;
     };
-    match client.drop_checkpoint(&read, session, named) {
+    let account = crate::failover::report::FellBack {
+        refusal: crate::storage::LoadRefusal::Unrestorable,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    match client.drop_checkpoint(&read, session, named, account) {
         Ok(dropped) => Fallback::Dropped(Box::new(dropped)),
         Err(error) => Fallback::Refused(error),
     }
@@ -4145,7 +4150,7 @@ fn settle_short<S, L>(
     short: Short,
     (client, recovery): (
         &mut crate::storage::store::Client<S, L>,
-        &mut crate::failover::report::RecoveryStatus,
+        crate::failover::report::RecoveryStatus,
     ),
 ) -> crate::host::fallback::Fallback
 where
@@ -4186,7 +4191,7 @@ where
         run,
         ended: None,
         status,
-        recovery: *recovery,
+        recovery,
         tries: tries.get(),
         sink: &mut sink,
     };
@@ -4201,15 +4206,7 @@ where
     let accepted = accepted_by(&control);
     let clock = release_clock((&now, &control), &mut conflicted, turn, fenced);
     let bounded = (clock, TEARDOWN_ROUNDS * ROUND_US);
-    let settled = settle(
-        &gate,
-        unbrought,
-        client,
-        restores,
-        recovery,
-        (status, tries),
-        bounded,
-    );
+    let settled = settle(&gate, unbrought, client, restores, (status, tries), bounded);
     assert_eq!(
         accepted_by(&control),
         accepted,
@@ -4254,6 +4251,7 @@ struct Attempt {
     named: ShardRecord,
     tenure: Tenure,
     restores: Option<crate::failover::records::NamedCheckpoint>,
+    refusal: Option<crate::storage::LoadRefusal>,
     cause: Option<crate::storage::LoadCause>,
     sent: std::ops::RangeInclusive<u64>,
 }
@@ -6389,13 +6387,15 @@ impl<'c> Fleet<'c> {
     /// The cold fallback and the release of cell `at`'s bring-up that ended with `Rising::Short(exit)`, through
     /// [`settle_short`] over the store client the holder's owner process supplies. The store's committed history
     /// decides whether the drop happened. A committed drop is the version directly after the record the shard held
-    /// at the call: it clears that record's checkpoint, cut and ancestry, keeps every other field and names the
+    /// at the call: it clears that record's checkpoint, cut and suffixes, stores the refused load's account, keeps
+    /// every other field and names the
     /// refusing tenure. A `Dropped` reply leaves that version, and so does a `Refused` reply whose write committed.
     /// The supervisor of the bring-up's process reads its end under `exit`'s label ([`Fleet::note_exit`]).
     fn fall_back(&mut self, at: usize, serving: Serving<'_>, exit: crate::host::Exit) {
         use crate::host::fallback::Fallback;
         let member = self.cells[at].holder;
         let cause = serving.owner.recovery_report().warm.cause;
+        let refusal = (serving.owner.refused_load()).and_then(|load| load.refusal);
         let (tenure, restores) = (serving.tenure, serving.restores);
         let before = self.cells[at].history(&self.store);
         let planted = (self.clock_clear == Some(at)).then_some(self.cells[at].placement.shard);
@@ -6410,12 +6410,12 @@ impl<'c> Fleet<'c> {
             wire: self.wire(member, at),
             planted,
         };
-        let mut recovery = self.cells[at].marked(of.host);
+        let recovery = self.cells[at].marked(of.host);
         let first = self.store.0.borrow().received() + 1;
         let fallback = match self.hosts.is_empty() {
             true => {
                 let mut client = crate::storage::store_tests::client(&self.store);
-                settle_short(serving, short, (&mut client, &mut recovery))
+                settle_short(serving, short, (&mut client, recovery))
             }
             false => {
                 let arm = self.faults.restart_arms.remove(&member);
@@ -6423,10 +6423,9 @@ impl<'c> Fleet<'c> {
                 self.faults
                     .restart_arms
                     .extend(arm.map(|arm| (member, arm)));
-                settle_short(serving, short, (&mut client, &mut recovery))
+                settle_short(serving, short, (&mut client, recovery))
             }
         };
-        self.cells[at].mark(of.host, recovery);
         let sent = first..=self.store.0.borrow().received();
         self.park_on_device((at, member), run, &ended);
         if !matches!(fallback, Fallback::Dropped(_) | Fallback::Refused(_)) {
@@ -6446,6 +6445,7 @@ impl<'c> Fleet<'c> {
             named,
             tenure,
             restores,
+            refusal,
             cause,
             sent,
         };
@@ -6478,10 +6478,11 @@ impl<'c> Fleet<'c> {
         let named = &attempt.named;
         let key = Key::Shard(cell.placement.shard);
         let writer = self.store.0.borrow().writer(&key, attempt.base);
+        let account = record.ancestry.account();
         let committed = writer.is_some_and(|serial| attempt.sent.contains(&serial))
             && named.checkpoint.is_some()
             && named.checkpoint == attempt.restores
-            && record == hosts::emptied(named);
+            && account.is_some_and(|account| record == hosts::emptied(named, account));
         if !committed {
             return Some(false);
         }
@@ -6502,6 +6503,11 @@ impl<'c> Fleet<'c> {
                 panic!("a drop committed behind a slot of a later version")
             }
         };
+        if cause.counts() {
+            let stored = account.map(|load| (load.refusal, load.cause));
+            let refused = attempt.refusal.zip(attempt.cause);
+            assert_eq!(stored, refused, "the clear stores the load that it dropped");
+        }
         cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;
         self.drops.push(Dropped {

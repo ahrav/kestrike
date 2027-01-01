@@ -1579,10 +1579,6 @@ fn a_writer_seals_a_second_owner_that_its_reader_takes_and_refuses_each_other_on
     let report = Reader::default().accept(&sealed.unwrap(), key).unwrap();
     assert_eq!((report.sequence, &report.entries[..]), (1, &entries[..]));
     assert_eq!(report.second_owners, seconds);
-    let carried: Vec<_> = (writer.carried().iter())
-        .map(|record| (record.volume(), record.shard().get()))
-        .collect();
-    assert_eq!(carried, [(fell_back.volume, 4)]);
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

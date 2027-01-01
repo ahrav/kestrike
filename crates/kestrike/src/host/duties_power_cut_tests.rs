@@ -1652,9 +1652,8 @@ fn restart_falling(
                 false => refusal,
             };
             let mut client = crate::storage::store_tests::client(&falling);
-            let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
             let gate = HostGate::qualified();
-            let fall = move || fall_back(&gate, unbrought, &mut client, given, &mut status);
+            let fall = move || fall_back(&gate, unbrought, &mut client, given);
             let answer = keeping(keeps, fall);
             slot.replace(Some(Fell {
                 refusal,
@@ -4784,9 +4783,8 @@ fn taken_falling(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
             };
             let entry = entry.map(|load| (load.refusal, load.cause));
             let mut client = crate::storage::store_tests::client(&falling);
-            let mut status = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
             let gate = HostGate::qualified();
-            let answer = fall_back(&gate, unbrought, &mut client, given, &mut status);
+            let answer = fall_back(&gate, unbrought, &mut client, given);
             let attempt = slot.borrow().len() + 1;
             let told = Fell {
                 refusal,

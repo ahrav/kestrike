@@ -129,7 +129,11 @@ fn refusing(
     let mut client = store_client(&world.records);
     let read = client.read::<ShardRecord>(Key::Shard(world.shard));
     let read = read.expect("premise: the record reads");
-    let written = client.drop_checkpoint(&read, d.owner.tenure(), given);
+    let account = crate::failover::report::FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    let written = client.drop_checkpoint(&read, d.owner.tenure(), given, account);
     if written.is_ok() {
         world.record_drop(d.tenure, named, LoadCause::Saved);
     }
@@ -338,7 +342,7 @@ fn cleared(ran: &Ran) {
     let cleared = ShardRecord {
         checkpoint: None,
         cut: 0,
-        ancestry: Ancestry::default(),
+        ancestry: crate::host::fallback::tests::accounting("LoadRefusal::StaleWrite cause=Saved"),
         ..fenced
     };
     assert_eq!(

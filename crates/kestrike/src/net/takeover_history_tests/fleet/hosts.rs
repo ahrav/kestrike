@@ -4107,7 +4107,8 @@ fn drop_of<'d>(
             && generation == cleared.generation.get()
             && u64::from(epoch) < u64::from(cleared.attempts) * 2
     });
-    if !earlier || *cleared != emptied(named) {
+    let account = cleared.ancestry.account()?;
+    if !earlier || *cleared != emptied(named, account) {
         return None;
     }
     let refused = row.is_some_and(|row| {
@@ -4131,11 +4132,15 @@ fn drop_of<'d>(
     (refused && matched && once && drop.cause.counts() && newest()).then_some(drop)
 }
 
-pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {
+pub(super) fn emptied(
+    named: &ShardRecord,
+    account: crate::failover::report::FellBack,
+) -> ShardRecord {
+    let ancestry = crate::failover::records::Ancestry::accounting(account);
     ShardRecord {
         checkpoint: None,
         cut: 0,
-        ancestry: Default::default(),
+        ancestry: ancestry.expect("a cause that drops"),
         ..*named
     }
 }

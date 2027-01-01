@@ -1590,9 +1590,8 @@ fn rise(volume: &(Shared, Media), registry: &Control, failing: Option<Class>) ->
             };
             let (state, named) = (owner.authority_state(), ended(owner));
             let mut client = crate::storage::store_tests::client(&falling);
-            let mut status = RecoveryStatus::NO_ATTEMPT;
             let gate = HostGate::qualified();
-            let fell = fall_back(&gate, unbrought, &mut client, given, &mut status);
+            let fell = fall_back(&gate, unbrought, &mut client, given);
             slot.replace(Some((state, named, fell)));
         })));
     });

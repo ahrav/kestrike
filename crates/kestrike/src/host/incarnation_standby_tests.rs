@@ -1558,12 +1558,13 @@ fn a_standby_s_bring_up_is_handed_no_exit_label_and_a_restart_s_and_a_fresh_one_
 /// FALLBACK-PAIRED on the standby's arm. Through the driver a standby's takeover over the warm volume whose
 /// suffix block fails its check ends its bring-up held on the refused warm load, as a restart's does, and the
 /// driver hands its one fallback the checkpoint the takeover's warm source named: the one clear commits behind
-/// the takeover's write and leaves the record that write committed with no checkpoint, no cut and no ancestry.
+/// the takeover's write and leaves the record that write committed with no checkpoint, no cut and no suffix, and with
+/// the refusal and the cause of the load.
 /// A driver that hands the fallback no checkpoint for a tenure a takeover produced, or another one, is refused
 /// before any request, so the checkpoint stays named and the fallback ends refused.
 #[test]
 fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back() {
-    use crate::failover::records::Ancestry;
+    use crate::host::fallback::tests::accounting;
     let world = World {
         standby: true,
         ..World::warm(true)
@@ -1597,11 +1598,11 @@ fn a_standby_s_takeover_held_on_a_refused_warm_load_is_followed_by_exactly_one_f
         "{:?}",
         ending.fallback
     );
-    // The record a committed takeover of the seed by C leaves, cleared of its checkpoint, cut and ancestry.
+    // The record a committed takeover of the seed by C leaves, cleared of its checkpoint, cut and suffixes.
     let cleared = ShardRecord {
         checkpoint: None,
         cut: 0,
-        ancestry: Ancestry::default(),
+        ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
         ..taken(&seeded, c_host())
     };
     let commits = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));

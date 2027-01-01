@@ -676,12 +676,20 @@ fn a_record_that_a_cold_clear_emptied_holds_the_resume_at_its_fenced_page_0() {
         .resume()
         .expect_err("a record that names a checkpoint");
     assert_eq!(hold, Hold::Served);
-    let cleared = owner.drop_checkpoint(&committed, &tenure, named).unwrap();
-    let emptied = shard_record(2);
+    let account = crate::failover::report::FellBack {
+        refusal: crate::storage::LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    let cleared = owner.drop_checkpoint(&committed, &tenure, named, account);
+    let cleared = cleared.unwrap();
+    let emptied = ShardRecord {
+        ancestry: crate::failover::records::Ancestry::accounting(account).unwrap(),
+        ..shard_record(2)
+    };
     assert_eq!(
         cleared.value(),
         &emptied,
-        "the clear leaves an empty record"
+        "the clear leaves a record with the load's account alone"
     );
     let (writes, received) = (ended.writes(), ended.received());
     let hold = ended

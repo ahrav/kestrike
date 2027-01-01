@@ -1,15 +1,22 @@
 use super::plant::{BREAK, Break};
 use super::*;
 use crate::failover::records::Suffix;
+use crate::failover::report::FellBack;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key, Read, Refusal, Regression, StoreError};
 use crate::storage::store_tests::{client, record, seeded, shard};
+use crate::storage::{LoadCause, LoadRefusal};
 
 const NAMED: NamedCheckpoint = NamedCheckpoint {
     slot: 1,
     session: (3 << 32) | 2,
     capture: 1,
     units: 4,
+};
+
+const ACCOUNT: FellBack = FellBack {
+    refusal: LoadRefusal::StaleWrite,
+    cause: LoadCause::Saved,
 };
 
 fn key() -> Key {
@@ -68,7 +75,7 @@ fn cleared_of(read: &ShardRecord) -> ShardRecord {
     ShardRecord {
         checkpoint: None,
         cut: 0,
-        ancestry: Ancestry::default(),
+        ancestry: Ancestry::accounting(ACCOUNT).unwrap(),
         ..*read
     }
 }
@@ -103,7 +110,7 @@ fn the_drop_clears_the_refused_manifest_and_keeps_every_other_field() -> Result<
         ..named_record()
     };
     let target = Target::of(&read);
-    let written = dropped(&read, target, NAMED);
+    let written = dropped(&read, target, NAMED, ACCOUNT);
     if written != Ok(cleared_of(&read)) {
         return Err(format!("{written:?}"));
     }
@@ -163,7 +170,7 @@ fn the_drop_writes_the_cleared_record_and_refuses_on_its_rule() {
     refused.extend(renamed.map(|named| (read, target, named)));
     for (read, target, named) in refused {
         assert_eq!(
-            dropped(&read, target, named),
+            dropped(&read, target, named, ACCOUNT),
             Err(TenureRefusal::Target),
             "{read:?} {target:?} {named:?}"
         );
@@ -199,7 +206,12 @@ fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refu
     );
     assert_eq!(
         owner
-            .drop_checkpoint(&committed, &session, NamedCheckpoint { slot: 9, ..NAMED })
+            .drop_checkpoint(
+                &committed,
+                &session,
+                NamedCheckpoint { slot: 9, ..NAMED },
+                ACCOUNT
+            )
             .map(drop),
         Err(StoreError::Stale(crate::failover::retire::Stale::Target))
     );
@@ -209,18 +221,24 @@ fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refu
         "each refusal comes before any request"
     );
     let commits = store.0.borrow().commit_count(&key());
-    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
+    let dropped = owner
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+        .unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
     assert_eq!(dropped.version(), committed.version().next().unwrap());
     assert_eq!(stored(&store), cleared_of(committed.value()));
     assert_eq!(store.0.borrow().commit_count(&key()), commits + 1);
     assert_eq!(
-        owner.drop_checkpoint(&committed, &session, NAMED).map(drop),
+        owner
+            .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+            .map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "the same read drops once"
     );
     assert_eq!(
-        owner.drop_checkpoint(&dropped, &session, NAMED).map(drop),
+        owner
+            .drop_checkpoint(&dropped, &session, NAMED, ACCOUNT)
+            .map(drop),
         Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
         "a cleared record names nothing to drop"
     );
@@ -233,10 +251,13 @@ fn a_plain_replace_over_the_cleared_record_names_only_a_checkpoint_of_the_curren
     use crate::failover::records::SuccessorRule;
     let store = named_store();
     let (mut owner, committed, session) = restarted(&store);
-    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
+    let dropped = owner
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+        .unwrap();
     let cleared = *dropped.value();
     let naming = |checkpoint| ShardRecord {
         checkpoint: Some(checkpoint),
+        ancestry: Ancestry::default(),
         ..cleared
     };
     let later_capture = NamedCheckpoint {
@@ -288,7 +309,9 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
         .designate(&read, target, Host::new(78).unwrap())
         .unwrap();
     assert_eq!(
-        owner.drop_checkpoint(&committed, &session, NAMED).map(drop),
+        owner
+            .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+            .map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "a designation moved the record"
     );
@@ -303,7 +326,9 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
         assert_eq!(read.version(), committed.version());
         let commits = store.0.borrow().commit_count(&key());
         let (dropped, taken) = if drop_first {
-            let dropped = owner.drop_checkpoint(&committed, &session, NAMED).map(drop);
+            let dropped = owner
+                .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+                .map(drop);
             (
                 dropped,
                 successor.take_over(&read, target, standby).map(drop),
@@ -311,7 +336,9 @@ fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_o
         } else {
             let taken = successor.take_over(&read, target, standby).map(drop);
             (
-                owner.drop_checkpoint(&committed, &session, NAMED).map(drop),
+                owner
+                    .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+                    .map(drop),
                 taken,
             )
         };
@@ -366,7 +393,7 @@ fn floor_holds() -> Result<(), String> {
         })
         .map_err(|error| format!("{error:?}"))?;
     owner
-        .drop_checkpoint(&committed, &session, NAMED)
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
         .map_err(|error| format!("the drop: {error:?}"))?;
     let reopened = Client::open(store.clone(), log).unwrap();
     let mut clients = [
@@ -400,6 +427,7 @@ fn floor_holds() -> Result<(), String> {
             &store,
             ShardRecord {
                 checkpoint: Some(named),
+                ancestry: Ancestry::default(),
                 ..cleared
             },
         );
@@ -417,6 +445,7 @@ fn floor_holds() -> Result<(), String> {
             &store,
             ShardRecord {
                 checkpoint: Some(named),
+                ancestry: Ancestry::default(),
                 ..cleared
             },
         );
@@ -446,7 +475,7 @@ fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() 
     for refused in [NAMED, NamedCheckpoint { slot: 9, ..NAMED }] {
         assert_eq!(
             owner
-                .drop_checkpoint(&committed, &session, refused)
+                .drop_checkpoint(&committed, &session, refused, ACCOUNT)
                 .map(drop),
             Err(StoreError::Withdrawn),
             "{refused:?}"
@@ -456,7 +485,11 @@ fn a_withdrawn_client_refuses_the_drop_before_its_rule_and_before_any_request() 
     assert_eq!(stored(&store), *committed.value());
     let mut fresh = client(&store);
     let read = fresh.read::<ShardRecord>(key()).unwrap();
-    assert!(fresh.drop_checkpoint(&read, &session, NAMED).is_ok());
+    assert!(
+        fresh
+            .drop_checkpoint(&read, &session, NAMED, ACCOUNT)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -501,7 +534,7 @@ fn the_drop_of_a_spent_record_is_refused_before_any_request_and_a_record_with_on
         );
         let (mut owner, committed, session) = restarted(&store);
         let requests = store.0.borrow().requests(&key());
-        let cleared = owner.drop_checkpoint(&committed, &session, NAMED);
+        let cleared = owner.drop_checkpoint(&committed, &session, NAMED, ACCOUNT);
         let sent = store.0.borrow().requests(&key()) - requests;
         if spent {
             assert_eq!(
@@ -739,7 +772,7 @@ fn a_checkpoint_of_an_epoch_no_session_holds_is_neither_dropped_nor_cleared_for_
         let requests = store.0.borrow().requests(&key());
         assert_eq!(
             owner
-                .drop_checkpoint(&committed, &session, impossible)
+                .drop_checkpoint(&committed, &session, impossible, ACCOUNT)
                 .map(drop),
             Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
             "epoch {epoch}"
@@ -776,7 +809,7 @@ fn a_form_acknowledged_unapplied_then_the_other_committed_at_its_version(
     store.schedule(Arm::LostWrite);
     let (acknowledged, other) = match clears_first {
         true => (
-            owner.drop_checkpoint(&committed, &session, NAMED),
+            owner.drop_checkpoint(&committed, &session, NAMED, ACCOUNT),
             designated,
         ),
         false => (owner.designate(&committed, target, standby), cleared),
@@ -844,7 +877,9 @@ fn a_client_opened_on_a_log_with_no_presence_takes_its_first_observation_as_give
     let read = owner.read::<ShardRecord>(key()).unwrap();
     let (committed, session) = activated_by(&mut owner, &read);
     store.schedule(Arm::LostWrite);
-    let acknowledged = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
+    let acknowledged = owner
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+        .unwrap();
     let designated = ShardRecord {
         standby: Some(Host::new(78).unwrap()),
         ..*committed.value()
@@ -950,7 +985,7 @@ fn a_reopened_client_reads_one_form_and_then_the_other_at_its_marked_version(
     store.schedule(Arm::LostWrite);
     let (acknowledged, first, second) = match clears_first {
         true => (
-            owner.drop_checkpoint(&committed, &session, NAMED),
+            owner.drop_checkpoint(&committed, &session, NAMED, ACCOUNT),
             designated,
             cleared,
         ),
@@ -1026,7 +1061,9 @@ fn a_plain_replace_over_a_flipped_record_names_no_checkpoint_of_the_generation_b
     use crate::failover::records::SuccessorRule;
     let store = named_store();
     let (mut owner, committed, session) = restarted(&store);
-    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
+    let dropped = owner
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+        .unwrap();
     owner.flip(&dropped).unwrap();
     let flipped = owner.read::<ShardRecord>(key()).unwrap();
     let fresh = *flipped.value();
@@ -1102,10 +1139,10 @@ fn a_capture_at_generation(generation: u32) -> (Result<(), StoreError>, Cleared,
     let unnamed = cleared_of(committed.value());
     let requests = store.0.borrow().requests(&key());
     let dropped = match Session::activate(bump) {
-        Ok(session) => owner.drop_checkpoint(&committed, &session, captured),
+        Ok(session) => owner.drop_checkpoint(&committed, &session, captured, ACCOUNT),
         Err(refusal) => {
             assert_eq!(refusal, crate::storage::SessionRefusal::GenerationExhausted);
-            let written = dropped(committed.value(), target, captured);
+            let written = dropped(committed.value(), target, captured, ACCOUNT);
             Err(StoreError::from(written.expect_err("the rule refuses")))
         }
     };
@@ -1175,7 +1212,9 @@ fn a_plain_replace_over_the_cleared_record_refuses_a_checkpoint_of_a_later_sessi
     use crate::failover::records::SuccessorRule;
     let store = named_store();
     let (mut owner, committed, session) = restarted(&store);
-    let dropped = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
+    let dropped = owner
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+        .unwrap();
     let cleared = *dropped.value();
     let (generation, epoch) = (cleared.generation.get(), 2 * u64::from(cleared.attempts));
     assert_eq!((generation, epoch), (3, 4));
@@ -1185,6 +1224,7 @@ fn a_plain_replace_over_the_cleared_record_refuses_a_checkpoint_of_a_later_sessi
     };
     let naming = |checkpoint| ShardRecord {
         checkpoint: Some(checkpoint),
+        ancestry: Ancestry::default(),
         ..cleared
     };
     let mut fresh = client(&store);
@@ -1236,7 +1276,9 @@ fn a_read_two_versions_above_an_acknowledged_clear(
 ) -> Observed {
     let store = named_store();
     let (mut owner, committed, session) = restarted(&store);
-    let cleared = owner.drop_checkpoint(&committed, &session, NAMED).unwrap();
+    let cleared = owner
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
+        .unwrap();
     assert_eq!(cleared.value().checkpoint, None, "the clear committed");
     let designated = ShardRecord {
         standby: Some(Host::new(78).unwrap()),
@@ -1267,6 +1309,7 @@ fn a_record_that_names_the_cleared_checkpoint_again_above_the_observed_clear_wit
 {
     let again = a_read_two_versions_above_an_acknowledged_clear(|unnamed| ShardRecord {
         checkpoint: Some(NAMED),
+        ancestry: Ancestry::default(),
         ..unnamed
     });
     assert_eq!(
@@ -1296,6 +1339,7 @@ fn a_record_that_names_the_cleared_checkpoint_again_above_the_observed_clear_wit
         let session = (unnamed.generation.get() << 32) | u64::from(2 * unnamed.attempts);
         ShardRecord {
             checkpoint: Some(NamedCheckpoint { session, ..NAMED }),
+            ancestry: Ancestry::default(),
             ..unnamed
         }
     });
@@ -1484,7 +1528,7 @@ impl History {
         let store = named_store();
         let (mut observer, committed, session) = restarted(&store);
         let cleared = observer
-            .drop_checkpoint(&committed, &session, NAMED)
+            .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
             .unwrap();
         assert_eq!(cleared.value().checkpoint, None, "the clear committed");
         let writer = client(&store);
@@ -1538,8 +1582,10 @@ impl History {
 
     fn publish_of(&mut self, capture: NamedCheckpoint) -> NamedCheckpoint {
         let read = self.written();
+        let suffixes = read.value().ancestry;
         let next = ShardRecord {
             checkpoint: Some(capture),
+            ancestry: Ancestry::new(suffixes.as_slice()).unwrap(),
             ..*read.value()
         };
         self.writer.replace(&read, next).unwrap();
@@ -1576,6 +1622,7 @@ impl History {
 fn naming(capture: NamedCheckpoint) -> impl FnOnce(ShardRecord) -> ShardRecord {
     move |unnamed| ShardRecord {
         checkpoint: Some(capture),
+        ancestry: Ancestry::default(),
         ..unnamed
     }
 }
@@ -1969,7 +2016,9 @@ fn a_drop_refuses_a_read_of_another_shard_or_another_active_volume_before_any_re
     );
     let before = requests(&store);
     assert_eq!(
-        owner.drop_checkpoint(&read, &session, NAMED).map(drop),
+        owner
+            .drop_checkpoint(&read, &session, NAMED, ACCOUNT)
+            .map(drop),
         stale,
         "a read of another shard"
     );
@@ -1998,7 +2047,9 @@ fn a_drop_refuses_a_read_of_another_shard_or_another_active_volume_before_any_re
     );
     let before = requests(&store);
     assert_eq!(
-        owner.drop_checkpoint(&read, &session, NAMED).map(drop),
+        owner
+            .drop_checkpoint(&read, &session, NAMED, ACCOUNT)
+            .map(drop),
         stale,
         "a read that names another active volume"
     );
@@ -2007,7 +2058,7 @@ fn a_drop_refuses_a_read_of_another_shard_or_another_active_volume_before_any_re
 
     let store = named_store();
     let (mut owner, committed, session) = restarted(&store);
-    let dropped = owner.drop_checkpoint(&committed, &session, NAMED);
+    let dropped = owner.drop_checkpoint(&committed, &session, NAMED, ACCOUNT);
     assert_eq!(
         dropped.map(|read| *read.value()),
         Ok(cleared_of(committed.value())),
@@ -2127,7 +2178,7 @@ fn a_plain_replace_over_a_named_record_names_only_an_activated_session_of_the_ge
     );
     let (committed, session) = activated_by(&mut writer, &published);
     let dropped = writer
-        .drop_checkpoint(&committed, &session, current)
+        .drop_checkpoint(&committed, &session, current, ACCOUNT)
         .unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
 
@@ -2252,7 +2303,7 @@ fn a_create_names_only_an_activated_session_of_the_generation_up_to_the_current_
     let published = writer.replace(&bumped, renamed).unwrap();
     let (committed, session) = activated_by(&mut writer, &published);
     let dropped = writer
-        .drop_checkpoint(&committed, &session, current)
+        .drop_checkpoint(&committed, &session, current, ACCOUNT)
         .unwrap();
     assert_eq!(*dropped.value(), cleared_of(committed.value()));
     let mut reopened = Client::open(store.clone(), log).unwrap();
@@ -2363,7 +2414,7 @@ fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(
         .expect("the current session's capture commits over the odd-epoch name");
     let (committed, session) = activated_by(&mut writer, &published);
     let dropped = writer
-        .drop_checkpoint(&committed, &session, current)
+        .drop_checkpoint(&committed, &session, current, ACCOUNT)
         .expect("the tenure drops the checkpoint its record names");
     assert!(
         cleared(&current, dropped.value()) && stored(&store) == *dropped.value(),
@@ -2377,6 +2428,7 @@ fn a_valid_clear_read_by_a_client_that_last_observed_an_odd_epoch_name(
             session: session.get(),
             ..NAMED
         }),
+        ancestry: Ancestry::default(),
         ..*dropped.value()
     };
     writer
@@ -2426,7 +2478,7 @@ fn a_stale_designation_that_two_winners_apply_above_a_clear() -> [Observed; 3] {
     let held = stale.read::<ShardRecord>(key()).unwrap();
     assert_eq!(held, committed, "both writers hold the read of one version");
     let cleared = dropper
-        .drop_checkpoint(&committed, &session, NAMED)
+        .drop_checkpoint(&committed, &session, NAMED, ACCOUNT)
         .unwrap();
     let mut observer = client(&store);
     let seen = observer.read::<ShardRecord>(key()).unwrap();
@@ -2488,7 +2540,7 @@ impl ThreeWrites {
         if !two_winners {
             let confirmed = owner.confirm_shard(&committed).unwrap();
             assert_eq!(confirmed.read().value(), committed.value());
-            let dropped = owner.drop_checkpoint(confirmed.read(), &session, NAMED);
+            let dropped = owner.drop_checkpoint(confirmed.read(), &session, NAMED, ACCOUNT);
             return Self {
                 store,
                 across,
@@ -2509,7 +2561,7 @@ impl ThreeWrites {
         let seen = observer.read::<ShardRecord>(key()).unwrap();
         assert_eq!(seen.value().checkpoint, Some(LATER));
         store.schedule(Arm::DoubleWin);
-        let dropped = dropper.drop_checkpoint(&held, &session, NAMED);
+        let dropped = dropper.drop_checkpoint(&held, &session, NAMED, ACCOUNT);
         Self {
             store,
             across,
@@ -2561,9 +2613,10 @@ fn standbys() -> (Host, Host) {
 }
 
 /// Two takeovers of one tenure. The first standby holds its read of the record at `E = 5` that names it and no
-/// checkpoint. Above that read the owner publishes [`KEPT`], and `successor` takes over with the name kept: the
-/// first standby by a second read, or the other one behind a designation that names it. A case then sends the
-/// takeover that the first read conditions, `late`.
+/// checkpoint, behind an earlier drop for [`ACCOUNT`]'s reason. Above that read the owner publishes [`KEPT`], and
+/// `successor` takes over with the name kept: the first standby by a second read, or the other one behind a designation
+/// that names it. A case then sends the takeover that the first read conditions, `late`, which carries the account that
+/// a drop of [`KEPT`] for the same reason stores.
 struct TwoTakeovers<S> {
     late: (Client<S, MemLog>, Read<ShardRecord>),
     winner: Client<S, MemLog>,
@@ -2577,6 +2630,7 @@ impl<S: crate::storage::store::Store + Clone> TwoTakeovers<S> {
         let unnamed = ShardRecord {
             attempts: 5,
             standby: Some(first),
+            ancestry: Ancestry::accounting(ACCOUNT).unwrap(),
             ..record()
         };
         put(store, unnamed);
@@ -2691,7 +2745,7 @@ fn limit_a_client_admits_its_own_stale_takeover_that_two_winners_apply_above_its
         "the stale write's client, and limit: the client whose second takeover kept the checkpoint"
     );
     let session = Session::activate(plain.taken).unwrap();
-    let clear = plain.winner.drop_checkpoint(&won, &session, KEPT);
+    let clear = plain.winner.drop_checkpoint(&won, &session, KEPT, ACCOUNT);
     assert_eq!(
         clear.map(|clear| clear.version()),
         Ok(won.version().next().unwrap()),

@@ -7,7 +7,6 @@ use super::tests::{
     warm_volume, warm_volume_from,
 };
 use super::{Custody, bring_up};
-use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests::shard_now;
 use crate::host::fallback::{Fallback, Held, Verdict, fall_back};
 use crate::host::recover_tests::own_holds;
@@ -108,13 +107,11 @@ fn held_bring_up(store: &Shared, media: &Media, nth_root_read: usize) -> Seen {
         Custody::Owner(owner) => Some(owner.volume_metadata_outcome()),
     };
     let exit = unbrought.exit.clone();
-    let mut recovery = RecoveryStatus::NO_ATTEMPT;
     let fallen = fall_back(
         &HostGate::qualified(),
         &mut unbrought,
         &mut client(store),
         given,
-        &mut recovery,
     );
     let seen = Seen {
         exit,

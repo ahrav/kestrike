@@ -2549,7 +2549,11 @@ fn the_lsn_budget_reads_the_highest_next_lsn_of_the_records_read() {
     };
     let target = crate::failover::retire::Target::of(&held);
     let flipped = flip::flipped(&held).unwrap();
-    let dropped = flip::dropped(&held, target, held.checkpoint.unwrap()).unwrap();
+    let account = crate::failover::report::FellBack {
+        refusal: crate::storage::LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    let dropped = flip::dropped(&held, target, held.checkpoint.unwrap(), account).unwrap();
     let first = edited(chain.clone(), &|s, r| {
         s.state = ShardState::Initial;
         r.record = flipped;

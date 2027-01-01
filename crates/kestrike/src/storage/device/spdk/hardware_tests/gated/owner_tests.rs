@@ -37,8 +37,8 @@ use crate::storage::gate_fixture::{self, Control, Reserving, registry, reserving
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
-    BootClock, BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation,
-    PoolKind, Refusal, ReservationLimits, ServingAuthority, ServingClock,
+    BootClock, BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, LoadCause,
+    LoadRefusal, Operation, PoolKind, Refusal, ReservationLimits, ServingAuthority, ServingClock,
 };
 
 thread_local! {
@@ -8336,6 +8336,12 @@ fn certified_to_its_end(setup: &Setup) -> crate::storage::store::Read<ShardRecor
     client.replace(&read, next).unwrap()
 }
 
+/// What a clear leaves of the ancestry behind a load that `refusal` refused with `cause`.
+fn accounted(refusal: LoadRefusal, cause: LoadCause) -> crate::failover::records::Ancestry {
+    let account = crate::failover::report::FellBack { refusal, cause };
+    crate::failover::records::Ancestry::accounting(account).unwrap()
+}
+
 fn a_warm_tenure_over_a_certified_suffix(suffix: Suffix) -> (Tenured, [ShardRecord; 2], Tenured) {
     let OverSuffix {
         refusing,
@@ -8487,7 +8493,7 @@ fn a_clear_the_store_committed_whose_watermark_write_failed_is_recorded_as_dropp
         attempts: named.value().attempts + 1,
         checkpoint: None,
         cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
+        ancestry: accounted(LoadRefusal::StaleWrite, LoadCause::Saved),
         ..*named.value()
     };
     assert_eq!(
@@ -8667,7 +8673,7 @@ fn a_clear_the_store_committed_and_answered_as_unknown_or_as_a_regression_is_rec
             attempts: named.value().attempts + 1,
             checkpoint: None,
             cut: 0,
-            ancestry: crate::failover::records::Ancestry::default(),
+            ancestry: accounted(LoadRefusal::StaleWrite, LoadCause::Saved),
             ..*named.value()
         };
         assert_eq!(
@@ -8706,7 +8712,7 @@ fn a_gated_tenure_over_certified_suffix_blocks_the_medium_does_not_hold_drops_it
         attempts: named.attempts + 1,
         checkpoint: None,
         cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
+        ancestry: accounted(LoadRefusal::StaleWrite, LoadCause::Saved),
         ..named
     };
     assert_eq!(
@@ -8813,7 +8819,7 @@ fn a_loss_the_inner_driver_latches_between_its_calls_ahead_of_the_fallback_keeps
         attempts: bumped.attempts + 1,
         checkpoint: None,
         cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
+        ancestry: accounted(LoadRefusal::StaleWrite, LoadCause::Saved),
         ..bumped
     };
     assert_eq!(
@@ -8896,7 +8902,7 @@ fn a_loss_the_capped_driver_latches_while_a_read_of_the_bring_up_is_delivered_ke
         attempts: prior.value().attempts + 1,
         checkpoint: None,
         cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
+        ancestry: accounted(LoadRefusal::StaleWrite, LoadCause::Saved),
         ..*prior.value()
     };
     assert_eq!(
@@ -8986,7 +8992,7 @@ fn a_fallback_that_unwinds_ahead_of_its_commit_or_after_it_ends_unknown_with_one
         let cleared = ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: crate::failover::records::Ancestry::default(),
+            ancestry: accounted(LoadRefusal::StaleWrite, LoadCause::Saved),
             ..bumped
         };
         let expected = if committed { cleared } else { bumped };

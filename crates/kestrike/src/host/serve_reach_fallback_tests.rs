@@ -5,6 +5,7 @@ use crate::failover::records::{
     Ancestry, Host, Label, LabelState, NamedCheckpoint, Reach, ShardRecord, Suffix,
 };
 use crate::failover::retire::Target;
+use crate::host::fallback::tests::accounting;
 use crate::host::fallback::{self, Fallback, fall_back, fall_back_owner};
 use crate::host::recover_reach_tests::{recovered, tenure};
 use crate::host::recover_tests::{own_holds, role_pair};
@@ -44,8 +45,7 @@ where
     L: crate::storage::store::WatermarkLog,
 {
     let verdict = fallback::decided(owner, exit);
-    let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-    fall_back_owner(gate, owner, exit, verdict, given, (client, recovery))
+    fall_back_owner(gate, owner, exit, verdict, given, client)
 }
 
 thread_local! {
@@ -402,7 +402,7 @@ fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnat
         ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Ancestry::default(),
+            ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
             ..bumped
         }
     );
@@ -704,7 +704,7 @@ fn each_limit_class_on_single_reach_drops_once_and_the_next_incarnation_opens_co
                 attempts: before.attempts + 2,
                 checkpoint: None,
                 cut: 0,
-                ancestry: Ancestry::default(),
+                ancestry: accounting(reason),
                 binding,
                 ..before
             },
@@ -782,13 +782,7 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
             0,
             "the refused load wrote nothing"
         );
-        let fallen = fall_back(
-            &gate,
-            &mut unbrought,
-            &mut client(&world.store),
-            given,
-            &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
-        );
+        let fallen = fall_back(&gate, &mut unbrought, &mut client(&world.store), given);
         let Fallback::Dropped(cleared) = fallen else {
             panic!("the fallback ended {fallen:?}");
         };
@@ -796,7 +790,7 @@ fn a_single_reach_restart_hands_its_committed_read_to_the_bring_up_and_the_fallb
         let expected = ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Ancestry::default(),
+            ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
             ..*committed.value()
         };
         assert_eq!(
@@ -917,7 +911,7 @@ fn a_stepped_shared_restart_issues_one_drop_on_its_own_read_whatever_the_end_of_
                 let cleared = ShardRecord {
                     checkpoint: None,
                     cut: 0,
-                    ancestry: Ancestry::default(),
+                    ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
                     ..bumped
                 };
                 assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
@@ -1018,49 +1012,22 @@ fn crossed_then(detached: bool, equal: bool, back: bool) -> (Fallback, Fallback,
         clocked.name(right);
     }
     if back {
-        let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-        let first = fall_back(
-            &gate,
-            &mut saved,
-            &mut client(&damaged),
-            given_saved,
-            recovery,
-        );
+        let first = fall_back(&gate, &mut saved, &mut client(&damaged), given_saved);
         assert!(
             saved.unpublished.is_some(),
             "no clear was issued, so the first call releases the retained status"
         );
         std::mem::swap(&mut saved.custody, &mut clocked.custody);
         let at = requests(&damaged);
-        let second = fall_back(
-            &gate,
-            &mut saved,
-            &mut client(&damaged),
-            given_saved,
-            recovery,
-        );
+        let second = fall_back(&gate, &mut saved, &mut client(&damaged), given_saved);
         assert_eq!(requests(&damaged), at, "the second call issues no request");
         let kept = shard_now(&damaged) == before[0] && shard_now(&intact) == before[1];
         drop(release(saved.custody, &saved_control));
         drop(release(clocked.custody, &clocked_control));
         return (first, second, kept);
     }
-    let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-    let over_saved = fall_back(
-        &gate,
-        &mut clocked,
-        &mut client(&intact),
-        given_clocked,
-        recovery,
-    );
-    let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-    let over_clocked = fall_back(
-        &gate,
-        &mut saved,
-        &mut client(&intact),
-        given_saved,
-        recovery,
-    );
+    let over_saved = fall_back(&gate, &mut clocked, &mut client(&intact), given_clocked);
+    let over_clocked = fall_back(&gate, &mut saved, &mut client(&intact), given_saved);
     assert_eq!(shard_now(&damaged), before[0]);
     let kept = shard_now(&intact) == before[1];
     drop(release(saved.custody, &clocked_control));
@@ -1085,9 +1052,9 @@ fn a_custody_exchanged_back_behind_a_kept_attempt_issues_no_clear_on_a_second_ca
 #[test]
 fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of_a_load_held_for_the_clock()
  {
-    let condition = Fallback::Refused(StoreError::Refused(Refusal::Condition));
+    let unnamed = Fallback::Refused(StoreError::Stale(crate::failover::retire::Stale::Target));
     let held = Fallback::Held(fallback::Held::Cause);
-    assert_eq!(crossed(true), (held.clone(), condition, true));
+    assert_eq!(crossed(true), (held.clone(), unnamed, true));
     let plant = |plant| fallback::PLANT.with(|planted| planted.set(plant));
     plant(Some(fallback::Plant::DecidesAgain));
     let (over_saved, over_clocked, kept) = crossed(true);
@@ -1098,9 +1065,9 @@ fn negative_control_a_read_left_behind_by_a_crossed_custody_clears_the_record_of
 
 /// What the binding of a verdict by its shard read does where two custodies hold reads equal in key, value and
 /// version, which needs one tenure at two stores: the crossed custodies exchange their verdicts. The custody of the
-/// load refused for a damaged suffix takes the clocked load's hold and its store keeps the checkpoint. The custody
-/// of the load refused for the clock takes the damaged load's drop, and the clear commits in its store. The
-/// unequal-version control beside it keeps both records.
+/// load refused for a damaged suffix takes the clocked load's hold. The custody of the load refused for the clock takes
+/// the damaged load's drop, and the clear's writer refuses it ahead of any request, since the load that it would have to
+/// name drops no checkpoint. Each store keeps its checkpoint, as in the unequal-version control beside it.
 #[test]
 fn two_custodies_whose_shard_reads_compare_equal_exchange_their_verdicts_when_crossed() {
     let (over_saved, over_clocked, kept) = crossed_at(false, true);
@@ -1109,11 +1076,12 @@ fn two_custodies_whose_shard_reads_compare_equal_exchange_their_verdicts_when_cr
         Fallback::Held(fallback::Held::Cause),
         "the custody of the damaged load takes the hold"
     );
-    assert!(
-        matches!(over_clocked, Fallback::Dropped(_)),
-        "the custody of the clocked load takes the drop: {over_clocked:?}"
+    assert_eq!(
+        over_clocked,
+        Fallback::Refused(StoreError::Stale(crate::failover::retire::Stale::Target)),
+        "the custody of the clocked load takes the drop"
     );
-    assert!(!kept, "the clocked load's store lost its checkpoint");
+    assert!(kept, "the clocked load's store keeps its checkpoint");
     assert_eq!(
         crossed_at(false, false),
         (Fallback::Kept, Fallback::Kept, true),
@@ -1302,8 +1270,7 @@ fn a_start_whose_coverage_install_is_refused_returns_an_owner_that_holds_no_read
     unbrought.exit = Exit::Held {
         recovery: owner.tenure().target(),
     };
-    let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
-    let fallen = fall_back(&gate, &mut unbrought, &mut client(&store), given, recovery);
+    let fallen = fall_back(&gate, &mut unbrought, &mut client(&store), given);
     assert_eq!((fallen, requests(&store)), (Fallback::Kept, at));
     drop(release(unbrought.custody, &control));
 }
@@ -1390,7 +1357,7 @@ fn on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds
         let cleared = ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Ancestry::default(),
+            ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
             ..bumped
         };
         assert!(matches!(fallen, Err(Fallback::Dropped(_))), "{fallen:?}");
@@ -1458,7 +1425,7 @@ fn limit_on_a_sealed_area_a_single_reach_restart_drops_beside_a_nominal_root_of_
         binding: shard_now(&world.store).1.binding,
         checkpoint: None,
         cut: 0,
-        ancestry: Ancestry::default(),
+        ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
         ..before
     };
     assert_eq!(shard_now(&world.store).1, cleared);
@@ -1616,21 +1583,20 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
             a_later_fence_withdraws_the_coverage(&mut owner, &store);
         }
         let (at, asked) = (commits(&store), requests(&store));
-        let recovery = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
         let fallen = fall_back_owner(
             &gate,
             &mut owner,
             &exit,
             decided,
             given,
-            (&mut client(&store), recovery),
+            &mut client(&store),
         );
         let now = shard_now(&store).1;
         if lost == CoverageLost::Never {
             let cleared = ShardRecord {
                 checkpoint: None,
                 cut: 0,
-                ancestry: Ancestry::default(),
+                ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
                 ..bumped
             };
             assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");

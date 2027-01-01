@@ -1,9 +1,17 @@
 use super::hosts::{self, FAULTED};
 use super::oracles::Judged;
 use super::*;
+use crate::failover::report::FellBack;
+use crate::host::fallback::tests::accounting;
 use crate::storage::store::sim::Arm;
 
 const ROOTS: [u64; 3] = [1, 2, 3];
+
+/// The load that a start refuses over a damaged certified suffix block.
+const DAMAGED: FellBack = FellBack {
+    refusal: crate::storage::LoadRefusal::StaleWrite,
+    cause: crate::storage::LoadCause::Saved,
+};
 
 fn versions(report: &Report) -> &[ShardRecord] {
     &report.evidence.histories[FAULTED].1
@@ -19,6 +27,10 @@ fn activate(report: &mut Report, at: usize, (tenure, host): (Tenure, Host)) {
     let id = report.shards[at].placement.shard;
     let entry = (id, tenure, host, BringUp::Refused);
     report.evidence.activations.push(entry);
+}
+
+fn emptied_of(named: &ShardRecord) -> ShardRecord {
+    hosts::emptied(named, DAMAGED)
 }
 
 fn tenure_of(record: &ShardRecord) -> Tenure {
@@ -60,7 +72,7 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
         let cleared = ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Default::default(),
+            ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
             ..*bump
         };
         assert_eq!(
@@ -668,6 +680,8 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     let kept_cut: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.cut = 1);
     let ancestry = versions(&legal)[0].ancestry;
     let kept_suffix: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.ancestry = ancestry);
+    let no_account: Edit<'_> =
+        &|report| record(report, 2, &|dropped| dropped.ancestry = Default::default());
     let other_cap: Edit<'_> = &|report| {
         record(report, 2, &|dropped| {
             dropped.page_cap = dropped.page_cap.saturating_add(1)
@@ -937,6 +951,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         ("a drop at the next attempt", next_tenure),
         ("a drop that keeps the cut", kept_cut),
         ("a drop that keeps the suffix", kept_suffix),
+        ("a drop that stores no account", no_account),
         ("a drop that changes the page cap", other_cap),
         ("a drop that clears the standby", unnamed_standby),
         ("a dropping tenure that recovered", served),
@@ -1388,7 +1403,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             attempts: named.attempts + 1,
             ..named
         };
-        let cleared = hosts::emptied(&bumped);
+        let cleared = emptied_of(&bumped);
         let before = append(report, &[bumped, cleared]);
         let clearing = tenure_of(&cleared);
         activate(report, FAULTED, (clearing, cleared.owner));
@@ -1622,7 +1637,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             attempts: 2,
             ..named
         };
-        let cleared = hosts::emptied(&bumped);
+        let cleared = emptied_of(&bumped);
         let before = append(report, &[named, bumped, cleared]);
         let clearing = tenure_of(&cleared);
         activate(report, FAULTED, (clearing, cleared.owner));
@@ -1652,7 +1667,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             attempts: named.attempts + 1,
             ..named
         };
-        let emptied = hosts::emptied(&bumped);
+        let emptied = emptied_of(&bumped);
         let before = append(report, &[named, bumped, emptied]);
         report.evidence.captures[FAULTED].push((again, 0, Some(before)));
         let clearing = tenure_of(&emptied);
@@ -1912,7 +1927,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             attempts: cleared.attempts,
             ..renamed
         };
-        let emptied = hosts::emptied(&bumped);
+        let emptied = emptied_of(&bumped);
         assert_eq!(emptied, cleared);
         let before = append(report, &[renamed, bumped, emptied]);
         report.evidence.captures[FAULTED].push((later, 0, Some(before)));
@@ -1997,7 +2012,7 @@ fn a_doubled_history_row_credits_its_drop_receipt_once() {
     let (next, records) = &legal.evidence.histories[beside];
     let named = *records.last().expect("a record");
     assert!(named.checkpoint.is_some());
-    let cleared = hosts::emptied(&named);
+    let cleared = emptied_of(&named);
     let stored = &legal.evidence.shard_versions[beside].1;
     let version = *stored.last().expect("a stored version") + 1;
     let mut appended = legal.clone();
@@ -2188,7 +2203,7 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
         let records = &mut report.evidence.histories[FAULTED].1;
         let named = records[at - 1];
         let next = crate::net::ownership::ShardGeneration::new(named.generation.get() + 1);
-        let flipped = hosts::emptied(&ShardRecord {
+        let flipped = emptied_of(&ShardRecord {
             generation: next.expect("a generation"),
             ..named
         });
@@ -2208,7 +2223,7 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
         let records = &mut report.evidence.histories[FAULTED].1;
         let named = records[at - 1];
         let next = crate::net::ownership::ShardGeneration::new(named.generation.get() + 1);
-        let flipped = hosts::emptied(&ShardRecord {
+        let flipped = emptied_of(&ShardRecord {
             generation: next.expect("a generation"),
             ..named
         });
@@ -2234,7 +2249,7 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
             attempts: last.attempts + 1,
             ..last
         };
-        let emptied = hosts::emptied(&bumped);
+        let emptied = emptied_of(&bumped);
         records.extend([bumped, emptied]);
         let stored = &mut report.evidence.shard_versions[FAULTED].1;
         let version = *stored.last().expect("a stored version") + 2;
@@ -2814,7 +2829,7 @@ fn altered_ahead(
     assert!(named.checkpoint.is_some() && named.standby.is_some());
     let altered = ShardRecord {
         standby: None,
-        ..hosts::emptied(&named)
+        ..emptied_of(&named)
     };
     let write = crate::storage::store::Write::Exact {
         expect: item.version,
@@ -2847,7 +2862,7 @@ fn rivalled<'w>(
     assert!(named.checkpoint.is_some());
     let write = Write::Exact {
         expect: item.version,
-        value: hosts::emptied(&named).encode(),
+        value: emptied_of(&named).encode(),
     };
     let parked: Vec<_> = fleet.store.0.borrow().parked().iter().cloned().collect();
     assert_eq!(parked, [(key, write.clone())], "the parked drop");
@@ -2898,7 +2913,7 @@ fn drained<'w>(
     );
     assert_eq!(
         history[committed],
-        hosts::emptied(&history[committed - 1]),
+        emptied_of(&history[committed - 1]),
         "the held drop committed inside the host loop"
     );
     let bump = crate::failover::flip::bumped(&history[committed]);
@@ -3084,7 +3099,7 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
         let emptied = ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Default::default(),
+            ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
             ..*named
         };
         assert_eq!(*cleared, emptied, "{arm:?}");
@@ -3131,7 +3146,7 @@ fn a_held_drop_that_commits_at_the_host_loops_exit_is_settled_behind_the_drain_a
         .position(|record| record.checkpoint.is_none())
         .expect("a cleared version");
     let (named, cleared) = (&records[at - 1], &records[at]);
-    assert_eq!(*cleared, hosts::emptied(named));
+    assert_eq!(*cleared, emptied_of(named));
     let refusing = tenure_of(cleared);
     assert!(refusing.a > boot.tenure.a, "the hosts ran at the drop");
     let recorded = Dropped {
@@ -3171,7 +3186,7 @@ fn a_parked_drop_released_as_the_script_ends_is_recorded_in_the_report() {
         .position(|record| record.checkpoint.is_none())
         .expect("a cleared version");
     let (named, cleared) = (&records[at - 1], &records[at]);
-    assert_eq!(*cleared, hosts::emptied(named));
+    assert_eq!(*cleared, emptied_of(named));
     let recorded = Dropped {
         shard: report.shards[FAULTED].placement.shard,
         tenure: tenure_of(cleared),
@@ -3203,7 +3218,7 @@ fn a_drop_that_a_plants_write_commits_behind_the_scripts_end_is_recorded_in_the_
         .position(|record| record.checkpoint.is_none())
         .expect("a cleared version");
     let (named, cleared) = (&records[at - 1], &records[at]);
-    assert_eq!(*cleared, hosts::emptied(named));
+    assert_eq!(*cleared, emptied_of(named));
     let recorded = Dropped {
         shard: report.shards[FAULTED].placement.shard,
         tenure: tenure_of(cleared),
@@ -3269,7 +3284,7 @@ fn a_second_copy_of_a_parked_drop_that_a_plants_write_commits_is_no_drop_of_the_
         panic!("{records:?}");
     };
     assert!(named.checkpoint.is_some());
-    assert_eq!(*last, hosts::emptied(named));
+    assert_eq!(*last, emptied_of(named));
     assert_eq!(report.shards[FAULTED].recoveries, [boot]);
     assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
 }
@@ -3325,7 +3340,7 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
         *last,
         ShardRecord {
             standby: None,
-            ..hosts::emptied(named)
+            ..emptied_of(named)
         }
     );
     assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
@@ -3336,7 +3351,7 @@ fn a_parked_drop_behind_another_writers_unnamed_record_leaves_no_drop_and_fails_
     let [.., named, last] = records else {
         panic!("{records:?}");
     };
-    assert_eq!(*last, hosts::emptied(named));
+    assert_eq!(*last, emptied_of(named));
     assert_eq!(report.shards[FAULTED].recoveries, [boot]);
     assert_eq!(report.shards[FAULTED].blockers, [STALE]);
     assert_eq!(hosts::expected(&report).rule(), Some(hosts::CHECKPOINT));
@@ -3458,7 +3473,11 @@ fn clock_cleared() -> Cleared {
         .position(|record| record.checkpoint.is_none())
         .expect("a cleared version");
     let (named, emptied) = (&records[at - 1], &records[at]);
-    assert_eq!(*emptied, hosts::emptied(named));
+    let clocked = FellBack {
+        refusal: crate::storage::LoadRefusal::Unrestorable,
+        ..DAMAGED
+    };
+    assert_eq!(*emptied, hosts::emptied(named, clocked));
     assert_eq!(stored[at], stored[at - 1] + 1);
     let certified = named.ancestry.as_slice()[0];
     assert!(certified.certified > certified.start);

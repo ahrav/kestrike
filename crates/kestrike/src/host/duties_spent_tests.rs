@@ -525,7 +525,7 @@ fn a_hole_in_a_certified_block_of_a_record_with_one_lsn_left_drops_the_checkpoin
         attempts: before.attempts + 1,
         checkpoint: None,
         cut: 0,
-        ancestry: crate::failover::records::Ancestry::default(),
+        ancestry: crate::host::fallback::tests::accounting("LoadRefusal::StaleWrite cause=Saved"),
         ..before
     };
     assert_eq!(shard_record(&store), cleared);

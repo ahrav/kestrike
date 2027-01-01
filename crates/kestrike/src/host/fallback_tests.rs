@@ -825,14 +825,26 @@ pub(crate) fn commits(store: &Shared) -> usize {
     store.0.borrow().commit_count(&key)
 }
 
-fn cleared(named: ShardRecord, attempts: u32) -> ShardRecord {
+fn cleared(named: ShardRecord, attempts: u32, reason: &str) -> ShardRecord {
     ShardRecord {
         attempts,
         checkpoint: None,
         cut: 0,
-        ancestry: Ancestry::default(),
+        ancestry: accounting(reason),
         ..named
     }
+}
+
+/// The ancestry that a clear leaves: the account of the load whose open reason `reason` ends with.
+pub(crate) fn accounting(reason: &str) -> Ancestry {
+    use crate::failover::report::FellBack;
+    let causes = [LoadCause::Saved, LoadCause::Limit];
+    let mut loads =
+        (REFUSALS.into_iter()).flat_map(|refusal| causes.map(|cause| FellBack { refusal, cause }));
+    let account = loads.find(|FellBack { refusal, cause }| {
+        reason.ends_with(&format!("LoadRefusal::{refusal:?} cause={cause:?}"))
+    });
+    Ancestry::accounting(account.expect("a dropping load's reason")).expect("a dropping cause")
 }
 
 fn the_next_incarnation_opens_cold(world: (&Shared, &Control, &Media), row: &str) -> ShardRecord {
@@ -888,9 +900,7 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
             "LoadRefusal::StaleWrite cause=Saved"
         );
         let at = commits(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        });
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
         assert_eq!(commits(&store), at + 1, "the drop is one write");
         let Fallback::Dropped(dropped) = fallen else {
             panic!("the fallback ended {fallen:?}");
@@ -938,14 +948,14 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
         ShardRecord {
             checkpoint: None,
             cut: 0,
-            ancestry: Ancestry::default(),
+            ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
             ..refused
         }
     );
     let after = shard_now(&store);
     assert_eq!(
         (after.checkpoint, after.cut, after.ancestry),
-        (None, 0, Ancestry::default())
+        (None, 0, accounting("LoadRefusal::StaleWrite cause=Saved"))
     );
 }
 
@@ -983,9 +993,7 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
         };
         crate::failover::takeover::tests::rewrite(&store, |_| moved);
         let at = commits(&store);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        });
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
         assert_eq!(
             fallen,
             Fallback::Refused(StoreError::Refused(Refusal::Condition))
@@ -1003,9 +1011,7 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
         let key = Key::Shard(read.value().shard);
         let requests = store.0.borrow().requests(&key);
         assert_eq!(
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            }),
+            fall_back(&gate, unbrought, &mut client(&store), given),
             Fallback::Kept,
             "the bring-up's read serves one call"
         );
@@ -1026,9 +1032,7 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
         };
         let read = read.expect("a restart returns its committed read");
         assert_eq!(read.value().checkpoint, moved.checkpoint);
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     assert!(
         matches!(fallen, Fallback::Dropped(_)),
@@ -1036,7 +1040,14 @@ fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_name
     );
     assert_eq!(commits(&store), at + 2, "its bump and its one drop");
     let cold = the_next_incarnation_opens_cold(world, "behind the moved record");
-    assert_eq!(cold, cleared(moved, moved.attempts + 2));
+    assert_eq!(
+        cold,
+        cleared(
+            moved,
+            moved.attempts + 2,
+            "LoadRefusal::StaleWrite cause=Saved"
+        )
+    );
 }
 
 #[test]
@@ -1050,9 +1061,7 @@ fn negative_control_a_drop_that_conditions_on_a_fresh_read_clears_a_record_moved
         };
         crate::failover::takeover::tests::rewrite(&store, |record| record);
         let _planted = Planted::new(Plant::FreshRead);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        });
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
         assert!(
             matches!(fallen, Fallback::Dropped(_)),
             "a record moved since the read is cleared: {fallen:?}"
@@ -1153,9 +1162,8 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                 );
                 assert_eq!(unbrought.verdict(), Some(Verdict::Drop));
                 let record = shard_now(&store);
-                let status = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
                 let at = asked(&store);
-                let fallen = fall_back(&gate, unbrought, logged, given.and_then(handed), status);
+                let fallen = fall_back(&gate, unbrought, logged, given.and_then(handed));
                 if clears {
                     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
                     assert_eq!(
@@ -1165,7 +1173,7 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                     );
                     assert_eq!(shard_now(&store).checkpoint, None);
                     assert_eq!(
-                        status.fallen_back(),
+                        shard_now(&store).ancestry.account(),
                         Some(damaged),
                         "the clear records the refused load"
                     );
@@ -1179,7 +1187,11 @@ fn the_fallback_clears_the_callers_checkpoint_alone_and_refuses_another_before_a
                 assert_eq!(fallen, refused, "{row}");
                 assert_eq!(asked(&store), at, "{row}: the store received no request");
                 assert_eq!(shard_now(&store), record, "{row}: the record as it stood");
-                assert_eq!(status.fallen_back(), None, "{row}: no cold fallback");
+                assert_eq!(
+                    shard_now(&store).ancestry.account(),
+                    None,
+                    "{row}: no cold fallback"
+                );
                 let released = unbrought.unpublished.is_some();
                 assert!(released, "{row}: the held status comes back");
             },
@@ -1246,10 +1258,9 @@ fn a_renamed_read_falls_back(
         assert_eq!(reason, "LoadRefusal::StaleWrite cause=Saved");
         assert_eq!(unbrought.verdict(), Some(Verdict::Drop));
         let handed = if from_read { renamed } else { given };
-        let status = &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT };
         let falling = &mut client(&store);
         let at = store.0.borrow().asked();
-        let fallen = fall_back(&gate, unbrought, falling, handed, status);
+        let fallen = fall_back(&gate, unbrought, falling, handed);
         let asked = store.0.borrow().asked() - at;
         Renamed {
             fallen,
@@ -1383,6 +1394,7 @@ fn an_older_checkpoint_at_the_next_version_reads(
     };
     crate::failover::takeover::tests::rewrite(&rolled, |record| ShardRecord {
         checkpoint: Some(older),
+        ancestry: Ancestry::default(),
         ..record
     });
     let mut held = MemLog::default();
@@ -1443,9 +1455,7 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
                     return read.version();
                 };
                 store.schedule(arm);
-                let fallen = fall_back(&gate, unbrought, logged, given, &mut {
-                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                });
+                let fallen = fall_back(&gate, unbrought, logged, given);
                 match arm {
                     Arm::Pass => {
                         assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}")
@@ -1481,9 +1491,7 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
                     };
                     let named = Some(named);
                     assert_eq!(read.and_then(|read| read.value().checkpoint), named);
-                    let fallen = fall_back(&gate, unbrought, logged, given, &mut {
-                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                    });
+                    let fallen = fall_back(&gate, unbrought, logged, given);
                     assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
                 },
             );
@@ -1537,16 +1545,14 @@ fn a_clear_parked_at_the_store_lands_on_either_side_of_the_next_bump_and_the_run
                 panic!("{row}: the damaged load reached Live");
             };
             store.schedule(Arm::Hold);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            });
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
             assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "{row}");
         });
         let named = ShardRecord {
             attempts: before.attempts + 1,
             ..before
         };
-        let cleared = cleared(named, named.attempts);
+        let cleared = cleared(named, named.attempts, "LoadRefusal::StaleWrite cause=Saved");
         let parked = store.0.borrow().parked().len();
         assert_eq!((shard_now(&store), parked), (named, 1), "{row}");
         let released = std::rc::Rc::new(RefCell::new(Vec::new()));
@@ -1598,9 +1604,7 @@ fn a_clear_parked_at_the_store_lands_on_either_side_of_the_next_bump_and_the_run
                     };
                     let read = read.expect("a restart returns its committed read");
                     assert_eq!(read.value().checkpoint, before.checkpoint, "{row}");
-                    let fallen = fall_back(&gate, unbrought, next, given, &mut {
-                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                    });
+                    let fallen = fall_back(&gate, unbrought, next, given);
                     assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
                 },
             );
@@ -1660,9 +1664,7 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
             verdict: Verdict::Drop,
             read: foreign,
         });
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        });
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
         assert_eq!(
             fallen,
             Fallback::Kept,
@@ -1674,9 +1676,7 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
         assert_eq!(*after.value(), twin, "the other shard keeps its checkpoint");
         unbrought.name(read.clone());
         unbrought.decide(decided);
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        });
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
         assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     });
 }
@@ -1766,9 +1766,7 @@ fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behi
                 "{name}: the load wrote the device"
             );
             assert_eq!(commits(&store), at + 1, "{name}: the bump alone");
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            })
+            fall_back(&gate, unbrought, &mut client(&store), given)
         });
         let after = shard_now(&store);
         if unread != (0, 0) {
@@ -1857,9 +1855,7 @@ fn a_prior_invalidation_blocks_a_later_fill(
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     if !matches!(fallen, Fallback::Dropped(_)) {
         return Err(format!("the fallback ended {fallen:?}"));
@@ -2020,16 +2016,18 @@ fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_c
             let owner = owner(unbrought);
             let opened = owner.open_reason().to_string();
             assert_eq!(format!("row {at}: {opened}"), reason);
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            })
+            fall_back(&gate, unbrought, &mut client(&store), given)
         });
         assert!(
             matches!(fallen, Fallback::Dropped(_)),
             "{reason}: {fallen:?}"
         );
         let cold = the_next_incarnation_opens_cold((&store, &registry, &media), reason);
-        assert_eq!(cold, cleared(before, before.attempts + 2), "{reason}");
+        assert_eq!(
+            cold,
+            cleared(before, before.attempts + 2, reason),
+            "{reason}"
+        );
     }
 }
 
@@ -2077,13 +2075,18 @@ fn a_suffix_block_of_the_other_encoding_drops_through_the_clear_and_the_next_inc
             owner.open_reason().to_string(),
             "LoadRefusal::OtherEncoding cause=Limit"
         );
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     let cold = the_next_incarnation_opens_cold((&store, &registry, &media), "the other encoding");
-    assert_eq!(cold, cleared(before, before.attempts + 2));
+    assert_eq!(
+        cold,
+        cleared(
+            before,
+            before.attempts + 2,
+            "LoadRefusal::OtherEncoding cause=Limit"
+        )
+    );
 }
 
 #[test]
@@ -2110,9 +2113,7 @@ fn over_a_block_of_the_other_encoding_an_unread_device_holds_and_a_stale_authori
             "the failed read is the one missed block and records no cause"
         );
         assert_eq!((warm.suffix_overlong, warm.cold_root), (0, true));
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     assert_eq!(fallen, Fallback::Held(Held::Cause));
     let unread = ShardRecord {
@@ -2154,16 +2155,12 @@ fn a_takeover_and_the_drop_on_one_read_version_commit_one(
         let at = commits(&store);
         let mut take_over = || standby.take_over(&current, target, successor).map(drop);
         let (taken, fallen) = if drop_first {
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            });
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
             (take_over(), fallen)
         } else {
             (
                 take_over(),
-                fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                }),
+                fall_back(&gate, unbrought, &mut client(&store), given),
             )
         };
         assert_eq!(commits(&store), at + 1, "{reason}: one of the two commits");
@@ -2189,7 +2186,7 @@ fn a_takeover_and_the_drop_on_one_read_version_commit_one(
         assert_eq!(after, taken, "{reason}: a superseded tenure clears nothing");
         return;
     }
-    let cleared = cleared(before, before.attempts + 1);
+    let cleared = cleared(before, before.attempts + 1, reason);
     assert_eq!(after, cleared, "{reason}: the drop committed");
     let mut standby = client(&store);
     let current = standby
@@ -2275,9 +2272,7 @@ fn a_load_with_one_entry_refused_for_the_clock_and_one_for_a_limit_holds_in_eith
             let reason = owner.open_reason().to_string();
             (
                 reason,
-                fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                }),
+                fall_back(&gate, unbrought, &mut client(&store), given),
             )
         });
         assert_eq!(
@@ -2317,9 +2312,7 @@ fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_success
             owner.open_reason().to_string(),
             "LoadRefusal::StaleWrite cause=Saved"
         );
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     incarnation_clocked(
@@ -2339,7 +2332,14 @@ fn under_an_untrusted_recovery_clock_a_damaged_suffix_drops_and_the_cold_success
             assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
         },
     );
-    assert_eq!(shard_now(&store), cleared(before, before.attempts + 2));
+    assert_eq!(
+        shard_now(&store),
+        cleared(
+            before,
+            before.attempts + 2,
+            "LoadRefusal::StaleWrite cause=Saved"
+        )
+    );
 }
 
 #[test]
@@ -2358,9 +2358,7 @@ fn under_an_untrusted_recovery_clock_an_intact_warm_load_refuses_for_the_clock_a
         let reason = owner.open_reason().to_string();
         (
             reason,
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            }),
+            fall_back(&gate, unbrought, &mut client(&store), given),
         )
     });
     assert_eq!(
@@ -2414,9 +2412,7 @@ fn on_a_sealed_area_a_damaged_suffix_beside_a_whole_longer_root_keeps_the_checkp
                 "a longer root {wide}"
             );
             assert_eq!(owner.recovery_report().warm.cold_root, !wide);
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            })
+            fall_back(&gate, unbrought, &mut client(&store), given)
         });
         if wide {
             assert_eq!(fallen, Fallback::Held(Held::Root));
@@ -2475,9 +2471,7 @@ fn on_a_sealed_area_a_loss_or_a_withdrawal_with_a_cold_root_read_in_flight_keeps
                 );
                 let state = owner.readiness();
                 let at = commits(&store);
-                let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                });
+                let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
                 assert_eq!(commits(&store), at, "{row}: no store commit");
                 (fallen, state)
             });
@@ -2532,9 +2526,7 @@ fn a_device_loss_the_owner_observes_behind_a_verdict_of_drop_keeps_the_checkpoin
                     };
                     assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
                     let at = commits(&store);
-                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                    });
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
                     assert_eq!(commits(&store), at, "{row}: the store's commits");
                     assert!(
                         !owner(unbrought).recovery_report().warm.cold_root,
@@ -2587,9 +2579,7 @@ fn a_close_with_no_loss_behind_a_verdict_of_drop_keeps_the_checkpoint_named_also
                     };
                     assert_eq!(unbrought.verdict(), Some(Verdict::Drop), "{row}");
                     let at = commits(&store);
-                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                    });
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
                     assert_eq!(commits(&store), at, "{row}: the store's commits");
                     assert_eq!(
                         owner(unbrought).lost(),
@@ -2645,9 +2635,7 @@ fn a_loss_the_serving_clock_latches_at_any_reading_of_a_bring_up_keeps_the_check
                     unbrought.refused_load().is_some(),
                     link.status.take().is_some(),
                 );
-                let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                    crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                });
+                let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
                 let owner = owner(unbrought);
                 let answer = owner.recovery_report().warm.cold_root;
                 (taken, verdict, fallen, answer, handed)
@@ -2799,9 +2787,7 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             };
             assert_eq!((warm.unread_units, warm.suffix_missed), unread, "{row}");
             assert_eq!(owner.readiness(), Readiness::Withheld, "{row}");
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            })
+            fall_back(&gate, unbrought, &mut client(&store), given)
         });
         assert_eq!(counted.get(), root_reads, "{row}: the root reads");
         let Some(held) = held else {
@@ -2848,9 +2834,7 @@ fn on_a_sealed_area_a_slot_a_only_a_cold_probe_reads_whole_drops_and_the_next_in
             warm.cold_root,
             "a cold open reads slot A invalid and resets"
         );
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     incarnation(world, |brought, read, _, _| {
@@ -2894,9 +2878,7 @@ fn on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named() 
             assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0), "{row}");
             assert_eq!(warm.cold_root, !refusing, "{row}");
             let at = commits(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            });
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
             assert_eq!(commits(&store), at + usize::from(!refusing), "{row}");
             fallen
         });
@@ -2966,9 +2948,7 @@ fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_shared
                 "{stale:?}: the cold decision over the pair resets"
             );
             let at = commits(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            });
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
             assert_eq!(commits(&store), at + 1, "{stale:?}: the drop is one write");
             fallen
         });
@@ -2978,7 +2958,11 @@ fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_shared
         );
         assert_eq!(
             shard_now(&store),
-            cleared(before, before.attempts + 1),
+            cleared(
+                before,
+                before.attempts + 1,
+                "LoadRefusal::StaleWrite cause=Saved"
+            ),
             "{stale:?}: the drop clears the checkpoint, the cut and the ancestry alone"
         );
         assert!(
@@ -3011,7 +2995,15 @@ fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_shared
             }
             *read.value()
         });
-        assert_eq!(cold, cleared(before, before.attempts + 2), "{stale:?}");
+        assert_eq!(
+            cold,
+            cleared(
+                before,
+                before.attempts + 2,
+                "LoadRefusal::StaleWrite cause=Saved"
+            ),
+            "{stale:?}"
+        );
         assert_eq!(
             root_formats(&media, 4096),
             [Some(id); 2],
@@ -3081,9 +3073,7 @@ fn on_a_sealed_area_a_whole_longer_root_or_a_failed_candidate_read_keeps_the_che
             let warm = owner.recovery_report().warm;
             assert_eq!((warm.unread_units, warm.suffix_missed), (0, 0), "{row}");
             assert_eq!(warm.cold_root, !wide && !failed, "{row}");
-            fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            })
+            fall_back(&gate, unbrought, &mut client(&store), given)
         });
         let bumped = ShardRecord {
             attempts: before.attempts + 1,
@@ -3126,9 +3116,7 @@ fn a_record_naming_a_checkpoint_of_an_epoch_no_session_holds_refuses_its_load_an
         let owner = owner(unbrought);
         let reason = owner.open_reason().to_string();
         let requests = store.0.borrow().requests(&Key::Shard(before.shard));
-        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        });
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
         assert_eq!(
             store.0.borrow().requests(&Key::Shard(before.shard)),
             requests,
@@ -3269,9 +3257,7 @@ fn a_verdict_whose_loss_query_unwinds_returns_the_owner_unwound_with_no_verdict_
             let owner = owner(unbrought);
             let state = (owner.poisoned(), owner.volume_metadata_outcome());
             let at = commits(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            });
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
             let committed = commits(&store) - at;
             assert!(
                 unbrought.unpublished.is_none() && link.status.take().is_none(),
@@ -3388,9 +3374,7 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
                         decided.map(|decided| decided.verdict())
                     });
                     let at = commits(&store);
-                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                        crate::failover::report::RecoveryStatus::NO_ATTEMPT
-                    });
+                    let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
                     let committed = commits(&store) - at;
                     let dropped = usize::from(matches!(fallen, Fallback::Dropped(_)));
                     assert_eq!(committed, dropped, "{row}: the store's commits");
@@ -3446,7 +3430,7 @@ fn a_poll_that_unwound_behind_a_verdict_of_drop_keeps_the_checkpoint_named() {
                     ShardRecord {
                         checkpoint: None,
                         cut: 0,
-                        ancestry: Ancestry::default(),
+                        ancestry: accounting("LoadRefusal::StaleWrite cause=Saved"),
                         ..bumped
                     },
                     "control: {row}: a poll that returned leaves the drop standing"
@@ -3478,9 +3462,7 @@ fn on_an_atomic_area_a_withdrawal_that_wins_ahead_of_the_refusal_keeps_the_check
             };
             let verdict = unbrought.verdict();
             let at = commits(&store);
-            let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-                crate::failover::report::RecoveryStatus::NO_ATTEMPT
-            });
+            let fallen = fall_back(&gate, unbrought, &mut client(&store), given);
             let committed = commits(&store) - at;
             let owner = owner(unbrought);
             let report = owner.recovery_report().warm;

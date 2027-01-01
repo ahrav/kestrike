@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use crate::failover::flip::plant::{BREAK, Break};
 use crate::failover::records::{ShardRecord, Suffix};
-use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{Card, Reservation, a_holds_c_registered};
@@ -508,9 +507,8 @@ impl World {
             self.resident(&storage, &st.live)?;
             let (asked, committed) = written();
             let mut client = client(&self.records);
-            let recovery = &mut { RecoveryStatus::NO_ATTEMPT };
             let gate = HostGate::qualified();
-            let fallen = fall_back(&gate, unbrought, &mut client, given, recovery);
+            let fallen = fall_back(&gate, unbrought, &mut client, given);
             match written() == (asked + 1, committed + 1) {
                 true => Ok(fallen),
                 false => Err("store requests of a drop".into()),
