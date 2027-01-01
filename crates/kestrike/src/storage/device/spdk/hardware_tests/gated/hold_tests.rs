@@ -1402,6 +1402,49 @@ fn polled<D: Disk>(disk: D, control: &SimControl, armed: &Cell<bool>) -> Vec<(bo
         .collect()
 }
 
+/// A write whose submit unwound behind the device's acceptance, and whose token is submitted again, keeps its
+/// entry: the device completes it behind the reuse, and the latched record takes no line of it, so the wrapper
+/// hands the completion to no caller. A wrapper that forgot the write at the reuse would find a completion under
+/// no entry and hand it on, a write's completion with no line of the record.
+#[test]
+fn a_completion_that_comes_behind_its_token_s_reuse_is_handed_to_no_caller() {
+    let (disk, control) = attached(config_for(59));
+    let inner = Unwinding {
+        disk,
+        armed: Rc::default(),
+        submits: Rc::new(Cell::new(true)),
+    };
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let writes = Rc::new(RefCell::new(writes));
+    let mut held = HoldAt::new(inner, Rc::clone(&writes));
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = buffers[0].range(UNIT as u32).unwrap();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared behind the driver, is given back only behind the stop the case proves.
+        unsafe { held.submit_write(token(1), units(9, 1), memory) }
+    }));
+    let payload = unwound.expect_err("the submit unwinds");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&ACCEPTED));
+    let memory = buffers[1].range(UNIT as u32).unwrap();
+    // SAFETY: a refused submit leaves the buffer with the caller.
+    let again = unsafe { held.submit_write(token(1), units(13, 1), memory) };
+    assert_eq!(again, Err(GONE), "the token's next submit");
+    control.tick(64);
+    let mut out = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    assert!(out.is_empty(), "{out:?}");
+    let lines = kept.durable();
+    let lined = ["write", "completed"].map(|member| stated(&lines, member).len());
+    assert_eq!(lined, [1, 0], "{lines:?}");
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    let _driver = held.into_inner();
+}
+
 /// The record of a write that the device took in part replays. SPDK can send a prefix of a split write's parts and
 /// no more, and the driver then ends the write as unsent: the wrapper states that status and `ok` false, and the
 /// reader takes the line as the write's failure. The write is of two units, which no profile qualifies, so its

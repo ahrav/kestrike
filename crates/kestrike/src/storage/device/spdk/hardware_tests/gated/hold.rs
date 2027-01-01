@@ -88,8 +88,10 @@
 //!   ([`HoldAt::reused`]): that entry is of a write whose submit unwound, which the driver may hold (I10)
 //!   and whose line the record keeps with no terminal, so a replay still admits that write's bytes at its
 //!   pieces. The wrapper refuses the command ahead of the device, and the tenure ends as a failure by the
-//!   record's latch. A write whose submit unwound and whose token is not submitted again keeps its
-//!   entry: where the driver took it and later gives its completion, the wrapper states that completion
+//!   record's latch. The entry stays until the driver's proven stop, so a completion that the driver gives of
+//!   that write behind the reuse is withheld, as the latch withholds any. A write whose submit unwound and
+//!   whose token is not submitted again keeps its
+//!   entry too: where the driver took it and later gives its completion, the wrapper states that completion
 //!   and hands it on, and the write's line has its terminal; a submit under the token behind that is
 //!   an ordinary one. The completion of the hold's own landed write is the exception: it is withheld
 //!   there, as at any landing, and the hold stands.
@@ -546,8 +548,8 @@ pub(crate) struct Writes {
     /// away. It is set ahead of the park's call.
     parked: bool,
     /// The writes a driver of the tenure was handed whose end no wrapper has seen, by number, start and
-    /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
-    /// of its driver and where its token is submitted again.
+    /// length: a write leaves the list at its refusal, once its completion is handed on and at a proven stop
+    /// of its driver.
     flying: Vec<(u64, u64, u32)>,
     pointed: bool,
 }
@@ -2444,7 +2446,7 @@ impl<D: Disk> HoldAt<D> {
     }
 
     /// `reused` latches the record where a write that an earlier submit passed on under `token` still
-    /// has its `passed` entry, and then forgets that write. A completed write's entry left when its
+    /// has its `passed` entry. A completed write's entry left when its
     /// completion was handed on, and a refused write's at its refusal, so an entry that stands at the
     /// token's next submit is of a write whose submit unwound: its line
     /// stays in the record with no terminal, where a replay admits its bytes beside what a completed
@@ -2455,10 +2457,9 @@ impl<D: Disk> HoldAt<D> {
     /// latch would keep from the record. A token submitted again behind a handed completion or a refusal
     /// finds no entry and latches nothing.
     ///
-    /// The guard holds no more than that. It forgets the unwound write's entry, so where a driver took
-    /// that write ahead of the unwind (I10) and gives its completion behind the reuse, the wrapper finds
-    /// no entry that names the completion as a write's, and states no line of it. The guard's case
-    /// unwinds the submit ahead of the driver's acceptance, where no such completion comes.
+    /// The unwound write's entry stays until the driver's proven stop. A driver that took that write ahead of
+    /// the unwind (I10) may give its completion behind the reuse: the entry names it as a write's, whose line the
+    /// latched record does not take, so it is handed to no caller.
     fn reused(&mut self, token: CommandToken) {
         self.ended(
             Some(token),
@@ -2474,7 +2475,6 @@ impl<D: Disk> HoldAt<D> {
                 writes.latch();
             }
         }
-        self.forget(|passed| passed.token == token);
     }
 
     fn passed_on(
@@ -2530,9 +2530,10 @@ impl<D: Disk> HoldAt<D> {
 // completion the inner driver pushed, at most once, and drops what it holds at a proven stop (I6). It pushes within
 // the sink's room and keeps each completion the inner driver pushed, what an unwound pick or an unwound line left
 // included, until the sink has taken it or a stop is proven (I5); a submit that unwinds leaves its `passed` entry,
-// so its completion is still stated before it is handed on (I10), and a later submit under the same token drops
-// the entry and latches the record, so that submit is refused ahead of the inner driver (I1) and no command goes
-// out under a token that a write whose submit unwound may hold. Behind a latch it never reports a
+// so its completion is still stated before it is handed on (I10), and a later submit under the same token keeps
+// the entry and latches the record, so that submit is refused ahead of the inner driver (I1), no command goes
+// out under a token that a write whose submit unwound may hold, and that write's completion is withheld. Behind a
+// latch it never reports a
 // write's completion, which leaves I2's one completion unreported until a proven stop: a completion that is not
 // picked leaves its buffer with the caller and frees none. The wrapper then reports the device lost and refuses
 // every submit, so its caller admits no further command and keeps each unreported one until a proven stop.
