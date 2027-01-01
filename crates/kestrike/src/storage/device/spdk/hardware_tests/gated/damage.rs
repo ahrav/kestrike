@@ -1835,6 +1835,11 @@ struct Account {
     behind: Option<u64>,
 }
 
+/// Whether `open` is of a start whose warm load was refused: behind the survey of the store and ahead of the open.
+fn load_refused(open: &Opening) -> bool {
+    open.open == Opened::Refused && open.reason_code.starts_with("LoadRefusal::")
+}
+
 /// Holds the first Publish that the gated record of start `ordinal` states to the start's `open`, whose record
 /// [`composed`] found whole. The owner takes the cause from its own note on the checkpoint, `cold-open` where the shard
 /// record named none, and a load that was refused ahead of its open commits no Publish.
@@ -1919,13 +1924,15 @@ impl Account {
     /// # Errors
     ///
     /// The reason, for a refused open that names the session of another tenure than the one ahead of it: it is none of
-    /// this start's.
+    /// this start's. A refused load has to name that tenure: it follows the survey of the store, which reads it. A start
+    /// that was refused ahead of the survey names none.
     fn tenured(&mut self, ahead: Option<u64>, place: u64) -> Result<(), String> {
         self.ahead = ahead;
         self.behind = ahead.map(|ahead| ahead + TENURE * place);
         let (ordinal, open) = (self.ordinal, &self.open);
         let refused = open.open == Opened::Refused;
-        if refused && open.session.is_some() && open.session != self.behind {
+        let witnessed = refused && (open.session.is_some() || load_refused(open));
+        if witnessed && open.session != self.behind {
             return Err(format!(
                 "start {ordinal} is refused behind session {:?}, and the tenure ahead of it has {:?}",
                 open.session, self.behind

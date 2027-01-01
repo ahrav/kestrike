@@ -3903,7 +3903,8 @@ starts it judges:
   another tenure than the start's, and one that is not its status's own by the host agent's rule (`own_entry` in
   `crates/kestrike/src/host/agent.rs`). An accepted open names its session. The refused start's tenure is the one
   behind the accepted open ahead of the step;
-- a refused open names the session of another tenure than the one ahead of its own, where it names one;
+- a refused open names the session of another tenure than the one ahead of its own, or a refused load names none: it
+  follows the survey of the store, which reads that tenure. A start that was refused ahead of the survey names none;
 - the last start's session leaves a tenure between it and the accepted open ahead of the step that no judged start
   took: which one was the refused start's is then not told;
 - a judged start's gated record does not read or does not go with its open record. An accepted open needs one, and a

@@ -1584,6 +1584,23 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             (2, None),
             "{word:?}: a refused start behind another tenure than the one that the step followed"
         );
+        let unwitnessed = refused(|open| {
+            (open["generation"], open["session"]) = (Value::Null, Value::Null);
+        });
+        assert_eq!(
+            judged(&[("open", 2, &unwitnessed)]),
+            (2, None),
+            "{word:?}: a refused load that names no tenure ahead of it"
+        );
+        let early = refused(|open| {
+            (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+            (open["generation"], open["session"]) = (Value::Null, Value::Null);
+        });
+        assert_eq!(
+            judged(&[("open", 3, &early), ("gated", 3, &unpublished)]),
+            failed("open"),
+            "{word:?}: control: a second start that was refused ahead of the store's survey"
+        );
         assert_eq!(
             under(8, &behind.served),
             (2, None),
