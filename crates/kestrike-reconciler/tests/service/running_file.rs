@@ -234,10 +234,13 @@ fn a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line() 
 
 /// RUNNING-BOUND: for a unit that is not active the word establishes no running digest, also where the reply
 /// names a process that lives, and the cause names the unit's state. The reply of a unit that the manager does
-/// not hold reads `inactive` with `MainPID=0`, and a second pair of replies reads `deactivating` with the
-/// process ID of a child that runs the built program: each `running` line reads `unread` with the reply's
-/// `ActiveState` line as its cause, and every file the word can name is still read. A word for which any
-/// process that lives counted would print the child's digest.
+/// not hold reads `inactive` with `MainPID=0`, and two further pairs of replies read `deactivating` and
+/// `activating` with the process ID of a child that runs the built program: each `running` line reads `unread`
+/// with the reply's `ActiveState` line as its cause, and every file the word can name is still read. A unit of
+/// `Type=exec`, as the shipped unit is, reads `activating` until its main process's `execve` of the program
+/// has succeeded (`systemd.service(5)`). A word for which any process that lives counted would print the
+/// child's digest for both states, and one that took `activating` for a unit that runs would print it for that
+/// state and end 0.
 #[test]
 fn a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives() {
     let scratch = Scratch::new("running-file-inactive");
@@ -249,24 +252,31 @@ fn a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives(
         + &can_start("kept", &held, &kept);
     assert_eq!(unheld, (expected, 1));
     let (child, stream) = alive(env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref());
-    let stopping = reply("deactivating", child.id(), INVOCATION, &unit);
-    let ended = lines(std::slice::from_ref(&kept), twice(stopping));
+    let [stopping, starting] = ["deactivating", "activating"].map(|state| {
+        let replies = twice(reply(state, child.id(), INVOCATION, &unit));
+        lines(std::slice::from_ref(&kept), replies)
+    });
     let (output, _) = released(child, stream);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let expected = "running executable-sha256=unread cause=ActiveState=deactivating\n".to_owned()
-        + &can_start("unit", &installed, &unit)
-        + &can_start("kept", &held, &kept);
-    assert_eq!(ended, (expected, 1));
+    let listed = can_start("unit", &installed, &unit) + &can_start("kept", &held, &kept);
+    let expected =
+        "running executable-sha256=unread cause=ActiveState=deactivating\n".to_owned() + &listed;
+    assert_eq!(stopping, (expected, 1));
+    let expected =
+        "running executable-sha256=unread cause=ActiveState=activating\n".to_owned() + &listed;
+    assert_eq!(starting, (expected, 1));
 }
 
 /// RUNNING-BOUND: two equal replies that read an active unit bind no running file where they state no process
 /// ID above 0, or no invocation of 32 lowercase hexadecimal digits, and the cause is that line of the reply.
 /// With `MainPID=0` the `running` line reads `cause=MainPID=0`. With the process ID of this test, whose file
-/// this user reads, and an invocation that is empty, one of 31 digits and one of 32 digits whose last is an
-/// upper-case letter, it reads `cause=InvocationID=` and that value. Each run still reads the unit's file and
-/// ends 1. A word that took the process ID as the reply states it would read the link of process 0 and print
-/// the system's error beside the invocation, and one that took any invocation would print this test binary's
-/// digest and end 0.
+/// this user reads, and an invocation that is empty, one of 31 digits, one of 32 digits whose last is an
+/// upper-case letter, one of 33 digits and one of 32 characters whose last is the letter `g`, it reads
+/// `cause=InvocationID=` and that value. Each run still reads the unit's file and ends 1. A word that took the
+/// process ID as the reply states it would read the link of process 0 and print the system's error beside the
+/// invocation, and one that took any invocation would print this test binary's digest and end 0. So would a
+/// word that admitted an invocation of 33 digits, for the fourth value, and one that took every lowercase
+/// letter as a digit, for the fifth.
 #[test]
 fn an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file() {
     let scratch = Scratch::new("running-file-unbound");
@@ -279,8 +289,10 @@ fn an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_runn
         "",
         "0123456789abcdef0123456789abcde",
         "0123456789abcdef0123456789abcdeF",
+        "0123456789abcdef0123456789abcdef0",
+        "0123456789abcdef0123456789abcdeg",
     ];
-    assert_eq!(invocations.map(str::len), [0, 31, 32], "premise");
+    assert_eq!(invocations.map(str::len), [0, 31, 32, 33, 32], "premise");
     for invocation in invocations {
         let replies = twice(reply("active", std::process::id(), invocation, &unit));
         let ended = lines(&[], replies);
