@@ -6143,7 +6143,7 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
     assert_eq!(marker_files(&setup), 0);
     let (volume, pages) = (
         Key::Volume(tests::holder().volume),
-        [0, 1].map(|page| Key::Page(shard(), page)),
+        [0, 1, 2].map(|page| Key::Page(shard(), page)),
     );
     let shard = Key::Shard(shard());
     let fence = [
@@ -6151,6 +6151,7 @@ fn a_reservation_fresh_start_and_restart_write_no_hold_file_and_keep_their_reque
         (false, pages[1]),
         (true, pages[0]),
         (true, pages[1]),
+        (false, pages[2]),
     ];
     assert_eq!(
         fresh,

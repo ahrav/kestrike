@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-shared-reach-sequences-refuse-a-record-they-cannot-complete-on-before-their-first-write-the-last-read-is-held-to-the-committed-record",
+  "kind": "contract-change",
+  "changed": "The invariant of shared-reach-sequences-refuse-a-record-they-cannot-complete-on-before-their-first-write said of the later shard read of a takeover and of a restart's lineage arm that its page count and its reach are not held to the record the sequence's own write committed, so that a lower page count on that read has the completion fence fewer pages. The takeover and the lineage arm in crates/kestrike/src/failover/ now hold that read to ShardRecord::succeeds against the committed record, with the committed standby in the place of the read's, and the invariant says so and names the record that states it. Every other clause of the invariant stands: the later read's judgment by the bound, the layout's grounds and the page cap keeps its place and its refusals.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "last-shard-read-holds-the-record-the-sequence-s-own-write-committed",
+    "reason": "The record states what the later read now holds and lists the cases of a record with a lowered page count, of one in single-reach form and of one without the predecessor's suffix, with the controls that complete on each rightful successor."
+  }
+}
