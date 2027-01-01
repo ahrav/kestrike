@@ -77,8 +77,9 @@ struct Load {
 }
 
 /// An owner and its load: `kind` is the device kind its volume is mapped to, `stated` whether its file states the
-/// volume's rates, `body` the bytes of a PUT, `each` the PUTs that each of two clients keeps in flight, and `rate` the
-/// PUTs a second.
+/// volume's rates, `body` the bytes of a PUT, `each` the PUTs that each of two clients keeps in flight, `rate` the
+/// PUTs a second, and `long_removals` whether the journal names each removed object by its key, as on a kind whose
+/// removals the plan does not shorten.
 #[derive(Debug, Clone, Copy)]
 struct Loaded {
     kind: Option<DeviceKind>,
@@ -88,6 +89,7 @@ struct Loaded {
     rate: u64,
     round_us: u64,
     turns: u32,
+    long_removals: bool,
 }
 
 const DRIVE: Loaded = Loaded {
@@ -98,6 +100,7 @@ const DRIVE: Loaded = Loaded {
     rate: 80_910,
     round_us: ROUND_US,
     turns: OWNER_TURNS,
+    long_removals: false,
 };
 
 const FAST_DRIVE: Loaded = Loaded {
@@ -115,6 +118,7 @@ const FAST_EBS: Loaded = Loaded {
     rate: 100_000,
     round_us: ROUND_US,
     turns: OWNER_TURNS,
+    long_removals: false,
 };
 
 /// The PUTs of `loaded` for `span_us`, each of a key of its own, over a volume that holds as many objects as it takes,
@@ -136,6 +140,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         rate,
         round_us,
         turns,
+        long_removals,
     } = loaded;
     let config = match stated {
         true => rated(256_000, 4_194_304_000),
@@ -145,7 +150,12 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         Some(kind) => planned_on(&config, kind),
         None => planned(&config),
     };
-    let plan = plan.expect("the configuration plans");
+    let mut plan = plan.expect("the configuration plans");
+    if long_removals {
+        plan.configured.volume.short_removals = false;
+        let storage = plan.configured.validate();
+        plan.storage = storage.expect("the plan's storage in the long form");
+    }
     let single_reach = matches!(kind, Some(DeviceKind::Nvme | DeviceKind::Hdd));
     let volume = match kind {
         Some(DeviceKind::Hdd) => super::rotating(&plan, config.volume_bytes),
@@ -391,6 +401,7 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_50_milliseconds_with_a_call_
         rate: 58_480,
         round_us: ROUND_US,
         turns: OWNER_TURNS,
+        long_removals: false,
     };
     let rows = [(DRIVE, 200_000), (mapped, 250_000)];
     let runs = rows.map(|(loaded, view_us)| {
@@ -442,7 +453,9 @@ fn a_full_drive_at_250_000_small_puts_a_second_beside_a_store_of_40_milliseconds
 
 /// A pass's Publish and the view behind it stand between two steps of the store lane, so 80 ms pass from the sample of
 /// the step ahead of them until the step behind them lands. At 340,000 PUTs a second the log takes more than 1,024
-/// blocks in that time.
+/// blocks in that time where a block holds 22 evicting PUTs, in the long form of a removal. The first blocks of that
+/// load come fast enough for a pass to be asked within its first 50 ms. In the short form they do not, and the first
+/// pass waits for half the region, 3 s into the same load.
 ///
 /// A step that raises the reserved end within the margin alone can leave 1,024 blocks and a few for it: every PUT
 /// then stands behind the pass that publishes half a second into the load.
@@ -451,6 +464,7 @@ fn a_full_drive_at_340_000_small_puts_a_second_beside_a_store_of_20_milliseconds
  {
     let loaded = Loaded {
         rate: 340_000,
+        long_removals: true,
         ..FAST_DRIVE
     };
     let load = puts_on_a_full_table(loaded, 700_000, (20_000, 50_000));
