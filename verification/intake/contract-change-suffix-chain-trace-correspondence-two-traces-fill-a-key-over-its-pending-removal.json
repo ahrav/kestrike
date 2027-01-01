@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-chain-trace-correspondence-two-traces-fill-a-key-over-its-pending-removal",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-chain-trace-correspondence holds on 26 traces and at each of 32 recover steps, where it held on 24 traces and at each of 30. The two new traces, refillTombLanded and refillNeitherLanded, fill a key while the removal record of its former entry is not yet durable and then lose the host: with the removal's block landed alone the key misses, and with neither block landed the first entry is installed again. The 24 earlier traces keep their counts. No compared component and no model text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-chain-trace-correspondence",
+    "reason": "The record gains a control for each new trace. Under the replay's planted NoExclusion, where no record excludes, refillTombLanded fails at its recover on the installed entries, and refillNeitherLanded fails there once its recorded recovered set is altered to the second entry."
+  }
+}

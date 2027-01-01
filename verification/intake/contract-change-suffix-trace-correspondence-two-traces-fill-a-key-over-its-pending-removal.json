@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-trace-correspondence-two-traces-fill-a-key-over-its-pending-removal",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-trace-correspondence holds on 38 traces and after each of 257 driven steps, where it held on 36 traces and after each of 242. The two new traces, refillTombLanded and refillNeitherLanded, fill a key while the removal record of its former entry is not yet durable, and the replay drives eight and seven of their steps. The 36 earlier traces keep their counts. No compared component and no model text changes. The record's transition and reference follow the same counts.",
+  "property_action": {
+    "action": "none",
+    "reason": "The comparisons at a driven step stand as the record stated them; the count of traces and of steps alone moved."
+  }
+}

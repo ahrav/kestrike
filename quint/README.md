@@ -4579,7 +4579,7 @@ excludes the entry in the model's load and in the code's (`excludedAt` reads
 | `Preserved` | The conjunction of the seven above: the state invariant TLC checks in every reachable state at the bound. |
 | `Retained` | Every possibly named cut's rows and eligible payloads, and outside a store restoration the named cut's, are on the media or on a damaged unit (retention across host loss). |
 | `LossIsFaultLocal` | Recovery loads every eligible entry of the cut whose row unit and payload unit are undamaged. |
-| `NoResurrection` | Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded. |
+| `NoResurrection` | Recovery loads only entries eligible at the cut, and no entry a later fill of its key superseded. The last clause is no property of the code, which admits a fill that this model refuses ([the restarts of a chain](#replay-through-the-restarts-of-a-chain)). |
 | `RecoveredInstalled` | Recovery installs exactly the entries it reports recovered. |
 | `RefusalChangesNothing` | A refused fill, replacement, capture or tombstone leaves the state unchanged. |
 | `TenureUnique` | No tenure is issued twice, across store rollback and reopen included. |
@@ -5087,7 +5087,7 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; the code holds no such barrier, and END-self was measured false on `io2` with one host attached. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
-| `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal. |
+| `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal. `quint/suffix.qnt` is the model that admits the schedule, and its traces `refillTombLanded` and `refillNeitherLanded` take it through [the restarts of a chain](#replay-through-the-restarts-of-a-chain). |
 | `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. A fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once the durable prefix and the store-acknowledged end pass the block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
@@ -5496,7 +5496,7 @@ terminal ended are lost the same way, durable as they were:
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 | `DrainLossAccountsDamage` | It speaks behind a host loss that ended a drain phase (`fillsStopped`, `published` or `sealed`), until the tenure that opens behind that loss acts in `serving`. The ghost `drainLoss` holds the phase, the cut, the head and the certified end at the loss. On members: where the loss ended `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live set at the loss. On damage: behind a loss in any drain phase a warm load ends in `refused` exactly when it reports damage, and a `fallBack`, which drops the whole record, has a fault on a block from the cut at the loss up to, and not including, the head that the loss left. `drain-loss-with-open-block` breaks the clause on members, and `drain-loss-drop-without-damage` and `drain-loss-drop-behind-older-damage` the clause on damage. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 276 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 280 cases, twelve of them
 over the second module, `suffixClosed`, and twenty-six over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -5556,6 +5556,8 @@ recipe.
 | `run-wholeBehindDamage` | Two blocks are durable, each in a command of its own, and neither is certified, and the first is damaged: the whole block of the later command behind it shows the damage, and the load is refused. |
 | `run-damagedTail` | The same with the second block damaged: the load takes it for the tail, installs X alone and raises the end to it. |
 | `run-appenderWrap` | A successor's REMOVE and INSERT land behind a publish, the INSERT's block on the unit of a block below the cut, and the next recovery reads both back. |
+| `run-refillTombLanded` | X's key is filled again while X's REMOVE is not yet durable. The host is lost with the REMOVE's block landed and the refill's not: the load excludes X and installs nothing. |
+| `run-refillNeitherLanded` | The same with neither block landed: the load installs X again on its first unit. |
 
 | Mutant | Breaks |
 |---|---|
@@ -6302,12 +6304,12 @@ crash timing, installation into a live owner or the sealed encoding.
 
 ### Replay against the suffix log and its store steps
 
-`crates/kestrike/src/storage/suffix_replay_fixtures` holds 40 directed traces,
-495 steps in all: the recipe of each run of the two tables ahead of the ring's
-section but `handoffLostDuringDrainDamaged`. Thirty-six traces of 429 steps use
+`crates/kestrike/src/storage/suffix_replay_fixtures` holds 42 directed traces,
+514 steps in all: the recipe of each run of the two tables ahead of the ring's
+section but `handoffLostDuringDrainDamaged`. Thirty-eight traces of 448 steps use
 the replay below, four planned-exit
 runs among them. The other four use the manifest replay above alone, and five of
-the thirty-six run to their last state in
+the thirty-eight run to their last state in
 [the drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits). The
 ring's fourteen runs, `lostBlockInsideItsCommand`, `twoLateBlocksLand`,
 `completedRunLosesItsFirstBlock`, `failedRunLandsInPart` and
@@ -6320,9 +6322,9 @@ and the model's SHA-256. `suffix_fixtures` writes them under the one seed
 `0x5f00`. Four recipes pick one of two pending blocks at a `complete`.
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
-of the other thirty-six traces: it drives a `SuffixLog` and the store's record
-through each up to its first step that it has no call for, and compares 242 of the 429 steps,
-in thirty-five traces. Of `handoffResumeAdmitsFill`, which opens with
+of the other thirty-eight traces: it drives a `SuffixLog` and the store's record
+through each up to its first step that it has no call for, and compares 257 of the 448 steps,
+in thirty-seven traces. Of `handoffResumeAdmitsFill`, which opens with
 `stopFills`, this replay compares the initial state alone. `logFull` and
 `uncertifiedCap` are driven to their last state. The other runs stop ahead of a
 `corrupt`, a `lose` or a `stopFills`, and `frontierBehindHole` ahead of its
@@ -6424,15 +6426,16 @@ log's head is the model's and that one
 block. The count that `SuffixLog::queued` returns is the model's pending
 blocks, that early block, the open block where it holds a record, and the
 landed block behind a `land`, which the log holds as its outstanding write.
-Three driven prefixes reach a `land` (`splitCut` and `splitAtClosedEnd` state 3,
-`replaceOther` state 7), each as its last step. There the log hands out no
+Four driven prefixes reach a `land` (`splitCut` and `splitAtClosedEnd` state 3,
+`replaceOther` state 7, `refillTombLanded` state 8), each as its last step. There the log hands out no
 block.
 
 Behind the last driven state of a run, once it is compared, the replay reads
 what that state leaves unread in the log: it acknowledges the landed write,
 reads each block still pending as the front one and acknowledges it, and seals
 and reads a record that is still open. So the bytes of block 2 of
-`frontierBehindHole` and of the last record of four runs are compared there. None
+`frontierBehindHole`, of `refillTombLanded` and of `refillNeitherLanded` and of the
+last record of four runs are compared there. None
 of these calls is a step of the model. No run leaves a split record open at its
 last driven state, so the seal of such a record behind that state and the read
 of its second block are shown by one control alone, at state 1 of `splitCut`. No
@@ -6444,10 +6447,10 @@ driven step takes its picks as Quint recorded them: the lane's runner holds
 each file to the recipe and the limit registered for its name, and the bytes
 made again hold the picks. Every other variable of the model is compared
 nowhere; the record `suffix-trace-correspondence` lists them. No step of
-the 242 disagrees.
+the 257 disagrees.
 
-The steps take `fill` 57 times, `evict` 17, `replace` 4, `seal` 72, `land`
-three times, `complete` 62 times, `certify` 11, `extend` 4, `publish` 10, and
+The steps take `fill` 61 times, `evict` 19, `replace` 4, `seal` 78, `land`
+four times, `complete` 64 times, `certify` 11, `extend` 4, `publish` 10, and
 `startPass` and `publishPass` once each. Two driven appends are refused: the
 third `fill` of `logFull` at the reserved end and the first `evict` of
 `uncertifiedCap` at the uncertified limit. The log takes the append of each
@@ -6527,14 +6530,14 @@ refused by name.
 
 The `suffix-replay` case makes the traces again with `suffix_fixtures`,
 requires each to equal its committed fixture byte for byte and replays them;
-the runner holds its report to the 308 steps the family declares as driven, 242
+the runner holds its report to the 323 steps the family declares as driven, 257
 of the replay against the suffix log and its store steps and 66 of the manifest
-replay. The 187 steps behind a stop are held to the model's bytes alone.
+replay. The 191 steps behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
 the steps driven of it. They stand there in the place of the `constants` that
 other cases state, since the defaults of the replay's own case text describe
-three of the 40 traces: `landBeforeRaise`, `logFull` and `midRegion`. The
+three of the 42 traces: `landBeforeRaise`, `logFull` and `midRegion`. The
 replay is a simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes
@@ -6544,9 +6547,9 @@ not establish.
 ### Replay through the restarts of a chain
 
 The table `RUNS` of
-`crates/kestrike/src/storage/volume/suffix_chain_replay_tests.rs` drives 24 of
-the same traces from their initial state to their last, 283 steps: every one of
-those thirty-six that takes a `recover` or a `load` and none of `startPass`,
+`crates/kestrike/src/storage/volume/suffix_chain_replay_tests.rs` drives 26 of
+the same traces from their initial state to their last, 302 steps: every one of
+those thirty-eight that takes a `recover` or a `load` and none of `startPass`,
 `publishPass`, `fallBack` and the planned exit. Its table `DROPS` drives two more,
 which take `fallBack`, as
 [a drop and three planned exits](#replay-of-a-drop-and-of-three-planned-exits)
@@ -6566,7 +6569,7 @@ simulated device and the store double, through its fence, its warm load and its
 | `land`, `complete` | The driver writes the block to the medium under the first LSN of its command. |
 | `corrupt` | The driver flips one bit of the block. |
 
-Over `RUNS` the replay drives 30 `recover` steps and five `load` steps. What it
+Over `RUNS` the replay drives 32 `recover` steps and five `load` steps. What it
 compares at each:
 
 | A load that | Compared |
@@ -6578,10 +6581,31 @@ Which of the two a load is, the replay reads from the model's `phase` and holds 
 outcome of the warm load, `Unloadable` for `refused`; and it holds the model's
 `damage` to whether that load counted suffix damage. At every state, that of a refused load among them, it compares the stored cut and
 the stored ancestry, with each suffix's session, start, certified end and reserved
-end. All 283 steps agree. At the last step of `frontierBehindHole` both open the
+end. All 302 steps agree. At the last step of `frontierBehindHole` both open the
 load, since block 2 stands behind a hole of its own command. In
 `landBeforeRaise` a block lands between a load and its first store write, and the
 stored end is the one from the load.
+
+Two of the traces fill a key whose former entry's removal record is not yet
+durable. The code is right to admit that fill: its record stands behind the
+removal's in the one journal. In `refillTombLanded` the removal's block landed
+alone: the load installs nothing and the key misses. In `refillNeitherLanded`
+neither block landed: the load installs the first entry again on its unit, and
+the second entry is not there. The replay compares the resident entries and
+whether a look-up finds the key, and no payload byte. By the durability
+guarantees a client in that second end that read the newer version before the
+crash can read the older one behind it, with its own exact bytes. That is the stated loss of the unflushed tail, and it brings back no
+version that an acknowledged INVALIDATE names. Two ends have no trace: the
+refill's block landed without the removal's, which loads as the second end does,
+and both landed.
+
+`quint/suffix.qnt` is the model of this schedule at its searched bounds, every
+schedule of 9 steps and of 12 in its two halves. `quint/preserve.qnt` as a whole
+covers no schedule with such a fill, since its `fill` refuses there. Neither the
+replay against the suffix log nor this one drives the order in which the storage
+records the two changes, which
+[the decision on the refill](../docs/decisions/2027-01-01-0450-fill-over-a-pending-removal.md)
+rests on a reading of the code.
 
 What the replay leaves to other cases: a lookup reads no payload, and the installed
 entries are compared and not the records that the load took from each suffix. The
@@ -6604,7 +6628,10 @@ at the end of `wrapRefused` stands behind its stop.
 
 A replay with the plant `OpenTail`, which reads a followed suffix whole, fails
 `removedAgain` at state 14 and `splitAtClosedEnd` at state 10 on the installed
-entries. A driver that hands `open_suffix` no ends, or an end one block past the
+entries. One with the plant `NoExclusion`, under which no record excludes, fails
+`refillTombLanded` at state 10 on them, and `refillNeitherLanded` with its
+recorded `recovered` altered to the second entry fails at state 9 on them.
+A driver that hands `open_suffix` no ends, or an end one block past the
 hole, fails `chainABC` at state 5 on the stored ancestry, one that reads the end
 again from the simulated medium at the first store write, block by block, fails
 `landBeforeRaise` at state 9 on it, and one that drops the block which lands behind the load fails `stopBetweenWrites` at state 11 on the
@@ -6618,8 +6645,8 @@ one restart path, the owner's own on a volume of shared reach, under
 
 Two replays above take five more traces to their last state, 60 steps, in tables
 of their own (record `suffix-drop-and-planned-exit-trace-correspondence`). With
-them 35 of the 40 traces reach their last state in one replay or another, and
-465 of the 495 steps are driven.
+them 37 of the 42 traces reach their last state in one replay or another, and
+484 of the 514 steps are driven.
 
 | Trace | Steps | Replay | What its last steps show |
 |---|---|---|---|
@@ -6656,7 +6683,7 @@ none schedules a competing write at the drop. At both targets
 the recorded predecessor starts at 0 and the reader is given the cut 2. Behind a
 transfer no replay attaches a volume or serves, and none runs on a device.
 
-No replay drives 30 of the 495 steps. `coldAgain` stops ahead of its `corrupt` at
+No replay drives 30 of the 514 steps. `coldAgain` stops ahead of its `corrupt` at
 step 8 of 16 and `coldThenWarm` at 8 of 17. Their states up to 11 are those of
 `coldFallback`, and from 12 to 14 the model's cold tenure appends, seals and
 completes a block while the record names no checkpoint, where the code opens no
@@ -17675,6 +17702,7 @@ Each `reach-` case but one is a run inside the bounds of a root: `turned`,
 `payload-again-behind-a-durable-remove`, `invalidation-beside-a-second-use`,
 `granted-room-behind-the-bad-end-of-an-earlier-block`,
 `granted-room-behind-the-bad-end-of-a-slot`, `bound-and-roll`,
+`block-again-behind-a-takeover`,
 `stop-ahead-of-the-own-suffix`, `late-return`, `late-return-misses`,
 `payload-refused-hit`, `damaged-unit-left-out`,
 `clear-refused-then-taken`, `hole-ahead-of-a-whole-block` and
@@ -17742,7 +17770,7 @@ violation of `LoadTakesItsOwn`.
 ### Where the displaced writer model meets the code
 
 The replay below ties the journal's room and the checkpoint's slots to the code
-on fourteen runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
+on fifteen runs. No trace ties the payload units (`freeUnit`, `HOLDS_GRANTED`,
 `answer`), the coverage pages or `clears` to it. Each row pairs a line of the
 model with the item that carries it, or says that none does.
 
@@ -17753,7 +17781,7 @@ model with the item that carries it, or says that none does.
 | `freeSlot`, `reuses`, `abandonPass` | `PossiblyNamed::reuses`, `PossiblyNamed::admits`, under which `publish` refuses a slot in its second use behind a bad end as `Superseded`, and the release of a stage with a command out, of `crates/kestrike/src/storage/checkpoint.rs` |
 | `fails`, `stopsReuse` | `SuffixLog::failed`, `SuffixLog::strayed` and `JournalWords::stray`, for a write of the metadata area |
 | `resends`, `RETRIES` | `SuffixLog::take_within`, which encodes each attempt from the block's kept payload, and `metadata_retries` of `crates/kestrike/src/storage/volume/config.rs`. Behind a deadline, a stop or a reservation conflict the log still offers the block, and the volume holds its writer shut (`delta_shut` of `crates/kestrike/src/storage/volume/metadata.rs`). |
-| `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs`. `HOLDS_GRANTED` false, a full pool that takes back a unit it refuses to hold, is the model's alone: the code keeps such a unit taken and stops the fills of the attach (FAILED-PLACE-KEPT, `try_hold` of `crates/kestrike/src/storage/reserve.rs`). |
+| `freeUnit`, `HOLDS_GRANTED` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, and `ExtentAllocator::hold` with its four checks, of `crates/kestrike/src/storage/extent/allocator.rs`. `HOLDS_GRANTED` false, a full pool that takes back a unit it refuses to hold, is the model's alone: the code keeps such a unit taken and stops the fills of the attach (FAILED-PLACE-KEPT, `try_hold` of `crates/kestrike/src/storage/reserve.rs`). Neither asks for a write of an earlier tenure: behind a takeover of a lost host that rests on the detach behind two complete listings, or on the takeover's preempt where a late attach request brings the host back (FENCE-EXCLUSION, with END-foreign beside it). |
 | `publish`, `leastCut` | `publish` of `crates/kestrike/src/storage/checkpoint.rs` |
 | `confirms`, `settled` | `write` and `PossiblyNamed::succeeded` of the same file, for every own write of the record: `confirm`, `certify`, the raised end, a reservation and a later `publish`. The model takes a write that also certifies or opens as `confirms` and then that step. |
 | `starts`, its reads | `replayed` under CLOSED-TAIL and CHECK-BEFORE-APPLY of `crates/kestrike/src/storage/recovery/delta_replay.rs`, the unit's identity in `crates/kestrike/src/storage/recovery/checkpoint.rs`, and `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs`, which installs what a damaged slot leaves |
@@ -17770,7 +17798,7 @@ model with the item that carries it, or says that none does.
 journal and the checkpoint slots alone. The model's payload units (`freeUnit`,
 `HOLDS_GRANTED`, `answer`) stay with the table above.
 
-`crates/kestrike/src/storage/displaced_replay_fixtures` holds fourteen traces, 247
+`crates/kestrike/src/storage/displaced_replay_fixtures` holds fifteen traces, 263
 steps in all. Each is a `reach-` run of the family under that run's bounds and
 switches, and records its recipe, its seed, its constants, its count of steps
 and the model's SHA-256. `displaced_fixtures` writes them. Two attempts of one
@@ -17790,8 +17818,22 @@ block can be in flight at once, so the seed picks the one that lands.
 | `granted-room-behind-the-bad-end-of-a-slot` | 19 | The same behind the bad end of a slot unit. |
 | `granted-room-over-an-earlier-tenure-s-place` | 32 | A restart that raises the earlier suffix's end and opens its own, then two grants, a bad end, and a record over the unit of the first tenure's block. |
 | `bound-and-roll` | 19 | A bad end ahead of a settled cut, which gives no room. The tenure ends at its bound, and the next one takes unit 0 again. |
+| `block-again-behind-a-takeover` | 16 | The host is lost with its write of journal unit 0 still open. That write can land at states 3 to 8, and the model ends it at the takeover, state 9. The successor sends its write to the unit at state 15, and its block is durable at state 16. |
 | `hole-ahead-of-a-whole-block` | 20 | A late landing under a whole block: the load's hole is damage. |
 | `hole-at-the-tail` | 18 | The same with no whole block behind it: the hole is the tail. |
+
+`block-again-behind-a-takeover` takes the steps of the control
+`takeover-ends-nothing-history`, with the switches on, but for its last landing.
+What ends the old write there is the model's switches `DETACH` and `END_FOREIGN`.
+They state an external assumption, FENCE-EXCLUSION with END-foreign beside it, and
+no search and no replay establishes it. No trace of this model reuses a payload
+unit through the storage. `oldLand` and `oldDropRefill` of
+[the recovery replay](../tla/README.md#replay-against-the-storages-recovery)
+hand one out through the storage behind their `Recover`, and in both the dead
+tenure's write on it has ended ahead of that step. Their death is a drop inside
+one process, and they name no road and no fence.
+[The decision on the reuse](../docs/decisions/2027-01-01-0455-reuse-behind-a-takeover.md)
+says which model speaks for it.
 
 The driver holds one `SuffixLog` in its `Capture`, one `PossiblyNamed`, the
 store double's record and an image of the prefix, and turns a step into these
@@ -17877,7 +17919,7 @@ length, recipe or pick.
 The `displaced-replay` case makes the traces again with `displaced_fixtures`,
 requires each to equal its committed file byte for byte and replays them, so a
 changed model fails it. The replay is a simulation result: it shows agreement on
-these fourteen schedules.
+these fifteen schedules.
 
 LIMITS: a finite instance of a model written by hand. A block holds one
 record. A load's read of the medium is one step, so a landing between two

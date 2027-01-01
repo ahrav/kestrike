@@ -744,7 +744,12 @@ lives: a response still in a dead incarnation's link is emission only, so
 the floor stands fixed at the crash. The issuer's durable write of its last
 generation is atomic with the issue. The recovered incarnation reuses an
 extent only once the dead incarnation's outstanding writes are proven
-stopped, after which none of them lands; `Free`'s outstanding-write conjunct
+stopped, after which none of them lands. Behind a takeover of a lost host the
+step in that proof's place is the detach behind two complete listings, or the
+takeover's preempt where a late attach request brings the host back, an
+assumption (FENCE-EXCLUSION, with END-foreign beside it) that
+[the decision on the reuse](../docs/decisions/2027-01-01-0455-reuse-behind-a-takeover.md)
+names with its model. `Free`'s outstanding-write conjunct
 stands for that proof by reading the old process's queue, so the model lets
 the recovered incarnation reuse any extent no old write still targets. That
 admits every reuse production performs after the proof, and
