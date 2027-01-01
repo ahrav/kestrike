@@ -2477,17 +2477,20 @@ impl Mappings {
     }
 
     /// [`read_in`](Self::read_in) where `accept` admits the metadata of the file the read opened: the bytes
-    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then.
+    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then. The entry
+    /// stands on the directory's own mount ([`HeldDirectory::placed`]), so a file mounted over the record's
+    /// name is never read in the record's place.
     ///
     /// # Errors
     ///
-    /// The errors of [`read_in`](Self::read_in), and `Io` of kind `InvalidData` for metadata `accept` refuses.
+    /// The errors of [`read_in`](Self::read_in), and `Io` of kind `InvalidData` for metadata `accept` refuses,
+    /// for an entry on another mount and for one whose mount is unread ([`Misplaced`](super::Misplaced)).
     pub(crate) fn read_in_where(
         directory: &HeldDirectory,
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        let pin = directory.placed(name).map_err(MappingsError::Io)?;
         Self::read_pinned(name, &pin, accept)
     }
 
