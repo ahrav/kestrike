@@ -3486,9 +3486,15 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   controller with a command outstanding, the Report ahead of the unregister had no answer within `T_REPORT`,
   failed or did not pass the driver's check, or that Report showed another state than this registration as the
   one holder of a reservation of type 2, a second row marked as holder and another reservation type among them.
-  A close stops the controller where a command stayed out through the wait ahead of it: one that had no answer
-  within `T_REPORT`, or renewal Reports that each take longer than `KESTRIKE_REPORT_PERIOD_US`, since the poll
-  that takes such an answer sends the next Report.
+  A close stops the controller where a command stayed out through the wait ahead of it, which ends at
+  `T_REPORT` or at the soak's patience of 30 seconds, whichever is shorter. The run ends its renewal Reports
+  ahead of that wait, so the renewal Report that is out then is the last one, also where it takes longer than
+  `KESTRIKE_REPORT_PERIOD_US`.
+  Each command of the release has a bound of its own: `T_REPORT` for the Report ahead of the unregister, `T_PA`
+  for the unregister and `T_REPORT` for the Report behind it. The bound begins ahead of the command's submit. The
+  run reads the host's boot clock, which also counts the time that the host sleeps, behind each poll and ahead of
+  its judgment of an answer. A success that it takes past the bound, or beside a clock that gives no reading,
+  counts as no answer, and the line says so. An answer of another status is told by that status, late or not.
   It starts `release: the run sent its unregister, and no Report shows its registration removed:` where the
   unregister failed or had no answer within `T_PA`, or the Report behind it failed, had no answer within
   `T_REPORT`, names a reservation type that NVMe reserves or still lists the host ID.
