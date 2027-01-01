@@ -34,7 +34,10 @@ missing answers that count, repeats among them. A GET that a withhold ended
 adds nothing. So an owner that withholds for most of its first GETs comes to
 that count later, or is passed over where another tenure comes to it first. The
 entry of 2026-12-29 on the share of hits in Decisions says that an owner that misses
-every GET halts by its 1,000th GET: that holds for the GETs that count.
+every GET halts by its 1,000th GET. No numbered GET halts. The gate judges on
+a tick that reads a report of the graded tenure with at least 1,000 counted
+outcomes beside at least 1,000 of the tenure ahead, and it halts where the
+share is below half of the earlier one.
 
 Limits: no field states how many GETs were answered under a withhold.
 Across the release that carries this change the tenure ahead still counts
