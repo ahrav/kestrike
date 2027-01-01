@@ -91,10 +91,13 @@ pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 /// What a caller of [`checked`] hands to have that check's refills recorded ([`Seam::noting`]): `checked` calls
 /// it with the start it judges and that start's record as its selection read it ([`selected`]), the session
-/// that the refills go under with the count of the ledger's rows as the check read them under the lock, and
+/// that the refills go under with the ledger as the check read it under the lock, and
 /// the keys of the misses that it is about to refill.
-pub(crate) type Note<'n> =
-    &'n mut dyn FnMut((u64, &super::exercise::Started), (u64, usize), &[u64]) -> Result<(), String>;
+pub(crate) type Note<'n> = &'n mut dyn FnMut(
+    (u64, &super::exercise::Started),
+    (u64, &Ledger),
+    &[u64],
+) -> Result<(), String>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
@@ -3996,8 +3999,16 @@ pub(crate) fn checked<'p, C: Call>(
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let rows = ledger.lines.len();
     let timed = (last, &start);
-    let mut noted =
-        note.map(|note| move |session: u64, keys: &[u64]| note(timed, (session, rows), keys));
+    // Whether the note refused: the verdict behind it is one that the ended scan proved.
+    let unnoted = std::cell::Cell::new(false);
+    let mut noted = note.map(|note| {
+        let unnoted = &unnoted;
+        move |session: u64, ledger: &Ledger, keys: &[u64]| {
+            let noted = note(timed, (session, ledger), keys);
+            unnoted.set(noted.is_err());
+            noted
+        }
+    });
     let noting = noted
         .as_mut()
         .map(|noted| noted as super::exercise::Noting<'_>);
@@ -4005,7 +4016,12 @@ pub(crate) fn checked<'p, C: Call>(
     let arm = exercise.arm;
     match super::exercise::judged_under(&scene, boundary, held, call, clock, arm, noting) {
         Ok((result, unanswered, invalidated, ledger)) => {
-            let result = super::returned::ruled(result, returned);
+            // Behind a note that refused, the result is a failure of rule 1 or of rule 2: the verdict of a
+            // return does not take its place.
+            let result = match unnoted.get() {
+                true => result,
+                false => super::returned::ruled(result, returned),
+            };
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
             let published = match publisher {

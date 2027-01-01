@@ -2154,9 +2154,10 @@ pub(crate) fn judged(
 pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>, Ledger);
 
 /// What a caller of [`judged_under`] hands to have the check's refills recorded: it is called once, under the
-/// ledger's lock and ahead of the first refill's send, with the session that the refills go under and the
-/// keys of the misses that the check is about to refill. Behind its error the check sends nothing more.
-pub(crate) type Noting<'n> = &'n mut dyn FnMut(u64, &[u64]) -> Result<(), String>;
+/// ledger's lock and ahead of the first refill's send, with the session that the refills go under, the ledger
+/// as the check read it and the keys of the misses that the check is about to refill. Behind its error the
+/// check sends nothing more.
+pub(crate) type Noting<'n> = &'n mut dyn FnMut(u64, &Ledger, &[u64]) -> Result<(), String>;
 
 /// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
@@ -2289,7 +2290,7 @@ pub(crate) fn judged_under(
         // refilled are handed on ahead of the first send. Behind a note that failed nothing more is sent.
         if let (Some(noting), Some(own), false) = (noting, own, missed.is_empty()) {
             let keys: Vec<u64> = missed.iter().map(|&(key, _)| key).collect();
-            unnoted = noting(own, &keys).err();
+            unnoted = noting(own, &ledger, &keys).err();
         }
         let (missed, gone) = match unnoted {
             Some(_) => (Vec::new(), Vec::new()),

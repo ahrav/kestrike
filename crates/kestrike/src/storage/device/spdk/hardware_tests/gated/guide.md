@@ -2137,7 +2137,8 @@ What a verdict of `check` rests on, beside the rules above:
   `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and at each later
   one, whatever a later recovery serves. A miss that the record of such a start's own checks names,
   `cell-missed.<ordinal>`, fails the cycle the same way at each `check` of that start, the one that read
-  the miss among them. Behind an older interruption the misses of such a record are judged
+  the miss among them, where the key's last fill ahead of the miss was one of that start's own session.
+  Behind an older interruption the misses of such a record are judged
   by no rule.
 - **An answer below what its fill waited for.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
@@ -2165,15 +2166,23 @@ ahead of its first refill, with the digest of the start's record, the session of
 keys that it is about to refill, each with the count of the ledger's rows that the check read. The record
 states a miss that a check read, whether or not a refill of it was sent, and the case judges its keys at
 every `check` of the start beside that check's own reads, behind an interrupted start and behind none: a
-recorded key whose fill a recovery owed, or that a tenure behind no interruption filled itself, fails the
-cycle with `check:missed-fill`. Behind `late`, a miss that was recorded ahead of the start's `reuse` is not
+recorded key whose fill a recovery owed, or that a tenure behind no interruption filled under its own
+session ahead of the miss, fails the cycle with `check:missed-fill`. A key that such a tenure missed of an
+earlier session's fills is judged by the cell's check alone, which knows what the open was to drop: a clean
+restart whose open dropped its old entries passes beside the record of its refills. Behind `late`, a miss
+that was recorded ahead of the start's `reuse` is not
 held against the refill that the `reuse` then had acknowledged. The record stays behind
-the report. A record that does not read or write, or that another launch left, has no refill sent and is
+the report. A record that does not read or write, that another launch left, or that names a key at a count
+of rows that the ledger does not hold has no refill sent and is
 no result: the case exits 1 with no `RESULT`, with no report where the cell's check met the record ahead of
 a refill, and with a report of a null `result` where the judgment met it. A failure that the case had read
 by then stands ahead of that: a hit with other bytes or at an invalidated version, and at the judgment a
 proven miss as well, end the case with their failing `RESULT`, and the report names the record under
-`refused`. A
+`refused`; the verdict of a return does not cover such a hit. Behind `late` one such exit names no record:
+a cell's check that ended with 1 at its note is judged as a scan that did not finish, and a hit with other
+bytes in an admitted reuse record then fails the cycle with `check:1`. Where the record of the judged start
+is another one at the judgment's own read than the one that the cell's check handed over, the case exits 1
+and publishes nothing. A
 `check` of the start by another case, ahead of this one, writes no such record. `gated::commands::check`
 refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
 `cell-reuse.<ordinal>`, `cell-ask.<ordinal>`, `cell-reuse-attempt.<ordinal>`, `cell-missed.<ordinal>` or

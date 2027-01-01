@@ -66,14 +66,20 @@ its keys beside its own reads. Behind an interrupted start it judges them as it
 judges a key that the start's reuse record names as missed: a recorded key
 whose fill a recovery owed fails the cycle with `check:missed-fill`, also where
 this check read a hit. Behind no interrupted start, where the check hands the
-standing verdict on, it reads the record ahead of that and holds its keys to
-the rule on a reuse record's misses of such a tenure: the tenure owes its own
-fills and those of the clean tenures below it. Behind `late`, a recorded key
-that the start's `reuse` credits is charged as a refill that was lost only
-where its miss was read behind the pass, which the count of rows tells: a miss
-that a check read ahead of the pass is the one that the pass refilled. The
-recorded keys stand outside `missed_noted`, the count that is held to the
-standing check's `missed_fills`.
+standing verdict on, it reads the record ahead of that and charges the tenure
+for the fills of its own session alone: a key counts where the ledger, cut at
+the count of rows that the record holds for the key, ends for that key with a
+fill of the judged start's session. A refill behind the miss lies past that
+count and makes no debt, and what a clean stop and the open behind it owe of
+earlier sessions stays with the standing check's own rules, which know what
+the open was to drop. Behind `late`, a recorded key that the start's `reuse`
+credits is charged as a refill that was lost only where its miss was read
+behind the pass, which the count of rows tells: a miss that a check read ahead
+of the pass is the one that the pass refilled. A count that the ledger cannot
+hold, below 1, past its rows or at which the key was no filled key, is no
+count of a check, and the record is no result, at the merge of a later note
+and at the judgment. The recorded keys stand outside `missed_noted`, the count
+that is held to the standing check's `missed_fills`.
 
 A record that does not read or does not write, or that states the start record
 of another launch, has no refill sent and is no result, on two roads. Where
@@ -83,8 +89,17 @@ judgment meets it, at a check that has nothing to refill, the judgment refuses
 the cycle, and the command publishes the standing report with a null `result`.
 On both roads a failure that was read by then stands ahead of the refusal, and
 the report names the refusal under `refused`: at the note, a hit of the scan
-that fails rule 1 or rule 2, which needs no refill; at the judgment, those two
-standing failures and a proven miss.
+that fails rule 1 or rule 2, which needs no refill and which the verdict of a
+return does not cover there; at the judgment, those two standing failures and a
+proven miss. One exit names no refusal: behind `late`, a standing exit of 1
+behind a note that refused is judged as a scan that did not finish, and a hit
+with other bytes that an admitted reuse record of the cycle names then fails
+the cycle with `check:1` in a report that does not state the note's refusal.
+
+The judgment selects the last start once more, and that selection reads the
+start's record. Where it reads another record than the one whose digest the
+standing check handed over, nobody knows whose answers that check read: the
+command publishes no verdict and no void and exits 1.
 
 The crash exercise's check alone asks for the record, through the seam that it
 hands `checked` (`Seam::noting`); the cell's own `check`, the reading
@@ -100,6 +115,10 @@ the crash exercise's `check`, ahead of it, writes no record, so its refills
 are not held by this rule; the row of an earlier check's refill stands in the
 ledger that a later check's rules read, under the judged start's session, as
 the row of a `reuse` does; and a check that is cut between the link of the
-record's staging name and its rename leaves a stage that holds bytes, which
-each later check of the start refuses and does not take over, as for every
-record that `state::publish` writes, so that cycle ends with no result.
+record's staging name and its rename leaves a stage that holds bytes, as for
+every record that `state::publish` writes. A later check that has a miss to
+record is refused at the write of its note, so it sends no refill and that
+cycle ends with no result. A later check whose reads all hit writes no note:
+it reads the record's final name, which the stage does not block, and is
+judged by the record that stands there. The stage stays until a hand or the
+next wipe takes it away.
