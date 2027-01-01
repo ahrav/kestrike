@@ -14,7 +14,7 @@ use std::path::Path;
 
 use super::case::property_repr;
 use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
-use super::{Case, Command, Refusal, Settings, forms, suffix};
+use super::{Case, Command, Refusal, Settings, forms, join, suffix};
 use crate::json::{Object, Value};
 use crate::text::newlines;
 
@@ -251,8 +251,8 @@ impl Dispatch {
     }
 
     /// The member of a case's result and of its receipt that states what the case ran under, with its name:
-    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay reports each trace's bounds in
-    /// `trace_bounds`. The fixture declaration supplies those bounds.
+    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay, the saturation replay and a replay of
+    /// the joins report each trace's bounds in `trace_bounds`. The fixture declaration supplies those bounds.
     ///
     /// # Errors
     ///
@@ -264,6 +264,11 @@ impl Dispatch {
                 (self.replay_traces(case)?, self.replay_steps(case)?)
         {
             return Ok(("trace_bounds", suffix::trace_bounds(&declared, &driven)));
+        }
+        if ["join", "saturation"].contains(&case.fields().family.as_str())
+            && let Some(declared) = self.replay_traces(case)?
+        {
+            return Ok(("trace_bounds", join::trace_bounds(&declared)));
         }
         Ok(("constants", self.stated_constants(case)?))
     }

@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i4-ebs-replayed-unit-matches-payload",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i4-ebs-replayed-unit-matches-payload",
+      "--job",
+      "quint",
+      "--record",
+      "suffix-dependency-safe-replay-model"
+    ],
+    "inputs": {
+      "quint/suffix.qnt": "7c30914d51bb52f0c4080cc32cfbd7e38a02cf5bb2a8adfe51e48f0e07d6000b"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "suffix-dependency-safe-replay-model: quint credited at a131ec793089df6a134441aae75a8d140e292ae5; suffix-typecheck: ok; suffix-safety: ok safety; suffix-first-entry-on-unit-one-safety: ok safety; suffix-first-entry-on-unit-two-safety: ok safety; suffix-OneOwner: ok OneOwner; suffix-ReplayReflectsCut: ok ReplayReflectsCut; suffix-NoResurrection: ok NoResurrection; suffix-RecoveredIntact: ok RecoveredIntact; suffix-Retained: ok Retained; suffix-NoConflict: ok NoConflict; suffix-HistoryNotReused: ok HistoryNotReused; suffix-InTenureCapacity: ok InTenureCapacity; suffix-RefusalChangesNothing: ok RefusalChangesNothing; suffix-UncertifiedBounded: ok UncertifiedBounded; suffix-reach-witnessRecovered: violation unreached; suffix-reach-witnessDamage: violation unreached; suffix-reach-witnessRefused: violation unreached; suffix-reach-witnessWrapped: violation unreached; suffix-run-tombLost: ok runSafety; suffix-run-tombLost-reached: violation unreached; suffix-run-replaceOther: ok runSafety; suffix-run-replaceOther-reached: violation unreached; suffix-run-replaceWhole: ok runSafety; suffix-run-replaceWhole-reached: violation unreached; suffix-run-removeLostInsertRetained: ok runSafety; suffix-run-removeLostInsertRetained-reached: violation unreached; suffix-run-sameLevelDamage: ok runSafety; suffix-run-sameLevelDamage-reached: violation unreached; suffix-run-frontierBehindHole: ok runSafety; suffix-run-frontierBehindHole-reached: violation unreached; suffix-run-crossLevelDamage: ok runSafety; suffix-run-crossLevelDamage-reached: violation unreached; suffix-run-exhaustedSuccessor: ok runSafety; suffix-run-exhaustedSuccessor-reached: violation unreached; suffix-run-splitCut: ok runSafety; suffix-run-splitCut-reached: violation unreached; suffix-run-midRegion: ok runSafety; suffix-run-midRegion-reached: violation unreached; suffix-run-logFull: ok runSafety; suffix-run-logFull-reached: violation unreached; suffix-run-chainABC: ok runSafety; suffix-run-chainABC-reached: violation unreached; suffix-run-ringReuse: ok runSafety; suffix-run-ringReuse-reached: violation unreached; suffix-run-wrapRefused: ok runSafety; suffix-run-wrapRefused-reached: violation unreached; suffix-run-staleUnit: ok runSafety; suffix-run-staleUnit-reached: violation unreached; suffix-run-publishAfterRecordedRemoval: ok runSafety; suffix-run-publishAfterRecordedRemoval-reached: violation unreached; suffix-run-uncertifiedCap: ok runSafety; suffix-run-uncertifiedCap-reached: violation unreached; suffix-run-damagedTombReused: ok runSafety; suffix-run-damagedTombReused-reached: violation unreached; suffix-run-splitTombFirstDamaged: ok runSafety; suffix-run-splitTombFirstDamaged-reached: violation unreached; suffix-run-splitTombLastDamaged: ok runSafety; suffix-run-splitTombLastDamaged-reached: violation unreached; suffix-run-removedAgain: ok runSafety; suffix-run-removedAgain-reached: violation unreached; control suffix-mutant-skip-holes: violation NoConflict; control suffix-mutant-blind-skip: violation OneOwner; control suffix-mutant-partial-record: violation Retained; control suffix-mutant-no-exclusion: violation NoResurrection; control suffix-mutant-frontier-before-hole: violation NoResurrection; control suffix-mutant-withhold-across-levels: violation Retained; control suffix-mutant-wrap-before-floor: violation HistoryNotReused; control suffix-mutant-rebase-past-start: violation InTenureCapacity; control suffix-mutant-refusal-writes: violation RefusalChangesNothing; control suffix-mutant-release-before-durable: violation RecoveredIntact; control suffix-mutant-release-beside-damage: violation RecoveredIntact; control suffix-mutant-tomb-first-block-unread: violation RecoveredIntact; control suffix-mutant-tomb-last-block-unread: violation RecoveredIntact; control suffix-mutant-forgets-damaged-tombstone: violation RecoveredIntact; control suffix-mutant-recover-installs-nothing: violation ReplayReflectsCut; control suffix-mutant-drop-intact: violation Retained; control suffix-mutant-cut-at-publish: violation RecoveredIntact; control suffix-mutant-cap-skipped: violation UncertifiedBounded"
+  },
+  "run": {
+    "started": "2026-12-31T20:56:49Z",
+    "seconds": 27.289,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "aa68e309ed36f26e94871ce8173a72575ef558006d14a80374fb8230403c8e84"
+  }
+}

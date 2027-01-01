@@ -220,27 +220,33 @@ fn counted(row: &Row, wanted: impl Fn(&AtCut) -> bool) -> Option<AtCut> {
     let over_both = |pass: &AtCut| {
         pass.both
             .zip(row.held)
-            .is_some_and(|(both, held)| both <= held)
+            .is_some_and(|(both, held)| both <= held.read)
     };
     row.pass.filter(|pass| wanted(pass) && over_both(pass))
 }
 
 /// The cuts of `swept` that are [`counted`], by the state of the pass from `Walking` to `Finishing`. The answers behind
-/// each cut of the sweep hold every change that durable blocks hold. The sweep's own floor asks for the last idle log
-/// alone, and at one cut over both kinds of change or more those blocks hold a change above it. Returned beside the
-/// states is how many of the cuts counted there are such cuts.
+/// each cut of the sweep hold every change in the journal blocks that the cut left whole, and at one cut or more a
+/// landed block adds a REMOVE to those that the tenure read as durable. The sweep's own floor asks for the last idle log
+/// alone, and at one cut over both kinds of change or more the durable blocks hold a change above it. Returned beside
+/// the states is how many of the cuts counted there are such cuts.
 fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> ([usize; 7], usize) {
     unmarked(name, swept);
     let (mut states, mut raised, mut raised_of_all) = ([0; 7], 0, 0);
+    let mut removed = 0;
     for row in &swept.rows {
         let cut = format!("{name}: round {} draw {}", row.round, row.draw);
         let held = held_at(&cut, row.held);
         assert!(
-            row.prefix.is_some_and(|prefix| prefix >= held),
-            "{cut}: the answers are the prefix {:?} of a ledger with {held} changes in durable blocks",
-            row.prefix
+            row.prefix.is_some_and(|prefix| prefix >= held.whole),
+            "{cut}: the answers are the prefix {:?} of a ledger with {} changes in blocks that the cut left whole, and \
+             {} in the durable blocks that the tenure read",
+            row.prefix,
+            held.whole,
+            held.read
         );
-        let above = usize::from(held > row.durable);
+        removed += usize::from(held.removed);
+        let above = usize::from(held.read > row.durable);
         if counted(row, |_| true).is_some() {
             raised_of_all += above;
         }
@@ -250,17 +256,22 @@ fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> (
         }
     }
     println!(
-        "{name}: {raised_of_all} cuts over a floor above the idle one, {raised} of them counted"
+        "{name}: {raised_of_all} cuts over a floor above the idle one, {raised} of them counted; {removed} whose landed \
+         blocks add a REMOVE"
     );
     assert!(
         raised_of_all > 0,
         "premise: {name}: durable blocks hold a change above the last idle log at a cut over both kinds of change"
     );
+    assert!(
+        removed > 0,
+        "premise: {name}: a landed block adds a REMOVE to the changes in the durable blocks that the tenure read"
+    );
     (states, raised)
 }
 
-/// The changes that durable blocks hold at the cut `name`. A reading that is missing would only lower the count.
-fn held_at(name: &str, held: Option<usize>) -> usize {
+/// The changes that journal blocks hold at the cut `name`. A reading that is missing would only lower the counts.
+fn held_at(name: &str, held: Option<InBlocks>) -> InBlocks {
     held.unwrap_or_else(|| {
         panic!(
             "premise: {name}: the log's end was read behind each change, and its durable end in the last turn ahead of \
@@ -391,11 +402,11 @@ fn control_a_replay_that_excludes_nothing_fails_the_takeover_sweep() {
             };
             let (clean, (prefix, unmarked)) = judged();
             assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
-            let held = held_at(name, left.held);
+            let held = held_at(name, left.held).whole;
             assert!(
                 prefix.is_some_and(|prefix| prefix >= held),
                 "control: {name}: no plant: the answers are the prefix {prefix:?} of a ledger with {held} changes in \
-                 durable blocks"
+                 blocks that the cut left whole"
             );
             let (served, (_, marks)) = planted(Planted::Replay(ReplayPlant::NoExclusion), judged);
             marked_with_answers(&marks, "PREFIX: the served set equals no prefix")
@@ -758,7 +769,8 @@ pub(in super::super) fn struck<R>(
     (ran, strike.kept.map(|kept| (kept, strike.within)))
 }
 
-/// A cut inside a turn. The floor of `left` counts each change whose blocks are durable, and `idle` is the sweep's own.
+/// A cut inside a turn. The floor of `left` counts each change in the journal blocks that the cut left whole, and `idle`
+/// is the sweep's own.
 struct Inside<'l> {
     name: &'l str,
     left: &'l Left,
@@ -768,14 +780,14 @@ struct Inside<'l> {
 
 /// `judge` at each distinct cut that four draws make inside a turn that comes to `at` with the pass of [`PASS`] in
 /// flight, with whether the cut counts. A cut behind the step is made where the step wrote the shard record. A cut counts
-/// where the durable floor holds the pass's first FILL and its first INVALIDATE. Behind the step the same turn of the
-/// uncut tenure has to move the pass one step on as well. The step has lent the set of checkpoints to the lane, so such a
-/// turn finds the pass in `Walking` or in `Writing`. One cut that counts falls behind the first unit and ahead of the
-/// write of the next. At each place two draws leave different bytes in one write that waits, and one floor stands above
-/// the last reading with the log idle.
+/// where the durable blocks that the tenure read hold the pass's first FILL and its first INVALIDATE. Behind the step
+/// the same turn of the uncut tenure has to move the pass one step on as well. The step has lent the set of checkpoints
+/// to the lane, so such a turn finds the pass in `Walking` or in `Writing`. One cut that counts falls behind the first
+/// unit and ahead of the write of the next. At each place two draws leave different bytes in one write that waits, those
+/// durable blocks hold a change above the last reading with the log idle, and a landed block adds a REMOVE to them.
 ///
 /// The sweep's floor is that last reading, and a tenure that changes a key on most turns seldom leaves the log idle. A
-/// restart owes each change whose blocks are durable, so the floor here counts those as well.
+/// restart owes each change whose blocks the cut left whole, so the floor here counts those as well.
 fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
     let (seed, of) = PASS;
     let shape = Shape {
@@ -796,7 +808,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
         );
         let stood = |turn| whole.passes.turns.get(&turn).copied().flatten();
         let (mut cuts, mut states, mut between) = (0, [0; 7], 0);
-        let (mut torn, mut raised) = (0, 0);
+        let (mut torn, mut raised, mut removed) = (0, 0, 0);
         for turn in whole.first + 1..=whole.rounds {
             let ahead = stood(turn - 1);
             if ahead.is_none_or(|stood| stood.of != of) {
@@ -820,8 +832,9 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
                     turn - whole.first
                 );
                 let (idle, held) = (left.durable, held_at(&place, left.held));
+                removed += usize::from(held.removed);
                 let left = Left {
-                    durable: idle.max(held),
+                    durable: idle.max(held.whole),
                     ..left
                 };
                 let name = format!(
@@ -884,7 +897,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
                         true
                     }
                 };
-                let counts = placed && pass.both.is_some_and(|both| both <= left.durable);
+                let counts = placed && pass.both.is_some_and(|both| both <= idle.max(held.read));
                 println!("{name}, counts: {counts}");
                 judge(&Inside {
                     name: &name,
@@ -895,7 +908,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
                 if counts {
                     cuts += 1;
                     states[pass.state] += 1;
-                    raised += usize::from(held > idle);
+                    raised += usize::from(held.read > idle);
                     between +=
                         usize::from(matches!(left.within.point, Some(Point::UnitWritten(_))));
                     images.push(left.image);
@@ -906,7 +919,7 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
         let counts = format!(
             "seed {seed}, pass {of:?}, {at:?}: {cuts} cuts, by the state of the pass from Walking to Finishing: \
              {states:?}, {between} between two units and {raised} over a floor above the idle one; {torn} turns whose \
-             draws leave different bytes in a write that waits"
+             draws leave different bytes in a write that waits; {removed} draws whose landed blocks add a REMOVE"
         );
         println!("{counts}");
         let reached = match at {
@@ -914,10 +927,10 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
             Instant::AheadOfPublish | Instant::BehindPublish => cuts > 0,
         };
         assert!(
-            reached && torn > 0 && raised > 0,
-            "premise: a turn is cut at this place over a floor that holds both kinds of change and stands above the last \
-             idle one, two draws differ in a write that waits, and behind its step's write of the shard record a cut \
-             falls in Writing, ahead of the write of a later unit: {counts}"
+            reached && torn > 0 && raised > 0 && removed > 0,
+            "premise: a turn is cut at this place over durable blocks that hold both kinds of change and one above the \
+             last idle log, two draws differ in a write that waits, a landed block adds a REMOVE, and behind its step's \
+             write of the shard record a cut falls in Writing, ahead of the write of a later unit: {counts}"
         );
     });
 }

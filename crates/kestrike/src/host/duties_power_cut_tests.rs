@@ -63,6 +63,19 @@ enum Got {
     Other(String),
 }
 
+/// How many changes of the ledger the tenure's journal blocks hold at a cut. A change counts where each of its blocks
+/// lies below the count's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InBlocks {
+    /// Below the log's durable end as the tenure last read it.
+    read: usize,
+    /// Below the first block, from that durable end on, that does not stand whole on the medium of the cut. A restart
+    /// owes these changes, whether or not the tenure saw their blocks complete.
+    whole: usize,
+    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE.
+    removed: bool,
+}
+
 /// The state a tenure left at its cut, or at its clean stop when it ran uncut.
 struct Left {
     store: Shared,
@@ -71,10 +84,10 @@ struct Left {
     passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
-    /// The changes that durable blocks of the log hold, also where the log was not idle. A cut over an empty ledger gives
-    /// `Some(0)`, also ahead of the first reading of the log. `None` where the last reading of the log or the log's end
+    /// The changes that blocks of the log hold, also where the log was not idle. A cut over an empty ledger gives counts
+    /// of 0, also ahead of the first reading of the log. `None` where the last reading of the log or the log's end
     /// behind a change is missing, and for a tenure that no cut ended.
-    held: Option<usize>,
+    held: Option<InBlocks>,
     certified: usize,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -976,15 +989,15 @@ fn tenure_or_cut(
             let readable = Cell::new(None::<u8>);
             let mut asked = None::<RequestId>;
             let control = stage.rounds.control.clone();
-            // The log's durable end as `noted` last read it, where that reading succeeded.
-            let read = Cell::new(None::<u64>);
+            // The tenure's session and its log's durable end as `noted` last read it, where that reading succeeded.
+            let read = Cell::new(None::<(u64, u64)>);
             // Notes the own suffix, and the durable floor where the log is idle, and gives the record that it read.
             let noted = |session: u64| {
                 let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                 let record = stored_record(&store);
                 let recorded =
                     (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
-                read.set(position.ok().map(|(_, durable)| durable));
+                read.set(position.ok().map(|(_, durable)| (session, durable)));
                 if let (Ok((idle, durable)), Some(recorded)) = (position, recorded) {
                     own.set(Some((recorded.start, durable)));
                     if idle {
@@ -995,16 +1008,25 @@ fn tenure_or_cut(
                 }
                 record
             };
-            let held_by_blocks = || {
-                if acked.borrow().is_empty() {
-                    return Some(0);
+            let held_by_blocks = |media: &Media| {
+                let acked = acked.borrow();
+                if acked.is_empty() {
+                    return Some(InBlocks::default());
                 }
-                let durable = read.get()?;
+                let (session, durable) = read.get()?;
                 let ends: Vec<u64> = ends.borrow().iter().copied().collect::<Option<_>>()?;
-                Some(ends.iter().take_while(|end| **end <= durable).count())
+                let below = |hole: u64| ends.iter().take_while(|end| **end <= hole).count();
+                let hole = later_walk_tests::first_hole(media, session, durable);
+                let (read, whole) = (below(durable), below(hole));
+                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)));
+                Some(InBlocks {
+                    read,
+                    whole,
+                    removed,
+                })
             };
             let left_by = |kept: CutVolume, within: Within, turn: u64| {
-                let ((durable, certified), held) = (floors.get(), held_by_blocks());
+                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept.media));
                 Left {
                     record: stored_record(&kept.store),
                     paged: paged_in(&kept.store),
@@ -1309,6 +1331,10 @@ fn tenure_or_cut(
             if let Some(failure) = failure.take() {
                 return Err(failure);
             }
+            // An unwound turn or lane job is no store fault, so this exit fails the run also where faults are drawn.
+            if served.exit == Exit::Rerun(Rerun::Unwound) {
+                return Err(format!("the tenure unwound and ended {:?}", served.exit));
+            }
             if dead.get() {
                 assert!(
                     PLANTED.get() != Some(Planted::Unwound),
@@ -1404,6 +1430,7 @@ fn tenure_or_cut(
     let cut_left = left.borrow_mut().take();
     match (ran, cut_left) {
         (Err(panic), Some(left)) => Err((format!("panicked at {panic} behind its cut"), left.cut)),
+        (Ok(Err(failure)), Some(left)) => Err((format!("{failure}, with its cut taken"), left.cut)),
         (_, Some(left)) => Ok(left),
         (Ok(Ok(Some(left))), None) => Ok(left),
         (Ok(Ok(None)), None) => Err(("the tenure ended before the cut's round".to_owned(), false)),
@@ -2114,7 +2141,7 @@ struct Row {
     queued: (usize, usize),
     shown: usize,
     durable: usize,
-    held: Option<usize>,
+    held: Option<InBlocks>,
     certified: usize,
     cut: bool,
     ended: Option<Exit>,

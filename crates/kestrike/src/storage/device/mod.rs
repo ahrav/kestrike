@@ -152,6 +152,8 @@ test_module! { mod table_driver_refusal_tests; }
 #[cfg(test)]
 mod table_long_write_tests;
 #[cfg(test)]
+test_module! { mod table_owed_tests; }
+#[cfg(test)]
 test_module! { mod table_stopped_drain_tests; }
 #[cfg(test)]
 mod table_tests;
