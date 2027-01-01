@@ -38,7 +38,8 @@ pub(super) enum Output {
 
 pub(super) struct Fixture<'a> {
     pub(super) lane: Lane,
-    pub(super) home: PathBuf,
+    /// The lane's `HOME`; with none the lane runs under no such name.
+    pub(super) home: Option<PathBuf>,
     /// The stand-in Quint tree of the lane that starts Quint, `long-run`.
     pub(super) quint: Option<PathBuf>,
     pub(super) selection: Vec<String>,
@@ -85,7 +86,7 @@ impl<'a> Fixture<'a> {
         listed.extend(ignored.iter().cloned());
         Self {
             lane,
-            home,
+            home: Some(home),
             quint,
             selection,
             job,
@@ -212,7 +213,8 @@ impl<'a> Fixture<'a> {
         // removes the inherited pair, so the values the stand-in Cargo dumps are the lane's own
         // export.
         command
-            .env("HOME", &self.home)
+            .env_remove("HOME")
+            .envs(self.home.iter().map(|home| ("HOME", home)))
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
             .env_remove("CARGO_PROFILE_DEV_DEBUG")

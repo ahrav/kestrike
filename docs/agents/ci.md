@@ -1098,8 +1098,10 @@ Pull requests and pushes to `main` run, in dependency order:
    `the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs`
    that of `lab-owner`.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
-   workspace, reusing its target cache on the same registration, and
-   `fuzz-smoke` after preflight.
+   workspace on the same registration, and `fuzz-smoke` after preflight.
+   `campaigns` and `search` set two of the five profile values that the
+   workspace exports, so Cargo builds a unit again where no fresh artifact of
+   its profile stands.
 
 Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
 runner's affinity mask. A CPU-time quota leaves that mask and the count as
@@ -2836,11 +2838,21 @@ when the step's test selection or the nightly pin changes.
   pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
-  the install. It first fails where the cache entry's name is not 12 lowercase
+  the install. Lanes that share that cache entry share the file `ENTRY.lock`
+  beside it, which no install removes. A lane holds the file's lock shared
+  while it runs the tools and exclusive while it installs. Between the two it
+  can hold neither, so it compares the entry again behind each lock that it
+  takes. It waits 3,600 seconds for a lock and then fails with the lock's path.
+  A lane that gets its lock late can still meet the limit of its hosted step,
+  which ends the run: that limit counts the wait.
+  The lane first
+  fails where the cache entry's name is not 12 lowercase
   hexadecimal digits of each of the five declared digests, or where the declared
-  Apalache version gives no one directory name. The fetch takes no credential;
-  a failure ahead of the end of that install names the tree that differed. A
-  process that rewrites the cache behind a comparison is outside it; the
+  Apalache version gives no one directory name. The fetch needs no credential;
+  a failure behind a comparison that did not pass keeps the last line that the
+  comparison printed, where it printed one. A
+  process that takes no such lock and rewrites the cache behind a comparison is
+  outside it; the
   identity step digests the trees once more ahead of the models, and the judge
   holds that record to the declaration.
   The lane then compares the `tlc` lane's cached JDK and TLA+ tools jar with
@@ -2898,7 +2910,10 @@ when the step's test selection or the nightly pin changes.
   about 595 minutes there, 99 percent of the deadline. That figure is reckoned:
   it takes the minutes of a host that two shards share for those of a host of
   its own, and no shard of this registry has run on 16 cores. A registry with
-  more cases passes the deadline on that host by the same reckoning.
+  more cases passes the deadline on that host by the same reckoning. The
+  estimate is of the 3,870 cases, and the registry held 4,072 on 1 January
+  2027: for a run on a host of your own, take one of 64 cores. A hosted shard
+  runs on the host that its workflow names.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
