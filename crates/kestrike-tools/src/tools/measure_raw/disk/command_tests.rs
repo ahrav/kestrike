@@ -1390,19 +1390,21 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         // The event is the process id that fio's stand-in wrote, found whole ahead of the
         // limit's end on the clock of `begun`. The times of the file stand on another clock
         // and are not read. The look that finds the id opens a process descriptor on it, which
-        // names that fio whichever thread started it, whether or not it is a child of this
-        // program, and whatever the id names later. The command's time and what it left are
-        // taken on the command's thread as it returns, ahead of the join with the thread that
-        // looks. The descriptor is asked two things. The first is whether the process it names
-        // still stands, by a signal 0 through it, which sends nothing: the kernel refuses that
-        // with `ESRCH` only once the process has ended and its parent, this program or
-        // another, has reaped it, so a fio that runs on and one that ended and stands unreaped
-        // under another parent both fail the attempt. The second is whether it is a child that
-        // a thread of this program has yet to reap. The wait for the thread's children asks
-        // the second of each child of this thread, so a child that the command left behind
-        // fails the attempt that left it, whether or not it had come as far as the line that
-        // writes `fio.pid`. The look makes one more read of `fio.pid` behind the command's end,
-        // so an id that was written ahead of that end is pinned and asked.
+        // names the process that holds the id at that open, whichever thread started it,
+        // whether or not it is a child of this program, and whatever the id names later. The
+        // command's time and what it left are taken on the command's thread as it returns,
+        // ahead of the join with the thread that looks. The descriptor is asked two things.
+        // The first is whether the process it names still stands, by a signal 0 through it,
+        // which sends nothing: the kernel refuses that with `ESRCH` only once the process has
+        // ended and its parent, this program or another, has reaped it, so a process that runs
+        // on and one that ended and stands unreaped under another parent both fail the
+        // attempt. The second is whether it is a child that a thread of this program has yet
+        // to reap. The wait for the thread's children asks the second of each child of this
+        // thread, so a child that the command left behind fails the attempt that left it,
+        // whether or not it had come as far as the line that writes `fio.pid`. The look makes
+        // one more read of `fio.pid` behind the command's end, for an id that no look had
+        // found: it pins the process that holds the id then, and pins nothing where that
+        // process has been reaped.
         let pinned = std::sync::OnceLock::new();
         let seen_running = || {
             // A process id that names no process any more is one that ended and was reaped
@@ -2864,9 +2866,10 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
     assert!(!cell.at("record").exists());
 }
 
-/// The command hands the fixture's clock the instant at which a run of fio began. Each clock of
-/// the fixture is asked here with an instant that lies 120 s back, and gives the seconds it
-/// states: none of them counts the time since that instant.
+/// The command hands the fixture's clock the instant at which a run of fio began. Four clocks
+/// of the kernel road's fixture are asked here with an instant that lies 120 s back: the
+/// cell's own, the one that notes each run, the fixed 20 s and a timed cell's. Each gives the
+/// seconds it states: none of them counts the time since that instant.
 #[test]
 fn the_fixture_s_clocks_give_their_stated_seconds_and_none_of_the_time_since_a_run_began() {
     let begun = Instant::now().checked_sub(Duration::from_secs(120));
