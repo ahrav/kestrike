@@ -1932,6 +1932,9 @@ impl World {
     /// A fill that its tenure no longer holds resident joins as well, since the journal still holds its insert,
     /// unless the tenure acknowledged an INVALIDATE over it ([`World::acknowledged_over`]) or the media hold the
     /// record of its removal whole below `durable` ([`World::removal_landed`]).
+    ///
+    /// Of several fills of one object by one tenure below `durable` only the last joins: a later fill of a key
+    /// replaces the entry of the one before it, and the journal's replay leaves the replaced entry out.
     fn join_durable(&mut self, fills: &[Journaled], durable: u64) {
         use crate::storage::warm_sim::{block_unit, region};
         let named = self.checkpoint_named();
@@ -1950,7 +1953,13 @@ impl World {
         if self.events[from..].iter().any(kept_from_replay) {
             return;
         }
-        for fill in fills.iter().filter(|fill| fill.lsn < durable) {
+        for (at, fill) in fills.iter().enumerate() {
+            let replaces = |later: &Journaled| {
+                later.lsn < durable && (later.tenure, later.n) == (fill.tenure, fill.n)
+            };
+            if fill.lsn >= durable || fills[at + 1..].iter().any(replaces) {
+                continue;
+            }
             let held = |event: &Event| match event {
                 Event::Captured {
                     n,
@@ -2638,6 +2647,73 @@ fn a_crash_joins_a_fill_of_a_later_label_beside_the_seeded_capture_of_its_object
     assert_eq!((successor.members, successor.served), (1, 1));
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(violated(judged(false)), (Obligation::Restart, lost));
+}
+
+/// Of two fills of one object by one tenure the crash joins the last. C publishes object 9 under its first label and
+/// then under a later label, both through its journal, and crashes. With both records below the durable prefix the
+/// later fill replaced the entry of the first, the replay leaves the first out, and the join writes one capture, of
+/// the later label: D's restore and hit of it pass with one member served. A join that captures both fills leaves D
+/// owing the first label, which no replay restores, and that history fails as a loss. With the later record above
+/// the prefix it replaces nothing that a load sees, and the first label joins.
+#[test]
+fn a_crash_joins_the_last_of_two_fills_of_one_object_below_the_durable_prefix() {
+    let (c, d) = (Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 });
+    let (n, later) = (9, Label(109));
+    let unit = crate::storage::warm_sim::block_unit(0) - 1;
+    let crashed = |durable: u64| {
+        let mut world = World::new(4, false);
+        world.objects.push(Object {
+            n,
+            units: None,
+            later: None,
+        });
+        let (cut, tenure) = (Some(CUT), Some(c));
+        world.events.push(Event::Activate { tenure: c, cut });
+        let fills = [(first(n), 0), (later, 1)].map(|(label, lsn)| {
+            world.events.push(Event::Publish { n, label, tenure });
+            Journaled {
+                tenure: c,
+                n,
+                label,
+                version: lsn,
+                start: 0,
+                lsn,
+                unit,
+                held: true,
+            }
+        });
+        let before = world.events.len();
+        world.join_durable(&fills, durable);
+        let captured = |event: &Event| match event {
+            Event::Captured { label, .. } => Some(*label),
+            _ => None,
+        };
+        let joined: Vec<Label> = world.events[before..].iter().filter_map(captured).collect();
+        (world, joined)
+    };
+    let (mut world, joined) = crashed(2);
+    assert_eq!(joined, [later]);
+    let cut = Some(CUT);
+    world.events.push(Event::Activate { tenure: d, cut });
+    world.events.push(Event::Restore {
+        n,
+        label: later,
+        tenure: d,
+        cut: CUT,
+    });
+    world.events.push(Event::Read {
+        n,
+        tenure: d,
+        high_water: Some(d),
+        answer: Answer::Hit(later, content(n, later)),
+    });
+    let accounts = world.judged_group(&[n]);
+    let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let [_, successor] = accounts.as_slice() else {
+        panic!("one account for C and one for D: {accounts:?}");
+    };
+    assert_eq!((successor.members, successor.served), (1, 1));
+    assert_eq!(crashed(1).1, [first(n)]);
 }
 
 /// A damage row holds the crash's join back only where it can keep the replay from the fill. C publishes object 9
