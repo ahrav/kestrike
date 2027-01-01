@@ -1,6 +1,6 @@
-//! Replays two committed runs of the model `suffixClosed` of `quint/suffix.qnt` against one storage. In each the storage
-//! returns a retired slot under a closed admission, ahead of any durable record of its entry's removal, the host is lost,
-//! and the next load gives the entry back with its bytes.
+//! Replays two committed runs of the model `suffixClosed` of `quint/suffix.qnt`, each against a fresh storage. In each the
+//! storage returns a retired slot under a closed admission, ahead of any durable record of its entry's removal, the host is
+//! lost, and the next load gives the entry back with its bytes.
 //!
 //! Each trace under `closed_replay_fixtures` is one directed run of eight steps, from the initial state to the first state
 //! at which its witness holds. In `witnessClosedReleaseRecovered` an eviction ahead of the close records the removal. In
@@ -20,10 +20,10 @@
 //! | `lose` | the log's unread blocks read, then the volume dropped with no quiesce |
 //! | `recover` | the parent's load, over the storage of a second tenure, which installs nothing |
 //!
-//! `fill`, `service` and `drain` are several calls where the model takes one step. A call of the drain that cannot pay for
-//! the removal at most moves the sweep's cursor. The one that pays has no allowance left for the later stage of
-//! `close_service` that services the slots, so that stage stays out of the drain: the driver refuses a drain of which
-//! any call reached it. From the drain to the `service` the suffix driver holds the unit by an entry of its own, which no
+//! `fill`, `complete`, `service` and `drain` are several calls where the model takes one step. A call of the drain that
+//! cannot pay for the removal at most moves the sweep's cursor. The one that pays keeps too small an allowance for a slot
+//! service in a later stage of `close_service`: the driver refuses a drain of which any call's report counts a slot-service
+//! call. From the drain to the `service` the suffix driver holds the unit by an entry of its own, which no
 //! record of the log stands behind.
 //!
 //! The read at the `lose` seals the open removal of the first run and acknowledges its block to the log in memory, and
@@ -32,9 +32,10 @@
 //! # What is compared
 //!
 //! - While the tenure serves, those variables of the suffix model that the suffix driver compares over a volume, with the
-//!   words that wake the volume for the log, and its `live` set against the entries whose slots are resident and against
-//!   those that an occupied pair of the index names. The durable prefix and the certified end stand against the two bounds
-//!   that a service judges a return by as well: the prefix that the log published and the end that the volume adopted.
+//!   words that wake the volume for the log, and its `live` set against the entry of each resident slot of the storage and
+//!   against that of each occupied pair of its index. A slot or a pair of no entry that the driver named fails. The durable
+//!   prefix and the certified end stand against the two bounds that a service judges a return by as well: the prefix that
+//!   the log published and the end that the volume adopted.
 //! - `closed` with `Storage::is_closed`.
 //! - `retired` with the retired slots: the entry's unit and id, and the block that the slot's own position word names, or
 //!   the model's -1 for the word `NO_RECORD`.
@@ -252,17 +253,25 @@ fn retired(tenure: &Tenure<'_, '_>, host: &Host) -> Result<BTreeSet<Retired>, St
     tenure.capture.retired()?.into_iter().map(named).collect()
 }
 
-/// The id and the model unit of each named entry whose slot is resident.
-fn resident(tenure: &Tenure<'_, '_>, host: &Host) -> BTreeSet<(u64, i64)> {
-    let held = held(tenure, host).into_iter();
-    held.filter(|own| own.state == Some(SlotState::Resident))
-        .map(|own| (own.id, own.unit))
-        .collect()
+/// The id and the model unit of the entry of each resident slot, which the driver named. Every slot of the storage is read.
+fn resident(tenure: &Tenure<'_, '_>, host: &Host) -> Result<BTreeSet<(u64, i64)>, String> {
+    let held = held(tenure, host);
+    let slots = (0..).map_while(|slot| Some((slot, tenure.storage.slot_state(SlotIndex(slot))?)));
+    let resident = slots.filter(|(_, (state, _))| *state == SlotState::Resident);
+    let named = |(slot, (_, incarnation))| {
+        let holds = |own: &&Held| {
+            (own.allocation.slot().0, own.allocation.incarnation()) == (slot, incarnation)
+        };
+        let own = held.iter().find(holds);
+        let own = own.ok_or("suffix: a resident slot of no entry")?;
+        Ok((own.id, own.unit))
+    };
+    resident.map(named).collect()
 }
 
-/// The id and the model unit of each named entry that an occupied pair of the index names, each shard read under its gate.
-/// A closed admission refuses a lookup, and this read asks none.
-fn mapped(tenure: &Tenure<'_, '_>, host: &Host) -> BTreeSet<(u64, i64)> {
+/// The id and the model unit of the entry that each occupied pair of the index names, which the driver named. Every shard is
+/// read under its gate. A closed admission refuses a lookup, and this read asks none.
+fn mapped(tenure: &Tenure<'_, '_>, host: &Host) -> Result<BTreeSet<(u64, i64)>, String> {
     let index = tenure.storage.index().expect("a live storage's index");
     let mut pairs: Vec<Identity> = Vec::new();
     for shard in 0..index.geometry.shards().len() {
@@ -274,12 +283,14 @@ fn mapped(tenure: &Tenure<'_, '_>, host: &Host) -> BTreeSet<(u64, i64)> {
         pairs.extend(tables.buckets.iter().flat_map(Bucket::identities));
         gate.release();
     }
-    let named = |own: &Held| {
-        let mut pairs = pairs.iter();
-        pairs.any(|pair| *pair == Identity::new(pair.tag, own.allocation))
+    let held = held(tenure, host);
+    let named = |pair: Identity| {
+        let holds = |own: &&Held| pair == Identity::new(pair.tag, own.allocation);
+        let own = held.iter().find(holds);
+        let own = own.ok_or("suffix: an index pair of no entry")?;
+        Ok((own.id, own.unit))
     };
-    let held = held(tenure, host).into_iter().filter(named);
-    held.map(|own| (own.id, own.unit)).collect()
+    pairs.into_iter().map(named).collect()
 }
 
 /// The id of the fill whose record the medium holds on the extent of model unit `unit`; 0, which names no fill, where it
@@ -370,24 +381,24 @@ impl Closing {
         }
     }
 
-    /// Ends the one mapping of the storage by the close's own sweep, in calls of which none runs a slot service. Each entry
-    /// whose slot leaves the resident ones leaves the index too.
+    /// Ends the one mapping of the storage by the close's own sweep, in calls of which no report counts a slot service. Each
+    /// entry whose slot leaves the resident ones leaves the index too.
     fn drain(&mut self, (host, tenure): (&mut Host, &Tenure<'_, '_>)) -> Result<(), String> {
-        let before = (mapped(tenure, host), resident(tenure, host));
+        let before = (mapped(tenure, host)?, resident(tenure, host)?);
         let mut removals = (1..=ALLOWANCE).map(|steps| {
             let swept = tenure.storage.close_service(&mut WorkBudget::new(steps));
             let swept = swept.map_err(|error| format!("drain {error:?}"))?;
             let apart = swept.service_calls == 0;
             apart
                 .then_some(swept.removed)
-                .ok_or_else(|| "the drain reached the slot service".to_owned())
+                .ok_or_else(|| "the drain counts a slot-service call".to_owned())
         });
         let removed = removals.find(|removed| *removed != Ok(0));
         if removed.ok_or("drain of no mapping")?? != 1 {
             return Err("the drain removed a second mapping".into());
         }
-        let drained = &before.0 - &mapped(tenure, host);
-        if drained != &before.1 - &resident(tenure, host) {
+        let drained = &before.0 - &mapped(tenure, host)?;
+        if drained != &before.1 - &resident(tenure, host)? {
             return Err("the drain left the index pair of a retired slot".into());
         }
         for (id, unit) in drained {
@@ -443,10 +454,10 @@ impl Closing {
         }
         let live = st.beside.live.iter().map(|m| (m.id, m.unit as i64));
         let live: BTreeSet<(u64, i64)> = live.collect();
-        if resident(tenure, host) != live {
+        if resident(tenure, host)? != live {
             return Err("suffix: live set".into());
         }
-        if mapped(tenure, host) != live {
+        if mapped(tenure, host)? != live {
             return Err("suffix: live set of the index".into());
         }
         let free = free_runs(tenure.storage);

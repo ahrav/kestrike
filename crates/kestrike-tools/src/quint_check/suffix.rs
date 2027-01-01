@@ -24,7 +24,7 @@ use super::{
 };
 use crate::fixtures::case::{grouped, module};
 use crate::fixtures::{self, close};
-use crate::json::{Integer, Object, Value};
+use crate::json::{self, Integer, Object, Value};
 
 #[path = "suffix_attempt.rs"]
 mod attempt;
@@ -958,11 +958,17 @@ pub(crate) fn closed_writer_traces() -> Vec<fixtures::Trace> {
     CLOSED_RUNS.iter().map(trace).collect()
 }
 
-/// What Quint checks in every state of the run of `trace`, one of [`closed_writer_traces`]: the module's safety, and that
-/// the witness the trace is named for holds at the last state and at no earlier one.
+/// What Quint checks in every state of the run of `trace`, one of [`closed_writer_traces`]: the module's safety, that
+/// the witness the trace is named for holds at the last state and at no earlier one, and that the module, and the suffix
+/// model as it imports it, are bound to the [`closed_bounds`] that the trace records.
 pub(crate) fn closed_reached(trace: &fixtures::Trace) -> String {
     let steps = trace.recipe().map_or(0, <[String]>::len);
-    format!("closedSafety and ({} iff turn == {steps})", trace.name())
+    let [bound, limit] = closed_bounds().map(|(_, value)| json::text(&value));
+    format!(
+        "closedSafety and ({} iff turn == {steps}) and (BOUND == {bound}) and (S::BOUND == {bound}) \
+         and (S::UNCERTIFIED == {limit})",
+        trace.name()
+    )
 }
 
 /// Each trace binds by its recipe, its count of steps, the module's two bounds and the digest of the whole model file.

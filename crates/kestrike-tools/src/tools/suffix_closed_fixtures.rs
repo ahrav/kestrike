@@ -3,13 +3,15 @@
 //!
 //! Each trace follows the recipe of one witness of the module, under a case text that imports it. It records under
 //! `#meta.suffix` its recipe, its seed, its number of steps, the two bounds that the module binds and the SHA-256 of the
-//! whole of `suffix.qnt`, which lies unchanged beside the case text.
+//! whole of `suffix.qnt`, which lies unchanged beside the case text. Quint checks in each run that the module is bound to
+//! the two bounds that the trace records.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::fixtures::{Model, OutputPolicy, PoolStyle, Pooled, Style, accept, write_pooled};
+use super::joins_fixtures::numbered;
+use crate::fixtures::{Model, OutputPolicy, PoolStyle, Pooled, Style, write_pooled};
 use crate::quint_check::suffix;
 
 pub const NAME: &str = "suffix_closed_fixtures";
@@ -34,6 +36,6 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         top,
         args,
         |_| Ok(suffix::closed_writer_traces()),
-        accept,
+        |run, _| numbered(run, "suffixClosed::S::turn"),
     )
 }

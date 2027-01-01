@@ -6700,19 +6700,20 @@ back with its bytes. In the first an eviction recorded the removal in a block
 that is not durable. In the second the close's drain recorded none. Each trace
 carries its recipe, its seed, its step count, the two bounds that the module
 binds and the SHA-256 of the whole of `suffix.qnt`. `suffix_closed_fixtures`
-writes them.
+writes them, and Quint checks in each run that the module is bound to the two
+bounds that the trace records.
 
-`crates/kestrike/src/storage/closed_replay_tests.rs` drives one heap `Storage`
-through them over the world of
+`crates/kestrike/src/storage/closed_replay_tests.rs` drives a fresh heap `Storage`
+through each of them over the world of
 [the replay of capture with suffix](#the-replay-of-capture-with-suffix). The
-table in the head of that file names the calls of each step. Beside the `fill`, two
-steps are several calls. A `service` is one certification of the readers' grace and then
+table in the head of that file names the calls of each step. Besides the `fill` and
+the ticks of `complete`, two steps are several calls. A `service` is one
+certification of the readers' grace and then
 `Storage::service` until the slot returns; one call more reports no further slot,
 partial extent or reclaimed byte. A `drain` is `Storage::close_service` under an
 allowance that grows by one step a call, until a call removes the mapping. The same
-call under a larger allowance goes on to the stage that services the slots. The small
-allowance keeps that stage out of the drain, and the driver refuses a drain of which
-any call ran it.
+call under a larger allowance goes on to the stage that services the slots, and the
+driver refuses a drain of which any call's report counts a slot-service call.
 
 At each state the replay compares the observations that the record
 `suffix-closed-trace-correspondence` lists, of three kinds. While the tenure serves
