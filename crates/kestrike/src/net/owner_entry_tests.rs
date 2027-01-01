@@ -902,8 +902,8 @@ fn gets_answered_under_a_withhold_stand_out_of_missed() {
     });
 }
 
-/// A GET parked behind a running fill ends `Missing` at the owner's next pass once the owner withholds its reads, and
-/// stands out of `missed` as a GET turned away at its admission does. One GET that a lookup missed counts
+/// A GET parked behind a running fill ends `Missing` at the wake pass that visits it once the owner withholds its
+/// reads, and stands out of `missed` as a GET turned away at its admission does. One GET that a lookup missed counts
 /// ahead of the withhold, and `missed` stays at one under the withhold and behind its end, while the owner's count of
 /// `Missing` frames rises to two.
 #[test]

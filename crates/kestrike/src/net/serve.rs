@@ -190,7 +190,7 @@ struct Fingerprint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCause {
     Status(Status),
-    /// The owner withholds its reads, so it looked nothing up. The frame carries [`Status::Missing`].
+    /// The owner refused to admit the GET's read because it withholds its reads. The GET can have looked its key up before, as one that waits behind a fill or for a read seat did, so the cause says nothing of a lookup. The frame carries [`Status::Missing`].
     Withheld,
 }
 
