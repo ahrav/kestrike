@@ -84,7 +84,9 @@
 //! inactive. `stop-proven` runs `stop` and ends
 //! at 0 only with the proof of an orderly end, and `start-kept` asks for the unit on the binding that
 //! stands, with no bind command. None of the six starts an owner.
-//! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
+//! The words themselves open no device, and one of them takes an owner lock: `stop-proven`, behind its
+//! stop, for its read of the mark of the boot, and gives it up behind that read. `start` runs the bind
+//! command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's
 //! volume or state directory; the child that `kill` ends holds its device.
 //! `page` hands one request for a reading of the volume's statistics page, for the run and the edge its
