@@ -1,7 +1,21 @@
 //! The first `contain` call sends the request; every call returns only after
 //! the controller acknowledges it. A lost channel parks each calling thread
-//! for the life of the process, with SIGINT, SIGHUP and SIGQUIT set
-//! ignored and no notice printed.
+//! for the life of the process, with no notice printed.
+//!
+//! NO TERMINAL SIGNAL ENDS A CONTAINMENT: from a change this module asked for
+//! and the host made, on the road that holds a thread here, that signal does
+//! not end the process, until the program changes its action. Each call of
+//! `contain` asks, as its first statement, ahead of the channel's lock and of
+//! the exchange, whose wait on the controller has no bound, for SIGINT,
+//! SIGHUP and SIGQUIT to be ignored for the process. It reads no answer to
+//! the three changes: one that the host turns down leaves that signal's
+//! action as it stood, and the call goes on. The rule starts at a change and
+//! not at the containment's notice, which a runtime tells its callers ahead
+//! of this call, and it says nothing of a containment that asks no
+//! supervisor. Nothing sets the three back: they stay ignored behind an
+//! acknowledgement, where the release goes on and the process holds what its
+//! start acquired less what the release gave back, and behind a lost channel,
+//! where the thread parks.
 //!
 //! The channel carries frames of at most [`FRAME`] bytes, each ended by one
 //! `\n`; an acknowledgement matches when the bytes before it are exactly
@@ -15,15 +29,16 @@
 //! the posture a lost channel also takes.
 //!
 //! NOTHING IS ALLOCATED IN A CONTAINMENT: from the first statement of
-//! `contain` to its return the supervisor asks the allocator for nothing, and
-//! on the lost road it sets the three signals ignored and parks, which
-//! allocates nothing on a thread that the standard library spawned. The
-//! caller asked to contain a device that is not shown stopped, so a refused
-//! allocation there would end the process whose held memory is the
-//! containment. The expected acknowledgement and the frame's storage are made
-//! with the supervisor, ahead of every call. What the channel's two ends ask
-//! of the allocator is theirs: a hosted client's are a file and a buffered
-//! reader over one, whose buffer is made with the reader.
+//! `contain` to its return the supervisor asks the allocator for nothing. It
+//! asks for the three signals to be ignored, which takes the lock of the
+//! signals' latch and makes three `signal` calls, and on the lost road it
+//! parks, which allocates nothing on a thread that the standard library
+//! spawned. The caller asked to contain a device that is not shown stopped,
+//! so a refused allocation there would end the process whose held memory is
+//! the containment. The expected acknowledgement and the frame's storage are
+//! made with the supervisor, ahead of every call. What the channel's two ends
+//! ask of the allocator is theirs: a hosted client's are a file and a
+//! buffered reader over one, whose buffer is made with the reader.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -176,6 +191,8 @@ impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
 
 impl<W: Write + Send, R: BufRead + Send> Supervisor for ControllerSupervisor<W, R> {
     fn contain(&self) {
+        // NO TERMINAL SIGNAL ENDS A CONTAINMENT: each asking thread asks for the three here, ahead of the channel's lock. The call takes the latch's lock alone and returns it ahead of the channel's, so neither lock is taken under the other.
+        crate::net::serving::ignore_terminal_signals();
         let mut channel = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
         // The count stops at `u32::MAX`, so it is zero only before the first
         // call and only that call makes the exchange.
@@ -189,9 +206,6 @@ impl<W: Write + Send, R: BufRead + Send> Supervisor for ControllerSupervisor<W, 
             self.acknowledged.store(true, Ordering::Release);
         }
         drop(channel);
-        if !self.acknowledged() {
-            crate::net::serving::ignore_terminal_signals();
-        }
         while !self.acknowledged() {
             thread::park();
         }

@@ -384,6 +384,52 @@ fn a_controller_s_channel_is_built_over_duplicates_of_its_two_descriptors_which_
     }
 }
 
+/// The case below by its whole name, which its child runs alone.
+const CLOSED_NUMBER: &str = "native::hosted::boundary::configuration_tests::a_closed_acknowledgements_number_that_the_requests_duplicate_takes_builds_no_channel";
+
+/// A record whose acknowledgements' number names no open descriptor builds nothing also where that number is the one the build's duplicate of the requests' descriptor takes: the lowest number from 3 up that names no open descriptor. The number still names none behind the refusal. A record whose two members name one open descriptor builds a channel with both ends on that descriptor's device, under two numbers of the build's own.
+///
+/// The case runs in a process of its own, where no other case opens or closes a descriptor beside it, so the number a duplicate takes is the one the case reads free.
+///
+/// The case rejects a build that takes its own duplicate of the requests' descriptor, which stands under the closed number, for the acknowledgements' descriptor, and a build that refuses two members of one number.
+#[cfg_attr(miri, ignore = "opens two devices, which Miri's isolation refuses")]
+#[test]
+fn a_closed_acknowledgements_number_that_the_requests_duplicate_takes_builds_no_channel() {
+    crate::exact_child::run(CLOSED_NUMBER, Duration::from_secs(60), || {
+        let device = |path: &str| Arc::new(File::open(path).expect("the device opens"));
+        let channel = Controller {
+            endpoint: "endpoint-7".to_owned(),
+            requests: device("/dev/null"),
+            acknowledgements: device("/dev/zero"),
+        };
+        let valid = stated(&Config {
+            supervisor: Supervision::Controller(channel.clone()),
+            ..config()
+        });
+        // SAFETY: the call passes two integers and reads no memory; the kernel refuses a number that names no open descriptor.
+        let open = |number: i32| unsafe { libc::fcntl(number, libc::F_GETFD) } != -1;
+        let free = (3..).find(|number| !open(*number)).expect("a free number");
+        let mut record = valid.record;
+        record.controller_acknowledgements = free;
+        // SAFETY: each pointer of the record names storage `valid` holds.
+        let built = unsafe { build(&record) };
+        assert!(built.is_none(), "a channel over the closed number {free}");
+        assert!(!open(free), "the refused build left a descriptor open");
+        let mut record = valid.record;
+        record.controller_acknowledgements = record.controller_requests;
+        // SAFETY: as above.
+        let built = unsafe { build(&record) }.expect("both members name an open descriptor");
+        let Supervision::Controller(own) = &built.supervisor else {
+            panic!("the record names the controller supervisor");
+        };
+        let device = |file: &File| file.metadata().expect("the device's metadata").rdev();
+        let numbers = [&own.requests, &own.acknowledgements].map(|end| end.as_raw_fd());
+        assert_eq!(device(&own.requests), device(&channel.requests));
+        assert_eq!(device(&own.acknowledgements), device(&channel.requests));
+        assert!(numbers[0] != numbers[1] && !numbers.contains(&record.controller_requests));
+    });
+}
+
 /// A null pointer beside a count or a length of zero is the empty list or path, for each of the five lists, a slot's endpoints and the two paths: the build forms the configuration, with that member empty, and reads through no null pointer.
 #[test]
 fn a_null_pointer_beside_no_count_is_the_empty_list_or_path() {

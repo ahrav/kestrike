@@ -3,14 +3,14 @@
 //! Invariants owned by this module:
 //!
 //! - ONE BUILD: [`build`] is the one place that forms a hosted [`Config`], by a literal that names every field of it and of the values it holds, so a later field of the handle's configuration stops the build here until the record holds its member or the literal names the one value every start through the boundary takes for it.
-//! - CALLED, NOT COPIED: the build refuses only what it cannot form, a pointer, a count, a length, a node or an enumerator the record's own types rule out, an endpoint's id that is no text and a descriptor that does not duplicate, and judges no value of the configuration: the handle's checks refuse those, each by its field.
+//! - CALLED, NOT COPIED: the build refuses only what it cannot form, a pointer, a count, a length, a node or an enumerator the record's own types rule out, an endpoint's id that is no text and a descriptor that is not open or does not duplicate, and judges no value of the configuration: the handle's checks refuse those, each by its field.
 //! - BOUNDED AHEAD OF THE COPIES: each list and each path is read under its cap, and the slots' lists of endpoints, which the build copies, are held together under the lists' cap ahead of the first read through a slot's pointer, so the bytes one start copies are bounded by the caps and not by their product.
-//! - THE CALLER'S DESCRIPTORS STAY THE CALLER'S: the controller's channel is given as two open descriptors, and the build keeps a duplicate of each and neither of the caller's. A record that is refused, here or by the handle, closes the duplicates alone, so the caller's two stand as they stood behind every answer of the start.
+//! - THE CALLER'S DESCRIPTORS STAY THE CALLER'S: the controller's channel is given as two open descriptors, and the build keeps a duplicate of each and neither of the caller's. Neither end is a duplicate of the build's own other end: an acknowledgements' number that the requests' duplicate took named no open descriptor, and its record builds nothing. A record that is refused, here or by the handle, closes the duplicates alone, so the caller's two stand as they stood behind every answer of the start.
 
 use std::ffi::OsStr;
 use std::fs::File;
 use std::net::Ipv4Addr;
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ fn duplicated(caller: i32) -> Option<File> {
     (own >= 0).then(|| unsafe { File::from_raw_fd(own) })
 }
 
-/// The controller supervisor's channel that `record` gives: the endpoint's id and a duplicate of each of the two descriptors. `None` for an id whose pointer and length are refused as a path's are or whose bytes are no UTF-8, and for a descriptor [`duplicated`] refuses.
+/// The controller supervisor's channel that `record` gives: the endpoint's id and a duplicate of each of the two descriptors. `None` for an id whose pointer and length are refused as a path's are or whose bytes are no UTF-8, for a descriptor [`duplicated`] refuses, and for an acknowledgements' number that the requests' duplicate took. A duplicate takes a number that names no open descriptor, so that number was closed when the duplicate was made, and a duplicate of it would be one of the build's own descriptor, which the kernel does not refuse.
 ///
 /// # Safety
 ///
@@ -51,14 +51,19 @@ unsafe fn controller(record: &abi::Config) -> Option<Controller> {
     let (id, len) = (record.controller_endpoint, record.controller_endpoint_len);
     // SAFETY: the caller's contract.
     let endpoint = unsafe { list(id, len, PATH_CAP) }?;
+    let endpoint = String::from_utf8(endpoint.to_vec()).ok()?;
+    let requests = duplicated(record.controller_requests)?;
+    if requests.as_raw_fd() == record.controller_acknowledgements {
+        return None;
+    }
     Some(Controller {
-        endpoint: String::from_utf8(endpoint.to_vec()).ok()?,
-        requests: Arc::new(duplicated(record.controller_requests)?),
+        endpoint,
+        requests: Arc::new(requests),
         acknowledgements: Arc::new(duplicated(record.controller_acknowledgements)?),
     })
 }
 
-/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], the slots' counts of endpoints together above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, an enumerator that numbers nothing, or, where the record names the controller supervisor, an endpoint's id that is no UTF-8 or a descriptor that does not duplicate.
+/// The handle's configuration that `record` states, or `None` where the record holds what no configuration can be formed from: a null pointer beside a count or a length that is not zero, a list pointer off its element's alignment beside such a count, a null credential, a count above [`LIST_CAP`], the slots' counts of endpoints together above [`LIST_CAP`], a length above [`PATH_CAP`], a node the mask cannot hold, a number that fits no `usize`, an enumerator that numbers nothing, or, where the record names the controller supervisor, an endpoint's id that is no UTF-8 or a descriptor that is not open or does not duplicate.
 ///
 /// # Safety
 ///
