@@ -121,7 +121,12 @@ own word on its load is none that this check can prove, so a rule that
 charged the earlier sessions by it failed a sound cycle or passed a
 lost key, whichever way the word was read. A record of such a
 tenure that names a miss and is refused is unread evidence at the
-judged start too, and its cycle is no result. An answer that counts
+judged start too, and its cycle is no result. The judged start's own
+record is handed to that start's rules only where the lookup of the
+start that it stands behind read an interrupted one; where the lookup
+failed, the miss is unread. Reason: a lookup that failed showed no
+such start, and the cycle passed by a miss that no rule had read. An
+answer that counts
 fewer owed acts
 than its fill waited for lowers no debt: the cycle is no result where
 no miss fails under the answer's own count. Reason: the check sees no

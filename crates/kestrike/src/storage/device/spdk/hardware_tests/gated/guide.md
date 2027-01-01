@@ -2149,7 +2149,9 @@ What a verdict of `check` rests on, beside the rules above:
   words name the start, the first such key and the session of its fill. Behind an older
   interruption the misses of such a record are judged by no rule. A record of such a start that names a
   miss and that the check refuses is unread evidence, at the judged start as at a start below it: its
-  cycle is no result.
+  cycle is no result. So is the miss of the judged start's own record where the lookup of the start that
+  it stands behind fails: the lookup then shows no interrupted start whose rules would judge the miss, and
+  its error is the record's.
 - **An answer below what its fill waited for.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer

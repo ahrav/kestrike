@@ -3536,7 +3536,10 @@ pub(super) fn read_start(
 /// the record of a start below `last` stands behind an interrupted start, is admitted, names no hit with other
 /// bytes and names a key that missed, [`unserved`] judges its misses at that recovery, by the rules of that
 /// recovery's own `check`, and `changed` returns
-/// the sum of those that fail. The record of `last` itself carries none: the rules of its own `check` read it.
+/// the sum of those that fail. The record of `last` itself carries none where the lookup of the start that
+/// `last` stands behind reads an interrupted start: the rules of its own `check` then read it. Where that
+/// lookup fails, it shows no such start, and the error is the record's as for a start below: a miss that
+/// the record names is then unread, and the cycle does not pass by it.
 /// A miss that a record of a start behind no interrupted start names is judged where no start below that
 /// start was interrupted, as [`uninterrupted`] reads the end records: in the pattern's own tenure, with no
 /// start below it, and behind clean stops alone. [`unserved_alone`] counts the misses that fail there, those
@@ -3637,9 +3640,10 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
             )
         });
         let lookup = Interrupted::read(dir, base, recovery);
-        // The record of the judged start that names no hit: behind an interrupted start the rules of its own
-        // `check` read its misses, and a lookup that fails is that start's history's to refuse.
-        if !hit && !carries && !matches!(lookup, Ok(None)) {
+        // The record of the judged start that names no hit, behind an interrupted start: the rules of its own
+        // `check` read its misses. Only a lookup that read such a start hands the record on. One that failed
+        // showed none, so its error is the record's, as for a start below.
+        if !hit && !carries && matches!(lookup, Ok(Some(_))) {
             return Ok(Carried::Misses(0, None));
         }
         let Some(interrupted) = lookup.map_err(|why| format!("{name}: {why}"))? else {

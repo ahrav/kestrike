@@ -8791,6 +8791,102 @@ fn a_miss_behind_clean_stops_of_a_key_that_an_earlier_session_filled_is_no_resul
     }
 }
 
+/// A lookup that fails on the way to a miss of the judged start's own record leaves that miss unread. Start 1
+/// fills and stops clean, and the `reuse` of start 2 reads a miss of one filled key. The check of start 2
+/// reads no interrupted start behind its own, so no rule of its own judges that miss: the judgment of the
+/// reuse records alone does. Where the open record of start 1 leaves its name ahead of that judgment's own
+/// lookup of the start that start 2 stands behind, the lookup fails. Its error is the record's: the cycle is
+/// no result in words that name the record, and it does not pass.
+#[test]
+fn a_lookup_of_the_interruption_that_fails_leaves_a_miss_of_the_judged_start_s_own_record_unread() {
+    use super::instants::LISTED;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (&first.stopped, sent),
+        (&Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    cycle.ended(1);
+    let key = filled(&cycle.ledger())[0].0;
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (reused, lookups, checked), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let lacking = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Changing {
+                    call,
+                    miss: Some(key),
+                    other: None,
+                    sent: None,
+                })
+            };
+            let reused = reusing(exercise, own_euid(), lacking, &mut clock_us);
+            // `hooked` runs the check with the open record of start 1 set aside at the lookup numbered `at`
+            // of the start that a start stands behind, counts those lookups and puts the record back.
+            let open = dir.join(record_name("open", 1));
+            let aside = dir.with_extension("open");
+            let lookups = Rc::new(Cell::new(0_usize));
+            let hooked = |at: Option<usize>| {
+                lookups.set(0);
+                let (seen, from, to) = (Rc::clone(&lookups), open.clone(), aside.clone());
+                let hook = move |reader: &str| {
+                    if reader != "earlier" {
+                        return;
+                    }
+                    seen.set(seen.get() + 1);
+                    if Some(seen.get()) == at {
+                        std::fs::rename(&from, &to).unwrap();
+                    }
+                };
+                LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
+                let checked = check_with(exercise, None, 2);
+                LISTED.with(|listed| listed.borrow_mut().take());
+                if at.is_some() {
+                    std::fs::rename(&aside, &open).unwrap();
+                }
+                checked
+            };
+            let stable = hooked(None);
+            let count = lookups.get();
+            (reused, count, (stable, hooked(Some(1))))
+        });
+    assert_eq!((second.open, reused), (Opened::Warm, 0), "{second:?}");
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (tally.earlier, &tally.missed),
+        (None, &vec![key]),
+        "premise: the record of start 2 names the one miss: {tally:?}"
+    );
+    let (stable, moved) = checked;
+    let told = stable.2["no_result"].as_str().unwrap_or_default();
+    assert!(
+        lookups == 1 && told.contains(&format!("start 2 names the miss of key {key}")),
+        "premise: the judgment of the reuse records looks up once the start that start 2 stands behind, \
+         and with the records as they stand it reads the record's miss: {lookups} lookups, {stable:?}"
+    );
+    let (exit, result, report) = moved;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "the lookup failed, so the miss that the record names is unread: the cycle is no result and \
+         does not pass: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.2") && told.contains("cell-open.1 left its name"),
+        "the words name the record and the lookup's error: {report}"
+    );
+}
+
 /// A reuse record at the earlier of two opens under one session proves no miss of the later one's fills.
 /// Start 1 fills nothing and stops clean, and start 2 fills the pattern. Both open records name one
 /// session, and a reuse record at start 1 lists each filled key and names one as missed. Where its pass
