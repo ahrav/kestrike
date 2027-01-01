@@ -29735,13 +29735,9 @@
         "storage::volume::lifecycle_tests::a_pre_receive_terminal_poll_unwind_keeps_custody_and_ends_the_read_once",
         "storage::volume::authority_tests::completing_fill_outside_the_window_refuses_publication_as_closed"
       ],
-      "controls": [
-        {
-          "test": "net::owner::authority_tests::negative_control_a_tenure_served_behind_a_withdrawal_sends_the_queued_reply",
-          "violation": "ResponseInIncarnation: the queued reply stays unsent"
-        }
-      ],
-      "reference": "simulated media and the production metadata prefix; the control serves a later tenure in the withdrawn volume with the reply still queued, and the next round sends it; no control sends a reply behind an expired window, writes from a withdrawn volume, ends its custody or publishes a late fill"
+      "controls": [],
+      "no_control": "A disposable source patch, not a compiled control: a round of control replies asks for the serving authority's admission neither ahead of the round nor at each reply. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the three cases passed unpatched. With the patch net::owner::authority_tests::a_reply_queued_before_expiry_or_withdrawal_sends_nothing failed in each of three runs at crates/kestrike/src/net/owner.rs:1216 with Left(7, 3) for Refused, behind the expired window. No patch was run against the two cases of storage::volume.",
+      "reference": "simulated media and the production metadata prefix"
     },
     {
       "id": "serving-one-loop-owns-sigterm",
