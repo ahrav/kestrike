@@ -410,7 +410,7 @@ impl Seconds {
     }
 
     /// The run `run` of A ends in `exit` on the second `at`, behind `statuses`. The supervisor's core takes them and
-    /// gives the next start.
+    /// gives the next start. Its wake falls on a whole second, as the timeline's seconds need.
     fn ended(&mut self, run: u32, at: u64, exit: &Exit, statuses: &[Status]) {
         let incarnation = self.core.last().expect("a start of A");
         for status in statuses {
@@ -430,6 +430,7 @@ impl Seconds {
         let Some(Output::Wake { at_us }) = woken else {
             panic!("A's end at {at}: {woken:?}");
         };
+        assert!(at_us.is_multiple_of(STATUS_US), "A's wake at {at_us} us");
         self.next = Some(Due {
             at: at_us / STATUS_US + 1,
             run: run + 1,
