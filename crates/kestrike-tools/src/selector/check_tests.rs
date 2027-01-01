@@ -10470,8 +10470,8 @@ fn a_keeper_s_module_whole_on_a_command_of_the_library_s_target_answers_for_its_
 /// of `--skip`, which leaves the name behind it a filter, such an option other than `--skip`
 /// directly ahead of the path, which is then the option's value and no name, and a second `--`,
 /// behind which
-/// the test executable takes `--skip` and the name as filters. Each of the seven options that
-/// take a value stands in a row of its own. A test of `host` is then refused
+/// the test executable takes `--skip` and the name as filters. Each of the six options that
+/// take a value, and `-Z`, stands in a row of its own. A test of `host` is then refused
 /// as one the library's target does not build, though its command names `failover_unit`, and a
 /// keeper's test, which that target builds, is refused because nothing shows that its command
 /// selects the target. A word `cargo` that is an operand of the command the shell runs opens no
@@ -10648,8 +10648,9 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// these keepers. Nor is one with Cargo's `-Z` ahead of its `--`, as a word of its own, glued to
 /// its value or behind `q` in a group of short options: `-Z help` prints the unstable flags and
 /// runs no test, and any other flag builds with other settings than the ones whose lists judge
-/// the name. The test executable's own `-Z` behind the `--` is an option of the run, and the
-/// reader takes its command. Cargo and the test executable end with an error at a value joined to an
+/// the name. The test executable refuses its own `-Z` behind the `--` on a stable toolchain,
+/// whatever its value and however it is spelled, and the reader takes no command with it. Cargo and
+/// the test executable end with an error at a value joined to an
 /// option that takes none, as in `--tests=oops`, and the reader takes neither command, where it takes
 /// one with a value joined to `--message-format` and `--color`. Cargo also refuses a command in which
 /// `-p` or `--test` has a flag or nothing for its value, and one with `--doc` beside an option that
@@ -10713,13 +10714,13 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib --test --no-run -- --exact"),
         unrun("-p kestrike --lib --test= -- --exact"),
         unrun("-p kestrike --lib --doc -- --exact"),
+        unrun("-p kestrike --lib -- -Z unstable-options --exact"),
+        unrun("-p kestrike --lib -- -Z help --exact"),
+        unrun("-p kestrike --lib -- --Z unstable-options --exact"),
+        unrun("-p kestrike --lib -- -Zunstable-options --exact"),
+        unrun("-p kestrike --lib -- -qZ --skip zz --exact"),
         (
             "-p kestrike --lib --message-format=json -- --color=never --exact",
-            vec![],
-            vec![],
-        ),
-        (
-            "-p kestrike --lib -- -Z unstable-options --exact",
             vec![],
             vec![],
         ),
@@ -10758,7 +10759,8 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
 /// that holds `::`. With the registry's rows of the keeper of [`CHURN_CASE`] gone, that name as
 /// the value of `--logfile` is refused as a path that no command explains and leaves the keeper
 /// its problem that no lane names a test of it, where the same name as a filter of the command
-/// answers for the keeper and leaves no problem.
+/// answers for the keeper and leaves no problem. An option that takes a value as the command's last
+/// word has none: the test executable ends with an error, and the name ahead of it is refused.
 #[test]
 fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
     let unread = format!(
@@ -10769,6 +10771,10 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
         (format!("-p kestrike --lib -- {CHURN_CASE}"), vec![]),
         (
             format!("-p kestrike --lib -- --logfile {CHURN_CASE}"),
+            vec![unnamed.clone(), unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip"),
             vec![unnamed, unread],
         ),
     ];

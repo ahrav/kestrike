@@ -25,3 +25,19 @@ One limit stands. A plain line of the lane's `step` form that holds `--doc`
 beside `--tests` or a `--test` is a documentation step to `documented`, which
 asks for the text `--lib` alone. Its path gets no credit and no refusal, and
 Cargo ends the step with its error.
+
+**The test executable's `-Z` and an option without its value run no test.**
+The reader takes no command that holds `-Z` behind its `--`, also as `--Z`,
+glued to its value or in a group of short options as `-qZ`, and none whose
+last word is an option that takes a value, as in `--exact NAME --skip`. The
+entry counts `-Z` among the options that take the next word as their value:
+"(`--skip`, `--logfile`, `--test-threads`, `--color`, `--format`,
+`--shuffle-seed`, `-Z`)". That list now ends ahead of `-Z`. Reason: the test
+executable prints "the option `Z` is only accepted on the nightly compiler"
+for each spelling and each value, and "Argument to option 'skip' missing" for
+the other form, and runs no test. Both lines answered for a keeper.
+
+One limit stands. A test executable that a nightly toolchain built takes
+`-Z unstable-options` and runs its tests. The reader keeps no toolchain word
+of a command and refuses `-Z` on every line, so the author of such a line
+sees a refusal.

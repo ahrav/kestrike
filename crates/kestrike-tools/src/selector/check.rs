@@ -6522,14 +6522,13 @@ const JOINED: [&str; 10] = [
 
 /// `VALUED` lists the options of the test executable that take the next word as their value where
 /// the option's own word holds no `=`.
-const VALUED: [&str; 7] = [
+const VALUED: [&str; 6] = [
     "--skip",
     "--logfile",
     "--test-threads",
     "--color",
     "--format",
     "--shuffle-seed",
-    "-Z",
 ];
 
 /// `cargo_test` reads `words`, the words of one line's code, as a Cargo test command that is
@@ -6553,8 +6552,11 @@ const VALUED: [&str; 7] = [
 /// Cargo's `--help` there, or with `-h` alone or behind `q`, `r` and `v` in a group of short
 /// options, prints Cargo's usage. Behind its `--`,
 /// `--list` prints the tests' names, `--bench` runs benchmarks in the tests' place, and `--help`,
-/// `--h`, `-h` or a group of short options that holds `h` prints the test executable's usage:
-/// the reader takes none of these commands, so a
+/// `--h`, `-h` or a group of short options that holds `h` prints the test executable's usage.
+/// Behind `-Z`, `--Z` or a group of short options that holds `Z` the test executable of a stable
+/// toolchain ends with an error, whatever the value. One of a nightly toolchain runs its tests under
+/// `-Z unstable-options`, and the reader, which keeps no toolchain of a command, refuses that as
+/// well. The reader takes none of these commands, so a
 /// line that runs no test explains no name and stands for no keeper's run. A command with
 /// `--config`, `--target` or `--manifest-path` builds with other settings, for another target
 /// or from another workspace than the one whose lists judge the name: the reader takes no such
@@ -6563,7 +6565,8 @@ const VALUED: [&str; 7] = [
 /// short options: an unstable flag builds with other settings than the ones whose lists judge
 /// the name, and `-Z help` prints the flags and runs no test. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
-/// is: the reader takes no command in which such an option stands directly ahead of a word that
+/// is: the reader takes no command in which such an option is the last word, where the test executable
+/// ends with an error, or stands directly ahead of a word that
 /// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
 /// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
 /// reads no option's value as a name of the command. A `--skip` leaves out each test whose name
@@ -6670,8 +6673,8 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     }
     let unrun = |word: &Word| {
         let text = word.text.as_str();
-        let group = text.starts_with('-') && !text.starts_with("--") && text.contains('h');
-        matches!(text, "--list" | "--bench" | "--help" | "--h") || group
+        let group = text.starts_with('-') && !text.starts_with("--") && text.contains(['h', 'Z']);
+        matches!(text, "--list" | "--bench" | "--help" | "--h" | "--Z") || group
     };
     if words[names..].iter().any(unrun) {
         return None;
@@ -6681,7 +6684,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         let path = pair[0].text != "--skip" && pair[1].text.contains("::");
         valued(&pair[0]) && (pair[1].text.starts_with('-') || path)
     };
-    if words[names..].windows(2).any(taken) {
+    if words[names..].windows(2).any(taken) || words[names..].last().is_some_and(valued) {
         return None;
     }
     let exact = words[names..].iter().any(|word| word.text == "--exact");
