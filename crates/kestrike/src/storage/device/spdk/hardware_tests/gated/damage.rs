@@ -16,7 +16,8 @@
 //!   claims none. It takes no record, no mark and no earlier start's end as showing a disable.
 //! - NO-VOLUME: the step attaches no volume, commits no record of the store and writes at most one unit.
 //! - ONE-SUBJECT: the volume that the shard record names active, the cycle's identity record and the probed device
-//!   state one serial, so the device that the step writes is the volume that its record names.
+//!   state one serial, so the device that the step writes is the volume that its record names. The check holds the
+//!   record's volume to the identity record again, so the records of another volume's cycle judge none of this one.
 //! - ONE-DAMAGE: an attempt of the step, `cell-struck.<ordinal>`, stands on disk ahead of its one write and stays
 //!   there. No later step runs in a cycle that holds one, so a device that a step wrote and did not show gives the
 //!   cycle no record. A wipe takes the directory's entries in no order that its reader knows, so one that was cut can
@@ -1306,18 +1307,17 @@ fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
     Ok(Stored { shard, layout })
 }
 
-/// The serial of the volume that `shard` names active, which the cycle's identity record has to state (ONE-SUBJECT).
+/// The serial of `volume`, which the cycle's identity record has to state (ONE-SUBJECT).
 ///
 /// # Errors
 ///
 /// The refusal of the identity record, and the reason for one that states another serial.
-fn subject(exercise: &Exercise, shard: &ShardRecord) -> Result<String, String> {
+fn subject(exercise: &Exercise, volume: &str) -> Result<String, String> {
     let held = identity_serial(&exercise.base.state, &exercise.base)?;
-    let active = shard.active.as_str();
-    match crate::bind::serial_of(active) == Some(held.clone()) {
+    match crate::bind::serial_of(volume).as_ref() == Some(&held) {
         true => Ok(held),
         false => Err(format!(
-            "the store names {active} active, and the cycle's device is {held}"
+            "{volume} is another volume than the cycle's device {held}"
         )),
     }
 }
@@ -1377,7 +1377,8 @@ pub(super) fn stepped<U: Units>(
         let started = launched(dir, ordinal - 1).ok_or("the last start's record does not read")?;
         let lock = OwnerLock::acquire(dir).map_err(|error| unlocked(error.kind()))?;
         let stored = stored(dir, &lock)?;
-        let serial = subject(&exercise, &stored.shard)?;
+        let serial = subject(&exercise, stored.shard.active.as_str())
+            .map_err(|why| format!("the store's active volume: {why}"))?;
         Ok(((ordinal, marks), (lines, started), (stored, serial), lock))
     });
     let ((ordinal, marks), (lines, started), (stored, serial), lock) = match ahead {
@@ -2217,12 +2218,12 @@ impl Judging<'_> {
 /// # Errors
 ///
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], too few starts for the word, a start ahead
-/// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
-/// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
-/// step other than the one that its record states, a start whose open record does not read or whose gated record does
-/// not go with it, a refused open behind another tenure than the one ahead of it, a last start that leaves a tenure
-/// between it and the start ahead of the step that no judged start took, and a warm start over a reading of the clock by
-/// which the cache holds no entry of an earlier process.
+/// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses, that
+/// names another volume than the cycle's identity record or that does not stand ahead of the starts its word asks for,
+/// another record of the step in the cycle, an attempt of the step other than the one that its record states, a start
+/// whose open record does not read or whose gated record does not go with it, a refused open behind another tenure than
+/// the one ahead of it, a last start that leaves a tenure between it and the start ahead of the step that no judged start
+/// took, and a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;
@@ -2244,6 +2245,8 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
             record_name("start", first - 1)
         ));
     }
+    subject(exercise, &record.volume)
+        .map_err(|why| format!("{}: {why}", record_name(RECORD, first)))?;
     let listed = |kind: &str| {
         let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
         ordinals(dir, kind).map_err(unlisted)

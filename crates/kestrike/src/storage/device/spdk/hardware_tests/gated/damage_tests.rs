@@ -2162,6 +2162,33 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
         (2, None),
         "a record of the control behind another launch of the start ahead of it"
     );
+    let other = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    let recorded = |_: &str| {
+        let mut record = control.record.clone();
+        record.volume = other.as_str().to_owned();
+        Some(line(&record))
+    };
+    let owned = |_: &str| {
+        control.status(2, |status, _| {
+            let entry = status.entry.unwrap();
+            owned(
+                status,
+                VolumeEntry {
+                    volume: other,
+                    ..entry
+                },
+            );
+        })
+    };
+    let foreign = [
+        ("damage", 2, &recorded as &dyn Fn(&str) -> _),
+        ("status", 2, &owned),
+    ];
+    assert_eq!(
+        control.changed(&foreign, &control.served),
+        (2, None),
+        "a record and a status that agree on another volume than the cycle's device"
+    );
     let place = control.cycle.dir().join("cell-struck.2");
     std::fs::write(&place, attempt).unwrap();
     let judged = control.judged(Word::None, &control.served);
