@@ -8,7 +8,7 @@ use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
 use crate::failover::records::CoveragePage;
 use crate::failover::report::Resume;
-use crate::failover::serving::{Cause, Event};
+use crate::failover::serving::{Cause, Event, State};
 use crate::host::lane::tests::bounds;
 use crate::host::lane::{Lane, Plane};
 use crate::host::serve::loop_tests::{ROUND_US, Stage, TestOwner, staged};
@@ -1448,6 +1448,175 @@ fn a_regression_behind_another_reply_of_its_job_withdraws_the_authority_under_it
             assert_eq!(probe.on(1), [true], "{reread_first}: page 1's one write");
         });
     }
+}
+
+/// Two awaited re-reads come back in one page job. Page 0 reads saturated and holds an entry under the tenure's own
+/// fence, which the fencing refuses as malformed, a refusal that gives the authority no cause, and the job ends at
+/// that reply. Page 1 comes back behind it under the tenure's own fence at its known version, valid in form, with
+/// the known page's interval and one more: the store lost the tenure's acknowledged write of that version and then
+/// took another page at it, and the tenure's one store client admits the page, since its mark compares the version
+/// and the fence. One version holds one value, so that reply shows a store regression, and the turn that adopts the
+/// job reports it before it returns: the authority withdraws under `Cause::Regression`, the fencing still answers
+/// page 0's refusal, and neither reply gives a write basis, a continuation or an acknowledgment. The status the
+/// tenure publishes at its end carries the regression beside a clear watermark, and sealed as a report it fires the
+/// one paging row `withdrawn-regression`.
+///
+/// The twin job tells which of the two replies gave that cause. Its page 0 is the same malformed page, and its page 1
+/// comes back at the known version as the known page, byte for byte, so the store shows no regression. The fencing
+/// answers the same refusal and the tenure ends with the same exit, which the duties name for a serving authority as
+/// well, but the authority serves on with no cause and no report row fires.
+#[test]
+fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_withdraws_the_authority_as_a_regression()
+ {
+    for conflict in [true, false] {
+        a_re_read_at_its_known_version_behind_a_malformed_one(conflict);
+    }
+}
+
+/// One job of the case above. Page 1's re-read returns another value than the known page where `conflict` holds, and
+/// the known page otherwise.
+fn a_re_read_at_its_known_version_behind_a_malformed_one(conflict: bool) {
+    use crate::failover::records::Record;
+    use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
+    use crate::failover::report::{RecoveryStatus, Watermark, Withdrawal};
+    use crate::storage::page_coverage::encode_entries;
+    // What each job leaves: the authority's state and cause, the ending entry's withdrawal, and the rows that fire.
+    let (authority, withdrawal, rows): (_, _, &[_]) = if conflict {
+        (
+            (State::Withdrawn, Some(Cause::Regression)),
+            Some(Withdrawal::Regression),
+            &[("withdrawn-regression", "page", 1)],
+        )
+    } else {
+        ((State::Serving, None), None, &[])
+    };
+    staged(|mut stage| {
+        let (duties, probe) = page_duties(&stage);
+        let mut duties = duties.linked(super::Linked {
+            link: Box::leak(Box::<crate::host::link::Link>::default()),
+            run: crate::host::link::tests::run(42),
+            status_us: TEST_VIEW_US,
+            recovery: Some(RecoveryStatus::NO_ATTEMPT),
+            ended: None,
+        });
+        let store = stage.store.clone();
+        let stored_version = |page| {
+            let store = store.0.borrow();
+            store.current(&Key::Page(shard(), page)).unwrap().version
+        };
+        let plant = |page: u16, planted: &CoveragePage| {
+            let write = Write::Exact {
+                expect: stored_version(page),
+                value: planted.encode(),
+            };
+            let written = store.clone().write(&Key::Page(shard(), page), &write);
+            assert!(matches!(written, Outcome::Committed(_)), "page {page}");
+        };
+        let (mut phase, mut observed) = (0, false);
+        let mut lost = None;
+        let mut known = [None, None];
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let pages = pages(owner);
+                if duties.open == Open::Opened && phase == 0 {
+                    probe.fault(On::PageWrite, Arm::LostWrite);
+                    lost = Some(entry(key_on(1, pages, 0)));
+                    hold(owner, lost.unwrap());
+                    phase = 1;
+                }
+                if phase == 1 && duties.acknowledged() == [lost.unwrap()] && !duties.paging {
+                    let fencing = owner.coverage_mut().unwrap();
+                    let own = fencing.session();
+                    let acknowledged = fencing.known(1).cloned().unwrap();
+                    assert_eq!(
+                        stored_version(1).next(),
+                        Some(acknowledged.version()),
+                        "premise: the store acknowledged page 1's write and holds the version below it"
+                    );
+                    let mut entries = vec![lost.unwrap()];
+                    entries.extend(conflict.then(|| entry(key_on(1, pages, 2))));
+                    let other = CoveragePage {
+                        entries: encode_entries(&entries),
+                        ..acknowledged.value().clone()
+                    };
+                    plant(1, &other);
+                    assert_eq!(
+                        (stored_version(1), other.fence, other.succeeds(acknowledged.value())),
+                        (acknowledged.version(), own, Ok(())),
+                        "premise: page 1 stands at its known version under the own fence and keeps the successor rule"
+                    );
+                    assert_eq!(&other != acknowledged.value(), conflict);
+                    let malformed = CoveragePage {
+                        fence: own,
+                        saturated: true,
+                        entries: encode_entries(&[entry(key_on(0, pages, 1))]),
+                        ..CoveragePage::default()
+                    };
+                    plant(0, &malformed);
+                    probe.reject(1);
+                    hold(owner, entry(key_on(0, pages, 0)));
+                    hold(owner, entry(key_on(1, pages, 1)));
+                    let fencing = owner.coverage_mut().unwrap();
+                    known = [fencing.known(0).cloned(), fencing.known(1).cloned()];
+                    phase = 2;
+                }
+                let exit = duties.turn(owner, now);
+                assert!(
+                    phase < 2 || duties.acknowledged().is_empty(),
+                    "behind the lost write nothing is acknowledged"
+                );
+                if exit.is_some() {
+                    assert_eq!(phase, 2, "the job of the two re-reads");
+                    let report = owner.authority_report();
+                    assert_eq!(
+                        (report.state, report.withdrawal),
+                        authority,
+                        "conflict {conflict}: the turn that adopts the job reports page 1's regression alone"
+                    );
+                    let fencing = owner.coverage_mut().unwrap();
+                    assert_eq!(
+                        fencing.cover_reread(0).err(),
+                        Some(Withdraw::Malformed { page: 0 }),
+                        "the fencing answers the first reply's refusal"
+                    );
+                    assert_eq!(
+                        [fencing.known(0).cloned(), fencing.known(1).cloned()],
+                        known,
+                        "neither reply is a write basis"
+                    );
+                    assert!(duties.page_next.is_empty(), "no continuation");
+                    let ending = duties.ending_status().and_then(|status| status.entry);
+                    let ending = ending.expect("the ending status holds the tenure's entry");
+                    assert_eq!(
+                        (ending.shard.get(), ending.volume.as_str()),
+                        (7, "vol-0123456789abcdef0"),
+                        "the entry of the fixture's shard and volume"
+                    );
+                    assert_eq!(
+                        (ending.withdrawal, ending.watermark),
+                        (withdrawal, Watermark::Clear),
+                        "the regression is the fencing's, and the client's alarm stays clear"
+                    );
+                    let catalog = catalog();
+                    let (firing, _) = report_rows_firing(ending);
+                    let fired: Vec<_> = (firing.iter())
+                        .map(|(id, count)| (id.as_str(), severity(&row(&catalog, id)), *count))
+                        .collect();
+                    assert_eq!(fired, rows, "conflict {conflict}");
+                    observed = true;
+                }
+                exit
+            },
+        );
+        assert!(observed, "the turn returned the exit");
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
+        assert_eq!(
+            *probe.log.borrow(),
+            [(true, 1), (true, 0), (true, 1), (false, 0), (false, 1)],
+            "page 1's lost write, the two refused writes of one job and their re-reads of the next, and no write behind"
+        );
+    });
 }
 
 /// A coverage step that fails after the authority withdrew takes the authority's exit: on a flip the adopting turn
