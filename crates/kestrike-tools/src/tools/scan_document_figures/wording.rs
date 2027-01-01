@@ -59,10 +59,11 @@ static NUMBER: LazyLock<Regex> =
 static APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^(?:\d+(?:st|nd|rd|th)|\d+(?:\.\d+){2,})[.,]*$"));
 
-/// A number beside the unit that makes it a time, a rate or a share.
+/// A number beside the unit that makes it a time, a rate or a share. The number of a share begins where no word and no
+/// other number stands ahead of it, so the digits that end a name, as in `SHA-256 of the file`, are none.
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b)",
+        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})|(?:^|[^\w.,-])[\d.,_-]*\d (?:of (?:\d|a hundred\b|its\b|the\b|raw\b)|in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b))",
     ))
 });
 

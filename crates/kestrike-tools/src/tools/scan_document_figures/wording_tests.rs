@@ -66,6 +66,29 @@ fn a_sentence_with_no_word_of_a_run_or_no_time_rate_or_share_is_no_reading() {
     }
 }
 
+/// A count and a word of a run stand in each sentence of the first list, so the digits that end a name ahead of `of` or
+/// `in` decide there. The shares of the second end in such digits too, behind a number that a hyphen or a low line
+/// goes through or behind a bracket.
+#[test]
+fn the_digits_at_the_end_of_a_name_make_no_share() {
+    for text in [
+        "Record the SHA-256 of the file as read, and keep 2 copies.",
+        "Of 2 files the SHA-256 of its first was kept.",
+        "The 2 sums were a SipHash-1-3 of the key.",
+        "The 2 pages were read by step P1 of the guide.",
+        "The 2 keys were AES-256 in 1,000 blocks.",
+    ] {
+        assert!(!refused(text), "{text}");
+    }
+    for text in [
+        "Of the gets 11-22 of 100 were late.",
+        "The gets were late (3 of the reads).",
+        "Of the gets 11_000 of 100_000 were late.",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+}
+
 #[test]
 fn a_run_told_in_words_or_in_names_holds_no_figure() {
     for text in [
