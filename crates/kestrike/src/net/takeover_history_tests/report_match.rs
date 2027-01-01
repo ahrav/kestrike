@@ -3433,3 +3433,59 @@ fn a_unit_the_harness_landed_again_counts_no_longer_and_one_left_flipped_counts(
     assert!(stop.starts_with(&gained), "{name}: {stop}");
     assert!(world.loads.is_empty(), "{name}: no load is noted");
 }
+
+/// The note of an undecided account bears no commit row out. Two objects stand on saturated pages, a load converts
+/// both and stops ahead of its commit, so its note counts two omitted and nothing installed and holds its account as
+/// undecided, and a commit row of two stands for it all the same. The row's count meets the note's, and the load has
+/// no credit: both objects are lost, and the leg of the commit fails the row by name. With the account decided the
+/// same rows and the same counts leave both objects omitted. The last history is a run whose load lost and left out
+/// nothing, with the account of its note set to undecided by hand.
+#[test]
+fn a_commit_row_of_a_load_whose_account_is_undecided_has_no_credit() {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    for staged in [true, false] {
+        let mut world = World::new(2, false);
+        let page = |n| Event::PageSaturated {
+            n,
+            tenure: Tenure::INITIAL,
+        };
+        world.events.extend([1, 2].map(page));
+        let (tenure, cut, left_out) = (Tenure { g: 3, a: 10 }, CUT, 2);
+        let mut load = note(tenure, world.events.len());
+        (load.staged, load.report.warm.omitted) = (staged, left_out);
+        world.loads.push(load);
+        let named = Some(cut);
+        world.events.push(Event::Activate { tenure, cut: named });
+        world.events.push(Event::Loaded {
+            tenure,
+            cut,
+            left_out,
+        });
+        let tie = judge_committed(&world.events, &world.loads);
+        if staged {
+            assert_eq!(world.credited().len(), 1);
+            assert_eq!(account(world.judged_history()).omitted.len(), 2);
+            assert_eq!(tie, Ok(()));
+            continue;
+        }
+        assert_eq!(world.credited(), BTreeSet::new());
+        let judged = violated(world.judged_history());
+        assert_eq!(judged, (Obligation::Restart, lost));
+        assert_eq!(violated(tie), (Obligation::Restart, COMMITTED));
+    }
+
+    // No sound run writes the row beside such a note: the owner says that a load committed only where it holds
+    // the load's account as decided. A run whose load lost and left out nothing fails by the leg's name.
+    let mut world = World::new(4, false);
+    let served = serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        assert!(serving.owner.warm_committed() && serving.owner.warm_decided());
+        serving.read_all(world)
+    });
+    assert_eq!(served, [1, 2, 3, 4], "premise: C serves each object");
+    assert!(world.judged().is_ok(), "premise: the run is sound");
+    assert!(world.loads[0].staged, "premise: the note of a commit");
+    world.loads[0].staged = false;
+    assert_eq!(world.credited(), BTreeSet::new());
+    assert_eq!(violated(world.judged()), (Obligation::Restart, COMMITTED));
+}
