@@ -2,7 +2,9 @@
 //! to a literal worked by hand in the raw volume case's form. The ask's cases run it over the scripted
 //! driver, one service call a step and two in a step that takes a request behind an ask that ended with no
 //! answer, on a clock that reads one millisecond further at each read, and count the page commands, the
-//! list reads and the admin polls the driver took beside each answer.
+//! list reads and the admin polls the driver took beside each answer. One case also counts each entry into
+//! the service closure, which a call with no native call behind it leaves no other trace of, and withholds
+//! one read of the clock by its number.
 
 use std::cell::Cell;
 
@@ -126,6 +128,12 @@ struct Rig {
     reads: Cell<u32>,
     /// While set, the clock gives no reading.
     blind: Cell<bool>,
+    /// The clock's read, counted from 0, that gives no reading while every other read gives one:
+    /// `u32::MAX` for none.
+    missing: Cell<u32>,
+    /// The entries into the service closure so far: each call the ask makes of its service, whatever
+    /// native call the driver makes inside it.
+    entries: Cell<u32>,
     /// The clock's read, counted from 0, ahead of which a second holder of the handle publishes that many
     /// readings the ask did not request.
     strays: Cell<(u32, u32)>,
@@ -153,6 +161,8 @@ impl Rig {
             now_us: Cell::new(1_000),
             reads: Cell::new(0),
             blind: Cell::new(false),
+            missing: Cell::new(u32::MAX),
+            entries: Cell::new(0),
             strays: Cell::new((u32::MAX, 0)),
             unstated: false,
         }
@@ -167,10 +177,13 @@ impl Rig {
             now_us,
             reads,
             blind,
+            missing,
+            entries,
             strays,
             unstated,
         } = self;
         let service = || {
+            entries.set(entries.get() + 1);
             disk.service();
             if *unstated {
                 handle.0.list(false);
@@ -178,7 +191,8 @@ impl Rig {
         };
         let clock = || {
             let (at, count) = strays.get();
-            if reads.replace(reads.get() + 1) == at {
+            let read = reads.replace(reads.get() + 1);
+            if read == at {
                 for _ in 0..count {
                     // A request of the second holder, consumed as a service call would consume it, and its
                     // publication: a reading that answers no request of the ask.
@@ -187,7 +201,7 @@ impl Rig {
                     handle.0.publish(stray, Err(StatisticsFailure::Refused(-5)));
                 }
             }
-            (!blind.get()).then(|| now_us.replace(now_us.get() + 1_000))
+            (!blind.get() && read != missing.get()).then(|| now_us.replace(now_us.get() + 1_000))
         };
         ask.step(request, service, clock)
     }
@@ -820,4 +834,86 @@ fn a_page_waits_for_a_list_read_the_native_layer_holds_and_gets_no_answer_behind
         (rig.step(Some(&behind)), taken()),
         (Step::Unanswered, [2, 2, 4])
     );
+}
+
+/// The ask enters its service call as often as each kind of step states, and an `open` whose second clock
+/// reading is missing asks the driver for no page. The rig counts each entry into the service closure,
+/// beside the page commands the driver took, and its clock withholds one read by its number. A step with
+/// no request enters the service 0 times. A request refused ahead of the driver, here one past its
+/// deadline, enters it 0 times and submits no page command. The step that takes an ordinary request enters
+/// it once and submits the request's one page command, and each later step of that request enters it once
+/// and submits none. An ordinary `open` whose second reading of the clock, the stamp of its request, is
+/// missing enters the service 0 times and submits no command; it is answered `unasked` in the clock's
+/// words, behind two reads of the clock. Behind an ask that ended with no answer, whose page command has
+/// ended since and whose list read is taken, the step that takes a request enters the service twice and
+/// submits the request's one page command, and an `open` whose second reading is missing enters it once,
+/// for the look at the earlier receipt, and submits no command. The two rows behind an ask that ended
+/// with no answer hold these counts and no answer: the case states nothing of what such a request is
+/// answered. No row publishes the loss of the device. An ask that made a service call ahead of a refusal's
+/// return would enter the service on the refused row, where the driver's call log shows no native call,
+/// and one that stamped a request with its first reading again would take the `open` whose second reading
+/// is missing and submit its page command.
+#[test]
+fn each_kind_of_step_enters_the_service_as_often_as_it_states_and_a_missing_second_reading_asks_no_page()
+ {
+    // The entries into the service closure and the page commands the driver took.
+    let counted = |rig: &Rig| (rig.entries.get(), taken()[0]);
+    let open = request(Edge::Open, 5_000_000);
+    let clockless = || {
+        stated(
+            "open",
+            "unasked",
+            "the owner's clock gave no reading for the request",
+        )
+    };
+
+    let mut rig = Rig::new("entries-refused");
+    assert_eq!((rig.step(None), counted(&rig)), (Step::Idle, (0, 0)));
+    rig.now_us.set(10_000_000);
+    let passed = stated(
+        "open",
+        "unasked",
+        "the request's deadline had passed when the owner took it",
+    );
+    let refused = rig.step(Some(&request(Edge::Open, 9_999_999)));
+    assert_eq!((refused, counted(&rig)), (passed, (0, 0)));
+
+    let mut rig = Rig::new("entries-ordinary");
+    assert_eq!((rig.step(Some(&open)), counted(&rig)), (Step::Open, (1, 1)));
+    assert_eq!((rig.step(None), counted(&rig)), (Step::Open, (2, 1)));
+    let answered = (rig.step(None), counted(&rig));
+    assert!(
+        matches!(answered, (Step::Answered(_), (3, 1))),
+        "{answered:?}"
+    );
+    assert_eq!((rig.step(None), counted(&rig)), (Step::Idle, (3, 1)));
+
+    let mut rig = Rig::new("entries-unstamped");
+    rig.missing.set(1);
+    let unstamped = (rig.step(Some(&open)), counted(&rig), rig.reads.get());
+    assert_eq!(unstamped, (clockless(), (0, 0), 2));
+
+    // An ask that ended with no answer, over a page command that stayed out; the command then ends and its
+    // list read is taken by two service calls of the case's own, as the owner's turn makes them.
+    let silent = |case: &str| {
+        let mut rig = Rig::new(case);
+        hold(true);
+        assert_eq!(rig.step(Some(&open)), Step::Open);
+        rig.now_us.set(7_000_001);
+        assert_eq!((rig.step(None), counted(&rig)), (Step::Unanswered, (2, 1)));
+        hold(false);
+        rig.disk.service();
+        rig.disk.service();
+        let ended = rig.ask.silent.map(|earlier| rig.handle.ended(earlier));
+        assert_eq!((ended, rig.handle.listing()), (Some(true), false), "{case}");
+        rig
+    };
+    let behind = request(Edge::Open, 12_000_000);
+    let mut rig = silent("entries-behind-silent");
+    let _ = rig.step(Some(&behind));
+    assert_eq!(counted(&rig), (4, 2), "a request taken behind a silent ask");
+    let mut rig = silent("entries-unstamped-behind-silent");
+    rig.missing.set(rig.reads.get() + 1);
+    let _ = rig.step(Some(&behind));
+    assert_eq!(counted(&rig), (3, 1), "a missing second reading behind one");
 }
