@@ -327,7 +327,8 @@ the base's output lacks is the change's, you still report a finding that both
 print, and an incomplete comparison is no pass.
 
 The chaos rule of `AGENTS.md` runs the validator and the judges' cases after a
-change to any shared input. At a tip with a contract, shared inputs are the
+change to any shared input: the validator where the tip holds the ledger, and the
+cases where it holds the judges' library. At a tip with a contract, shared inputs are the
 tools crate's sources and build inputs and the files in the harness and judge
 digests, including the launcher, manifests, lockfile, Cargo configuration,
 toolchain file and workflow pin, the ledger and project, the checked claim

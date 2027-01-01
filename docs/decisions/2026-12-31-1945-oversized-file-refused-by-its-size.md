@@ -27,9 +27,16 @@ up to the limit before it could refuse. A declaration, an inventory or a
 receipt one byte over it cost that memory for a refusal that the file's
 status already gives.
 
-What a caller reads: the sentence is the one it was, "it holds more than
-<limit> bytes", from every caller of both readers, the lane tools and
-`workload-inputs` among them. One ending changes. Where the buffer found no
-room below the limit, an oversized file ended as "<n> more bytes do not fit
-in memory", which ends some commands as a crash; it now ends by the limit's
-sentence, as a refusal of the file.
+What a caller reads: each of the two readers keeps the sentence it had, "it
+holds more than <limit> bytes", and each caller keeps what it makes of that
+sentence. The lane tools and `workload-inputs` print it. `read_or_none` of
+`evidence.rs` in that directory, which reads the files a receipt binds,
+takes a file that the reader refuses for one that is absent or changed, so
+credit answers `unbound-input` and says that the file "changed since the
+receipt or is missing". One ending changes. Where the buffer found no room
+below the limit, the reader ended an oversized file as "<n> more bytes do
+not fit in memory", which each caller keeps apart from a refusal of the file
+and which ends some commands as a crash. The reader now ends it by the
+limit's sentence, and the caller by its answer to that: a refusal of the
+file, and for a file that a receipt binds the refusal `unbound-input` in the
+place of the fault.
