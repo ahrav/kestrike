@@ -928,10 +928,16 @@ impl ExtentAllocator<'_> {
             .root
             .payload_units
             .min(start.saturating_add(u64::from(len)));
-        (start..end).fold(0, |mask, unit| {
-            let free = self.space[(unit / 64) as usize] >> (unit % 64) & 1;
-            mask | u128::from(free) << (unit - start)
-        })
+        if end <= start {
+            return 0;
+        }
+        let (first, low) = ((start / 64) as usize, start % 64);
+        let words = &self.space[first..=((end - 1) / 64) as usize];
+        let held = |at: usize| words.get(at).map_or(0, |word| u128::from(*word));
+        let free = (held(0) | held(1) << 64) >> low;
+        // A span that reaches a third word begins inside its first one.
+        let free = free | if low > 0 { held(2) << (128 - low) } else { 0 };
+        free & u128::MAX >> (128 - (end - start))
     }
 
     pub(crate) fn payload_units(&self) -> u64 {

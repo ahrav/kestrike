@@ -39,8 +39,17 @@ impl Units {
     }
 }
 
-/// Every summary node of `allocator` holds the unit reading of its span.
+/// Every summary node of `allocator` holds the unit reading of its span, and the free units of a span read as its units
+/// do one by one: from each start, over no unit, one, one word with a unit less and more, and the two words of a mask.
 fn summaries_equal_the_unit_reading(allocator: &ExtentAllocator<'_>, units: &Units, step: &str) {
+    for start in 0..units.0.len() + 2 {
+        for len in [0, 1, 63, 64, 65, 127, 128] {
+            let free = |at: &usize| units.0.get(start + at).copied().unwrap_or(false);
+            let read = (0..len).filter(free).fold(0, |mask, at| mask | 1u128 << at);
+            let mask = allocator.free_in(start as u64, len as u32);
+            assert_eq!(mask, read, "{len} units from unit {start} after {step}");
+        }
+    }
     for level in 0..allocator.levels() {
         for node in 0..allocator.nodes(level) {
             let n0 = node * span(level);
