@@ -1486,7 +1486,7 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::device::spdk::withheld_tests::the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once` |
 | `--test storage_unit` | `storage::readiness_tests::every_production_readiness_word_writer_is_named` |
 | `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
-| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
+| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own top
 directory, or to call `oracle::guard_tests::workspace`. Follow each

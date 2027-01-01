@@ -374,6 +374,18 @@ change that adds such a control to a record or takes one out changes the
 table. `verify-receipts admit` requires the
 control's violation text to equal its `control_text` at the time it runs.
 
+A case can end ahead of its search. Its `quint.log` then holds
+`[TLC] Compiling to TLA+ (via Apalache)...`, no line of TLC's, and a bare
+`error: error` at its end. Such a case says nothing about its model. The word is
+all that Quint prints of a failed answer of the Apalache server, which
+translates the model. The runner has Quint's client log that answer: read the
+last `ended with status: code=N details="..."` above the word. `N` is a gRPC
+status. 13 with no text is an exception inside the server, such as a stack that
+ran out. The runner gives the server's threads 8 MiB of stack through
+`JVM_ARGS`, ahead of the caller's own words there, so a caller's `-Xss` counts.
+A case that did not pass keeps the server's log under `_apalache-out` in its
+directory.
+
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
 runner's `judge` reads from each passing TLC case's retained `quint.log` with
@@ -18109,10 +18121,33 @@ Abstractions:
   polling side that took no step for a while, which the free scheduler
   covers.
 - `leave` is the end of the polling side's thread, whatever its release
-  returned. A stop whose polling thread unwound outside a turn runs neither
-  section and resumes the thread's panic: the model has that end as a
-  schedule with no `settle` behind `leave`, in which a caller that waits
-  returns at its own deadline.
+  returned. Behind a polling thread that unwound outside a turn, a stop is
+  decided by a containment's notice and not by the thread's park. With no
+  notice told, the stop joins the thread, runs neither section and resumes
+  the thread's panic: the model has that end as a schedule with no `settle`
+  behind `leave`, in which a caller that waits returns at its own deadline.
+  With a notice told, the stop returns contained with no join and no
+  release, whether the thread then parks or leaves: the model has those
+  ends as `contain` and then `hold`, and as `contain` and then `leave`,
+  each with no `settle`. A notice can be told while the thread unwinds. A
+  port that the thread still held started asks the supervisor to contain
+  from its drop where its stop stays unproven, and behind a supervisor
+  that returns the thread goes on with its unwind. A recovery of the port
+  that unwound leaves its watchdog's deadline running until the burst has
+  dropped, behind the port's own stop, and an expiry there tells a notice
+  from the watchdog's thread. Behind its caught unwind the thread then
+  asks whether its network function is still in reach, and only where it
+  is does the rig select the end. With no starter's hold in its rig, as in
+  the public start's, the thread contains the shell and parks, and `hold`
+  stands there for the thread's own park. With one, as in the client
+  program's, the thread arms that hold, tells no notice and resumes its
+  panic. Where the function is shown quiet, the thread arms nothing and
+  resumes its panic under either rig. A notice told earlier, as by the
+  port's drop or by the recovery's watchdog, stands for the stop's caller
+  whatever the rig. A stop
+  that joins a thread that returned is `settle`, which over a release with
+  no proven stop contains the shell itself and keeps that release in its
+  report.
 - The model checks no liveness. That a polling side stalled in a recovery of
   the port or in a watched step of the release, from the registration's undo
   to the environment's finish, is contained is that watchdog's deadline,
