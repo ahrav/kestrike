@@ -186,7 +186,7 @@ fn a_missing_part_reads_unavailable(entry: Build) {
             "an empty part reads every field of the driver unavailable, never zero"
         );
         // Each row removes one part and names the one field that then reads unavailable; the rest stay at `full`.
-        let rows: [(&str, Observed, VolumeEntry); 10] = [
+        let rows: [(&str, Observed, VolumeEntry); 11] = [
             (
                 "enumeration",
                 Observed {
@@ -298,6 +298,19 @@ fn a_missing_part_reads_unavailable(entry: Build) {
                 },
                 VolumeEntry {
                     spent: empty.spent,
+                    ..full
+                },
+            ),
+            // The count alone is missing, beside a stated `store_silent`: an owner that states a zero for a
+            // missing count where the driver's other counts are stated fails this row.
+            (
+                "unanswered",
+                Observed {
+                    unanswered: None,
+                    ..observed
+                },
+                VolumeEntry {
+                    unanswered: None,
                     ..full
                 },
             ),

@@ -17,7 +17,7 @@ use super::super::super::cell::exercise::{
     Ended, Exercise, caused_end_record, end_record, ending, last_start, opening,
     pending_end_record, record_name,
 };
-use super::super::super::cell::inputs::Reader;
+use super::super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::ops::{Op, Request};
@@ -244,6 +244,42 @@ pub(super) fn repeated(
     (exit, !out.is_empty())
 }
 
+/// `handoff` of a landed transfer asked once more while the unit of `cycle` lives, with the ask taken away. No end record
+/// stands at its first look. The record `other` then takes the name, and the owner's own `clean` one replaces it ahead of
+/// the second look, at which the unit is gone.
+fn overwritten(
+    cycle: &Cycle,
+    (other, clean): (&str, &str),
+    store: &dyn Fn(&Path) -> Result<Stored, String>,
+) -> (i32, bool) {
+    std::fs::remove_file(cycle.dir().join(record_name(ASK, 1))).unwrap();
+    let ends = |end: &str| {
+        state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+    };
+    let (gone, stood) = (AtomicBool::new(false), AtomicBool::new(false));
+    let look = |_: bool| {
+        if stood.load(Ordering::Acquire) {
+            ends(clean);
+            gone.store(true, Ordering::Release);
+        }
+    };
+    let mut pause = |_: Duration| {
+        assert!(!stood.swap(true, Ordering::AcqRel), "one wait");
+        ends(other);
+    };
+    let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
+    let mut out = Vec::new();
+    let exit = transfer(
+        &cycle.exercise,
+        (own_euid(), STANDBY, None),
+        (&mut unit, store, &look),
+        (&mut clock_us, &mut pause),
+        &mut out,
+    );
+    assert!(stood.load(Ordering::Acquire), "the other end stood");
+    (exit, !out.is_empty())
+}
+
 /// The second host starts over a copy of the former's store and medium, and `asks` runs beside its tenure.
 pub(super) fn succeeded<T: Send>(
     (from, media, threaded): (&Cycle, &Media, bool),
@@ -457,6 +493,20 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         }
         let clean = end_record(base, 1, Ended::Clean);
         let left = |_: &Path| unlocked(Ok(handed));
+        let launch = Some(Launch {
+            id: "b".repeat(32),
+            state: (1, 1),
+        });
+        let elsewhere = Base {
+            launch,
+            ..base.clone()
+        };
+        let other = caused_end_record(&elsewhere, 1, "Exit::Rerun(Unwound)").unwrap();
+        assert_eq!(
+            overwritten(&former.cycle, (&other, &clean), &left),
+            (0, true),
+            "another launch's end stood at the name during the wait"
+        );
         assert_eq!(again(&former.cycle, Some(&clean), None, &left), (0, true));
         let twice = repeated(&former.cycle, None, &unread);
         assert_eq!(twice, (1, false), "a handoff that ended is asked no more");

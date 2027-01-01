@@ -1,15 +1,34 @@
 //! The gated check's result and its lines: the cell's object with the format version as text, the reading's
 //! fact where the cell passes, and the statuses that print nothing.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
-use super::super::cell::commands::own_euid;
-use super::super::cell::measure::tagged;
-use super::check::{READING_TAG, Read, Witness, check_by, printed, resulted};
+use super::super::cell::binding::Host;
+use super::super::cell::commands::{self, Var, own_euid};
+use super::super::cell::exercise::{Exercise, record_name};
+use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::ops::Op;
+use super::super::cell::owner::Opened;
+use super::super::cell::pattern::Pattern;
+use super::super::cell::rules::{Arm, Opening};
+use super::super::cell::state;
+use super::check::{
+    Held, READING_TAG, Read, Witness, check_by, check_under, checked_for, connected, listened,
+    printed, resulted,
+};
+use super::commands_tests::rebooted;
+use super::crash::filled;
+use super::crash_tests::{Changing, Cycle, check_with, fill, tenure_over, untouched};
+use super::instants::{Given, crashless};
+use super::owner_tests::{Doubled, rig, shape};
 use super::reading::{UNREAD, UNSTORED};
+use crate::storage::owner_fixture::TestPlatform;
 
 fn cell(ok: bool, reason: &str) -> Value {
     json!({
@@ -350,5 +369,402 @@ fn a_check_of_the_reading_refuses_a_point_under_either_arm() {
         let mut out = Vec::new();
         let ended = check_by(&var, own_euid(), cell, &mut out);
         assert_eq!((ended, runs.get(), out.len()), (2, 0, 0), "{arm:?}");
+    }
+}
+
+/// A state directory of the case's own, of mode 0700 exactly as the cell admits one, that holds an entry at each
+/// name of `entries`: a directory where the name ends in `/`, a regular file elsewhere.
+fn laid(root: &Path, row: usize, entries: &[&str]) -> std::path::PathBuf {
+    let state = root.join(format!("state-{row}"));
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for entry in entries {
+        match entry.strip_suffix('/') {
+            Some(name) => std::fs::create_dir(state.join(name)).unwrap(),
+            None => std::fs::write(state.join(entry), "{}\n").unwrap(),
+        }
+    }
+    state
+}
+
+/// NO-CRASH-CYCLE, by the listing. A state directory that holds `cell-armed`, `cell-instant`, `cell-reuse` or
+/// `cell-ask` at a start's ordinal ends the case with 2 and no line, with the cell's check not run: under
+/// either arm, with a
+/// state's word, with a crash's word under the control arm and with none. The refusal names the record, the
+/// first kind's by its lowest ordinal, and the crash exercise's case. A listing that does not read ends the
+/// case the same way: a name under such a prefix with no ordinal, an ordinal of 0 among them, and an entry at
+/// a record's name that is no regular file. A staging name and the records that a cycle of the reading exercise
+/// holds refuse nothing, and the cell's check then runs once; so it does over a directory that the cell does
+/// not admit, whatever it holds, which the cell's own admission refuses.
+#[test]
+fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_and_over_a_listing_that_does_not_read()
+ {
+    let whole = printed_by(&[&cell(true, "Warm").to_string()], &["{}"]);
+    let root = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "gated-check", 0o700);
+    let case = "storage::device::spdk::hardware_tests::gated::crash::check";
+    let judged =
+        format!(": {case} judges a crash exercise's cycle, and this check gives it no verdict");
+    let stands = |name: &str| Some(format!("{name} stands{judged}"));
+    let unlisted = |kind: &str, why: &str| Some(format!("the {kind} records: {why}"));
+    let reading = [
+        "cell-start.1",
+        "cell-tenure.1",
+        "cell-open.1",
+        "cell-ready.1",
+        "cell-start.2",
+        "cell-check.2",
+        "cell-writes",
+        "cell-reading",
+        "cell-trip",
+    ];
+    let rows: [(&str, &[&str], Option<String>); 11] = [
+        ("an armed record", &["cell-armed.1"], stands("cell-armed.1")),
+        (
+            "an owner's record of a hold or of an ask",
+            &["cell-start.1", "cell-instant.1"],
+            stands("cell-instant.1"),
+        ),
+        (
+            "a reuse record at a later start",
+            &["cell-start.1", "cell-start.2", "cell-reuse.2"],
+            stands("cell-reuse.2"),
+        ),
+        (
+            "an ask that no owner answered",
+            &["cell-start.1", "cell-ask.1"],
+            stands("cell-ask.1"),
+        ),
+        (
+            "the first kind's lowest ordinal",
+            &[
+                "cell-reuse.1",
+                "cell-instant.1",
+                "cell-armed.3",
+                "cell-armed.2",
+            ],
+            stands("cell-armed.2"),
+        ),
+        (
+            "a name with no ordinal",
+            &["cell-instant.x"],
+            unlisted("instant", "a name under cell-instant. holds no ordinal"),
+        ),
+        (
+            "an ordinal of 0",
+            &["cell-armed.0"],
+            unlisted("armed", "a name under cell-armed. holds no ordinal"),
+        ),
+        (
+            "a directory at a record's name",
+            &["cell-reuse.1/"],
+            unlisted("reuse", "cell-reuse.1 is no regular file"),
+        ),
+        ("a staging name", &["cell-armed.1.tmp"], None),
+        ("the records of a reading's cycle", &reading, None),
+        ("no entry", &[], None),
+    ];
+    let words = [
+        (None, None),
+        (Some("control"), None),
+        (Some("event"), Some("segment-write")),
+        (Some("control"), Some("payload-write-outstanding")),
+    ];
+    let checked = |state: &Path, (arm, instant): (Option<&str>, Option<&str>)| {
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_STATE" => Some(state.as_os_str().to_owned()),
+            "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
+            "KESTRIKE_CELL_INSTANT" => instant.map(OsString::from),
+            _ => None,
+        };
+        let runs = Cell::new(0);
+        let cell = |printed: &mut Vec<u8>, _: &Witness| {
+            runs.set(runs.get() + 1);
+            printed.extend_from_slice(&whole);
+            0
+        };
+        let mut out = Vec::new();
+        let ended = check_by(&var, own_euid(), cell, &mut out);
+        (ended, runs.get(), out.is_empty())
+    };
+    let laid_rows = rows.len();
+    for (row, (what, entries, refusal)) in rows.into_iter().enumerate() {
+        let state = laid(&root, row, entries);
+        assert_eq!(crashless(&state).err(), refusal, "{what}: the refusal");
+        let ended = match refusal {
+            Some(_) => (2, 0, true),
+            None => (0, 1, false),
+        };
+        for given in words {
+            assert_eq!(
+                checked(&state, given),
+                ended,
+                "{what} under {given:?}: the exit, the runs of the cell's check and no line"
+            );
+        }
+    }
+    let other = laid(&root, laid_rows, &["cell-armed.1"]);
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o750)).unwrap();
+    for given in words {
+        assert_eq!(
+            checked(&other, given),
+            (0, 1, false),
+            "a directory of another mode under {given:?}: the cell's check runs, and its admission refuses"
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The words of a gated check of `exercise` in the state directory `dir`, with the arm's word and the
+/// instant's word where one is given.
+fn worded(
+    exercise: &Exercise,
+    dir: &Path,
+    (arm, instant): (Option<&str>, Option<&str>),
+) -> impl Fn(&str) -> Option<OsString> {
+    let base = &exercise.base;
+    let mut words = vec![
+        ("RUN", base.run.clone()),
+        ("CYCLE", base.cycle.to_string()),
+        ("DEVICE", "/dev/nvme1n1".to_owned()),
+        ("BYTES", base.bytes.to_string()),
+        ("STATE", dir.to_str().unwrap().to_owned()),
+        ("LIMIT_S", "2".to_owned()),
+        ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+        ("WORKLOAD", exercise.workload.to_str().unwrap().to_owned()),
+        ("SEED", exercise.seed.to_string()),
+        ("KEYS", exercise.keys.to_string()),
+    ];
+    words.extend(arm.map(|arm| ("ARM", arm.to_owned())));
+    words.extend(instant.map(|instant| ("INSTANT", instant.to_owned())));
+    move |name: &str| {
+        let short = name.strip_prefix("KESTRIKE_CELL_")?;
+        let (_, value) = words.iter().find(|(word, _)| *word == short)?;
+        Some(value.into())
+    }
+}
+
+/// `composed` runs the gated check as its command composes it, over the cell's own check of `exercise` in the
+/// directory that check holds, with the command's two seams, where the owner's answer to a read of `miss` is
+/// a miss. The cell's check runs with no rule on its caller, so the case runs as any user in any PID
+/// namespace. It returns the exit, the lines, the lines that the cell's check wrote and how often that check
+/// ran, and notes in `sent` the act and the key of each request that the cell's check sent.
+fn composed(
+    exercise: &Exercise,
+    var: Var<'_>,
+    miss: Option<u64>,
+    sent: Option<&RefCell<Vec<(Op, u64)>>>,
+) -> (i32, String, String, u32) {
+    let (runs, lines) = (Cell::new(0), RefCell::new(Vec::new()));
+    let cell = |_: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
+        runs.set(runs.get() + 1);
+        let connect = |exercise: &Exercise, acts: &Pattern, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Changing {
+                call,
+                miss,
+                other: None,
+                sent,
+            })
+        };
+        let answers = listened(seen, Ok(exercise.base.clone()), commands::answering);
+        let seams = (answers, connected(seen, connect));
+        let booted = commands::Seen {
+            boot: None,
+            host_time: false,
+        };
+        let (held, owner) = (exercise.clone(), own_euid());
+        let exit = commands::checked_held(held, owner, &booted, seams, &mut clock_us, printed);
+        lines.replace(printed.clone());
+        exit
+    };
+    let mut out = Vec::new();
+    let exit = check_under(var, own_euid(), cell, &mut out);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+    (exit, text(out), text(lines.into_inner()), runs.get())
+}
+
+/// `exercise` under the arm that the word `arm` names, as the cell's reader of a command's exercise takes it.
+fn armed(exercise: &Exercise, arm: Option<&str>) -> Exercise {
+    Exercise {
+        arm: Arm::parse(arm).expect("an arm's word"),
+        ..exercise.clone()
+    }
+}
+
+/// NO-CRASH-CYCLE, over a cycle that the crash exercise's own commands left. Its `fill` was given no instant,
+/// so the cycle holds no armed record: the fill's ask and the owner's answer to it are its records of a crash
+/// exercise. Behind the kill, with the second start serving, the command exits 2 with no line and leaves no
+/// report, with the instant unset, under the control arm and under a state's word. The composition does so
+/// too where the owner answers the read of an owed key with a miss, and the cell's check does not run, so
+/// it refills nothing. The crash exercise's check over the same cycle and the same miss fails it as
+/// `check:missed-fill`. A check with no such refusal runs the cell's check here, which refills the key and
+/// passes the cycle: it prints a passing `RESULT` over the owed miss and leaves a report.
+#[test]
+fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exercise_s_check_fails()
+{
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut rig, &mut doubled);
+    let (_, sent, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
+    let stands = |kind: &str| dir.join(record_name(kind, 1)).is_file();
+    assert_eq!(
+        ["armed", "instant", "reuse", "ask"].map(stands),
+        [false, true, false, true],
+        "premise: the fill's ask and the owner's answer to it are the cycle's records of a crash exercise"
+    );
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let rigs = (&mut rig, &mut doubled);
+    let words = [
+        ("the instant unset", (None, None)),
+        ("the control arm", (Some("control"), None)),
+        ("a state's word", (None, Some("segment-write"))),
+    ];
+    let commands = |_: &std::sync::atomic::AtomicBool| {
+        let rows = words.map(|(what, given)| {
+            let var = worded(exercise, dir, given);
+            let mut out = Vec::new();
+            let exit = checked_for(&var, (own_euid(), (0, &Host::system())), &mut out);
+            let (over, lines, _, runs) = composed(&armed(exercise, given.0), &var, Some(key), None);
+            let report = state::read(dir, &record_name("check", 2)).unwrap();
+            let command = (exit, String::from_utf8(out).unwrap());
+            (what, command, (over, lines, runs), report)
+        });
+        (rows, check_with(exercise, Some(key), 2))
+    };
+    let (second, (rows, failing), _) =
+        tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    for (what, command, missed, report) in rows {
+        assert_eq!(
+            (command, missed, report),
+            ((2, String::new()), (2, String::new(), 0), None),
+            "{what}: the command's exit and lines; the composition's, over the owed key's miss, with the \
+             runs of the cell's check; and the report"
+        );
+    }
+    let (exit, result, report) = failing;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "the crash exercise's check over the same cycle and the same miss: {report}"
+    );
+}
+
+/// NO-CRASH-CYCLE, from inside the cell's check. The words name a state directory that the first look does
+/// not admit, a path at which nothing stands, and the cell's check holds the cycle's own directory, as it
+/// does where the first open fails and its own succeeds. The cycle is the crash exercise's of the case above,
+/// and the owner answers the read of an owed key with a miss. The command's seams list the crash exercise's
+/// records in the directory that the cell's check holds, ahead of its connection: the composition exits 2
+/// with no line, the cell's check ran once and wrote none, no request was sent and no report stands. With no
+/// listing in the seams the cell's check judges the cycle there: it prints a passing `RESULT` over the owed
+/// miss and leaves a report.
+#[test]
+fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_that_its_first_look_did_not_open()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut rig, &mut doubled);
+    let (_, sent, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
+    assert!(
+        crashless(dir).is_err(),
+        "premise: the cycle holds a record of a crash exercise"
+    );
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let rigs = (&mut rig, &mut doubled);
+    let commands = |_: &std::sync::atomic::AtomicBool| {
+        let absent = dir.join("no-directory");
+        let var = worded(exercise, &absent, (None, None));
+        let first = Held::admitted(&var, own_euid()).map(|held| held.is_some());
+        let sent = RefCell::new(Vec::new());
+        let over = composed(exercise, &var, Some(key), Some(&sent));
+        let report = state::read(dir, &record_name("check", 2)).unwrap();
+        (first, over, sent.into_inner(), report)
+    };
+    let (second, (first, over, sent, report), _) =
+        tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    assert_eq!(
+        first,
+        Ok(false),
+        "premise: the first look admits no directory and refuses nothing"
+    );
+    assert_eq!(
+        (over, sent, report),
+        ((2, String::new(), String::new(), 1), Vec::new(), None),
+        "the exit and the lines, the lines and the runs of the cell's check, the requests it sent, and the \
+         report"
+    );
+}
+
+/// A cycle that holds no record of a crash exercise keeps its verdict to the byte. The cell's standing fill
+/// wrote the pattern, and the gated check, with the instant unset and under the control arm, runs the cell's
+/// check once and prints that check's `RESULT` and `CLOCK` lines as they stand but for the format version,
+/// which it states as text. A refusal that took a record of every cycle for a crash exercise's would end
+/// this check with 2.
+#[test]
+fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a_crash_exercise() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut rig, &mut doubled);
+    let words = [
+        ("the instant unset", (None, None)),
+        ("the control arm", (Some("control"), None)),
+    ];
+    let commands = |_: &std::sync::atomic::AtomicBool| {
+        let mut line = Vec::new();
+        let sent = commands::filled_to(exercise, commands::remote, &mut line);
+        let rows = words.map(|(what, given)| {
+            let var = worded(exercise, dir, given);
+            (what, composed(&armed(exercise, given.0), &var, None, None))
+        });
+        (sent, rows)
+    };
+    let (first, (sent, rows), _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+    assert_eq!((first.open, sent), (Opened::Cold, 0), "{first:?}");
+    let stands = |kind: &str| dir.join(record_name(kind, 1)).exists();
+    assert_eq!(
+        ["armed", "instant", "reuse", "ask"].map(stands),
+        [false; 4],
+        "premise: the standing fill leaves no record of a crash exercise"
+    );
+    for (what, (exit, out, cell, runs)) in rows {
+        let result = super::crash_tests::tagged(&cell, "RESULT").expect("the cell's result");
+        let version = result["format_version"].as_u64().expect("a whole version");
+        let (number, text) = (
+            format!("\"format_version\":{version}"),
+            format!("\"format_version\":\"{version}\""),
+        );
+        assert_eq!(cell.matches(&number).count(), 1, "{what}: {cell}");
+        assert_eq!(
+            (exit, runs, out, result["ok"].as_bool()),
+            (0, 1, cell.replace(&number, &text), Some(true)),
+            "{what}: the exit, the runs of the cell's check, the lines and the cell's verdict"
+        );
     }
 }

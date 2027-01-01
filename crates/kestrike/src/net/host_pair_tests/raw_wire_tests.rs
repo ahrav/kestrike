@@ -2504,8 +2504,9 @@ fn a_rate_part_runs_on_the_slots_below_its_depth_whatever_ran_before() {
 /// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
 /// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
 /// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
-/// sticky and root's. A case writes, changes modes and removes by path, and below such a base no other account
-/// can put another entry on the way to one of those paths.
+/// sticky and root's, and a directory directly below a sticky one that its group or others can write stands on
+/// that one's mount, by the two mount IDs that `statx` reports. A case writes, changes modes and removes by path,
+/// and below such a base no other account can put another entry on the way to one of those paths.
 ///
 /// # Panics
 ///
@@ -2547,7 +2548,9 @@ fn cleared(files: &[&std::path::Path], dirs: &[&std::path::Path]) -> std::io::Re
 /// A base that another account can write and that is not sticky is refused before any entry is made below it,
 /// and the same directory closed to other accounts is taken. The case makes that base below its own directory,
 /// which no other user can enter, and removes what it made by name: a directory that holds an entry the case
-/// did not name is not removed, and that entry stays.
+/// did not name is not removed, and that entry stays. Where the case's own directory stands directly below a
+/// sticky directory that its group or others can write, the check takes the closed base only where `statx`
+/// reports the mount IDs of those two and they name one mount.
 #[test]
 fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made() {
     use std::os::unix::fs::PermissionsExt;
