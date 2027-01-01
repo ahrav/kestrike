@@ -5,12 +5,14 @@ use super::gate::{admitted_pairs, tick};
 use super::refused::taken_by;
 use super::rules::{gate_with, handoff};
 use super::*;
-use crate::failover::report::{RecoveryCheck, RecoveryNext};
+use crate::failover::report::HeldShape;
+use crate::failover::restart::{Check, Failed};
+use crate::host::agent::tests::refused_final;
 
 /// What an owner's hold leaves in its host's fresh report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hold {
-    /// An entry of the shard in phase `Held`, whose last restart was refused at its first Report.
+    /// The final entry of an incarnation whose restart was refused at its first Report, as the host builds it.
     Entry,
     /// No entry of the shard.
     Absent,
@@ -41,7 +43,9 @@ fn pair(action: &Action) -> (u64, u32) {
     (action.host.get(), action.shard.0.get())
 }
 
+/// The reading of one tick over reports and records that the product reads, and the actions it admitted.
 fn ticked(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> (Reading, Vec<Action>) {
+    world.assert_readable();
     let outcome = tick(gate, world, commands);
     let answers = outcome.decisions.iter().map(|decision| match decision {
         Decision::Accepted => Answer::Accepted,
@@ -88,20 +92,10 @@ fn hold(world: &mut World, hold: Hold, at: u32) {
     match hold {
         Hold::Entry => {
             let record = world.records[&shard(at)];
-            let held = VolumeEntry {
-                volume: record.active,
-                shard: record.shard,
-                phase: Some(Phase::Held),
-                recovery: Recovery {
-                    kind: Some(RecoveryKind::Restart),
-                    outcome: Some(RecoveryOutcome::Refused),
-                    check: Some(RecoveryCheck::FirstReport),
-                    next: Some(RecoveryNext::Hold),
-                    ..Recovery::UNAVAILABLE
-                },
-                ..bare("vol-0a", RecordedRole::Owner)
-            };
-            assert_eq!(held.encode().err(), None);
+            let run = crate::host::link::tests::run(7);
+            let last = refused_final(&record, run, Check::FirstReport(Failed(None)));
+            let held = last.entry.expect("the refusal's final entry");
+            assert_eq!(held.held_shape(), Some(HeldShape::Refusal));
             world.entries.insert(shard(at), held);
         }
         Hold::Absent => world.unreported.push(shard(at)),
@@ -116,7 +110,7 @@ fn hold(world: &mut World, hold: Hold, at: u32) {
 /// of shard 5, takes the shard over ahead of the third tick. A restart that holds with no entry and no takeover has two
 /// ticks more: an `Abandon` of it with a `Resume`, and one hold-alarm bound behind them.
 fn held_behind_the_canary(cap: u32, held: Hold, taken: bool) -> Vec<Reading> {
-    let mut world = World::new();
+    let mut world = World::new().current();
     let mut gate = gate_with(cap, 1);
     let (first, canary) = ticked(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     assert_eq!(first.admitted, [(1, 1)]);
@@ -255,7 +249,7 @@ fn under_a_cap_of_one_a_held_restart_with_no_entry_keeps_its_host_s_slot_behind_
 /// are of the five first ticks of the wave, each past the window of the one before it with every restart admitted
 /// there completed, and of a tick one hold-alarm bound behind them.
 fn held_ahead_of_the_wave(cap: u32, held: Hold) -> Vec<Reading> {
-    let mut world = World::new();
+    let mut world = World::new().current();
     let mut gate = gate_with(cap, 1);
     hold(&mut world, held, 5);
     let mut commands = vec![start(A, release(1, NEW))];

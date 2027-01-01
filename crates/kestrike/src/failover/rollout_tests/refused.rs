@@ -383,12 +383,26 @@ pub(super) fn color_a_admitting(last: (u64, u32)) -> (Gate, World, Vec<Action>, 
     (gate, world, pending, extra)
 }
 
-/// Writes shard `at`'s record one attempt on under `owner`, with `owner`'s entry at that tenure.
+/// Writes shard `at`'s record one attempt on under `owner`, with `owner`'s entry at that tenure behind a completed
+/// takeover. A standby that takes the shard leaves it with none, and the survey reads another host reserved for it.
 pub(super) fn taken_by(world: &mut World, at: u32, owner: u64) {
-    let mut taken = world.records[&shard(at)];
-    taken.owner = host(owner);
-    taken.attempts += 1;
+    let before = world.records[&shard(at)];
+    let owner = host(owner);
+    let taken = ShardRecord {
+        owner,
+        attempts: before.attempts + 1,
+        standby: before.standby.filter(|&standby| standby != owner),
+        ..before
+    };
+    assert_eq!(ShardRecord::decode(&taken.encode()), Ok(taken));
     world.put(taken);
+    world.entry(at).recovery = completed_by(Some(RecoveryKind::Takeover));
+    if taken.standby.is_none() {
+        let next = world.bystander(before.owner, owner);
+        world
+            .states
+            .insert(shard(at), (enrolling(next.get()), None));
+    }
 }
 
 /// The host recorded for shard `at` in the first color of the gate's record of members.
