@@ -11,32 +11,45 @@ known to have been met.
 `crates/kestrike/src/bind/mappings.rs`). A release removes the file that its
 locked read decoded. The kernel gives no unlink by identity, and a look at the
 name followed by an unlink of it leaves a gap. So the record moves to
-`mappings.removing` by a rename that replaces no entry, is compared there with
-the file that was read, and is unlinked there. An entry that is another file
-goes back to `mappings`, and so does the record where its unlink fails. The
-release then ends at its `mappings` step at exit 1: it restored the devices of
-the record that it read, and says nothing of the other one.
+`mappings.removing.<number>` by a rename that replaces no entry, is compared
+there with the file that was read, and is unlinked there. The number is the
+inode number of the file that was read, taken from its held descriptor ahead
+of the move. An entry that is another file goes back to `mappings`, and so does
+the record where its unlink fails. The release then ends at its `mappings`
+step at exit 1, and says nothing of the other one. Where the way back fails as
+well, the line states both causes and where the entry stands.
 
 - **What a crash leaves.** Between the move and the unlink the record stands
-  at `mappings.removing` alone. Each acquisition of the owner lock that may
-  write the directory puts it back ahead of its sweep of staging files
-  (`Mappings::returned_in`). So that crash reads as one ahead of the removal
-  did: a bind refuses with `AlreadyBound`, and a release restores once more
-  and removes the record.
-- **Two other records.** Where the move took another file and a third one
-  stands at `mappings` ahead of the way back, the rename refuses, since it
-  replaces no entry. The third file stays at `mappings` and the moved one at
-  `mappings.removing`. The release's line names `mappings.removing`, and why
-  the removal failed.
-- **Both names taken.** Where another record took `mappings` behind such a
-  crash, the lock moves neither, and each release ends at its `mappings` step
-  with both kept. A person rules on it: the tool cannot tell which of the two
-  the devices belong to.
-- **Weighed and not taken:** the displaced name of an exchanging write,
-  `mappings.displaced`, since an entry there waits for a person behind every
-  crash; a name with the process number, as the mark of the boot has it, since
-  nothing would put the record back; and the staging name, since the sweep
-  removes a whole record that stands there alone.
+  at the removal's name alone. The release had ended with each device by
+  then, so nothing waits for that record.
+- **The next lock ends the removal.** The name tells whose the file is:
+  nobody else gives a file the number of its own inode for a name. So each
+  acquisition of the owner lock that sweeps the directory unlinks an entry
+  whose own number is the one in its name (`Mappings::removals_ended`). It
+  publishes nothing, restores nothing and does not touch `mappings`. The
+  command then goes on as if that release had ended, so a fresh release
+  behind a cut converges as before.
+- **A file of another number refuses.** It was moved there in the place of
+  the record that the release had judged, or the directory is a copy.
+  Nothing shows that a release has judged it. The lock refuses (`RemovalRefusal`), whatever
+  stands at `mappings`, ahead of the sweep of staging files, of the mark of
+  the boot, of the record and of every driver, and moves nothing. A person
+  judges the file and moves it out. The help of the tool and the bind
+  runbook say how.
+- **The inode number alone.** A device number can change at a boot, and the
+  name has to be read behind one.
+- **Peers.** Another owner's release and bind read `mappings` alone, as
+  before. Where the entry is the release's own record its devices are free.
+  Where it is a record that somebody put at `mappings` while the release
+  ran, no other owner sees its claim.
+- **Weighed and not taken:** one fixed name with a way back to `mappings` at
+  the next lock, since a file there shows nothing of who put it there, and
+  an idle directory with a saved file at that name would get it as its
+  record; one fixed name over which each lock refuses, since a fresh release
+  behind a cut would no longer converge; the displaced name of an exchanging
+  write, `mappings.displaced`, which a reader of this directory already
+  knows as another thing; and the staging name, since the sweep removes a
+  whole record that stands there alone.
 
 **The state directory** (`admit_state_dir` and `Binder::release_found`,
 `release_expecting` and `release_identified` in
@@ -44,8 +57,10 @@ the record that it read, and says nothing of the other one.
 directory that its walk judged, held open, and the release takes the owner lock
 in that directory. A directory that takes the path in between is refused with
 `Lock`: it gets no `bind.lock`, and none of its staging files is swept. The
-two lookups that let a release answer `nothing to release` with no lock taken
-read the admitted directory as well.
+lookups that let a release answer `nothing to release` with no lock taken
+read the admitted directory as well. They look for a removal's name in its
+listing too, and behind them the path still has to name that directory, or
+the release refuses with `Lock`.
 
 **A `mappings` on a mount of its own** is refused by a release, for its own
 record and for another owner's, ahead of every driver write. A mount point
@@ -55,8 +70,9 @@ the record in place.
 **The look at another owner's older record** (`carried` in
 `Binder::released`). It asked whether the recorded volume's controller stands
 at the recorded address by a serial and an address that two reads of a class
-name gave. It now reads the serial once more on the function that it holds
-open there, as a release with `--record` does.
+name gave. It now holds the serial that the look found to the record's, and
+reads the serial once more on the function that it holds open there, as a
+release with `--record` does.
 
 **The open of a sysfs attribute** (`Host::attribute` in
 `crates/kestrike/src/bind/host.rs`), a `driver_override` among them, takes a
@@ -78,13 +94,15 @@ Limits. A release still writes `driver_override`, and the unbind and the bind
 of a driver, by the PCI address, as the entry of 2026-12-31 on the release that
 names an identity states. A bind opens its state directory again by the path
 behind the admission, and the rollback of a bind removes its own record by the
-name: neither is changed here. An entry that takes the name
-`mappings.removing` between the look there and the unlink is unlinked. No
-writer of the tree uses that name but the removal, under the owner lock.
+name: neither is changed here. An entry that takes the
+removal's name between the look there and the unlink is unlinked. No writer of
+the tree uses that name but the removal, under the owner lock. A release that
+is killed behind a move of somebody else's record leaves that record at the
+name, and a person rules on it.
 
 The measuring cell of the hardware tests runs the release in a directory of
 its own, `cell-release`, and clears what a cut run left there by a list of
-three names. The list lacks `mappings.removing`: a file that holds the same
+three names. The list lacks the removal's name: a file that holds the same
 three names is an input that the standing seal of the kind `io2` pins. A
 release of the cell that is killed between the move and the unlink leaves that
 entry, and each later release of the cell refuses with

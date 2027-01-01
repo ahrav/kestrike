@@ -17,8 +17,9 @@
 //! rename lands and before a release or a rollback unlinks it leaves a
 //! valid record naming the pre-bind state, from which a fresh release
 //! restores every device and removes the record. A release moves the record
-//! aside ahead of its unlink, so a cut between the two leaves that record
-//! at the other name, and a fresh release finds it back at its own. A cut
+//! aside ahead of its unlink, so a cut between the two leaves every device
+//! restored and that record at the removal's name. A fresh release removes it
+//! and refuses on the missing record with no write. A cut
 //! after a release or a rollback unlinks the record leaves every device
 //! restored and no record, and a fresh release refuses on the missing
 //! record with no write.
@@ -47,9 +48,10 @@ use super::fixture::{
     euid, host_at, neighbor_entry, temp_base, with_non_utf8_base,
 };
 use super::host::Kernel;
-use super::mappings::{Mappings, MappingsError, REMOVING_NAME};
+use super::mappings::{Mappings, MappingsError};
 use super::prepare_state_dir;
 use super::record_step::{RecordStep, SCRIPT, Script};
+use super::release_judged_tests::set_aside;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::scratch::{HOME_BASE, checked, own_dir};
 
@@ -106,9 +108,9 @@ enum Disposition {
     /// A valid record names the pre-bind state, and a fresh release
     /// restores from it and removes it.
     Recorded,
-    /// A valid record stands at the name that a release's removal moves it to,
-    /// and none at its own. A fresh release puts it back, restores from it and
-    /// removes it.
+    /// Every device is restored, and the record stands at the name that a
+    /// release's removal moves it to and not at its own. A fresh release
+    /// removes it there and refuses on the missing record with no write.
     SetAside,
     /// Every device is restored and the record removed, and a fresh release
     /// refuses on the missing record with no write.
@@ -899,9 +901,18 @@ fn converge(episode: &mut Episode, cut: &Cut, killed: &[Entry]) {
 fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Action) {
     episode.writes_follow_the_record(killed);
     let mut record = fs::read(episode.record()).ok();
-    if cut.disposition == Disposition::SetAside {
-        assert_eq!(record, None, "{}: no record at its name", cut.name);
-        record = fs::read(episode.record().with_file_name(REMOVING_NAME)).ok();
+    let aside = set_aside(&episode.record());
+    match &aside[..] {
+        [(number, inode, text)] if cut.disposition == Disposition::SetAside => {
+            assert_eq!(record, None, "{}: no record at its name", cut.name);
+            assert_eq!(number, inode, "{}: the record's own number", cut.name);
+            record = Some(text.clone().into_bytes());
+        }
+        others => assert!(
+            others.is_empty() && cut.disposition != Disposition::SetAside,
+            "{}: {others:?}",
+            cut.name
+        ),
     }
     let (survivor, expected) = match cut.disposition {
         Disposition::Unpublished => {
@@ -915,7 +926,13 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
                 .as_deref()
                 .unwrap_or_else(|| panic!("{}: the record survives", cut.name));
             episode.names_the_snapshot(bytes);
-            ("valid record", "Ok(())")
+            match cut.disposition == Disposition::SetAside {
+                true => {
+                    assert_eq!(episode.drivers(), episode.snapshot, "{}", cut.name);
+                    ("restored, the record set aside", "Err(Mappings(Io(")
+                }
+                false => ("valid record", "Ok(())"),
+            }
         }
         Disposition::Released => {
             assert_eq!(record, None, "{}: the record is removed", cut.name);
@@ -943,8 +960,10 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
         cut.name
     );
     assert!(!episode.record().exists(), "{}: no record left", cut.name);
+    let left = set_aside(&episode.record());
+    assert_eq!(left, [], "{}: none at a removal's name", cut.name);
     match cut.disposition {
-        Disposition::Recorded | Disposition::SetAside => {
+        Disposition::Recorded => {
             let runs = runs(&released);
             assert_eq!(
                 runs,
@@ -963,7 +982,7 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
                 cut.name
             );
         }
-        Disposition::Unpublished | Disposition::Released => {
+        Disposition::Unpublished | Disposition::Released | Disposition::SetAside => {
             assert!(
                 result.contains("NotFound"),
                 "{}: the missing record refuses: {result}",

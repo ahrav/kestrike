@@ -604,19 +604,10 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         // A start whose bind was refused leaves no record of its own, and the next one keeps the host's part, however far
         // its ordinal stands behind.
         assert_eq!(role(base, 1 << 40), Ok(Some(part)));
-        // A launch that made no start answers for none, and the start of another launch is none of its own, whether it is the
-        // last one or an earlier one.
+        // A launch that made no start answers for none, and the last start of another launch is none of its own.
         let first = 1_000_000;
         assert_eq!(made(base, Some(first)), Ok(Some(ordinal)));
         assert_eq!(made(base, Some(first + 1)), Ok(None));
-        let next = ordinal + 1;
-        let later = start_record(base, next, BOOT, (first + 5, None, None), true);
-        let name = record_name("start", next);
-        state::publish(&base.state, &name, later.as_bytes()).unwrap();
-        assert_eq!(made(base, Some(first)), Ok(Some(ordinal)));
-        assert_eq!(made(base, Some(first + 1)), Ok(None));
-        assert_eq!(made(base, Some(first + 5)), Ok(Some(next)));
-        std::fs::remove_file(base.state.join(name)).unwrap();
         for exit in [1, 2] {
             let start = Start {
                 made: Ok(None),

@@ -42,7 +42,7 @@ use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::aside::ESCALATE;
@@ -76,10 +76,49 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 /// and [`staged_record`] maps no such name, so no staging sweep lists or removes an entry under one.
 pub(crate) const DISPLACED_SUFFIX: &str = ".displaced";
 
-/// The name in a state directory to which [`Mappings::discard_read`] moves the mappings record ahead of its
-/// unlink. It is no staging name and no displaced name, so no sweep removes an entry under it:
-/// [`Mappings::returned_in`] puts one back.
-pub(super) const REMOVING_NAME: &str = "mappings.removing";
+/// The names in a state directory to which [`Mappings::discard_read`] moves the mappings record ahead of its unlink
+/// open with this. The inode number of the file that the release read and judged follows in decimal, so an entry tells
+/// from its name alone whose it is: nobody else gives a file the number of its own inode for a name. Such a name is no
+/// staging name and no displaced name.
+const REMOVING_PREFIX: &str = "mappings.removing.";
+
+/// The name to which the removal of the record `read` moves it.
+pub(super) fn removing_name(read: &File) -> io::Result<OsString> {
+    Ok(format!("{REMOVING_PREFIX}{}", read.metadata()?.ino()).into())
+}
+
+/// The inode number that a removal's name states. `None` for every other name.
+fn removing(name: &[u8]) -> Option<u64> {
+    canonical_number(name.strip_prefix(REMOVING_PREFIX.as_bytes())?)
+}
+
+/// The refusal of the owner lock over an entry at a removal's name that is another file than the name states: a release
+/// moved another record than the one that it judged and was cut or failed there, or the directory is a copy.
+/// [`OwnerLock::acquire`](super::lock::OwnerLock::acquire) returns it inside an error of kind `AlreadyExists`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalRefusal {
+    pub name: OsString,
+}
+
+impl RemovalRefusal {
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for RemovalRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} holds another file than the one that its name states, so nothing shows that a release has judged \
+             it: it is not moved, and no bind and no release goes on in the directory until a person has moved \
+             it out",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for RemovalRefusal {}
 
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
@@ -2380,22 +2419,25 @@ impl Mappings {
 
     /// Removes the mappings record of `directory` durably where it is `read`, the file that its caller read, and
     /// leaves every other entry at the record's name. An unlink takes what a name links at the call, so the
-    /// record moves to [`REMOVING_NAME`] first, by a rename that replaces no entry, and is compared and unlinked
+    /// record moves to [`removing_name`] first, by a rename that replaces no entry, and is compared and unlinked
     /// there. Another entry that the move took goes back, and so does the record where its unlink fails.
     ///
-    /// A crash between the move and the unlink leaves the entry at [`REMOVING_NAME`] and none at the record's
-    /// name. The next acquisition of the owner lock puts it back ([`returned_in`](Self::returned_in)), so that
-    /// crash leaves the record as one ahead of the move does.
+    /// A crash between the move and the unlink leaves the entry at that name and none at the record's. The next
+    /// acquisition of the owner lock that sweeps the directory ends the removal
+    /// ([`removals_ended`](Self::removals_ended)): the caller removes a record only once it has ended with each
+    /// device that the record names.
     ///
     /// # Errors
     ///
     /// [`Unconfirmed::Displaced`] where the record's name linked another file than `read` at the move. `NotFound`
-    /// where it linked nothing. `AlreadyExists`, with a text that names it, where an entry stands at
-    /// [`REMOVING_NAME`]. The error of a look, of the move or of the unlink otherwise. Behind each the record's
-    /// name links what it linked. The error of a move back that failed names [`REMOVING_NAME`], where the entry
-    /// then stands. An error from opening or syncing `directory` follows a completed unlink.
+    /// where it linked nothing. `AlreadyExists`, with a text that names it, where an entry stands at the
+    /// removal's name. The error of a look, of the move or of the unlink otherwise. Behind each the record's
+    /// name links what it linked, unless the move back failed: the error then keeps its kind, and its text states
+    /// both causes and where the entry stands. An error from opening or syncing `directory` follows a completed
+    /// unlink.
     pub(super) fn discard_read(directory: &HeldDirectory, read: &File) -> io::Result<()> {
-        let [name, removing] = [MAPPINGS_NAME, REMOVING_NAME].map(OsStr::new);
+        let removing = removing_name(read)?;
+        let (name, removing) = (OsStr::new(MAPPINGS_NAME), removing.as_os_str());
         let own = || match directory.links(removing, read)? {
             true => Ok(()),
             false => Err(Unconfirmed::Displaced.error()),
@@ -2406,7 +2448,7 @@ impl Mappings {
         moved.map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists => {
                 let text = format!(
-                    "{removing:?} holds a record that a removal cut short left there, beside the one at \
+                    "{removing:?} holds an entry that was put there behind the owner lock, beside the record at \
                      {name:?}: both stand"
                 );
                 Precondition::error(text, error)
@@ -2416,33 +2458,44 @@ impl Mappings {
         let removed = step(RecordStep::Probe, own)
             .and_then(|()| step(RecordStep::Unlink, || directory.unlink(removing)));
         if let Err(error) = removed {
-            Self::returned_in(directory).map_err(|failed| {
-                let text = format!(
-                    "the removal of the record failed ({error}), and the entry it moved stands at \
-                     {removing:?}: its move back failed"
-                );
-                Precondition::error(text, failed)
-            })?;
-            return Err(error);
+            return Err(match directory.rename_noreplace(removing, name) {
+                Err(failed) if failed.kind() != io::ErrorKind::NotFound => {
+                    let text = format!(
+                        "the removal of the record failed ({error}), and the entry it moved stands at \
+                         {removing:?}: its move back failed ({failed})"
+                    );
+                    Precondition::error(text, error)
+                }
+                _ => error,
+            });
         }
         Self::sync_in(directory)
     }
 
-    /// Puts the entry at [`REMOVING_NAME`], which a removal of the record left there, back at the record's name,
-    /// and does nothing where there is none.
+    /// The entries of `directory` at a removal's name, as its listing spells them.
+    pub(super) fn removals(directory: &HeldDirectory) -> io::Result<Vec<OsString>> {
+        directory.names_where(|name| removing(name).is_some())
+    }
+
+    /// Ends each removal of a record that a crash or a failure left in `directory`: it unlinks the entry, and
+    /// touches nothing at the record's own name. No sync follows, since an entry that a power cut brings back is
+    /// ended by the next call. A release that finds no record syncs the directory ahead of its answer.
     ///
     /// # Errors
     ///
-    /// `AlreadyExists` where an entry stands at the record's name: both stay. The error of the look at
-    /// [`REMOVING_NAME`] or of the rename otherwise.
-    pub(super) fn returned_in(directory: &HeldDirectory) -> io::Result<()> {
-        let [name, removing] = [MAPPINGS_NAME, REMOVING_NAME].map(OsStr::new);
-        let moved = (directory.link_metadata(removing))
-            .and_then(|_| directory.rename_noreplace(removing, name));
-        match moved {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
-            moved => moved,
+    /// `AlreadyExists` that carries [`RemovalRefusal`] where an entry is another file than its name states, ahead
+    /// of every unlink. The error of the listing, of a look or of an unlink.
+    pub(super) fn removals_ended(directory: &HeldDirectory) -> io::Result<()> {
+        let names = Self::removals(directory)?;
+        for name in &names {
+            let own = directory.link_metadata(name)?.ino();
+            if removing(name.as_bytes()) != Some(own) {
+                let name = name.clone();
+                let other = RemovalRefusal { name };
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, other));
+            }
         }
+        names.iter().try_for_each(|name| directory.unlink(name))
     }
 
     /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of

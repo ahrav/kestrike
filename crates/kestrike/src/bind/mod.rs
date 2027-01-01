@@ -667,7 +667,7 @@ pub(crate) use mappings::{
 };
 pub use mappings::{
     CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,
-    NvmeBinding, left_in_place,
+    NvmeBinding, RemovalRefusal, left_in_place,
 };
 pub(crate) use mappings::{DisplacedTaken, Unconfirmed, Unlooked, Unsynced};
 pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};

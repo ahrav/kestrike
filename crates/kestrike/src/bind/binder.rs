@@ -81,7 +81,9 @@ use super::kind::DeviceRequest;
 use super::listing;
 use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
-use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
+use super::mappings::{
+    EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding, removing_name,
+};
 use super::metadata::Metadata;
 use super::names;
 use super::owners_root::{self, RootRule};
@@ -3363,14 +3365,16 @@ impl<K: Kernel> Binder<K> {
     /// `release_found` returns `Ok(None)` when the read of the mappings record and `link_metadata` on
     /// `MAPPINGS_NAME` both return `NotFound` under the owner lock. Like each release that takes `admitted`, it
     /// locks that directory, which [`admit_state_dir`] judged, and refuses with `Lock` where the binder's state
-    /// directory names another one by then.
+    /// directory names another one by then. Over a vacant directory ([`OwnerLock::vacant`]) it takes no lock and
+    /// makes the same comparison.
     pub fn release_found(
         &self,
         admitted: &HeldDirectory,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        if OwnerLock::vacant(admitted) {
-            return (Ok(None), Vec::new());
+        match OwnerLock::vacant(admitted, &self.state_dir) {
+            Ok(false) => {}
+            vacant => return (vacant.map(|_| None).map_err(BindError::Lock), Vec::new()),
         }
         let (ended, kept) = self.release_read(Some(admitted), others, None, None);
         let found = ended.map(|found| found.ok().map(|(released, _)| released));
@@ -3593,16 +3597,18 @@ impl<K: Kernel> Binder<K> {
         };
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
-        let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
+        let directory = lock.directory();
         let discarded = checkpoint::step("unlink", "", || Mappings::discard_read(directory, &file))
             .map_err(|error| BindError::Step {
                 step: "mappings",
                 error: Some(error),
                 state: self.state(mappings.first_bdf()),
             });
-        // If removal and the record's metadata lookup both fail, the thread retains the device locks because an
-        // unlink may still await a directory sync.
-        if discarded.is_err() && directory.link_metadata(record).is_err() {
+        // If removal fails and the record stands at neither of its two names, the thread retains the device locks
+        // because an unlink may still await a directory sync.
+        let stands = |name: &OsStr| directory.link_metadata(name).is_ok();
+        let set_aside = || removing_name(&file).is_ok_and(|name| stands(&name));
+        if discarded.is_err() && !stands(OsStr::new(MAPPINGS_NAME)) && !set_aside() {
             UNSYNCED.with_borrow_mut(|kept| kept.push((self.state_dir.clone(), locks)));
         }
         discarded.map(|()| (released, record_sha256))
@@ -3678,6 +3684,9 @@ impl<K: Kernel> Binder<K> {
         let found = look.map_err(Unshown::Look)?;
         if found.bdf != nvme.bdf {
             return Err(Unshown::At(found.bdf));
+        }
+        if found.serial != nvme.serial {
+            return Err(Unshown::Serial(Some(found.serial)));
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("serialRead");

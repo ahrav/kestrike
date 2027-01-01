@@ -3995,7 +3995,6 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -4032,8 +4031,12 @@ mod tests {
             ),
         ];
         for (given, cause, remedy) in cases {
-            let lines = printed(first.to_owned(), choose_one(given));
-            assert_slip(&lines, first, cause, remedy);
+            let slip = choose_one(given).expect("a slip");
+            for (said, words) in [(&slip.cause, cause), (&slip.remedy, remedy)] {
+                for word in words {
+                    assert!(said.contains(word), "{word:?} is not in {said}");
+                }
+            }
         }
         let alone = choose_one(&eni_alone).expect("a slip").cause;
         assert!(!alone.contains("--release"), "{alone}");

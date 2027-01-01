@@ -10,12 +10,12 @@ use super::binder_tests::{
 use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::{BootMarkRefusal, OwnerLock};
 
-const MARK: &str = "cell-unstopped";
+pub(super) const MARK: &str = "cell-unstopped";
 const ASIDE: &str = "cell-unstopped.4242.aside";
 const THIRD_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000003";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Act {
+pub(super) enum Act {
     Release,
     ReleaseVolume,
     ReleaseDetached,
@@ -23,7 +23,7 @@ enum Act {
     BindEarlier,
 }
 
-const ACTS: [Act; 5] = [
+pub(super) const ACTS: [Act; 5] = [
     Act::Release,
     Act::ReleaseVolume,
     Act::ReleaseDetached,
@@ -31,7 +31,7 @@ const ACTS: [Act; 5] = [
     Act::BindEarlier,
 ];
 
-fn laid_out(act: Act) -> (Fixture, Binder<FakeKernel>, &'static str) {
+pub(super) fn laid_out(act: Act) -> (Fixture, Binder<FakeKernel>, &'static str) {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     fs::create_dir_all(&binder.state_dir).unwrap();
@@ -49,7 +49,7 @@ fn laid_out(act: Act) -> (Fixture, Binder<FakeKernel>, &'static str) {
     }
 }
 
-fn run(act: Act, binder: &Binder<FakeKernel>) -> Result<(), BindError> {
+pub(super) fn run(act: Act, binder: &Binder<FakeKernel>) -> Result<(), BindError> {
     let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
     let both = request(true, true, &metadata, &manifest, &[]);
     match act {
@@ -70,7 +70,10 @@ fn run(act: Act, binder: &Binder<FakeKernel>) -> Result<(), BindError> {
 type Entries = Vec<(String, Option<Vec<u8>>)>;
 type Drivers = [(Option<String>, Option<String>); 2];
 
-fn standing(fixture: &Fixture, binder: &Binder<FakeKernel>) -> (Entries, Drivers, [usize; 4]) {
+pub(super) fn standing(
+    fixture: &Fixture,
+    binder: &Binder<FakeKernel>,
+) -> (Entries, Drivers, [usize; 4]) {
     let mut entries: Entries = fs::read_dir(&binder.state_dir)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -86,7 +89,7 @@ fn standing(fixture: &Fixture, binder: &Binder<FakeKernel>) -> (Entries, Drivers
     (entries, drivers, kernel_logs(binder))
 }
 
-fn plant(binder: &Binder<FakeKernel>, name: &str, held: &str) {
+pub(super) fn plant(binder: &Binder<FakeKernel>, name: &str, held: &str) {
     fs::write(binder.state_dir.join(name), held).unwrap();
 }
 

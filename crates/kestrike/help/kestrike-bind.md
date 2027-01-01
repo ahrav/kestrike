@@ -2139,14 +2139,16 @@ record then names a bind of an earlier boot, and a bind without
 A release of a state directory that holds no mappings record restores
 nothing. Where the directory holds no `bind.lock` and no entry at
 `<state-dir>/mappings`, by two lookups of which the lock file's is the
-first, a release with neither `--volume` nor `--record` takes no lock,
+first, its listing shows no `mappings.removing.<number>`, and the path still
+names that directory behind them, a release with neither `--volume` nor
+`--record` takes no lock,
 sweeps no staging entry
 and makes no file, a `bind.lock` among them. Every other release takes the state
 directory's lock and reads the
 record under it. Where that read finds no entry at `<state-dir>/mappings`,
 and the lookup of that name under the same lock finds none, or where the
-two lookups found neither entry, a release with neither `--volume` nor
-`--record` prints
+two lookups and the listing found no entry, a release with neither
+`--volume` nor `--record` prints
 `nothing to release: the state directory "<directory>" holds no mappings record`
 on standard output and exits 0, with the directory's bytes outside
 printable ASCII escaped between the quotes. The line shows that the
@@ -2160,15 +2162,35 @@ stand is refused by name with exit 1.
 
 A release removes the `mappings` that it read and no other. Where another
 file stands at that name by the time of the removal, the file stays as it
-is: the devices of the record that was read are restored, nothing is said
-of the other one, and the release prints `mappings failed: the record's
-name links another file than the one read, or none` and exits 1. The
-removal moves the record to `mappings.removing` ahead of its unlink. A
-release that is killed between the two leaves the record there, and the
-next bind or release in the directory puts it back at `mappings` as it
-takes the directory's lock. Where a `mappings` stands beside it by then,
-both stay, and each release in the directory ends at `mappings failed`
-with the name `mappings.removing` in its line: escalate, and remove neither.
+is, nothing is said of the other one's devices, and the release prints
+`mappings failed: the record's name links another file than the one read, or
+none` and exits 1, behind the restores of its own record.
+The removal moves the record to `mappings.removing.<number>` ahead of its
+unlink, by a rename that replaces no entry. The number is the inode number
+of the file that the release read. A file system has to know that rename:
+over one that does not, a release ends behind its restores with
+`mappings failed` and the record stays.
+
+A release that is killed between the move and the unlink, or whose unlink
+and whose move back both fail, leaves the file at that name. Where the file's
+own inode number is the one in its name, it is the record that the release
+had read, and the release had ended with each device that it names. The next
+bind or release in the directory removes the file as it takes the
+directory's lock, touches nothing at `mappings` and goes on as if the
+earlier release had ended.
+
+Where the two numbers differ, every bind and every release in the directory
+refuses with a `Lock` line that names the file and exits 1, ahead of
+everything else that it does, and moves nothing. The file is a record that
+somebody put at `mappings` while a release ran, and that the release had
+moved and could not put back. Or the directory is a copy, in which every
+file has a new number. No command of the tool removes the file. Read it, and
+look at the devices that it names. Where none of them is bound for the
+cache, move the file to a name of its own outside the directory and run the
+command again. Where one is, and there is no `mappings`, move the file back
+to `mappings`. Where a `mappings` stands beside it, stop and ask the owner of
+the host. An earlier build does not know the name and goes on as if nothing
+stood there, which is wrong for such a file.
 
 A release of a record of this boot whose recorded controller's or
 ENI's PCI function has left the host, as a detach inside the boot

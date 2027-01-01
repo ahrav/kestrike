@@ -1645,6 +1645,20 @@ What the read does not see:
     takes only a lock file that its directory's owner owns, whoever runs it; it took no lock, and the refusal
     comes ahead of the checks of the devices and of every driver write. Escalate to `{escalation_owner}` with
     the output of Read: `ls -lnd {bind_state_dir} {bind_state_dir}/bind.lock`.
+  - `kestrike-bind: Lock(Custom { kind: AlreadyExists, error: RemovalRefusal { name: "mappings.removing.<n>" } })`:
+    the file of that name in `{bind_state_dir}` has another inode number than `<n>`. The refusal comes ahead of
+    the sweep of staging files, of the boot's mark, of the record, of the checks of the devices and of every
+    driver write, and the tool moved nothing. A release moves its record to such a name as it removes it, with
+    the record's own inode number in the name. A file of its own number that a cut release left there is removed
+    by the next bind or release and refuses nothing. This one is a record that somebody put at `mappings` while a
+    release ran, or the directory is a copy of another one. Each bind and each release of the directory refuses
+    so until the file is gone. Read: `cat {bind_state_dir}/mappings.removing.<n>`, and read the driver of each
+    function that it names. Where none of them is on `vfio-pci`, move the file to a name of its own outside
+    `{bind_state_dir}` and run the command again. Where one is, and no `mappings` stands in the directory, move
+    the file back to `mappings`, and this step's rules for a standing record hold. Where a `mappings` stands
+    beside it, run no bind and no release, remove neither file, and escalate to `{escalation_owner}` with both.
+    An earlier build does not know the name and goes on as if nothing stood there, which is wrong for such a
+    file.
   - The tool makes `bind.lock` with mode `0600`, where the directory holds none and the tool runs as the
     directory's owner. A lock file that an earlier build left at a wider mode, as `-rw-r--r--`, refuses nothing:
     the first bind, release or client start that opens the lock file sets it to `-rw-------`, ahead of its
@@ -2506,9 +2520,10 @@ What the read does not see:
   another owner's record of the same device. Where the line behind `mappings failed` reads
   `the record's name links another file than the one read, or none`, another record can stand in
   `{bind_state_dir}`, and that later release would restore the devices which it names: read it first, and make the
-  release only on the escalation's word on that record. Where the line names `mappings.removing`, a removal that
-  was cut short, or that met two other records, left a record there beside another one at `mappings`: remove
-  neither. Where `{bind_state_dir}` holds no mappings
+  release only on the escalation's word on that record. Where the line names
+  `mappings.removing.<n>`, the file that the release moved there did not go back. That later release removes the
+  file where it is the record that this one had read, and refuses over each other one: then take the item on
+  `RemovalRefusal` of this step's Deviation. Where `{bind_state_dir}` holds no mappings
   record at the release's read, the command with neither `--volume` nor `--record` prints
   `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no
   device and removed no record, the controller is where the last bind or release left it, and the directory named

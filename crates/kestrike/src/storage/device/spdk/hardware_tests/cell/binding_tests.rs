@@ -1597,7 +1597,6 @@ fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
     let refused = format!("authority-refused-{digest}.tmp");
     let unconfirmed = format!("authority-unconfirmed-{digest}.tmp");
     let taken = [
-        "mappings.removing",
         "mappings.tmp",
         "authority.tmp",
         refused.as_str(),
@@ -1610,7 +1609,6 @@ fn the_binder_s_swept_staging_name_rule_is_named_in_the_binding_file_alone() {
     let short = format!("authority-refused-{}.tmp", "0".repeat(63));
     let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
     let free = [
-        "mappings.removing.tmp",
         "notes.tmp",
         "authority",
         "authority.TMP",
@@ -14204,12 +14202,15 @@ fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
     entries.iter().map(std::ffi::OsString::from).collect()
 }
 
-/// The name at which the product's unlink finds the copy in the handoff directory. Today's release moves the copy to `mappings.removing` ahead of its unlink. The start commit's, which the start form runs these cases over, unlinks it at `mappings`.
-fn unlinked_name() -> &'static str {
-    match include_str!("binding.rs") == include_str!("binding_start.rs") {
-        true => "mappings",
-        false => "mappings.removing",
+/// The name at which the product's unlink finds the copy in the handoff directory. Today's release moves the copy to `mappings.removing.<number>` ahead of its unlink, with the copy's inode number in the name. The start commit's, which the start form runs these cases over, unlinks it at `mappings`.
+fn unlinked_name(handoff: &std::path::Path) -> String {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return "mappings".to_owned();
     }
+    let entries = std::fs::read_dir(handoff).into_iter().flatten();
+    let mut names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
+    let moved = names.find(|name| name.starts_with("mappings.removing."));
+    moved.unwrap_or_else(|| "mappings.removing.".to_owned())
 }
 
 fn overrides(restored: &str, untouched: &str) -> (String, String) {
@@ -14273,7 +14274,8 @@ fn a_second_writer_is_held_out_from_the_release_s_admission_to_the_removal_of_th
             let bound = second.bind(OTHER_SERIAL, &manifest, false);
             (released, bound.map_err(|unbound| unbound.why))
         });
-        let copy = std::fs::read(state.join(HANDOFF).join(unlinked_name())).ok();
+        let handoff = state.join(HANDOFF);
+        let copy = std::fs::read(handoff.join(unlinked_name(&handoff))).ok();
         let record = std::fs::read(&path).ok();
         let moved = std::fs::read(state.join(DISCARD)).ok();
         noted
@@ -14942,7 +14944,7 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
     assert_eq!(devices, overrides(RESTORED, UNRESTORED));
 }
 
-/// A run cut inside the product's release leaves the handoff directory beside the standing record and frees the owner lock. The cut stands at the product's unlink, so today's product leaves the copy at `mappings.removing`, and the start commit's leaves it at `mappings` ([`unlinked_name`]). The cell's list of the entries that it clears lacks the first name, so its next release refuses over today's product, with every file in place, until a person removes that entry. The release behind that removes the directory with whatever copy it holds and releases the record it admits itself. A handoff name that holds another entry, or that is no directory, refuses the release with every file in place. An entry that enters the directory during the product's release stays, and the release names the directory behind the restore and the record's removal.
+/// A run cut inside the product's release leaves the handoff directory beside the standing record and frees the owner lock. The cut stands at the product's unlink, so today's product leaves the copy at `mappings.removing.<number>`, and the start commit's leaves it at `mappings` ([`unlinked_name`]). The cell's list of the entries that it clears lacks the first name, so its next release refuses over today's product, with every file in place, until a person removes that entry. The release behind that removes the directory with whatever copy it holds and releases the record it admits itself. A handoff name that holds another entry, or that is no directory, refuses the release with every file in place. An entry that enters the directory during the product's release stays, and the release names the directory behind the restore and the record's removal.
 #[test]
 fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign_one_refuses_it() {
     let _quiet = spawn_quiet();
@@ -14958,19 +14960,20 @@ fn a_handoff_directory_of_a_cut_run_is_removed_by_the_next_release_and_a_foreign
     assert!(cut.is_err());
     SCRIPT.with(|slot| slot.borrow_mut().take());
     drop(locked(&bound.state));
-    assert_eq!(listing(&handoff), names(&["bind.lock", unlinked_name()]));
-    let copy = std::fs::read(handoff.join(unlinked_name())).ok();
+    let unlinked = unlinked_name(&handoff);
+    assert_eq!(listing(&handoff), names(&["bind.lock", &unlinked]));
+    let copy = std::fs::read(handoff.join(&unlinked)).ok();
     assert_eq!(copy, admitted);
     assert_eq!(bound.record(), admitted);
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
 
-    if unlinked_name() != "mappings" {
+    if unlinked != "mappings" {
         let refused = freed(|| binder.release(SERIAL, None, AMPLE));
         let left = "release: the handoff directory: DirectoryNotEmpty".to_owned();
         assert_eq!(refused, Err(left));
-        assert_eq!(listing(&handoff), names(&["bind.lock", unlinked_name()]));
+        assert_eq!(listing(&handoff), names(&["bind.lock", &unlinked]));
         assert_eq!(bound.record(), admitted);
-        std::fs::remove_file(handoff.join(unlinked_name())).unwrap();
+        std::fs::remove_file(handoff.join(&unlinked)).unwrap();
     }
     std::fs::write(&bound.restored, UNRESTORED).unwrap();
     bound.other_at(&handoff);
@@ -15069,7 +15072,7 @@ fn handing<T>(hook: impl FnMut(Handing) + 'static, act: impl FnOnce() -> T) -> T
     value
 }
 
-/// A directory that takes the handoff's name behind the create and the open gets no copy: the product's release finds its copy in the directory that was created, at `mappings.removing` at its unlink, and at `mappings` over the start commit's product ([`unlinked_name`]). One that takes the name ahead of the open is refused.
+/// A directory that takes the handoff's name behind the create and the open gets no copy: the product's release finds its copy in the directory that was created, at `mappings.removing.<number>` at its unlink, and at `mappings` over the start commit's product ([`unlinked_name`]). One that takes the name ahead of the open is refused.
 #[test]
 fn a_handoff_swapped_between_its_create_and_the_write_keeps_the_release_in_the_created_directory() {
     let _quiet = spawn_quiet();
@@ -15091,7 +15094,7 @@ fn a_handoff_swapped_between_its_create_and_the_write_keeps_the_release_in_the_c
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (noted, handed, linked) = (seen.clone(), created.clone(), aside.clone());
         let observe = move |step: RecordStep| {
-            let held = std::fs::read(handed.join(unlinked_name())).ok();
+            let held = std::fs::read(handed.join(unlinked_name(&handed))).ok();
             noted.borrow_mut().push((step, held, listing(&linked)));
         };
         let release = || freed(|| binder.release(SERIAL, None, AMPLE));
@@ -16074,9 +16077,13 @@ fn clearable(bound: &Bound, dir: &std::path::Path) -> Vec<u8> {
 const STAGED: &str = "a staging file planted at the path\n";
 const EIO_AT_MAPPINGS: &str =
     "release: mappings failed: Input/output error (os error 5); device now ";
-const EIO_AND_NO_WAY_BACK: &str = "release: mappings failed: the removal of the record failed \
-    (Input/output error (os error 5)), and the entry it moved stands at \"mappings.removing\": its \
-    move back failed; device now ";
+fn eio_and_no_way_back(unlinked: &str) -> String {
+    format!(
+        "release: mappings failed: the removal of the record failed (Input/output error (os error 5)), and \
+         the entry it moved stands at {unlinked:?}: its move back failed (Permission denied (os error 13)); \
+         device now "
+    )
+}
 
 fn re_pointed_at_the_write() {
     let bound = Bound::on("nvme");
@@ -16295,7 +16302,7 @@ fn re_pointed_at_a_refused_write() {
     drop(locked(&aside));
 }
 
-/// The product's unlink fails behind the re-point. The copy stands in the locked directory at that step, at `mappings.removing`, and at `mappings` over the start commit's product ([`unlinked_name`]).
+/// The product's unlink fails behind the re-point. The copy stands in the locked directory at that step, at `mappings.removing.<number>`, and at `mappings` over the start commit's product ([`unlinked_name`]).
 fn re_pointed_at_a_failed_unlink() {
     let bound = Bound::on("nvme");
     let record = bound.record();
@@ -16306,7 +16313,7 @@ fn re_pointed_at_a_failed_unlink() {
     let at_the_unlink = move |step: RecordStep| {
         if step == RecordStep::Unlink {
             moved();
-            seen.set(handed.join(unlinked_name()).is_file());
+            seen.set(handed.join(unlinked_name(&handed)).is_file());
         }
     };
     let failed = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
@@ -16368,7 +16375,7 @@ fn re_pointed_at_a_failed_unlink_of_an_unread_copy() {
     unread_copy(|_| {});
 }
 
-/// At the unlink, the row's hook sets the handoff directory to mode 0o000, then calls `closed` with its path. Today's product then fails its move back as well, names both errors, and leaves the copy at `mappings.removing`. The start commit's has moved nothing and leaves it at `mappings`.
+/// At the unlink, the row's hook sets the handoff directory to mode 0o000, then calls `closed` with its path. Today's product then fails its move back as well, names both errors, and leaves the copy at `mappings.removing.<number>`. The start commit's has moved nothing and leaves it at `mappings`.
 fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
     if !closed_directories_refuse_lookups() {
         eprintln!(
@@ -16387,8 +16394,9 @@ fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
     let at_the_unlink = move |step: RecordStep| {
         if step == RecordStep::Unlink {
             moved();
+            let copy = shut.join(unlinked_name(&shut));
             std::fs::set_permissions(&shut, PermissionsExt::from_mode(0o000)).unwrap();
-            let copy = std::fs::symlink_metadata(shut.join(unlinked_name()));
+            let copy = std::fs::symlink_metadata(copy);
             seen.set(Some(copy.map(drop).map_err(|error| error.kind())));
             closed(&shut);
         }
@@ -16404,11 +16412,12 @@ fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
         "the lookup of the copy in the closed handoff directory at the unlink"
     );
     let refused = released.unwrap_err();
-    let failed_back = match unlinked_name() {
-        "mappings" => EIO_AT_MAPPINGS,
-        _ => EIO_AND_NO_WAY_BACK,
+    let unlinked = unlinked_name(&handoff);
+    let failed_back = match unlinked.as_str() {
+        "mappings" => EIO_AT_MAPPINGS.to_owned(),
+        moved => eio_and_no_way_back(moved),
     };
-    assert!(refused.starts_with(failed_back), "{refused}");
+    assert!(refused.starts_with(&failed_back), "{refused}");
     let closed = "; the handoff directory behind the product's release: PermissionDenied";
     assert!(refused.ends_with(closed), "{refused}");
     let unlinks: Vec<_> = (reached.iter())
@@ -16422,9 +16431,9 @@ fn unread_copy(closed: impl Fn(&std::path::Path) + 'static) {
     let locked_names = names(&["bind.lock", HANDOFF, "mappings"]);
     assert_eq!(listing(&aside), locked_names, "the locked directory");
     assert_eq!(std::fs::read(mappings_path(&aside)).ok(), record);
-    let held = names(&["bind.lock", unlinked_name()]);
+    let held = names(&["bind.lock", &unlinked]);
     assert_eq!(listing(&handoff), held, "the handoff directory");
-    let copy = std::fs::read(handoff.join(unlinked_name())).ok();
+    let copy = std::fs::read(handoff.join(&unlinked)).ok();
     assert_eq!(copy, record, "the copy in the locked directory");
     let at_the_path = listing(&bound.state);
     assert_eq!(at_the_path, names(&[]), "the directory at the path");
