@@ -1338,6 +1338,17 @@ fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_
         let admitted = outcome.admitted.len();
         assert_eq!(admitted, usize::from(expected == ok), "{what}");
     }
+    assert_eq!(
+        [
+            compatible(&current, &apart, false),
+            compatible(&apart, &current, true)
+        ],
+        [
+            Err(FormatRefusal::TargetReads(Family::Link)),
+            Err(FormatRefusal::PresentReads(Family::Link))
+        ],
+        "a start and a rollback over ranges that share no version each name the reader that the command needs"
+    );
     for (what, command, sets, agent_first) in [
         ("onto the sealing build", onto, [current, sealing], true),
         (
