@@ -940,10 +940,16 @@ fn log_of_pages(format: u16, pages: &[(u16, u64, u64)]) -> Vec<u8> {
 }
 
 /// PAGE-FENCE holds for the marks a client raises and not for one that its log already holds. A build whose decoder
-/// took every fence could raise a mark to one that breaks the rule, here the last generation, above every session.
-/// The log's file, in either format such a build wrote, still loads at each open with every mark it holds. The damaged
-/// page at the marked version is then a regression of that page and no codec refusal, and so is a page that repairs it
-/// at a fence below the mark; and the mark of the page beside it refuses a lower version and admits its own. On a file
+/// took every fence could raise a mark to one that breaks the rule: the last generation at an even epoch, above
+/// every session, or an ordinary generation at an odd epoch, `(3, 3)`. The log's file, in either format such a build
+/// wrote, still loads at each open, and the marks it loads are the version and fence pairs that the file was laid
+/// with: the loaded watermark encodes to the bytes of those pairs laid by hand in the format this build writes,
+/// the page beside the damaged one included.
+///
+/// Each mark is two floors. The fence's: the damaged page at the marked version is a regression of that page and no
+/// codec refusal, and so is a page that repairs it at a higher version and a legal fence below the mark, `(3, 2)`
+/// under `(3, 3)`, which a mark lowered to its generation's seal would admit. The version's: the page beside it
+/// holds its own logged fence, which regresses at the version below the mark and reads at the marked one. On a file
 /// with no mark of the damaged page the same reads refuse the codec and read the repair, and the other mark stands.
 #[test]
 fn a_logged_mark_of_a_refused_fence_loads_and_refuses_the_page_that_repairs_the_damaged_one() {
@@ -954,42 +960,54 @@ fn a_logged_mark_of_a_refused_fence_loads_and_refuses_the_page_that_repairs_the_
         fence,
         ..CoveragePage::default()
     };
-    let (damaged, tenure) = (session_of(u32::MAX, 2), session_of(3, 2));
+    let tenure = session_of(3, 2);
     let regressed = |key| Err(StoreError::Regression(Regression::Value(key)));
     let undecoded = Err(StoreError::Codec(CodecError::Field));
     let directory = fresh_directory("marks-of-an-earlier-build");
-    for (format, marked) in [(2, true), (3, true), (2, false), (3, false)] {
-        let row = format!("format {format}, marked {marked}");
-        let (pages, unchanged, repaired) = match marked {
-            true => (
-                &[(0, 2, damaged), (1, 2, tenure)][..],
-                regressed(key),
-                regressed(key),
-            ),
-            false => (&[(1, 2, tenure)][..], undecoded, Ok(tenure)),
-        };
-        let path = directory.join(format!("{format}-{marked}"));
-        let mut file = std::fs::OpenOptions::new();
-        let file = file.write(true).create_new(true).mode(0o600).open(&path);
-        std::io::Write::write_all(&mut file.unwrap(), &log_of_pages(format, pages)).unwrap();
-        let store = Shared::new();
-        let mut seed = client(&store);
-        for key in [key, beside] {
+    let rows = [
+        ("the last generation", session_of(u32::MAX, 2), tenure),
+        ("an odd epoch", session_of(3, 3), session_of(3, 2)),
+    ];
+    for (at, (fence, damaged, repair)) in rows.into_iter().enumerate() {
+        for (format, marked) in [(2, true), (3, true), (2, false), (3, false)] {
+            let row = format!("{fence}, format {format}, marked {marked}");
+            let (pages, unchanged, repaired) = match marked {
+                true => (
+                    &[(0, 2, damaged), (1, 2, tenure)][..],
+                    regressed(key),
+                    regressed(key),
+                ),
+                false => (&[(1, 2, tenure)][..], undecoded, Ok(repair)),
+            };
+            let path = directory.join(format!("{at}-{format}-{marked}"));
+            let mut file = std::fs::OpenOptions::new();
+            let file = file.write(true).create_new(true).mode(0o600).open(&path);
+            std::io::Write::write_all(&mut file.unwrap(), &log_of_pages(format, pages)).unwrap();
+            let store = Shared::new();
+            let mut seed = client(&store);
             seed.create(key, page(0)).unwrap();
+            seed.create(beside, page(tenure)).unwrap();
+            let open = || {
+                let log = FileLog::new(path.clone()).unwrap();
+                Client::open(store.clone(), log).expect(&row)
+            };
+            let read = |key| {
+                let read = open().read::<CoveragePage>(key);
+                read.map(|read| read.value().fence)
+            };
+            assert_eq!(
+                open().watermark().encode(),
+                Ok(log_of_pages(3, pages)),
+                "{row}: the loaded marks"
+            );
+            plant_page(&store, key, &page(damaged));
+            assert_eq!(read(key), unchanged, "{row}: the damaged page");
+            assert_eq!(read(beside), regressed(beside), "{row}: a lower version");
+            plant_page(&store, beside, &page(tenure));
+            assert_eq!(read(beside), Ok(tenure), "{row}: the marked version");
+            plant_page(&store, key, &page(repair));
+            assert_eq!(read(key), repaired, "{row}: the repaired page");
         }
-        let read = |key| {
-            let log = FileLog::new(path.clone()).unwrap();
-            let mut host = Client::open(store.clone(), log).expect(&row);
-            let read = host.read::<CoveragePage>(key);
-            read.map(|read| read.value().fence)
-        };
-        plant_page(&store, key, &page(damaged));
-        assert_eq!(read(key), unchanged, "{row}: the damaged page");
-        assert_eq!(read(beside), regressed(beside), "{row}: a lower version");
-        plant_page(&store, key, &page(tenure));
-        assert_eq!(read(key), repaired, "{row}: the repaired page");
-        plant_page(&store, beside, &page(tenure));
-        assert_eq!(read(beside), Ok(tenure), "{row}: the marked version");
     }
     std::fs::remove_dir_all(&directory).unwrap();
 }
