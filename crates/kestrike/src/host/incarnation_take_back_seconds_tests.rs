@@ -8,10 +8,15 @@
 //! up to one that serves where a case lays it. In one case A's connect refuses from the take-back on, and then no
 //! start of A bumps the record.
 //!
-//! One agent of A's host lives through all of it, or up to its restart where a case lays one. The designation of B is
-//! an input: a loop that had counted both moves names no standby (MOVE-BOUND in `failover::zone_loop::slot`), so B's
-//! name stands for one that was started again. The fence of A is the loop's act and an input as well. B's
-//! nominations, its wait, its writes and its tenure are its host's own.
+//! One agent of A's host lives through all of it, or up to its restart where a case lays one. What it reads ahead of
+//! A's wait is a replay: the transfer has committed before the timeline begins, and the statuses of A's serving
+//! tenure come from an owner's restart over another warm volume, and not from the process whose duties transferred.
+//! From that wait on, each status that the agent takes is one that a wait or an incarnation over the timeline's own
+//! world published.
+//!
+//! The designation of B is an input: a loop that had counted both moves names no standby (MOVE-BOUND in
+//! `failover::zone_loop::slot`), so B's name stands for one that was started again. The fence of A is the loop's act
+//! and an input as well. B's nominations, its wait, its writes and its tenure are its host's own.
 
 use std::ops::Range;
 
@@ -43,7 +48,8 @@ const BUMP: u64 = BACK + 2;
 /// B's wait is stopped on this second ahead of its role read, unless it ends before: one restart grace behind the
 /// bump, the first start of A past that grace four seconds on, and ten windows of the detector.
 const END: u64 = BUMP + 74;
-/// The run that A's first start behind its take-back is announced with. Its wait ran as the one before.
+/// The run under which the feed gives A's agent the first start behind the take-back. The feed numbers A's starts for
+/// the agent, which orders them by run; the harness announces each of them alike. A's wait ran as the one before.
 const RERUN: u32 = 8;
 
 /// Where A's agent first reads the record that names A owner again.
@@ -157,9 +163,10 @@ struct Seconds {
 }
 
 impl Seconds {
-    /// The hosts at second zero over the world behind A's transfer. The feed holds A's serving tenure ahead of that
-    /// transfer: the statuses of an owner's restart over the warm volume, which serves at the attempt that the
-    /// transfer moves on from.
+    /// The hosts at second zero over the world behind A's transfer. The feed replays a serving tenure of A ahead of
+    /// that transfer: the statuses of an owner's restart over a warm volume of its own, which serves at the attempt
+    /// that the transfer moves on from. Its suffix is certified one block further than that of the volume that was
+    /// transferred.
     fn new(laid: Laid) -> Self {
         let named = handed().1;
         let (ends, serving) = comes_up(&World::warm(false), Begins::under(Label::Rerun));
@@ -543,8 +550,8 @@ fn designated(laid: Laid) -> Seconds {
     let stopped = Taken::refused((successor, back), check, device, issued);
     assert_eq!((taken, run.at), (stopped, BACK), "the take-back");
     // The wait takes a valid nomination of the tenure it reads ahead of the mark of that tenure's fence. The fence is
-    // laid on the nomination's own second, and its mark alone starts the same takeover, so the end above tells no
-    // witness from a lost one.
+    // laid on the nomination's own second, and its mark alone starts the same takeover, so the end above reads the
+    // same where the nomination is lost.
     let now = run.at * STATUS_US;
     let handed = (run.handed.iter()).map(|sent| (sent.shard, sent.target, now < sent.until_us));
     let handed: Vec<(Shard, Target, bool)> = handed.collect();
