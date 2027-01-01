@@ -18,8 +18,9 @@ pub(super) enum Source {
     Commit(String),
     /// The checked-out branch has no commit.
     Uncommitted,
-    /// A tracked file differs from `commit`. `files` names the first one that Git's status read
-    /// gives, in Git's own spelling, and the count of the others where there are any.
+    /// A tracked file differs from `commit`. `files` names the first entry that Git's status read
+    /// gives, in Git's own spelling, and the count of the others where there are any. The entry of a
+    /// rename is two names.
     Differing { commit: String, files: String },
 }
 
@@ -54,7 +55,8 @@ fn git(environ: &Environ, top: &Path, words: &[&str]) -> Result<Output, String> 
 
 /// The commit of the checkout at `top` and whether its tracked files are that commit's, by
 /// `git rev-parse --verify --quiet HEAD` and by `git status --porcelain --untracked-files=no`
-/// with replacement refs and optional locks off. Under `--quiet` Git ends the first read at
+/// with replacement refs and optional locks off and quoted paths on. Under `--quiet` Git ends
+/// the first read at
 /// status 1 with no output for a branch that has no commit, and that one end is
 /// [`Source::Uncommitted`]: a `.git` that is no repository ends it at status 128, and that
 /// end, a signal's and every other are Git's failure.
@@ -85,6 +87,8 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
         "--no-replace-objects",
         "-c",
         "core.useReplaceRefs=false",
+        "-c",
+        "core.quotePath=true",
         "--no-optional-locks",
         "status",
         "--porcelain",

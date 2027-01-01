@@ -28,17 +28,28 @@ pub(super) struct Output {
     pub(super) digest: String,
 }
 
-/// Writes what Cargo said in `built` to a new file at `path`, of mode 0600: its standard error
-/// and then its standard output, which holds the compiler's errors as JSON messages.
-fn keep(path: &Path, built: &process::Output) -> io::Result<()> {
+/// Writes what Cargo said in `built` to a new file at `path`, of mode 0600 at most: its standard
+/// error and then its standard output, which holds the compiler's errors as JSON messages. The
+/// words it gives end a sentence on what Cargo said: the file's place, or what stands at `path`
+/// where the output is not there whole.
+fn kept(path: &Path, built: &process::Output) -> String {
+    let shown = path.display();
     let mut options = OpenOptions::new();
-    let mut file = options
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(&built.stderr)?;
-    file.write_all(&built.stdout)
+    let made = options.write(true).create_new(true).mode(0o600).open(path);
+    let mut file = match made {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return format!("not kept: an entry stands at {shown}, of which nothing was touched");
+        }
+        Err(error) => return format!("not kept: {shown} is not made: {error}"),
+    };
+    let wrote = file.write_all(&built.stderr);
+    match wrote.and_then(|()| file.write_all(&built.stdout)) {
+        Ok(()) => format!("in {shown}"),
+        Err(error) => format!(
+            "not kept whole: the write to {shown} ended with {error}, and the file can hold a part"
+        ),
+    }
 }
 
 /// Cargo's JSON messages of the release build of `programs` of `package` into `directory` at
@@ -47,9 +58,8 @@ fn keep(path: &Path, built: &process::Output) -> io::Result<()> {
 /// # Errors
 ///
 /// The sentences of a Cargo that does not start, and one for a build that ends otherwise than
-/// at status 0, with Cargo's status and no byte of its output. That sentence names the file
-/// `cargo-PACKAGE.txt` of `directory`, in which [`keep`] left the output, or the error for which
-/// it did not.
+/// at status 0, with Cargo's status, no byte of its output and the words of [`kept`] on the file
+/// `cargo-PACKAGE.txt` of `directory`.
 fn messages(
     environ: &Environ,
     top: &Path,
@@ -69,11 +79,7 @@ fn messages(
         cargo.env("KESTRIKE_SOURCE_REVISION", commit);
     })?;
     if !built.status.success() {
-        let path = directory.join(format!("cargo-{package}.txt"));
-        let place = match keep(&path, &built) {
-            Ok(()) => format!("in {}", path.display()),
-            Err(error) => format!("not written to {}: {error}", path.display()),
-        };
+        let place = kept(&directory.join(format!("cargo-{package}.txt")), &built);
         return Err(format!(
             "the build of {package} failed: cargo build ended with {}, and what Cargo said is {place}",
             built.status

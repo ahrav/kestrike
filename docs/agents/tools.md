@@ -6945,13 +6945,14 @@ of the record's write and on a last line that no line feed ends.
 makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
 unit of an earlier build stands there, and it starts one `cargo build --locked --release` for each of the
 three packages, each program by `--bin` and with no feature word: one build of the three would turn on
-features of shared crates that a package's own default build leaves off. Each start of Cargo is under the
-toolchain that `STABLE` of `.github/workflows/agent-checks.yml` pins, which the tool gives it as
-`RUSTUP_TOOLCHAIN`, whatever rustup's default is: the tool refuses a workflow that pins no single one and a
-`RUSTUP_TOOLCHAIN` of another value than the pin. A `cargo` on `PATH` that is not rustup's passes over the
-variable. Start the tool with no profile
+features of shared crates that a package's own default build leaves off. Each start of Cargo by the tool
+is under the toolchain that `STABLE` of `.github/workflows/agent-checks.yml` pins, which the tool gives it
+as `RUSTUP_TOOLCHAIN`: the tool refuses a workflow that pins no single one, as the tool `mutants-diff`
+reads its lines, and a `RUSTUP_TOOLCHAIN` of another value than the pin. A `cargo` on `PATH` that is not
+rustup's need not honor the variable. The launcher reads the same pin ahead of the tool, builds the tool
+under it, and ends with a status of its own where the workflow holds none or two. Start the tool with no profile
 value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
-started: it refuses them through the same check, ahead of any start of Cargo, and it refuses an ignored
+started: it refuses them through the same check, ahead of any build of its own, and it refuses an ignored
 SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
 and takes the time and the memory of one.
 
@@ -6965,11 +6966,12 @@ digest it computed. The owner's output is started once, with `format-set`, and m
 build does, with status 2 and an empty standard output: the record gives it the print of the same
 build's inspector under both digests and says `because=it-prints-none`. Where the checkout or one output
 is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
-1; the directory then holds what Cargo built. The line of a checkout that differs names the first file
-that Git's status read gives, in Git's own spelling, and counts the others. The last step of
+1; the directory, where it was made, then holds what Cargo built. The line of a checkout that differs
+names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
+two names. The last step of
 `crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install
 record under `crates/spdk-sys/src/generated/installs/`: put it back ahead of the run, and do not commit it
-for a release. A branch with no commit is such a refusal, by the one end
+for a release, whose source would then be another commit. A branch with no commit is such a refusal, by the one end
 that Git gives for it, status 1 and no output of `git rev-parse --verify --quiet HEAD`; every other end
 of that read without a commit's name, over a `.git` that is no repository as by a signal, is Git's
 failure and ends the run at exit 2 with Git's status. The record's text is written to a new file of
@@ -6977,12 +6979,16 @@ the name `build-record.writing` in the directory, which is synced, linked at `bu
 removed, and the directory is synced behind the removal, so the record's name stands only behind a
 whole write; the help states what a failed write can leave.
 No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name, from
-the path of a tracked file that differs from the commit and
+an entry of Git's status and
 from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
-configuration that it refuses. Where Cargo ends a build with an error the run ends at exit 2, and what
-Cargo said stands in `DIRECTORY/cargo-PACKAGE.txt`, a new file of mode 0600 that the line names: its
-standard error and then its messages. Look for the cause there: a second build in another directory can
-pass where the directory's own file system was the cause.
+configuration that it refuses. Read such a name ahead of handing the line on: a staged file's name need
+not be in any commit yet. Where the launcher's own build of the tool fails, the launcher prints what
+Cargo said of it. Where Cargo ends a build of the run with an error the run ends at exit 2, and what
+Cargo said stands in `DIRECTORY/cargo-PACKAGE.txt`, a new file of mode 0600 at most that the line names:
+its standard error and then its messages. Look for the cause there: a second build in another directory can
+pass where the directory's own file system was the cause. Where an entry stood at that name the line says
+so, and nothing of the entry was touched; where a write failed the line gives the error, and the file can
+hold a part.
 
 `kestrike-inspect formats built --record FILE [--laid FILE]... [--printed FILE]...` reads the record.
 It refuses a record that is not of the form whole, one that gives `because=it-prints-none` to another
@@ -6994,7 +7000,8 @@ capture given is equal.
 
 A record states what one run did on one host. It holds no signature, so it cannot show who wrote it,
 and it names neither the toolchain nor the native install of its build. Git's status passes over an
-entry that the index marks assume-unchanged. The run waits for Cargo and for each output it starts with
+entry that the index marks assume-unchanged. The run waits for the three builds and for each output it
+starts with
 no limit of its own, so an output that hangs holds it. No record of a real build is committed: the
 fixture `crates/kestrike/tests/support/build_record/` holds a record written by hand, the 26 rows of
 its sets and `programs.rs`, the text in Rust source of the seven scripts that stand in for outputs and
