@@ -1785,10 +1785,15 @@ workspace() {
 # so credit needs those tests passed and each row's lines in run.txt, a
 # library target's on one test thread. It
 # reuses the workspace lane's target cache when it
-# runs on the same host.
+# runs on the same host. A lane that starts tools of its own ahead of it gives
+# the commit it recorded before them, and another commit here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  [ "$#" -eq 1 ] || [ "$2" = "$LANE_COMMIT" ] || {
+    rm -f -- "$EVIDENCE/commit.txt" || true
+    fail "the checkout stood at ${2:-no one commit} for the lane's own tools and at ${LANE_COMMIT:-no one commit} for its suite; the run's evidence is of no one commit"
+  }
   build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -3369,6 +3374,10 @@ quint() {
   built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
   [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
   export KESTRIKE_REPLAY_TOOLS=${built[0]}
+  # One start a run, a single run's or the first shard's, holds the TLA+ texts under `tla/` to the Quint modules
+  # that they are made from.
+  [ "${shard:-0}" != 0 ] || step quint-compiled deadline 10m bash scripts/tool.sh quint-check compiled \
+    --quint "$prefix/npm/node_modules/.bin/quint" --output "$QUINT_TOOLS/compiled"
   argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
@@ -3937,7 +3946,27 @@ case "${1:-}" in
   toolchains) step toolchains toolchains ;;
   preflight) preflight ;;
   workspace) workspace ;;
-  long-run | campaigns | search | search-nightly) qualified "$1" ;;
+  long-run)
+    # The lane records its commit ahead of its first tool.
+    commit_record
+    QUINT_COMMIT=$LANE_COMMIT
+    # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
+    # so under such a `HOME` the bare name could reach another `quint`.
+    [[ ${HOME-} == /* && $HOME != *:* ]] \
+      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
+    QUINT_PREFIX=$(quint_prefix)
+    QUINT_APALACHE=$(quint_apalache)
+    step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
+    # A search path passes over a file that this user cannot execute.
+    [[ -x $QUINT_PREFIX/npm/node_modules/.bin/quint && -x $QUINT_PREFIX/node/bin/node ]] \
+      || fail "the lane cannot execute the pinned Quint or its Node.js under $QUINT_PREFIX"
+    export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
+    # `command` starts the pinned program; the bare word names this script's function `quint`.
+    step quintversion command quint --version
+    # The variable would hand a replay another checkout's trace writer, whose traces need no run of the pinned Quint.
+    unset -v KESTRIKE_REPLAY_TOOLS
+    qualified "$1" "$QUINT_COMMIT" ;;
+  campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;
   loom) loom "${2:?usage: rust-lane.sh loom MODULE}" ;;
   miri) miri ;;
@@ -3961,7 +3990,9 @@ case "${1:-}" in
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE" ;;
-  quint) quint "${2:-}" ;;
+  quint)
+    [[ ${2:-} =~ ^(0|1|join)?$ ]] || { echo "usage: rust-lane.sh quint [0|1|join]" >&2; exit 2; }
+    quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;
   hardware) hardware ;;

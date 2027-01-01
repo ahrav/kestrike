@@ -2772,6 +2772,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.table.report()
     }
 
+    /// The commands the volume's device owes an answer; see [`CommandTable::owed`].
+    pub(crate) fn owed(&self) -> impl ExactSizeIterator<Item = Option<CommandToken>> + '_ {
+        self.table.owed()
+    }
+
+    /// Whether the last tick's pick proved the device's completion queue empty: it ran with room, returned no
+    /// completion and its driver stated its queue empty. A command the table still holds behind such a pick has
+    /// no answer at the device.
+    pub(crate) fn queue_empty(&self) -> bool {
+        self.pick_drained.get()
+    }
+
     pub(crate) fn report_timeout(&self) -> Option<u64> {
         (self.table.reservation_limits()).map(|limits| limits.report_timeout())
     }

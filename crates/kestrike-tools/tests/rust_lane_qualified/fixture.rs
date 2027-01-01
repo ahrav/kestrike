@@ -6,8 +6,10 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use kestrike_tools::json::Value;
+use kestrike_tools::tools::lane_read::declared::{quint_apalache, quint_prefix};
 
-use crate::pre_push_checks::push::{Run, top};
+use crate::pre_push_checks::push::{Run, directory, top};
+use crate::restart::{executable, shell_word};
 
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane::{LIMIT, Lane};
@@ -37,6 +39,8 @@ pub(super) enum Output {
 pub(super) struct Fixture<'a> {
     pub(super) lane: Lane,
     pub(super) home: PathBuf,
+    /// The stand-in Quint tree of the lane that starts Quint, `long-run`.
+    pub(super) quint: Option<PathBuf>,
     pub(super) selection: Vec<String>,
     job: &'a str,
     target: String,
@@ -55,6 +59,7 @@ impl<'a> Fixture<'a> {
         new_file(&lane.path("Cargo.lock"), &lock);
         let home = lane.path("home");
         new_dir(&home);
+        let quint = (job == "long-run").then(|| cached_quint(&lane, &home));
         install_unsanitized(&lane);
         let inventory = parsed(&read("scripts/test-inventory.json"));
         let spec = member(member(&inventory, "qualified"), job);
@@ -81,6 +86,7 @@ impl<'a> Fixture<'a> {
         Self {
             lane,
             home,
+            quint,
             selection,
             job,
             target,
@@ -210,6 +216,7 @@ impl<'a> Fixture<'a> {
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_PROFILE_DEV_OPT_LEVEL")
             .env_remove("CARGO_PROFILE_DEV_DEBUG")
+            .env("KESTRIKE_REPLAY_TOOLS", "/another/checkout/kestrike-tools")
             .env("STUB_RUN_EXIT", exit.to_string())
             .env("STUB_ENV", lane.path("cargo-calls.txt"))
             .env("STUB_ENV_DUMP", lane.path("cargo-env.txt"));
@@ -228,6 +235,58 @@ impl<'a> Fixture<'a> {
         assert_eq!(step.code, Some(0), "{step:?}");
         lane.read("summary.md")
     }
+}
+
+/// `cached_quint` lays a stand-in for the installed Quint tools under the cache entry that the
+/// checkout's declaration names, so the lane that puts Quint on its search path starts no install,
+/// and returns the entry.
+///
+/// The stand-in tree has no declared digest, so a stand-in `bash` ahead of the lane's own answers
+/// the lane's comparison of these four trees with success and leaves the file `compared` in the
+/// entry; it hands every other start to `/bin/bash`. The stand-in `quint` starts through `env`, as
+/// the installed one does, so the lane's search path must find the stand-in `node`, which answers
+/// `--version` alone and fails where the comparison did not come first.
+fn cached_quint(lane: &Lane, home: &Path) -> PathBuf {
+    let declaration = top().join("verification/quint/expected.json");
+    let read = |name: Result<String, _>| name.expect("the Quint declaration").trim_end().to_owned();
+    let key = read(quint_prefix(declaration.as_os_str()));
+    let apalache = read(quint_apalache(declaration.as_os_str()));
+    let tree = home.join(".cache/kestrike-quint").join(key);
+    let compared = shell_word(&tree.join("compared"));
+    let at = tree.display();
+    let asked: Vec<String> = [
+        "scripts/tool.sh".into(),
+        "judge-quint".into(),
+        "installed".into(),
+        "--jdk".into(),
+        format!("{at}/jdk"),
+        "--node".into(),
+        format!("{at}/node"),
+        "--apalache".into(),
+        format!("{at}/home/{apalache}"),
+        "--modules".into(),
+        format!("{at}/npm/node_modules"),
+    ]
+    .iter()
+    .map(|word: &String| shell_word(Path::new(word)))
+    .collect();
+    // `@Q` quotes each word, so the two joined lists are equal only word by word.
+    let bash = format!(
+        "#!/bin/bash\nasked=({})\nif [ \"${{*@Q}}\" = \"${{asked[*]@Q}}\" ]; then\n  : > {compared}\n  exit\nfi\nexec /bin/bash \"$@\"\n",
+        asked.join(" ")
+    );
+    let node = format!(
+        "#!/bin/bash\n[ -e {compared} ] && [ \"${{*:2}}\" = --version ] || exit 1\necho stand-in\n"
+    );
+    for (at, name, text) in [
+        ("npm/node_modules/.bin", "quint", "#!/usr/bin/env node\n"),
+        ("node/bin", "node", &node),
+    ] {
+        directory(&tree.join(at), 0o700);
+        executable(&tree.join(at).join(name), text);
+    }
+    executable(&lane.bin().join("bash"), &bash);
+    tree
 }
 
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that

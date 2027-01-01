@@ -560,7 +560,14 @@ fn at_once(rows: &[Taken]) -> usize {
     rows.iter().take(2_000).map(held).max().unwrap_or(0)
 }
 
-fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize)) -> usize {
+/// `replays` returns how many gets of the tape `rows` holds, and how many of their misses have no fill. It does not show that
+/// the peer had no place for such a fill: the rows do not say when the peer took a place back. The peer's own cases hold
+/// that a fill starts in a free place ahead of its phase's end.
+fn replays(
+    tape: &Tape,
+    rows: &[Taken],
+    (from, count, slack): (u64, usize, usize),
+) -> (usize, usize) {
     let mut gets: Vec<&Taken> = rows.iter().filter(|row| row.op == "get").collect();
     gets.sort_by_key(|get| get.intended);
     let read: Vec<(u64, u64)> = gets
@@ -581,6 +588,7 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
         gets.is_sorted_by_key(|get| get.start),
         "the gets begin in the tape's order"
     );
+    let mut unfilled = 0;
     for get in gets {
         let fills = rows
             .iter()
@@ -589,12 +597,16 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
             .map(|fill| (fill.intended, fill.start >= get.end))
             .collect();
         let asked = match get.outcome.as_str() {
+            "miss" if fills.is_empty() => {
+                unfilled += 1;
+                continue;
+            }
             "miss" => vec![(get.intended, true)],
             _ => Vec::new(),
         };
         assert_eq!(fills, asked, "key {}", get.key);
     }
-    read.len()
+    (read.len(), unfilled)
 }
 
 fn ordered(kind: DeviceKind, late: bool) -> (Tape, Simulated, Played) {
@@ -669,7 +681,8 @@ fn plays_whole(kind: DeviceKind) {
         assert_eq!(at_once(&rows), MOST as usize, "{name}");
     }
     let (opening, rows) = phase("steady");
-    replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
+    let (_, unfilled) = replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
+    assert_eq!(unfilled, 0, "a phase with no span fills each miss");
     let (opening, rows) = phase("saturation");
     let mut cycle = (0..).map(|row| row % KEYS * 11 % KEYS);
     for together in rows.chunk_by(|row, next| row.start == next.start) {
@@ -690,7 +703,13 @@ fn plays_whole(kind: DeviceKind) {
     let command = us(&opening, "command_us");
     assert!(us(&opening, "begin_us") <= command);
     let second = RATE as usize;
-    let sent = replays(&tape, &rows, (command, second * SPAN_S as usize, second));
+    let planned = second * SPAN_S as usize;
+    let (sent, unfilled) = replays(&tape, &rows, (command, planned, second));
+    // The span's end cuts a fill that waits behind its miss as it cuts a get, and the record counts both.
+    assert_eq!(
+        lives[1]["phases"][0]["span"]["left_out"],
+        planned - sent + unfilled
+    );
     let missed = rows.iter().filter(|row| row.outcome == "miss");
     assert!(missed.map(|row| row.key).eq(kept..KEYS + sent as u64 / 10));
     assert!(us(&taken(&cell.text, "refill").0, "command_us") > command);
@@ -709,23 +728,51 @@ fn plays_whole(kind: DeviceKind) {
     let lived = cell.live(4, &[Ask::Sealed(steady)]).expect("a cold life");
     let round = &lived.rounds[0];
     let sent: Vec<_> = round.sends.iter().zip(&round.answers).collect();
-    let mut held = std::collections::BTreeSet::new();
-    for pair in sent.chunks(2) {
-        let [(get, answer), (fill, stored)] = pair else {
-            panic!("a get stands ahead of its fill");
-        };
-        assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
-        if held.insert(get.key) {
-            assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
-            assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
-            assert!(stored.sent >= answer.end);
-        } else {
-            let ends = (answer.end_kind, stored.end_kind);
-            assert_eq!(ends, (End::Hit, End::Unsent));
-        }
+    let pairs = || {
+        sent.chunks(2).map(|pair| {
+            let [(get, answer), (fill, stored)] = pair else {
+                panic!("a get stands ahead of its fill");
+            };
+            assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
+            (get.key, *answer, *stored)
+        })
+    };
+    let mut filled = std::collections::BTreeMap::new();
+    for (key, answer, stored) in pairs().filter(|(.., stored)| stored.end_kind != End::Unsent) {
+        assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
+        assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
+        assert!(stored.sent >= answer.end);
+        assert_eq!(
+            filled.insert(key, (stored.sent, stored.end)),
+            None,
+            "one fill a key"
+        );
     }
+    // Two gets of one key can be out together where the host stands still between them. Then the later one can miss as well,
+    // the peer sends one fill for both, and the load cuts the life by the fill that the peer left out. A get that went behind
+    // that fill's end hits, and none hits ahead of the fill.
+    let mut behind = 0;
+    let mut covered = None;
+    for (at, (key, answer, stored)) in pairs().enumerate() {
+        if stored.end_kind != End::Unsent {
+            continue;
+        }
+        let (sent, end) = filled.get(&key).expect("the key's one fill");
+        let beside = answer.sent <= *end;
+        let missed = answer.end_kind.missed();
+        assert!(
+            answer.end_kind == End::Hit && answer.end >= *sent || beside && missed,
+            "beside the key's fill, sent at {sent} and ended at {end}: {answer:?}"
+        );
+        if missed && covered.is_none() {
+            covered = Some(format!("steady: the peer left send {} out", 2 * at + 1));
+        }
+        behind += usize::from(!beside);
+    }
+    assert_eq!(lived.tenure.cut, covered);
+    assert!(behind > 0, "no get went behind its key's fill");
     assert!(
-        held.len() > KEYS as usize,
+        filled.len() > KEYS as usize,
         "laid keys and new ones were lost"
     );
 }

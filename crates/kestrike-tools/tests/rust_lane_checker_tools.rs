@@ -22,8 +22,8 @@ use crate::fis_support::absent;
 use crate::judge_tlc::identity::stored;
 use crate::pre_push_checks::push::{Run, directory, top, which};
 use crate::restart::{executable, shell_word};
-use crate::rust_lane::Lane;
 use crate::rust_lane::tool::homes;
+use crate::rust_lane::{Lane, PRIVATE};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 const LAUNCHER: &str = "scripts/tool.sh";
@@ -922,9 +922,7 @@ exec unshare --user --map-root-user --mount /bin/bash -c '
 "#;
 
 pub(crate) fn mounting(lane: &Lane, below: &str) -> Option<String> {
-    let mut probe = lane.command("unshare");
-    probe.args(["--user", "--map-root-user", "--mount", "true"]);
-    let probe = lane.run(probe);
+    let probe = lane.unshared(&PRIVATE);
     if probe.code != Some(0) {
         eprintln!("skipped: no mount in a user namespace: {}", probe.stderr);
         return None;

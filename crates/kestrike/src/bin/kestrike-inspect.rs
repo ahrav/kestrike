@@ -992,8 +992,9 @@ mod formats {
         //! output other than `kestrike-owner` that states a `because=`; a line of `kestrike-owner` that
         //! states none, or that names another digest than that of the output `kestrike-inspect`; a set
         //! with no row, a second set of one digest, and a set that is the print of no output, which is one
-        //! whose digest is no output's own with that output naming it as its print; and an output whose set
-        //! the record does not hold. The sets are read by `print::entries`, with its three refusals.
+        //! whose digest is no output's own with that output naming it as its print; an output whose set
+        //! the record does not hold; and a last line that no line feed ends. The sets are read by
+        //! `print::entries`, with its three refusals.
         //!
         //! BOUND-BY-DIGEST: the word computes the SHA-256 of each laid file itself and calls the file
         //! `equal` only where that digest is the record's for the output whose name is the last name of the
@@ -1078,10 +1079,18 @@ mod formats {
         ///
         /// # Errors
         ///
-        /// The sentence of the first fault of the record's form, with its line counted from 1.
+        /// The sentence of the first fault of the record's form, with its line counted from 1. A last line
+        /// that no line feed ends is that fault ahead of each line's own.
         fn record(text: &str) -> Result<(&str, Vec<Output<'_>>, Vec<Entry>), String> {
             let place =
                 |line: usize| format!("line {line} is no line of a build record in its place");
+            // The form ends each line by a line feed, and `print::entries` takes a last row that has
+            // none, so the text is held to its last line feed here, ahead of the sets. A text of no
+            // byte has no line: it is refused below as one that lacks its first.
+            if !text.is_empty() && !text.ends_with('\n') {
+                let last = text.lines().count();
+                return Err(format!("line {last} is not ended by a line feed"));
+            }
             let mut lines = text.split_terminator('\n');
             if lines.next() != Some("build-record=1") {
                 return Err(place(1));

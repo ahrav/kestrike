@@ -151,19 +151,22 @@ fn shim(quint: &OsStr, session: bool) -> OsString {
     script.to_os().expect("shell quoting preserves OS text")
 }
 
-fn free_port() -> io::Result<u16> {
+pub(super) fn free_port() -> io::Result<u16> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()
         .map(|addr| addr.port())
 }
 
 #[derive(Debug)]
-enum PortClaim {
+pub(super) enum PortClaim {
     Claimed(u16, UdpSocket),
     Stopped(i32),
 }
 
-fn claim_port(draw: impl Fn() -> io::Result<u16>, interrupt: &Interrupt) -> io::Result<PortClaim> {
+pub(super) fn claim_port(
+    draw: impl Fn() -> io::Result<u16>,
+    interrupt: &Interrupt,
+) -> io::Result<PortClaim> {
     for _ in 0..PORT_DRAWS {
         if let Some(signal) = interrupt.recorded() {
             return Ok(PortClaim::Stopped(signal));
@@ -246,7 +249,7 @@ fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, S
     Ok(Duration::from_secs(seconds))
 }
 
-fn plain(name: &str) -> Result<&Path, String> {
+pub(super) fn plain(name: &str) -> Result<&Path, String> {
     if crate::paths::single(OsStr::new(name)) {
         Ok(Path::new(name))
     } else {
@@ -254,18 +257,18 @@ fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
-fn at(path: &Path, error: impl std::fmt::Display) -> String {
+pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
 }
 
-fn mkdir(path: &Path) -> Result<(), String> {
+pub(super) fn mkdir(path: &Path) -> Result<(), String> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(path)
         .map_err(|e| at(path, e))
 }
 
-fn write_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
     let result = (|| {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         let wrote = file.write_all(bytes).and_then(|()| {

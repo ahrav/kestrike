@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -44,6 +44,11 @@
 - The service exits 0 on a stop, 1 on an open or clock failure, 2 on a refused configuration, 3 on a withdrawn
   store client and 4 on a refused state directory. The unit restarts it after 75 s on every exit but 2, 3, 4 and 126
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
+  The unit is `Type=exec`: the service manager counts a start as made, writes its `Started` record and reads the
+  unit `active` only once the program was executed, and it reads the unit `activating` until then. A start that
+  it did not count, of a file that could not be executed or of a program that ended with a failing status before
+  the service manager had read its `execve`, ends the start command above 0 and leaves a `Failed to start`
+  record and no `Started` one; the unit starts again 75 s behind such a start by the same rule.
 - A restart of the loop delays a takeover and loses none: in 576 runs of the fleet, one lost host was taken over
   behind every restart of the loop. A run keeps each takeover's fence in its own memory, and the fence marks
   the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default `detach_settle_us` of 300 s and `tick_us` of
@@ -250,7 +255,7 @@
     document, and the closing reading below stands for it. This step holds a document to the unit by those two words alone
     and compares no time of a document with the unit's start. A date that this step's Action prints for a time, from
     `systemctl status` or from `journalctl`, stands in the time zone of the shell that asks: hold no such text against a
-    document. An `InvocationID` that differs reads as a restart; a unit in any other state than `active` is stopping,
+    document. An `InvocationID` that differs reads as a restart; a unit in any other state than `active` is starting, stopping,
     stopped or waiting for its restart, and a stopped unit keeps the `InvocationID` and the start of its last run only
     while the service manager keeps the unit loaded: where it ended `failed`, or where another loaded unit refers to it,
     as `multi-user.target` does to an enabled unit. In both cases no document counts and this branch is not taken: read the unit
@@ -1053,8 +1058,8 @@
     - Anything else, and a read that does not count: the exit is unread. Start and repair nothing, and
       escalate to `{escalation_owner}` with what the command printed.
 
-    A `Dependency failed` or `Failed to start` record behind the ending shows a start that made no run:
-    start nothing and escalate to `{escalation_owner}` with the records.
+    A `Dependency failed` or `Failed to start` record behind the ending shows a start that the service manager
+    did not count as made: start nothing and escalate to `{escalation_owner}` with the records.
 
     The wait, for row 4. Make the read again every 15 s. Where the reply still fits row 4 at 300 s behind
     the first reply that did (the unit's `TimeoutStopSec`; a job that waits in the queue has no time limit
@@ -1064,7 +1069,7 @@
     The unit's own restart, for rows 6 to 8. A reply of those rows that reads `activating` with
     `auto-restart` shows a unit that waits for its own restart (`RestartSec`, 75 s) behind the run that the
     reply holds. It gets no start: `sudo systemctl start` then waits for the scheduled restart, and its own
-    exit shows nothing of the run that then starts. This step's Timeout runs from the read that prints
+    exit shows of the run that then starts only whether the service manager counted its start as made. This step's Timeout runs from the read that prints
     `active` under another `InvocationID`. Where no read prints that 75 s and two tick periods behind this
     reply, make the read once more: a reply that still reads `auto-restart` under the same `InvocationID`
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
@@ -1103,7 +1108,7 @@
     to 4 and 126 or by a signal stand in a row only where the journal read prints the later run's `Started`
     line as the first one behind the earlier run's ending. Where the recorded reply holds an
     `InvocationID`, the journal read with `INVOCATION_ID=<InvocationID>` behind
-    `UNIT=kestrike-reconciler.service` prints the records of that run alone, its `Started` line first. A
+    `UNIT=kestrike-reconciler.service` prints the records of that run alone, with its `Started` line where its start counted. A
     later run that stands in no row with the
     recorded one is a first run, by the row of its own reply.
   - 1, or a stop: where the ended run's line reads `store table ...: DescribeTable call failed` with

@@ -21,6 +21,11 @@
 //! whole status periods: the status at the row's number is the last one of the shorter stall, and the next one is
 //! the first behind the bound.
 //!
+//! A device that holds a command with no answer for longer than 30 s also fires `command-unanswered`, the ticket
+//! of the commands the duties' status turns count: once in a silent stall, ahead of the page, and once for a
+//! withheld read. A stall that fails each Report ends its commands, and a process that stands still over a device
+//! that answers finds the answers at its first picks, so neither fires it.
+//!
 //! The histories seal each status's entry as one report and run no host agent, as the parent module's do. A
 //! sealed entry carries no phase, so a row that filters on the phase reads nothing here: `owner-stalled` is such a
 //! row, and under a host agent's seal it tickets a tenure whose count of reads stays flat, a stalled one as an idle
@@ -34,6 +39,7 @@ use crate::host::duties::STATUS_US;
 use crate::storage::device::DeviceStatus;
 
 const STALE: &str = "owner-report-stale";
+const UNANSWERED: &str = "command-unanswered";
 const LAG: &str = "suffix-flush-lag";
 const CLOSED: &str = "serving-window-closed";
 /// No firing.
@@ -444,9 +450,10 @@ fn a_tenure_whose_device_answers_fires_no_row_while_it_serves_nothing_and_under_
 /// the client's wait of one Report period, with no answer, while the device holds its command. For the status
 /// periods the row's number holds and [`PAST`] more, each status reads the serving state `serving`, no refusal
 /// and a Report no older than one period and its deadline: each Report renews the window whatever the tenure
-/// serves. The device still holds the command, unexecuted, behind the last of those statuses, and no row that
-/// reads these entries fires. Rejects an owner that submits its Reports only while its device holds no command of
-/// the tenure.
+/// serves. The device still holds the command, unexecuted, behind the last of those statuses. Of the rows that
+/// read these entries the ticket `command-unanswered` fires, once, for that command, and no other fires. Rejects
+/// an owner that submits its Reports only while its device holds no command of the tenure, and duties whose
+/// status turns count no command that the device holds.
 #[test]
 fn a_device_that_answers_its_reports_and_withholds_one_read_fires_no_page() {
     let periods = number() / STATUS_US + PAST;
@@ -468,7 +475,7 @@ fn a_device_that_answers_its_reports_and_withholds_one_read_fires_no_page() {
         assert!(age.is_some_and(|age| age <= ANSWERED_US), "{age:?}");
     }
     assert!(kept, "the device holds the read's command, unexecuted");
-    assert_eq!(listed(&driver.fired(&catalog())), QUIET);
+    assert_eq!(listed(&driver.fired(&catalog())), [UNANSWERED]);
 }
 
 #[test]
@@ -558,10 +565,13 @@ fn a_read_pending_through_a_stall_ends_by_the_owners_refusal_once_the_device_ans
     });
 }
 
-/// The status at the row's number is the last one of the shorter stall, and no row that reads these entries has
-/// fired through it, in both forms of the stall. The next status, one status period behind the number, fires the
-/// row, and the row fires no second time through the rest of the stall and behind it. No other such row fires:
-/// the tenure serves nothing, so its suffix log holds no block that could wait. A planted row with the comparison
+/// The status at the row's number is the last one of the shorter stall. Through it the page's row has not fired,
+/// in both forms of the stall. Of the other rows that read these entries two have: `serving-window-closed`, in
+/// both forms, since the window ended ahead of the number, and `command-unanswered` as well in the silent one,
+/// since that stall leaves the tenure's commands with no answer for longer than 30 s and a failing one ends
+/// each. The next status, one status period behind the number, fires the page's row, and nothing more fires
+/// through the rest of the stall and behind it. The suffix row stays silent: the tenure serves nothing, so its
+/// suffix log holds no block that could wait. A planted row with the comparison
 /// turned, which reads a Report at the number as stale where the shipped row reads one above it, fires at the
 /// status the shorter stall ends on.
 #[test]
@@ -584,11 +594,17 @@ fn the_page_fires_one_status_period_behind_its_number_for_both_stalls_and_for_no
         );
         let shorter = played.sealed_ahead + last + 1;
         let fired = |catalog, reports| fired_over(catalog, &played.driver, reports);
-        assert_eq!(fired(&shipped, shorter), [CLOSED], "{stall:?}");
-        assert_eq!(fired(&shipped, shorter + 1), [STALE, CLOSED], "{stall:?}");
+        let held: &[&'static str] = match stall {
+            Stall::Silent => &[UNANSWERED],
+            Stall::Failing => &[],
+        };
+        let with = |rows: &[&'static str]| [held, rows].concat();
+        assert_eq!(fired(&shipped, shorter), with(&[CLOSED]), "{stall:?}");
+        let paged = with(&[STALE, CLOSED]);
+        assert_eq!(fired(&shipped, shorter + 1), paged, "{stall:?}");
         let whole = listed(&played.driver.fired(&shipped));
-        assert_eq!(whole, [STALE, CLOSED], "{stall:?}");
-        assert_eq!(fired(&planted, shorter), [STALE, CLOSED], "{stall:?}");
+        assert_eq!(whole, paged, "{stall:?}");
+        assert_eq!(fired(&planted, shorter), paged, "{stall:?}");
     }
 }
 
@@ -657,12 +673,10 @@ fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
     }
     let at_number = (number / STATUS_US) as usize;
     let through = sealed_ahead + at_number;
-    assert_eq!(fired_over(&shipped, &driver, through), [CLOSED]);
-    assert_eq!(
-        fired_over(&shipped, &driver, through + 1),
-        [STALE, CLOSED, LAG]
-    );
-    assert_eq!(listed(&driver.fired(&shipped)), [STALE, CLOSED, LAG]);
+    assert_eq!(fired_over(&shipped, &driver, through), [UNANSWERED, CLOSED]);
+    let paged = [UNANSWERED, STALE, CLOSED, LAG];
+    assert_eq!(fired_over(&shipped, &driver, through + 1), paged);
+    assert_eq!(listed(&driver.fired(&shipped)), paged);
 }
 
 /// The lag of a block that waits is one status period older on each status. Each status of the stall reads one
@@ -691,7 +705,9 @@ fn a_waiting_block_s_lag_is_one_status_period_older_on_each_status() {
 /// ahead of that Report's answer, so it reads the Report's age across the stop under the serving state `serving`,
 /// with the read gate's own refusal: the window closed while the process stood. The row fires on that status. The
 /// next status reads no refusal and a Report no older than one period and its deadline: the owner serves on. The
-/// page spent the tenure's one firing, so a stall of the same tenure that outlasts the number fires nothing more.
+/// page spent the tenure's one firing, so a stall of the same tenure that outlasts the number fires it no second
+/// time. That stall, a silent one, fires `command-unanswered` once; the stop fires it never, since the device
+/// answered while the process stood.
 #[test]
 fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s_page() {
     let number = number();
@@ -723,7 +739,10 @@ fn a_process_that_stood_still_past_the_number_pages_once_and_spends_its_tenure_s
     assert_eq!(read, (stopped.tenure, Some(Refusal::ReportTimeout)));
     let age = last.report_age_us;
     assert!(age.is_some_and(|age| age > number), "{age:?}");
-    assert_eq!(listed(&driver.fired(&shipped)), [STALE, CLOSED, CLOSED]);
+    assert_eq!(
+        listed(&driver.fired(&shipped)),
+        [UNANSWERED, STALE, CLOSED, CLOSED]
+    );
 }
 
 /// A tenure that recorded a cause ahead of the stop names that cause on the late page. Its device stalls for one
@@ -785,7 +804,8 @@ fn the_late_page_behind_a_stop_names_the_cause_its_tenure_recorded_ahead_of_the_
 /// pending under a lag above the number of `suffix-flush-lag`: the window closed while the process stood, and a
 /// closed window takes no block for writing. That status fires the ticket beside the late page. The next status
 /// reads every block durable and a lag of 0. A second block of the same tenure then waits past the number under
-/// a silent stall, and neither row fires again: the tenure spent its one firing of each. Rejects a row that fires
+/// a silent stall, and neither row fires again: the tenure spent its one firing of each. The stall's commands,
+/// unanswered for longer than 30 s, fire `command-unanswered` once. Rejects a row that fires
 /// anew once its lag has read at or below the number in between.
 #[test]
 fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket() {
@@ -819,6 +839,6 @@ fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket(
     assert!(lag.is_some_and(|lag| lag > ticket), "{lag:?}");
     assert_eq!(
         listed(&driver.fired(&shipped)),
-        [STALE, CLOSED, CLOSED, LAG]
+        [UNANSWERED, STALE, CLOSED, CLOSED, LAG]
     );
 }

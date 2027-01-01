@@ -3477,7 +3477,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .map(crate::failover::report::wide_count),
             exceeded: device.statistics.as_ref().map(Exceeded::of),
             grown_bytes: device.notes.grown.map(|grown| grown.now),
-            unanswered: None,
+            unanswered: observed.unanswered,
             get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
         })
     }
@@ -3606,6 +3606,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
         self.volume.loss_word()
+    }
+
+    /// The commands the volume's device owes an answer, by token in slot order, and whether the turn's tick proved
+    /// the device's completion queue empty; see [`Volume::owed`](crate::storage::Volume::owed) and
+    /// [`Volume::queue_empty`](crate::storage::Volume::queue_empty). The serving duties age the tokens at their
+    /// status turn. A turn that ended behind a recovery of the transport ran no tick and proves nothing: the
+    /// volume's bit is then an earlier turn's.
+    pub(crate) fn owed_commands(
+        &self,
+    ) -> (
+        impl ExactSizeIterator<Item = Option<crate::storage::CommandToken>> + '_,
+        bool,
+    ) {
+        let ticked = !self.ended_behind_recovery;
+        (self.volume.owed(), ticked && self.volume.queue_empty())
     }
 
     pub(crate) fn closing(&self) -> bool {

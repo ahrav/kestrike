@@ -1,15 +1,16 @@
-//! Replays committed traces of the grace model `quint/grace.qnt` against the `grace` module's `pin`, `unpin`, `bump`, [`PassCursor`] and `releasable` at the production strength [`Sequential`], over `std` atomics on one thread.
+//! Replays traces of the grace model `quint/grace.qnt`, the committed ones and those of [`traces_of_other_seeds`], against the `grace` module's `pin`, `unpin`, `bump`, [`PassCursor`] and `releasable` at the production strength [`Sequential`], over `std` atomics on one thread.
 //!
 //! Each model step that names a call of the module runs that call. The replay then requires the call's return, and the outcome the replay derives from it, to equal the step's recorded event, and the era word, both pin words, the certified word and the pass cursor to equal the model's state.
 //! The model's observation, removal and reuse are acts of the module's callers; the replay checks that the words stay unchanged across them. The model's `copies`, `visible`, `stamp`, `anchored`, `released` and `reused` stay inside the model. `safety`, which `quint run --invariant safety` checks as each trace is generated, reads `copies`, `released` and `reused`. Of the six, the replay reads only the stamp, which it passes to `releasable`.
 //!
 //! Model era `e` is production era `BASE + e`, with zero kept as zero, so the model's terminal era 3 is the production [`ERA_TERMINAL`] and `Sequential` runs with its own band. The model's absent pin, `NOPIN`, is the cursor's `u64::MAX`.
 //!
-//! `bash scripts/tool.sh grace_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: seven directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
+//! `bash scripts/tool.sh grace_fixtures --quint QUINT --output DIR` writes the traces with `quint run --mbt`: seven directed recipes and six traces of sixteen steps of the model's own `step` under pinned seeds. With `--seeds=LIST` it writes one trace of sixteen steps of `step` for each seed of the list in their place. Each trace names the model's sha256, and a trace of another model text fails before any state replays.
 //! So does a trace whose state count is not its recorded steps plus one. A trace whose first state is another action than `init` fails at that state, a state whose pin rows name other readers than 0 and then 1, or whose pass records a negative smallest pin, fails at its index, and so does a release whose state records a negative stamp.
-//! The replay is evidence for exactly the schedules these traces record.
+//! The replay is evidence for exactly the schedules of the traces it replays: [`committed_grace_traces_replay_against_the_grace_words`] replays the committed ones, and the simulation worker's case under the job `long-run` replays one for each of [`other_seeds`] and none of the committed ones.
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 use super::grace::{
     ERA_TERMINAL, INACTIVE, PassCursor, PinRefused, Sequential, bump, pin, releasable, unpin,
 };
+use crate::bind::fixture::ReplayScratch;
 use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/grace.qnt");
@@ -621,4 +623,268 @@ fn negative_control_a_negative_release_stamp_fails_at_its_step() {
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// The steps of a trace that `grace_fixtures` writes under a seed.
+const SEEDED_STEPS: usize = 16;
+
+/// The seed of [`other_seeds`] whose trace the wrong driver replays.
+const CONTROL_SEED: u64 = 0x36a00;
+
+/// Sixteen seeds, `0x16a00` to `0x106a00`. The pinned Quint counts its random draws up from the seed, so two runs whose seeds stand closer together than one run's draws share some of them; these stand `0x10000` apart.
+fn other_seeds() -> Vec<u64> {
+    (1..=16).map(|at| at * 0x10000 + 0x6a00).collect()
+}
+
+/// Makes one trace of the model's `step` under each of [`other_seeds`] and returns the lines of [`judged`] over them.
+///
+/// The traces are a function of the seeds, the model's text, the Quint release and the writer's arguments. The host gives the tools and the scratch place alone: `KESTRIKE_REPLAY_TOOLS`, which the lane clears, names another writer's binary than the checkout's, `PATH` finds `quint` and the launcher's programs, `HOME` holds the launcher's toolchain and `TMPDIR` the scratch directory.
+///
+/// # Errors
+///
+/// An error of [`judged`].
+///
+/// # Panics
+///
+/// Where the writer does not start or ends with another status than success, and where a file it wrote cannot be listed or read.
+#[allow(
+    dead_code,
+    reason = "its one caller, the simulation worker's case `traces_of_sixteen_other_seeds_replay_against_the_grace_words`, builds in the `sim_worker` target alone"
+)]
+pub(crate) fn traces_of_other_seeds() -> Result<[String; 3], String> {
+    let seeds = other_seeds();
+    let list = format!("--seeds={}", listed(&seeds));
+    let scratch = ReplayScratch::tool("grace-seeds", "grace_fixtures", &[&list]);
+    let mut traces = Vec::new();
+    for entry in fs::read_dir(scratch.path()).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(name) = file.strip_suffix(".itf.json") {
+            traces.push((name.to_owned(), scratch.trace(name)));
+        }
+    }
+    judged(&seeds, &traces)
+}
+
+fn listed(seeds: &[u64]) -> String {
+    let seeds: Vec<String> = seeds.iter().map(|seed| format!("{seed:#x}")).collect();
+    seeds.join(",")
+}
+
+/// The model's state under [`STATE`] at each state of `trace`, with its numbers as [`replay`] reads them. It leaves out what the checker writes beside that state: the name of the action or of its wrapper, the draws and the step's index. The state holds the event, so equal lists drive the replay alike.
+///
+/// # Errors
+///
+/// A trace with no array of states.
+fn model_states(mut trace: Value) -> Result<Vec<Value>, String> {
+    plain(&mut trace);
+    let states = trace["states"].as_array().ok_or("fixture states")?;
+    Ok(states.iter().map(|state| state[STATE].clone()).collect())
+}
+
+/// Replays `traces`, each a name and its text, as the traces that `seeds` asked for, and then the trace of [`CONTROL_SEED`] under [`Driver::UnpinDropped`]. The lines name the seeds with the traces and steps replayed, the pairs of action and outcome reached, and the control's refusal.
+///
+/// # Errors
+///
+/// A committed trace that records no seed `0xHEX`, or one of `seeds`; other traces than one `seed_<hex>` for each seed; a trace that records another seed than its name's, a recipe, or other than [`SEEDED_STEPS`] steps; a trace with no array of states, or whose [`model_states`] are those of a committed one or of an earlier seed's; a trace that [`replay`] refuses under the faithful driver; and a control trace that unpins no pinned reader, or that the wrong driver fails with another refusal than [`dropped_unpin`]'s.
+fn judged(seeds: &[u64], traces: &[(String, String)]) -> Result<[String; 3], String> {
+    let parsed = |json: &str| -> Result<Value, String> {
+        serde_json::from_str(json).map_err(|error| error.to_string())
+    };
+    let mut held = Vec::new();
+    for (name, json) in FIXTURES {
+        let trace = parsed(json)?;
+        let found = &trace["#meta"]["grace"]["seed"];
+        let seed = numbered(found)
+            .ok_or_else(|| format!("the committed trace {name} records seed {found}"))?;
+        if seeds.contains(&seed) {
+            return Err(format!("the committed trace {name} records seed {seed:#x}"));
+        }
+        held.push((name.to_owned(), model_states(trace)?));
+    }
+    if traces.len() != seeds.len() {
+        return Err(format!("{} traces for {} seeds", traces.len(), seeds.len()));
+    }
+    let text = |seed: u64| {
+        let name = format!("seed_{seed:x}");
+        let found = traces.iter().find(|(written, _)| *written == name);
+        found.map_or(Err(format!("no trace {name}")), |(_, json)| Ok(json))
+    };
+    let (mut steps, mut reached) = (0, BTreeSet::new());
+    for &seed in seeds {
+        let json = text(seed)?;
+        let trace = parsed(json)?;
+        let record = &trace["#meta"]["grace"];
+        if record["seed"] != format!("{seed:#x}") {
+            let found = &record["seed"];
+            return Err(format!("seed {seed:#x}: the trace records seed {found}"));
+        }
+        if record["recipe"] != Value::Array(Vec::new()) {
+            return Err(format!("seed {seed:#x}: the trace records a recipe"));
+        }
+        if record["steps"] != SEEDED_STEPS {
+            let found = &record["steps"];
+            return Err(format!("seed {seed:#x}: the trace records {found} steps"));
+        }
+        let states = model_states(trace)?;
+        if let Some((other, _)) = held.iter().find(|(_, held)| *held == states) {
+            return Err(format!(
+                "seed {seed:#x}: the trace holds the states of {other}"
+            ));
+        }
+        held.push((format!("seed_{seed:x}"), states));
+        let pairs =
+            replay(json, Driver::Faithful).map_err(|error| format!("seed {seed:#x}: {error}"))?;
+        steps += pairs.len() - 1;
+        reached.extend(pairs);
+    }
+    let control = text(CONTROL_SEED)?;
+    let refused = dropped_unpin(control)?;
+    let found = replay(control, Driver::UnpinDropped);
+    if found.as_ref().err() != Some(&refused) {
+        return Err(format!(
+            "seed {CONTROL_SEED:#x}: UnpinDropped ends otherwise than with {refused}: {found:?}"
+        ));
+    }
+    let pairs: Vec<String> = reached
+        .iter()
+        .map(|(act, outcome)| format!("{act} {outcome}").trim_end().to_owned())
+        .collect();
+    Ok([
+        format!(
+            "grace-seeds: {}: {} traces replayed, {steps} steps",
+            listed(seeds),
+            traces.len()
+        ),
+        format!(
+            "grace-seeds: {} pairs of action and outcome reached: {}",
+            pairs.len(),
+            pairs.join(", ")
+        ),
+        format!("grace-seeds: control: seed {CONTROL_SEED:#x} under UnpinDropped: {refused}"),
+    ])
+}
+
+/// The number of a seed recorded as `0xHEX`, or `None` for another form.
+fn numbered(seed: &Value) -> Option<u64> {
+    let digits = seed.as_str()?.strip_prefix("0x")?;
+    // `from_str_radix` takes a sign, which no seed has.
+    let hex = digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+    u64::from_str_radix(digits, 16).ok().filter(|_| hex)
+}
+
+/// The refusal that [`replay`] owes a driver whose unpin runs nothing: at the trace's first unpin of a reader whose pin the state ahead of it holds, the words are still those of that state.
+fn dropped_unpin(json: &str) -> Result<String, String> {
+    let mut trace: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+    plain(&mut trace);
+    let states = trace["states"].as_array().ok_or("fixture states")?;
+    let unpins = |pair: &[Value]| {
+        let ev = &pair[1][STATE]["ev"];
+        let pins = &pair[0][STATE]["pins"]["#map"];
+        ev["act"] == "unpin" && pins[n(ev, "reader") as usize][1] != 0
+    };
+    let ahead = states.windows(2).position(unpins);
+    let ahead = ahead.ok_or("the control trace unpins no pinned reader")?;
+    let left = modelled(&states[ahead][STATE], ahead)?;
+    Ok(format!("words at {}: {left:?}", ahead + 1))
+}
+
+/// The judge of the traces of other seeds passes a sound trace of no committed schedule: `step_b` under a seed and a name of its own, its last refused pin asked for the other reader. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, fewer traces than seeds, a committed trace's states, the same states with one action under another name, one trace's states under two seeds, and a second seed's trace whose last state alone is wrong. The committed seeds it reads are those of every file of the fixtures' directory.
+#[test]
+fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
+    let recorded = |name: &str, seed: &str| {
+        let committed = FIXTURES.iter().find(|(n, _)| *n == name).unwrap().1;
+        let mut trace: Value = serde_json::from_str(committed).unwrap();
+        trace["#meta"]["grace"]["seed"] = seed.into();
+        trace
+    };
+    let trace = |name: &str, seed: &str| recorded(name, seed).to_string();
+    let renamed = |seed: &str| {
+        let mut sound = recorded("step_b", seed);
+        let last = &mut sound["states"][16][STATE]["ev"];
+        assert_eq!(last["res"], "Terminal", "premise: the last pin is refused");
+        last["reader"]["#bigint"] = "0".into();
+        vec![("seed_36a00".to_owned(), sound.to_string())]
+    };
+    // State 6 of step_b unpins reader 1. State 5 holds era 2, no certified era and the pins 2 and 1, outside a pass, and era 2 is one below the production's terminal 1 << 63.
+    let [seeds, pairs, control] = judged(&[0x36a00], &renamed("0x36a00")).unwrap();
+    assert_eq!(seeds, "grace-seeds: 0x36a00: 1 traces replayed, 16 steps");
+    assert_eq!(
+        pairs,
+        "grace-seeds: 10 pairs of action and outcome reached: begin Ok, elsewhere closes, elsewhere open, init, observe Gone, pin Ok, pin Terminal, remove Ok, retire closes, unpin Ok"
+    );
+    assert_eq!(
+        control,
+        "grace-seeds: control: seed 0x36a00 under UnpinDropped: words at 6: (9223372036854775807, 0, [9223372036854775807, 9223372036854775806], None)"
+    );
+
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/storage/grace_replay_fixtures"
+    );
+    let mut files: Vec<String> = fs::read_dir(fixtures)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort_unstable();
+    let mut named = FIXTURES.map(|(name, _)| format!("{name}.itf.json"));
+    named.sort_unstable();
+    assert_eq!(files, named);
+    for (seed, number) in [
+        ("0x06A01", Some(0x6a01)),
+        ("0x+6a01", None),
+        ("0x", None),
+        ("6a01", None),
+    ] {
+        assert_eq!(numbered(&seed.into()), number, "{seed}");
+    }
+    let committed = vec![("seed_6a01".to_owned(), trace("step_a", "0x6a01"))];
+    assert_eq!(
+        judged(&[0x6a01], &committed),
+        Err("the committed trace step_a records seed 0x6a01".into())
+    );
+    assert_eq!(
+        judged(&[0x36a00], &renamed("0x46a00")),
+        Err("seed 0x36a00: the trace records seed \"0x46a00\"".into())
+    );
+    assert_eq!(
+        judged(&[0x36a00, 0x46a00], &renamed("0x36a00")),
+        Err("1 traces for 2 seeds".into())
+    );
+    let directed = trace("releaseAfterUnpin", "0x36a00");
+    assert_eq!(
+        judged(&[0x36a00], &[("seed_36a00".to_owned(), directed)]),
+        Err("seed 0x36a00: the trace records a recipe".into())
+    );
+    let copied = vec![("seed_36a00".to_owned(), trace("step_b", "0x36a00"))];
+    assert_eq!(
+        judged(&[0x36a00], &copied),
+        Err("seed 0x36a00: the trace holds the states of step_b".into())
+    );
+    // The replay takes a pin under the action's own name as it does under its wrapper's.
+    let mut relabelled = recorded("step_b", "0x36a00");
+    let label = &mut relabelled["states"][1]["mbt::actionTaken"];
+    assert_eq!(*label, "somePin", "premise: the wrapper's name");
+    *label = "pin".into();
+    let relabelled = vec![("seed_36a00".to_owned(), relabelled.to_string())];
+    assert_eq!(
+        judged(&[0x36a00], &relabelled),
+        Err("seed 0x36a00: the trace holds the states of step_b".into())
+    );
+    let mut twice = renamed("0x36a00");
+    twice.push(("seed_46a00".to_owned(), renamed("0x46a00").remove(0).1));
+    assert_eq!(
+        judged(&[0x36a00, 0x46a00], &twice),
+        Err("seed 0x46a00: the trace holds the states of seed_36a00".into())
+    );
+    // The last state of step_a holds era 6 inside a pass that began at era 3 and has seen no pin.
+    let mut second = recorded("step_a", "0x46a00");
+    let last = &mut second["states"][16][STATE]["era"]["#bigint"];
+    assert_eq!(*last, "6", "premise: the last state's era");
+    *last = "7".into();
+    let mut both = renamed("0x36a00");
+    both.push(("seed_46a00".to_owned(), second.to_string()));
+    assert_eq!(
+        judged(&[0x36a00, 0x46a00], &both),
+        Err("seed 0x46a00: words at 16: (9223372036854775811, 0, [0, 0], Some((9223372036854775808, 18446744073709551615, 0)))".into())
+    );
 }
