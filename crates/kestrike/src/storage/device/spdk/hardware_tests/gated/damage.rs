@@ -2052,7 +2052,10 @@ impl Judging<'_> {
             _ => return Err("the starts behind the step are not the word's".to_owned()),
         };
         let again = self.starts.last().and_then(Account::again);
-        Ok((failing.or_else(|| self.forgotten()).or(again), road))
+        let failing = failing.or_else(|| self.forgotten()).or(again);
+        // The report names the road of a cycle that passed on it.
+        let road = road.filter(|_| failing.is_none());
+        Ok((failing, road))
     }
 
     /// A key that the check filled again, whose fill the owner acknowledged and whose read behind it is no hit. The
@@ -2110,31 +2113,61 @@ impl Judging<'_> {
     /// The refused start's entry gives its account of the load. One road reads that account without an entry, and it
     /// stands only while the product publishes none behind a committed drop: beside a status that is
     /// [`bare`](Account::bare), the open record states the refusal, its cause and the drop, and the cold start's entry
-    /// states no refusal and no warm load. The open record is held to that beside such a status alone. No count of the
-    /// damage is read on that road: that it was one block is the step's word alone. The second value names the road
-    /// where the whole of it stands.
+    /// states no refusal and no warm load. All of that stands or the cycle gets no verdict, since what lacks is evidence
+    /// and no recovery. No count of the damage is read on that road: that it was one block is the step's word alone. The
+    /// second value names the road.
+    ///
+    /// Two failures need no account of the load, so a bare status is enough beside them: another fallback word than
+    /// `dropped`, which the store's answer can leave behind a status that holds no entry, and a second start whose open
+    /// record is not cold, whatever its own entry states.
     ///
     /// # Errors
     ///
-    /// The reason why the cycle gets no verdict: a start whose status holds no entry, but for a refused start whose
-    /// status is bare.
+    /// The reason why the cycle gets no verdict: a start whose status holds no entry, but for a refused start on that road
+    /// or beside one of the two failures.
     fn fallen(
         &self,
         refused: &Account,
         cold: &Account,
     ) -> Result<(Failing, Option<&'static str>), String> {
         cold.entered()?;
-        let road = refused.bare;
-        if !road {
-            refused.entered()?;
-        }
-        let code = &refused.open.reason_code;
+        let (open, code) = (refused.open.open, &refused.open.reason_code);
         let stale = OpenReason::Caused(STALE.0, STALE.1).to_string();
+        let word = refused.fallback.as_deref();
+        // What a bare status leaves to the open record and to the second start's entry, and what of it lacks. That entry
+        // is read beside a cold open alone: another open fails the cycle ahead of it, below.
+        let load = cold.load();
+        let loaded = load.filter(|load| load.refused != (None, None) || load.kept.is_some());
+        let other = (open != Opened::Refused || *code != stale).then(String::new);
+        let undropped = || word.is_none().then(|| " and states no drop".to_owned());
+        let lacks = other.or_else(undropped).map(|rest| {
+            format!(
+                "the open record in its place reads {} as {code}{rest}",
+                open.word()
+            )
+        });
+        let warm = || {
+            loaded.map(|load| {
+                format!(
+                    "start {} opened cold beside an entry that states {load:?}, a refusal or a warm load",
+                    cold.ordinal
+                )
+            })
+        };
+        let lacks = lacks.or_else(warm);
+        let told = word.is_some_and(|word| word != "dropped") || cold.open.open != Opened::Cold;
+        let road = refused.bare && lacks.is_none() && !told;
+        if !(road || refused.bare && told) {
+            refused.entered().map_err(|why| match lacks {
+                Some(lacks) if refused.bare => format!("{why}, and {lacks}"),
+                _ => why,
+            })?;
+        }
         let coded = (*code != stale).then(|| {
             let why = format!("start {} is refused as {code}", refused.ordinal);
             ("check:damage-open", why)
         });
-        let word = refused.fallback.as_deref().unwrap_or("null");
+        let word = word.unwrap_or("null");
         let dropped = (word != "dropped").then(|| {
             let why = format!("the fallback of start {} reads {word}", refused.ordinal);
             ("check:damage-fallback", why)
@@ -2145,7 +2178,7 @@ impl Judging<'_> {
         if opened.is_some() {
             return Ok((opened, None));
         }
-        let account = match road {
+        let account = match refused.bare {
             true => cold.cooled((None, None)),
             false => {
                 let stale = (Some(STALE.0), Some(STALE.1));
@@ -2172,8 +2205,7 @@ impl Judging<'_> {
             let why = format!("key {key} answers an earlier start's fill");
             ("check:damage-revived", why)
         });
-        let road = (road && account.is_none()).then_some(ROAD);
-        Ok((account.or(revived), road))
+        Ok((account.or(revived), road.then_some(ROAD)))
     }
 }
 
