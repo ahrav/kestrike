@@ -2375,7 +2375,7 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
 
 /// Writes `source` as `<stem>.rs` in `dir`, compiles it with `--crate-type <kind>` into
 /// `lib<stem>.so` for a `cdylib` and into `<stem>` for any other kind, and returns that path.
-fn built(dir: &Path, kind: &str, stem: &str, source: &str) -> PathBuf {
+pub(crate) fn built(dir: &Path, kind: &str, stem: &str, source: &str) -> PathBuf {
     let file = format!("{stem}.rs");
     let output = match kind {
         "cdylib" => format!("lib{stem}.so"),

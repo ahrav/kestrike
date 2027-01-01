@@ -1009,15 +1009,42 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     );
 }
 
+/// The variable under which the case below runs in a child of its own.
+const CREATION_ALONE: &str = "SPDK_SYS_CREATION_ALONE";
+
+/// A library for `LD_PRELOAD` whose `fchmod` sets no mode and answers that it did, so a file that
+/// a process under it makes keeps the mode of its creation.
+const KEPT_MODE: &str = r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
+    0
+}
+"#;
+
 /// The build makes each copy of an archive exclusively and under the archive's permission bits
 /// with the owner's read bit and with no write bit for its group or others. A file created like
 /// one of mode 0600 has mode 0600; like one of mode 0664 and like one of mode 0646, 0644; like
 /// one of mode 0040, whose owner reads it through no bit of its own, 0440. A second file at a
 /// name that stands is refused as one that already exists, and the standing file keeps its bytes.
+///
+/// The same rows then hold in a child under a umask of 0 and the library [`KEPT_MODE`], where a
+/// file keeps the mode that its creation asked for: a copy created wider, which a later change
+/// narrows, fails there. In each process a file made with mode 0666 and then set to 0600 shows
+/// which of the two modes the rows read.
 #[test]
 fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+    let creation_alone = std::env::var_os(CREATION_ALONE).is_some();
     let tree = Tree::new("created-copy");
-    let like = tree.0.join("like");
+    let (wide, like) = (tree.0.join("wide"), tree.0.join("like"));
+    let mut options = std::fs::File::options();
+    let made = options.write(true).create_new(true).mode(0o666).open(&wide);
+    let narrowed = made
+        .unwrap()
+        .set_permissions(std::fs::Permissions::from_mode(0o600));
+    narrowed.unwrap();
+    let shown = if creation_alone { 0o666 } else { 0o600 };
+    assert_eq!(mode_of(&wide), shown, "creation alone: {creation_alone}");
     std::fs::write(&like, "").unwrap();
     for (bits, given) in [
         (0o600, 0o600),
@@ -1035,6 +1062,37 @@ fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
         assert_eq!(again.err(), Some(std::io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(&copy).unwrap(), b"copied");
     }
+    if creation_alone {
+        return;
+    }
+    crate::generators_tests::built(&tree.0, "cdylib", "kept_mode", KEPT_MODE);
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .current_dir(&tree.0)
+        .arg("--exact")
+        .arg("select_tests::a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit")
+        .env(CREATION_ALONE, "1")
+        .env("LD_PRELOAD", "./libkept_mode.so");
+    let ran = under_umask(&mut child, 0).output().unwrap();
+    let said = [ran.stdout, ran.stderr].map(|text| String::from_utf8(text).unwrap());
+    let said = said.join("\n");
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// `under_umask` gives `command` the umask `mask`, whatever the umask of this process.
+fn under_umask(command: &mut Command, mask: u32) -> &mut Command {
+    unsafe extern "C" {
+        fn umask(mask: u32) -> u32;
+    }
+    let masked = move || {
+        // SAFETY: `umask` takes and returns a `mode_t`, which is `u32` on Linux, touches no memory
+        // and always succeeds.
+        unsafe { umask(mask) };
+        Ok(())
+    };
+    // SAFETY: the closure runs in the child ahead of `execve` and calls `umask` alone, which is
+    // async-signal-safe.
+    unsafe { std::os::unix::process::CommandExt::pre_exec(command, masked) }
 }
 
 /// Starts a writer that waits to hand `text` to the first reader that opens the FIFO `fifo`: its
