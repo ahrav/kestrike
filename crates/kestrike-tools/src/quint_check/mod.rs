@@ -69,6 +69,7 @@ mod tail;
 mod tails;
 pub mod tenure;
 mod traces;
+mod unread;
 pub(crate) mod visit;
 mod watchdog;
 mod watermark;

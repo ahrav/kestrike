@@ -18041,3 +18041,84 @@ states at a depth of 29 in 145 seconds and nothing broken.
 The return of a unit, the MOVE of a member to another page, the count of a page's
 members and the pass that reads it: set down. No trace ties a step of the model to a
 function of the writer.
+
+## Checkpoint published with no read-back
+
+[unread.qnt](unread.qnt) models checkpoint passes that publish behind the successful ends of their units' writes, and
+the starts that read what such a pass left. No code of the tree runs this design: a pass of the code compares each unit
+with what it wrote ahead of its Publish (`VerifiedBeforePublish` of `crates/kestrike/src/storage/checkpoint.rs`). The
+model states what each promise of a start stands on without that comparison, and with `READS_BACK` the same instance
+makes it. [joins.qnt](joins.qnt) holds one pass beside the suffix log and the store's writes, and
+[preserve.qnt](preserve.qnt) the units' retention across host losses; neither has a write that ends with success and
+does not land.
+
+The instance is two slots of two units, two keys and a journal of at most `LOG` records from the record's cut on. Unit
+`k` holds the row of key `k`. Three faults come at any step, each switched by a constant: a write that ends with success
+over a unit that keeps its old content (`LOSES`), bytes that change at rest (`CHANGES`), and a unit that both reads of
+one start return alike and wrong, and that a later start can read whole (`MISREADS`).
+
+### What a start keeps, and what carries it
+
+| Property | Guarantee | What carries it with no read-back | Controls |
+|---|---|---|---|
+| `OnlyTheNamedCut` | A start installs no row that the named capture did not write. | The unit's identity against a lost write, and its sum against changed or misread bytes. | `sum-checked-and-not-the-identity`, `identity-checked-and-not-the-sum` |
+| `NoOlderVersion` | No start serves a version of a key below one that the journal held for an earlier start or a commit. | The hold on fills behind a failing unit, to the commit of the tenure's own Publish. From that commit on no start reads the slot whose unit can come back whole. | `fill-ahead-of-the-Publish`, `hold-ends-at-the-Publish-s-submission` |
+| `LossIsAccounted` | Each row of the named cut that a start does not install lay on a unit that the start reports as failing, or a record of the journal excludes it. | The list of failing units. The hold reads the same list, so a unit missing from it breaks `NoOlderVersion` as well. | `failing-unit-counted-as-whole`, `failing-unit-left-out-of-the-report` |
+| `DurableRowIsServedOrTold` | A start serves each row that the tenure ahead of it served and that the journal or a commit had taken, or it tells of the loss: by a failing unit, or as a cold start. | The same list, and the refusal of a load that found a failing unit and no row. Such a start gives up the journal's rows with the slot's. | `cold-start-that-tells-of-no-loss` |
+| `NamedSlotIsNotWritten` | No pass writes the slot that the record names or that a Publish on its way can still make it name. | The choice of the slot. No read of a unit enters it. | `pass-takes-the-named-slot`, `pass-takes-the-slot-of-a-Publish-on-its-way` |
+
+Each control is one text replacement of the model's copy and breaks its property at the last step of its recipe.
+
+### What the read-back adds
+
+The five properties hold in the whole graph without the read-back and with it. What the read-back keeps is the first half
+of `DurableRowIsServedOrTold`. From a Publish on, the rows below its cut stand on the checkpoint's units alone, since the
+journal lets its records below the cut go. Without the read-back nothing but the device's word says that the units are
+there: DURABLE, the premise that a completed write is on the volume. Where a write ended with success and did not land, a
+row that the journal held is gone at the next start, which reports the unit
+(`unread-reach-lost-write-costs-a-row-that-the-journal-held`). With the read-back, and with lost writes as the one
+fault, each such row is served (`DurableRowIsServed`, the case
+`unread-read-back-serves-every-durable-row-under-lost-writes`). Changed and misread bytes cost a row in both forms.
+
+The read-back is a second carrier of `OnlyTheNamedCut` beside the identity. A start that checks the sum alone breaks
+that property without the read-back, and keeps it with the read-back
+(`unread-read-back-carries-the-cut-with-no-identity`). With no read-back the identity stands alone against the content
+that a lost write leaves.
+
+### Reductions and cases of the unread pass
+
+After each step the versions of a key and the captures are numbered anew (`ranked`). The rules compare versions by order
+and captures by equality, so the graph is finite and holds any number of tenures, passes, fills and faults. A fill or a
+removal waits for the end of a pass, where it comes to the same: it changes no unit, and its record lies above the
+pass's cut. The store's commit and the tenure's knowledge of it are one step, since a tenure that does not know of a
+commit does less and nothing else. The journal's durable end is chosen at each start. A version whose INSERT a commit
+put below its cut counts as one that the journal held, which asks more of `NoOlderVersion`.
+
+[The family `unread`](../crates/kestrike-tools/src/quint_check/unread.rs) has 22 cases: the typecheck, four whole
+searches, eight directed runs and the nine controls. A directed run or a control binds `BOUND` to the length of its
+recipe and declares a trace of one state more.
+
+| Whole search | Distinct states | Seconds |
+|---|---|---|
+| `unread-safety` | 3,678,806 | 352 |
+| `unread-read-back-safety` | 706,766 | 62 |
+| `unread-read-back-serves-every-durable-row-under-lost-writes` | 49,996 | 7 |
+| `unread-read-back-carries-the-cut-with-no-identity` | 706,766 | 63 |
+
+The seconds are one run at eight workers on a 32-vCPU share of a Graviton4 host with the aarch64 builds of the pinned
+releases, the searches one at a time.
+
+### What the model of the unread pass leaves out
+
+- A unit holds one row. In the code a data unit holds up to 41, one for each extent of an entry, and unit 0 holds counts
+  and no row. One command carries many units with one end, so one false end can take all of them.
+- A write that lands behind its end or behind its tenure's end, and one that lands on another unit. The first rests on
+  ENDED-WRITE of the model and on the fence of a start. The identity holds a unit's own number, which refuses a unit
+  in another's place, and no property here speaks for the unit that such a write destroys.
+- A unit that the device fails to read, and one whose two reads differ. The code holds such a load with its checkpoint
+  named.
+- The read-back reads the medium. A device that answers it from a volatile cache gives no such proof, and the device
+  acceptance refuses one that reports such a cache.
+- The payload units and their reuse, coverage, expiry, a hole in the journal, and a capture's walk of several steps.
+- A cold start clears the record in a step of its own tenure. In the code the fallback clears it for a composition that
+  calls it, and the next incarnation opens cold.

@@ -2892,6 +2892,9 @@ when the step's test selection or the nightly pin changes.
   the 17 cases of `quint/tails.qnt`, which took 313 case-seconds at eight workers,
   three cases at a time beside other runs, on that host, `tails-safety` 181 seconds
   for 4,801,111 distinct states,
+  the 22 cases of `quint/unread.qnt`, which took 570 case-seconds at eight workers,
+  one case at a time, on that host, `unread-safety` 352 seconds for 3,678,806 distinct
+  states,
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
