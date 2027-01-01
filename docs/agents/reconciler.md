@@ -911,8 +911,8 @@ quotes no value of the file that `--config` names: it states a data error
 by its kind and its place, as `a value of the wrong type at line 3 column 14`,
 and names an unknown field by the name the file gives it, so a path that
 names the wrong file makes the line print a member's name of that file. Its
-line on a file of another format and each `zone configuration refused:`
-line print no number of the file, and
+line on a file of another format, format 1 apart, and each
+`zone configuration refused:` line print no number of the file, and
 [Configuration file](#configuration-file) states what a line still takes
 from the file. A
 name that holds a control character, such as a line feed, or that takes the
