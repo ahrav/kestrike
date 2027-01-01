@@ -1,10 +1,11 @@
 //! [`Episode::finish`] ends the case and judges the lane receipt. [`Episode::complete`] runs the
 //! watch and then [`Episode::finish`].
 //!
-//! The last `receipt: ` line in the case log names the receipt file. The scan opens the log with
-//! `O_NONBLOCK` and reads it only where its descriptor names a regular file, so a FIFO in the
-//! log's place holds no scan and names no receipt. `read_receipt` opens it once
-//! with `O_NONBLOCK` and reads through that descriptor only if it refers to a regular file. A path
+//! The last `receipt: ` line in the case log names the receipt file. The scan and `read_receipt`
+//! each open their file through the crate's opener, `ownership::open_regular`, which waits for
+//! no writer of a FIFO and gives a file only where its descriptor names a regular file, so a
+//! FIFO in the log's place holds no scan and names no receipt. The scan reads within
+//! [`CASE_LOG_BYTES`], and a longer log names no receipt. A receipt's path
 //! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
 //! read stops at the host module's budget of a receipt, and a longer file is no readable receipt:
@@ -19,11 +20,14 @@
 //! An uncredited receipt gives a verdict only as the receipt of this launch: ahead of every
 //! verdict from it, [`other_launch`] holds its `profile`, `role`, `episode` and `revision` to the
 //! launch's identity, and a receipt that names another is inconclusive and disproves nothing. A
+//! receipt that records the launch's first three names and no `revision`, as a role saves it
+//! where it ends ahead of its read of the host's facts, is inconclusive too, and its reason
+//! carries the receipt's own first failure. That reason goes to the section through `fail` of
+//! the section, which keeps a failure that stands, of whatever verdict. A
 //! credited receipt goes to the judge, which compares the four itself.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -42,6 +46,7 @@ use crate::hardware_host::RECEIPT_BYTES;
 use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::python::{equal, hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
@@ -256,8 +261,30 @@ impl<C: Case> Episode<'_, C> {
             return Ok(Proof::Due);
         };
         if !reading.credited {
-            if let Some(other) = other_launch(&reading.names, self.launch_identity.as_ref()) {
-                self.fail(record, inconclusive, other, None)?;
+            if let Some((name, other)) = other_launch(&reading.names, self.launch_identity.as_ref())
+            {
+                // The lane writes `revision` behind its read of the host's facts. A role that ends
+                // ahead of that read saves a receipt with the launch's three other names, no
+                // revision and its fault as the first failure, so the reason carries that
+                // failure. A receipt that names another launch keeps its sentence alone: its
+                // failure is another run's.
+                //
+                // This reason goes to the section through `Episode::fail`, which keeps a failure
+                // that stands, of whatever verdict. The lane's own role stores its revision
+                // ahead of its readiness, so a whole run over it has recorded a failure ahead
+                // of this finish where the role ends so early: the readiness window's, or the
+                // run's own interruption or fault. The section keeps that failure and names
+                // the receipt under `lane_receipt`, in which the role's own failure is read.
+                // Another lane program that `--lane` names can ready and then save such a
+                // receipt; the finish then runs with no failure standing, and the reason is
+                // the section's first failure.
+                let unrevised = name == "revision" && reading.names[3] == Value::Null;
+                let own = reading.first_failure.as_ref();
+                let reason = match own.filter(|first| unrevised && truthy(first)) {
+                    Some(first) => text!(other, "; the receipt's first failure: ", str_of(first)),
+                    None => other,
+                };
+                self.fail(record, inconclusive, reason, None)?;
                 return Ok(Proof::Due);
             }
             if reading.failed {
@@ -403,21 +430,37 @@ fn past(_: super::error::Error) -> Failure {
     Failure::Overflow(Text::from("a wait's seconds pass the largest float"))
 }
 
-/// The text behind the last receipt line of the log at `log`. The log is opened without a wait
-/// for a FIFO's writer and scanned only where its descriptor names a regular file. `close` takes
+/// The most bytes of a case log that the scan for its receipt line reads. The case log is the
+/// lane's own two streams for one role: its verdict line, its `receipt: ` line and a custody
+/// line for each group it holds. The verdict line carries the role's first failure, a text the
+/// receipt holds as well, and the receipt is read within [`RECEIPT_BYTES`], so a log within the
+/// same number holds every verdict line of a receipt the controller reads. The number is a
+/// guard of the scan's time and no model of a run.
+///
+/// A log past the budget names no receipt, whatever its lines hold, so its case ends by
+/// `the case wrote no readable lane receipt`, the controller's one sentence for a case with no
+/// reading: a case log that does not open or is no regular file, one with no receipt line,
+/// one longer than this budget, and a receipt that cannot be read.
+const CASE_LOG_BYTES: usize = RECEIPT_BYTES;
+
+/// The text behind the last receipt line of the log at `log`. The log is opened through
+/// [`opened`], without a wait for a FIFO's writer and only as a regular file, and scanned through a
+/// read that stops one byte past [`CASE_LOG_BYTES`]: a scan that took that byte read a log past
+/// its budget, of which no prefix is read as the log, and gives none. `close` takes
 /// the log's file once the scan has ended; a failed open, an entry that is no regular file, a
 /// failed scan or a failed close gives none.
 fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Option<Text> {
-    let file = nonblocking(log).ok()?;
-    let regular = file.metadata().is_ok_and(|status| status.is_file());
-    let mut log = BufReader::new(file);
+    let file = opened(log).ok()?;
+    let past = u64::try_from(CASE_LOG_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut log = BufReader::new(file.take(past));
     let mut line = Vec::new();
-    let scanned = match regular {
-        true => last_receipt(&mut log, &mut line),
-        false => Ok(None),
-    };
+    let scanned = last_receipt(&mut log, &mut line);
+    let log = log.into_inner();
+    let within = log.limit() > 0;
     close(log.into_inner()).ok()?;
-    scanned.ok()?
+    scanned.ok()?.filter(|_| within)
 }
 
 /// The most bytes of a receipt's path behind [`RECEIPT_LINE`] that the scan takes as a path. Of
@@ -638,46 +681,60 @@ fn killed_as_declared(entry: &Object, hardware: &Object) -> bool {
 }
 
 /// The reason a receipt whose section names `names` is not the receipt of the launch `launch`,
-/// and none where it is: the first of [`NAMED`] that the section records otherwise than the
+/// behind the name it is about, and none where it is: the first of [`NAMED`] that the section
+/// records otherwise than the
 /// launch's identity by Python's `!=`, a member that either lacks reading as null, in the words
 /// of the judge's reason for it behind the controller's own opening. It is the comparison of
 /// `launched` in `hardware_lane/judge.rs`, which runs only inside a whole judgment against the
-/// manifest.
-fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<Text> {
+/// manifest. A reason about a name says that each name ahead of it in [`NAMED`] is the launch's.
+fn other_launch(names: &[Value; 4], launch: Option<&Value>) -> Option<(&'static str, Text)> {
     let launched = |name: &str| match launch {
         Some(Value::Object(identity)) => identity.get(name).unwrap_or(&Value::Null),
         _ => &Value::Null,
     };
-    let differs = |(name, recorded): (&str, &Value)| {
+    let differs = |(name, recorded): (&'static str, &Value)| {
         let expected = launched(name);
         (!equal(recorded, expected)).then(|| {
-            text!(
+            let reason = text!(
                 "the case's lane receipt names ",
                 name,
                 " ",
                 repr(recorded),
                 ", not the launched ",
                 repr(expected)
-            )
+            );
+            (name, reason)
         })
     };
     NAMED.into_iter().zip(names).find_map(differs)
 }
 
-/// `regular_closed` opens `path` through [`nonblocking`] and passes the opened file to
+/// `regular_closed` opens `path` through [`opened`] and passes the opened file to
 /// `read_checked` with the budget of a receipt, [`RECEIPT_BYTES`].
 fn regular_closed(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    read_checked(nonblocking(path)?, RECEIPT_BYTES, close)
+    read_checked(opened(path)?, RECEIPT_BYTES, close)
 }
 
-/// `nonblocking` opens `path` for reading with `O_NONBLOCK | O_NOCTTY`, so the FIFO open returns
-/// without waiting for a writer and a terminal's open leaves the process's controlling terminal
-/// as it was. The caller asks the descriptor what it opened.
-fn nonblocking(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
+/// The regular file at `path`, open for reading, through the crate's opener, [`open_regular`]:
+/// the open of a FIFO waits for no writer, a terminal's open leaves the process's controlling
+/// terminal as it was, and the opener gives no file of an entry that is no regular file, which
+/// it does not open where its lookup of the path finds that, and closes where the opened
+/// descriptor shows it. So a caller's close takes a regular file alone.
+///
+/// # Errors
+///
+/// `ENOENT` for a path the opener finds absent, an error of the kind `InvalidInput` for an
+/// entry that is no regular file, and the opener's own error else.
+fn opened(path: &Path) -> io::Result<File> {
+    match open_regular(path) {
+        Ok(Opened::File(file)) => Ok(file),
+        Ok(Opened::Absent) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        Ok(Opened::Other) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        )),
+        Err(error) => Err(error.into_error()),
+    }
 }
 
 /// `read_checked` checks the type of `file`'s descriptor before reading and rejects nonregular

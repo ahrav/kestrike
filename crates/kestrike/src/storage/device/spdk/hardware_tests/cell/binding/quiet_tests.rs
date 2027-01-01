@@ -1,6 +1,6 @@
-//! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, and the host's hugepage counts.
+//! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and the cause of an environment that does not initialize.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold seven obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold eight obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
@@ -9,6 +9,7 @@
 //! - INSTANCE: On both boot-mark paths, start rejects an instance-mark mismatch before any controller call or environment startup. For a record without an instance mark, start preserves a current-boot mark and rejects the record on the marked path. On the unmarked path, start accepts that record if the PCI pair matches.
 //! - HUGEPAGE-COUNTS: a count of hugepages outside a reserved pool that reads above 0, or reads as no count, refuses the proof, and refuses the environment of a start on a host with no IOMMU, which writes no mark.
 //! - STANDING-READS: every other reading of the mark is as it was: no mark and another boot's mark pass with the mark untouched, a malformed mark refuses, and nothing but the proof's certificate reaches the removal of a mark of this boot.
+//! - NAMED-CAUSE: a start whose environment's initialization fails is refused under `environment`, and the refusal's reason and the start's one line on the error stream hold the words by which the initialization's error names its cause.
 
 use std::cell::Cell;
 use std::fs;
@@ -16,15 +17,17 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
-use super::super::device::{pooled, unmarked};
-use super::super::measure::{UNSTOPPED, Untenured};
+use super::super::device::{initialized, pooled, unmarked};
+use super::super::measure::{UNSTOPPED, Untenured, marked};
 use super::super::measure_steps_tests::{freed, made_host};
-use super::super::owner::Refused;
+use super::super::owner::{Refused, cpus_of};
 use super::super::owner_tests::Scratch;
+use super::super::said::{Deferred, waiting};
 use super::proof::proved;
 use super::{Check, Host, OwnerLock, Record, Recorded, quiet, spawn_quiet};
 use crate::bind;
-use crate::native::Unopened;
+use crate::native::{EnvConfig, EnvError, PinError, PinStep, Unopened};
+use crate::storage::CpuSet;
 
 /// The line of a refused start under a mark of this boot, around what refused.
 fn line(why: &str) -> String {
@@ -638,6 +641,45 @@ fn the_start_s_read_of_the_mark_takes_the_proof_for_a_mark_of_this_boot_alone() 
         marked,
         "the mark of this boot stands behind the refused proof"
     );
+}
+
+/// NAMED-CAUSE, for the page pin's refusal of a native install that holds no page: the expected words are what the pin's own error prints behind its last colon. The start ends under the code alone, so its line is the one place that states the cause to a reader of the error stream.
+#[test]
+fn a_start_whose_environment_the_page_pin_refuses_names_the_pin_s_cause() {
+    let _quiet = spawn_quiet();
+    let place = Place::unmarked();
+    let pin = PinError {
+        step: PinStep::Library,
+        code: libc::ENOSYS,
+    };
+    let printed = pin.to_string();
+    let (_, cause) = printed.rsplit_once(": ").unwrap();
+    let start = || {
+        let cpus = cpus_of(Ok(CpuSet::from_cpus(&[5]).unwrap()), Ok(9)).unwrap();
+        let refusing = move |_: &EnvConfig<'_>| Err::<(), _>(EnvError::Pin(pin));
+        initialized(Some(cpus), refusing)
+    };
+
+    let refused = start()(&place.held).unwrap_err();
+    assert_eq!(refused.code, "environment");
+    let reason = refused.reason.unwrap_or_default();
+    assert!(reason.contains(cause), "{reason:?} names no {cause:?}");
+
+    let at = (place.state.as_path(), place.boot.as_str());
+    let (ended, lines) = freed(|| {
+        let _said = Deferred::begin();
+        match unmarked(&place.host, at, &place.held, marked, start()) {
+            Err(refused) if refused.why() == "lock" => Err("the owner lock".to_owned()),
+            ended => Ok((ended.map(drop), waiting())),
+        }
+    })
+    .unwrap();
+    assert_eq!(ended, Err(Untenured::refused("environment".to_owned())));
+    let [line] = lines.as_slice() else {
+        panic!("the start's one line: {lines:?}");
+    };
+    assert!(line.starts_with("measure: environment: "), "{line}");
+    assert!(line.contains(cause), "{line}");
 }
 
 /// Nothing but the proof's certificate reaches the removal of a mark of this boot: the removal takes a `Certificate` by value, its one caller is the proof's last step, and the volume's read of the mark ahead of an environment is [`quiet`]. The texts are the source of `proof.rs` and of `device.rs`; the other kinds' read is held by their own case of a start under a mark of this boot.

@@ -4265,15 +4265,41 @@ fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own
 
 /// Under an armed hold an accepted open is a miss. Beside its ready record the wait fails at once; with none beside
 /// a live unit it polls on to its limit; and it returns no open record to print. A refused open stays what it is under no hold, the open record the start prints.
-/// A standing hold beside an open record is not taken.
+/// A standing hold beside an open record is not taken. The rows of an accepted open stand under a base with a
+/// launch, beside a live unit whose environment states that launch's state directory: beside no open record
+/// that base and that unit take the standing hold, so the open record alone keeps it away.
 #[test]
 fn the_start_wait_fails_an_accepted_open_under_an_armed_hold_and_keeps_a_refused_one() {
     let missed = "the owner of start 1 opened, and its words arm a hold ahead of its open";
     let word = "root-slot-write";
+    let launched = |dir: &Path| super::inputs::Base {
+        launch: Some(super::inputs::Launch {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            state: STATE,
+        }),
+        ..base(dir)
+    };
+    let bare = Scratch::new();
+    let unopened = launched(bare.path());
+    let mut live = Fake {
+        live: vec![unit_name(&unopened, 1)],
+        ..Fake::default()
+    };
+    let taken = held_wait(
+        (bare.path(), &unopened),
+        &mut live,
+        Ok(Hold::Standing(word)),
+        &[1, 2, 3, 9],
+    );
+    assert_eq!(
+        taken,
+        (Ok(Awaited::Hold(word)), 1),
+        "premise: beside no open record the launched base and its live unit take the standing hold"
+    );
     for held in [Hold::Awaited, Hold::Standing(word)] {
         for readied in [true, false] {
             let scratch = Scratch::new();
-            let (dir, base) = (scratch.path(), base(scratch.path()));
+            let (dir, base) = (scratch.path(), launched(scratch.path()));
             let line = open_record(&base, 1, &record(Opened::Cold));
             publish(&scratch.anchored(), "open", 1, &line);
             if readied {

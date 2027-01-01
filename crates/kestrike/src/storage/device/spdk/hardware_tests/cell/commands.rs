@@ -1377,7 +1377,7 @@ pub(crate) fn entered(
         return Err(Refused::new("lock"));
     }
     is_last(last_start(dir), ordinal)?;
-    unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
+    unentered(dir, ordinal).map_err(|why| Refused::because("entered", why))?;
     if let Err(reason) = super::units::none_above(dir, ordinal) {
         told(format_args!("{reason}"));
         return Err(Refused {
@@ -1398,11 +1398,13 @@ pub(crate) fn entered(
     }
     let line = tenure_record(base, ordinal);
     let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
-    entry.map(|()| lock).map_err(|_| Refused::new("entry"))
+    entry
+        .map(|()| lock)
+        .map_err(|error| Refused::because("entry", format!("{error:?}")))
 }
 
 fn is_last(last: std::io::Result<u64>, ordinal: u64) -> Result<(), Refused> {
-    match last.map_err(|_| Refused::new("history"))? {
+    match last.map_err(|error| Refused::because("history", format!("{error:?}")))? {
         0 => Err(Refused::new("history")),
         last if last == ordinal => Ok(()),
         _ => Err(Refused::new("superseded")),

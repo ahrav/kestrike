@@ -178,7 +178,8 @@ pub(crate) fn admitted_device_dir<'d>(
 }
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
-    ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
+    ReservationLimits::new(2, 2, 10, 10)
+        .map_err(|error| Refused::because("limits", format!("{error:?}")))
 }
 
 pub(crate) fn queue_depth(depth: u16) -> u32 {
@@ -319,11 +320,18 @@ pub(crate) fn unmarked<E>(
     read: impl FnOnce(&Path, &str) -> Result<(), String>,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> Result<(OwnerLock, E), Untenured> {
-    let refused = |refused: Refused| Untenured::refused(refused.code);
-    let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
+    let (lock, nvme) = attachable(host, state, binding).map_err(untenured)?;
     read(&super::binding::held_state(&lock), boot).map_err(Untenured::marked)?;
-    let env = start(&nvme).map_err(refused)?;
+    let env = start(&nvme).map_err(untenured)?;
     Ok((lock, env))
+}
+
+/// An [`Untenured`] holds a refusal's code alone, so `untenured` notes the refusal's reason, the text of its cause, on the error stream.
+pub(crate) fn untenured(refused: Refused) -> Untenured {
+    if let Some(reason) = &refused.reason {
+        noted(&refused.code, reason);
+    }
+    Untenured::refused(refused.code)
 }
 
 pub(crate) fn started(
@@ -350,7 +358,8 @@ pub(crate) fn pooled<E>(
     }
 }
 
-pub(crate) fn initialized<E, F>(
+/// The closure refuses a failed `initialize` under the code `environment`, with the error's `Debug` text, which names the cause, as the reason.
+pub(crate) fn initialized<E, F: std::fmt::Debug>(
     cpus: Option<Cpus>,
     initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
@@ -362,7 +371,7 @@ pub(crate) fn initialized<E, F>(
             hugepage_dir: Path::new(HUGEPAGES),
             allowed: &allowed,
         })
-        .map_err(|_| Refused::new("environment"))
+        .map_err(|error| Refused::because("environment", format!("{error:?}")))
     }
 }
 
@@ -392,7 +401,7 @@ pub(crate) fn attachable(
     binding: &Recorded,
 ) -> Result<(OwnerLock, Recorded), Refused> {
     let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
-    super::binding::state_held(Some(&lock), state).map_err(|_| Refused::new("lock"))?;
+    super::binding::state_held(Some(&lock), state).map_err(|why| Refused::because("lock", why))?;
     let (instance, boot) = host
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
@@ -919,7 +928,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
-            .map_err(|_| Refused::new("registration"))?;
+            .map_err(|error| Refused::because("registration", format!("{error:?}")))?;
         let attached = attach_or_hold(&mut registration, |registration| {
             bind(&self.host, self.lock, registration, config, pair, limits)
         });

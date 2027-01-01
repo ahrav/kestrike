@@ -16890,7 +16890,7 @@ fn re_pointed_at_a_failed_unlink() {
 }
 
 /// `Reopened` sets its directory to mode 0700 on drop, so the scratch cleanup can list and remove a directory that an unwinding row left at mode 0o000.
-struct Reopened(PathBuf);
+pub(super) struct Reopened(pub(super) PathBuf);
 
 impl Drop for Reopened {
     fn drop(&mut self) {
@@ -16906,7 +16906,7 @@ impl Drop for Reopened {
 }
 
 /// `closed_directories_refuse_lookups` returns whether this process's lookup in a mode-0o000 directory fails with `PermissionDenied`. A process of any UID can bypass the directory's search permission check when its effective `CAP_DAC_READ_SEARCH` or `CAP_DAC_OVERRIDE` covers the directory.
-fn closed_directories_refuse_lookups() -> bool {
+pub(super) fn closed_directories_refuse_lookups() -> bool {
     let scratch = Scratch::new();
     let closed = scratch.path().join("closed");
     super::owner_tests::private(&closed);

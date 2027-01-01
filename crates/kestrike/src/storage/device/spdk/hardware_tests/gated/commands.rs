@@ -2322,6 +2322,11 @@ pub(crate) fn unused(
     let boot = boot.ok_or("the host's boot id is unreadable")?;
     super::super::cell::measure::marked(&dir, boot)
         .map_err(|why| format!("a custody mark stands: {why}"))?;
+    // `marked` reads the mark's own name alone, and `emptied` removes every other entry unread. An owner's
+    // admission also judges each entry at a name that a removal set the mark aside to, and holds every entry it
+    // judges to the directory's mount: the wipe asks that judgment under the owner lock, which changes no entry.
+    (lock.0.unmarked_boot(Some(boot)))
+        .map_err(|refusal| format!("a custody mark stands: {refusal}"))?;
     Ok((cycle, lock))
 }
 
