@@ -342,6 +342,29 @@ fn first_on_path(
     script: &OsStr,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    first_on_path_then(directory, name, script, environ, |_| ())
+}
+
+/// Writes `script` as the shim `name` of a new directory `bin` under `directory`, and returns
+/// `environ` with `bin` first on its `PATH`.
+///
+/// A search for the bare `name` passes over a candidate that it cannot execute and starts a later
+/// one of the inherited path. So a shim that the kernel does not let this process execute is refused
+/// ahead of every start of the case, and so is one whose probe the kernel or a sandbox does not
+/// answer. The refusal covers the session replay, whose `quint` a dependency starts by the C
+/// library's search.
+///
+/// Two states of a host pass the probe. With no executable `/bin/sh` the shim's start fails for its
+/// missing interpreter and the search passes on, and a toolchain proxy can put a directory of its
+/// own ahead of `bin` on the path it hands on. No case of this module tells the kernel's answer from
+/// a read of the mode bits, since a `noexec` mount alone tells the two apart.
+fn first_on_path_then(
+    directory: &Path,
+    name: &str,
+    script: &OsStr,
+    environ: &Environ,
+    after_write: impl FnOnce(&Path),
+) -> Result<Environ, String> {
     if directory.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(at(
             directory,
@@ -350,13 +373,34 @@ fn first_on_path(
     }
     let bin = directory.join("bin");
     mkdir(&bin)?;
-    write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
+    let shim = bin.join(name);
+    write_new(&shim, script.as_encoded_bytes(), true)?;
+    after_write(&shim);
+    crate::ownership::execute_access(&shim).map_err(|error| {
+        let passed = "cannot be executed, so the search of the case's PATH would pass it over";
+        at(&shim, format!("{passed}: {error}"))
+    })?;
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "PATH", path);
     Ok(environ)
+}
+
+/// Quint hands a case's model to an Apalache server for its translation. The server's parser recurses over the
+/// model, and on Java's default stack the deepest models end it in some starts, so its threads get 8 MiB. The word
+/// stands ahead of the caller's own `JVM_ARGS`, of which a later `-Xss` counts. Quint drops the status and the text
+/// of an answer that failed, so its client writes them into the case's log.
+fn server_environment(environ: &mut Environ) {
+    let mut words = OsString::from("-Xss8m");
+    if let Some(given) = environ::get(environ, "JVM_ARGS") {
+        words.push(" ");
+        words.push(given);
+    }
+    environ::set(environ, "JVM_ARGS", words);
+    environ::set(environ, "GRPC_NODE_VERBOSITY", "DEBUG".into());
+    environ::set(environ, "GRPC_NODE_TRACE", "subchannel_call".into());
 }
 
 pub(super) fn clean_apalache(directory: &Path) -> Result<(), String> {
@@ -509,6 +553,9 @@ impl<'a> Runner<'a> {
             self.environ.clone()
         };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
+        if f.command == Command::Tlc {
+            server_environment(&mut uncolored);
+        }
         let (cwd, environ) = replay
             .as_ref()
             .map_or((directory.as_path(), &uncolored), |environ| {
@@ -563,7 +610,10 @@ impl<'a> Runner<'a> {
             Bounded::Deadline => 124,
             Bounded::Exited(status) => status,
         };
-        clean_apalache(&directory)?;
+        // The log of the Apalache server stays where the case does not pass.
+        if !directory.join("_apalache-out/server").is_dir() {
+            clean_apalache(&directory)?;
+        }
         if incomplete(status) {
             return Ok(End::Incomplete(format!(
                 "{}: incomplete command exit {status}",
@@ -604,6 +654,7 @@ impl<'a> Runner<'a> {
             | Refused::Value(reason)
             | Refused::Key(reason) => reason,
         })?;
+        clean_apalache(&directory)?;
         let seconds = Value::Float(started.elapsed().as_secs_f64());
         let Some(Value::Float(seconds)) = python::round(&seconds, 2) else {
             unreachable!("rounding a float returns a float")

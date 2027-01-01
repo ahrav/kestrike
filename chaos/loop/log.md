@@ -1001,3 +1001,20 @@ That is 30,957 passed and 3 failed. The three stand in `storage::remove_pool_gat
 The memory barriers. They were read at `ef8b7dc2110755a0d17c8a2695037309dcacec6e` on release builds of the library's test target with `symbol-mangling-version=v0`, once with the key and once with `CARGO_PROFILE_RELEASE_LTO=false`. On aarch64 `scan-barriers scan` passes at its four sites in both builds, `sequence-begin`, `sequence-terminate`, `fill-run` and `segment-attempt`. On x86-64 the scan reads no file, so the disassembly of the four functions was compared: 6, 3, 25 and 367 instructions, equal in the two builds with each constant and offset. The callers' module is built for aarch64 alone, so that half read a copy in which two attribute lines let x86-64 build it. Four cases pass on both processors in both builds: `the_sequence_callers_bracket_and_terminate_a_shard`, `the_fill_caller_observes_an_occupied_run_of_eight_words`, `the_removal_caller_ends_a_mapping_in_a_terminal_shard` and `the_attempt_caller_reads_a_synchronized_body_and_retries_a_torn_one`.
 
 What this entry changes. This log alone: no run, probe or sweep was made for it, and no status of the ledger moves.
+
+## 2026-12-31T21:39Z each text-only edit of the rehearsal's tool text since the import, with its date and commit
+This entry is no iteration of a loop and records no run. The commit that holds it writes text alone, in this log, in `chaos/loop/driver-tools.txt` and in `docs/agents/chaos.md`: it changes no run, receipt, recorded digest, ledger row, judge, harness file, frozen path, status or claim.
+
+The edits. `chaos/loop/driver-tools.txt` came with the import of the repository, `bf21339884be` of 26 November 2026, which rewrote its identifiers. Each edit since then changed one line:
+
+| Date, UTC | Commit | The line and its change |
+| --- | --- | --- |
+| 2026-12-12 | `8d64ccc1a564` | "A status": a name of the work where one tracker number stood |
+| 2026-12-12 | `3bc4354a70f6` | the same line: the number again, as `main` held it at that time |
+| 2026-12-13 | `d73c6efacfbc` | the same line: the name of the work again |
+| 2026-12-18 | `8364839ecf38` | "The contract check and the fences": a description of the directory of `probe_fence.py` where one host's path stood |
+| 2026-12-31 | the commit that holds this entry | the same line: the directory `chaos-testing` of the checkout of the marketplace, where the description named the installed plugin |
+
+What the last edit rests on. `chaos/survey.md`, under "Tools", names the script of the marketplace's checkout as the one that wrote the fence receipts.
+
+What the digests say. The file hashes to neither SHA-256 that `chaos/loop/final-report.md` and `chaos/loop/first-pass-final-report.md` record for the tool text their renders read, from the import on and behind each of these edits. The two recorded digests stay as the reports give them.

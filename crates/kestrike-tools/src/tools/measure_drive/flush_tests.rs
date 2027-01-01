@@ -51,24 +51,29 @@ fn end(ended: &Result<(), Stop>) -> &'static str {
         Err(Stop::Failed { .. }) => "failed",
         Err(Stop::Client(_)) => "client",
         Err(Stop::Budget(_)) => "budget",
+        Err(Stop::Asked(_)) => "asked",
         Err(Stop::Write(_)) => "write",
     }
 }
 
-/// The four ends the driver flushes behind, each as the rig that brings it about and the
+/// The five ends the driver flushes behind, each as the rig that brings it about and the
 /// saturation's row budget of its run: a run that closes; one that stops at a steady hit whose
 /// last byte differs, with the failed line; one whose client reports an engine's admission
 /// ahead of the run's start, which stops it on the client's interface with neither last line;
-/// and one whose saturation spends a budget of 256 requests, fewer than it would admit.
-fn ends(case: &Case) -> [(&'static str, Rig, u64); 4] {
+/// one whose saturation spends a budget of 256 requests, fewer than it would admit; and one
+/// whose client names what asks the run to stop, from its third turn on.
+fn ends(case: &Case) -> [(&'static str, Rig, u64); 5] {
     let hit = &case.steady[0];
     let differs = Rig::get(hit.key, 0, Change::Flip(hit.metadata + hit.body - 1));
     let early = Rig::put(case.load[0].key, 0, Change::Engine(ORIGIN_US - 1));
+    let mut asking = Rig::default();
+    asking.asks = Some(3);
     [
         ("closed", Rig::default(), u64::MAX),
         ("failed", differs, u64::MAX),
         ("client", early, u64::MAX),
         ("budget", Rig::default(), 256),
+        ("asked", asking, u64::MAX),
     ]
 }
 
@@ -79,8 +84,8 @@ fn drive(case: &Case, rig: &mut Rig, budget: u64, out: impl Write) -> Result<(),
 
 /// A writer that hands its bytes on at a flush alone holds, behind each end of a run, the file
 /// that a writer which keeps nothing back holds, and no byte it has not handed on. A driver
-/// that left the flush out behind one of the four ends leaves that run's file short of its last
-/// lines. The closing line and the failed line stand last in their files, and the two other
+/// that left the flush out behind one of the five ends leaves that run's file short of its last
+/// lines. The closing line and the failed line stand last in their files, and the three other
 /// stops leave neither.
 #[test]
 fn each_end_of_a_run_hands_the_file_its_lines_by_a_flush_behind_the_last_one() {
@@ -106,7 +111,7 @@ fn each_end_of_a_run_hands_the_file_its_lines_by_a_flush_behind_the_last_one() {
 }
 
 /// A flush that fails ends the run with the flush's own error, whichever end it stood behind:
-/// the run that closes otherwise and each of the three that stop. The writer holds every line
+/// the run that closes otherwise and each of the four that stop. The writer holds every line
 /// that run writes, so the stop names a file that holds its last line and may still be short.
 /// A driver that dropped a flush's error returns the run's own end.
 #[test]

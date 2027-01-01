@@ -483,6 +483,19 @@ fn the_apalache_directory_is_removed_behind_a_pass_and_behind_an_incomplete_stat
 }
 
 #[test]
+fn the_apalache_server_s_log_stays_where_the_case_does_not_pass() {
+    for (status, stays) in [(1, true), (124, true), (0, false)] {
+        let quint = format!("#!/bin/sh\nmkdir -p _apalache-out/server/run\nexit {status}\n");
+        let ran = own(&typecheck("served", None), &quint, 600, &Interrupt::new());
+        let tree = listed_tree(&ran.output.0.join("served"));
+        let kept = tree
+            .iter()
+            .any(|entry| entry == "_apalache-out/server/run/");
+        assert_eq!(kept, stays, "{status}: {:?}", ran.end);
+    }
+}
+
+#[test]
 fn each_digest_is_of_the_input_as_it_stands_behind_the_run() {
     let changed = holds("changes-input");
     let plain = holds("typecheck");
@@ -1044,13 +1057,45 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
     }
 }
 
+/// Writes the words that Apalache's start script and Quint's client read. Where the client's trace is on, it writes the
+/// answer of a server that ran out of stack as that trace does, and it ends as Quint does there.
+const OVERFLOWS: &str = r#"#!/bin/sh
+echo "words: $JVM_ARGS"
+[ "$GRPC_NODE_VERBOSITY $GRPC_NODE_TRACE" != "DEBUG subchannel_call" ] ||
+  echo 'ended with status: code=13 details=""'
+echo "error: error"
+exit 1
+"#;
+
+#[test]
+fn a_search_gives_its_server_a_stack_and_logs_the_server_s_answer() {
+    let given = |words: Option<&str>| -> Environ {
+        let inherited = std::env::vars_os().filter(|(name, _)| name != "JVM_ARGS");
+        inherited
+            .chain(words.map(|words| ("JVM_ARGS".into(), words.into())))
+            .collect()
+    };
+    let answer = "ended with status: code=13 details=\"\"\nerror: error\n";
+    for (words, stated) in [
+        (None, "-Xss8m"),
+        (Some("-Xss256k -Xmx1g"), "-Xss8m -Xss256k -Xmx1g"),
+    ] {
+        let case = listed("reach-witnessReboot");
+        let ran = own_under(&case, OVERFLOWS, 600, &Interrupt::new(), given(words));
+        assert!(matches!(ran.end, End::Failed(_)), "{:?}", ran.end);
+        let log = ran.output.0.join("reach-witnessReboot/quint.log");
+        let log = fs::read_to_string(log).unwrap();
+        assert_eq!(log, format!("words: {stated}\n{answer}"));
+    }
+}
+
 /// The runner's own record of the suffix replay, which `results.json` keeps, states what each trace ran under and the
 /// steps driven of it. A runner that writes the case's constants there, whose limit is 4, fails here: `uncertifiedCap`
 /// ran under 2.
 #[test]
 fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
     let bin = Scratch::new("quint-cargo");
-    let report = "core replay: traces=40 actions=308 agreement=all\ntest result: ok. 1 passed;";
+    let report = "core replay: traces=42 actions=323 agreement=all\ntest result: ok. 1 passed;";
     script(
         &bin.0.join("cargo"),
         &format!("#!/bin/sh\necho '{report}'\n"),
