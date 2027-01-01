@@ -304,16 +304,56 @@ fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
 /// of the first shard would run that shard's models with no comparison ahead of them.
 #[test]
 fn a_shard_index_in_another_spelling_ends_the_quint_lane_ahead_of_its_evidence() {
-    for word in ["00", "+0", " 0", "0_0", "2", "0\n"] {
+    let shards = kestrike_tools::judge_quint::SHARDS;
+    let indices: Vec<String> = shards.iter().map(usize::to_string).collect();
+    let usage = format!("usage: rust-lane.sh quint [{}|join]\n", indices.join("|"));
+    let above = shards.len().to_string();
+    for word in ["00", "+0", " 0", "0_0", above.as_str(), "0\n"] {
         let lane = Lane::new();
         let root = rooted(&lane, true);
         written(&lane.path("evidence/results.json"), "earlier\n");
         let step = lane.run(quint(&lane, &root, &["quint", word]));
         assert_eq!(step.code, Some(2), "{word:?}: {}", shown(&step));
-        assert_eq!(step.stderr, "usage: rust-lane.sh quint [0|1|join]\n");
+        assert_eq!(step.stderr, usage);
         assert_eq!(calls(&lane), "", "{word:?}");
         assert_eq!(lane.read("evidence/results.json"), "earlier\n");
     }
+}
+
+/// The lane's check of its word takes each index of the judge's list and `join`: a shard's lane goes on to its
+/// runner and the join to its judge. A check that takes fewer indices ends the others at the usage, ahead of
+/// any case.
+#[test]
+fn each_shard_of_the_judges_list_reaches_its_runner_and_the_join_its_judge() {
+    let mut rows: Vec<(String, &str)> = kestrike_tools::judge_quint::SHARDS
+        .iter()
+        .map(|index| (index.to_string(), REACHED))
+        .collect();
+    rows.push(("join".to_owned(), "judge\n"));
+    let mut ended = Vec::new();
+    for (word, reached) in &rows {
+        let joins = word == "join";
+        let lane = Lane::new();
+        let root = rooted(&lane, !joins);
+        let mut command = quint(&lane, &root, &["quint", word]);
+        if joins {
+            directory(&lane.path("evidence/shards/one"), 0o700);
+            command.env("STUB_REPORT", r#"{"code": 0}"#);
+        }
+        let step = lane.run(command);
+        let started = calls(&lane);
+        if step.code != Some(0) || started != *reached {
+            ended.push(format!(
+                "quint {word}: exit {:?}, started {started:?}, stderr {:?}",
+                step.code, step.stderr
+            ));
+        }
+    }
+    assert!(
+        ended.is_empty(),
+        "the lane ended ahead of the runner or the join's judge:\n{}",
+        ended.join("\n")
+    );
 }
 
 #[test]

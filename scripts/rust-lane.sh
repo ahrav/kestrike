@@ -3997,7 +3997,7 @@ case "${1:-}" in
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE" ;;
   quint)
-    [[ ${2:-} =~ ^(0|1|join)?$ ]] || { echo "usage: rust-lane.sh quint [0|1|join]" >&2; exit 2; }
+    [[ ${2:-} =~ ^(0|1|2|3|4|5|6|7|join)?$ ]] || { echo "usage: rust-lane.sh quint [0|1|2|3|4|5|6|7|join]" >&2; exit 2; }
     quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;
