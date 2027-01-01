@@ -609,7 +609,8 @@ pub enum Reason {
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
     /// the host of the restart a delivery names. For a `HostMove`: the owner of a shard the host stands by for has
-    /// no fresh report.
+    /// no fresh report, or the host itself has none that names its build, where the release's target cannot take that
+    /// shard's record.
     Stale,
     /// The survey's store reads failed, a shard with a census slot has no record, or the tick read no zone view
     /// because its directory or the directory's succession failed. For a restart or transfer beside a standing
@@ -4539,14 +4540,16 @@ impl Gate {
         // the check that restart's admission runs for it.
         let guarded = (observation.records()).filter(|record| record.standby == Some(host));
         let held = self.bound();
-        let running = fact.report.and_then(|report| report.host.build.digest);
+        let running = (observation.report(host)).and_then(|report| report.host.build.digest);
         for record in guarded {
             owner_ready(record, observation)?;
-            let leaves = held.is_some_and(|held| {
-                takes(Some(held), running, record, observation)
-                    && !takes(Some(held), Some(held.target), record, observation)
-            });
-            if leaves {
+            let lacks =
+                held.is_some_and(|held| !takes(Some(held), Some(held.target), record, observation));
+            // The target can not keep this shard. A host whose build no fresh report names may be the one that can.
+            if lacks && running.is_none() {
+                return Err(Reason::Stale);
+            }
+            if lacks && takes(held, running, record, observation) {
                 return Err(Reason::Incompatible);
             }
         }

@@ -336,7 +336,18 @@ fn a_move_of_a_host_that_stands_by_for_a_format_6_shard_is_refused_under_a_relea
         [Decision::Refused(Reason::Incompatible)],
         "the host's build writes formats 2 to 7 and the release's target 2 to 4"
     );
-    world.hosts.get_mut(&host(4)).unwrap().digest = Some(NEW);
+    for (digest, fresh, build) in [
+        (None, true, "a fresh report that names no build"),
+        (Some(NEW), false, "a build that an old report names"),
+    ] {
+        let hosted = world.hosts.get_mut(&host(4)).unwrap();
+        (hosted.digest, hosted.fresh) = (digest, fresh);
+        world.later(1);
+        let unnamed = tick(&mut gate, &mut world, vec![moved.clone()]);
+        let stale = [Decision::Refused(Reason::Stale)];
+        assert_eq!(unnamed.decisions, stale, "{build}");
+    }
+    world.hosts.get_mut(&host(4)).unwrap().fresh = true;
     world.later(1);
     let accepted = tick(&mut gate, &mut world, vec![moved]);
     assert_eq!(
