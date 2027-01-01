@@ -408,7 +408,12 @@ in the start's environment, also where it reads quiet, the start parks with its 
 registration standing where one was made, and its `end` record names
 `PortStop` as held where the record was published: the reading of the two
 records below then refuses a later start in that state directory until the
-record is removed. That start ends held, and the host then wants a reboot by
+record is removed. A stop or a reset that ends there in a panic of the
+client is not shown either, also where the function then reads bus mastering
+off: that start parks the same way, with its arena mapped and its
+registration standing where one was made, behind the panic's own report on
+the error stream, and it publishes no `end` record, since the panic ends the
+start. Each such start ends held, and the host then wants a reboot by
 a platform reset: the process stays until the host or the device is
 confirmed contained from outside.
 
