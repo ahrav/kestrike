@@ -2050,17 +2050,17 @@ fn negative_control_any_invalidated_acknowledging_the_oldest_invalidate() {
     an_invalidated_of_an_ended_invalidate_acknowledges_no_later_one();
 }
 
-/// Three invalidates of one key and interval, submitted together on a link that loses nothing, each end `Acknowledged`. The owner holds one asker for a key and an interval and answers the INVALIDATE of the highest sequence alone, so the driver sends them one behind the other: the first leaves at once, each later one waits unoffered and leaves in the turn that acknowledges the one before it, and each gets its own INVALIDATED. The turn that sends the first returns the invalidates' deadline: the two that wait ask for no turn of their own.
+/// Three invalidates of one key and interval, submitted together on a link that loses nothing, each end `Acknowledged`. The owner holds one asker for a key and an interval and answers the INVALIDATE of the highest sequence alone, so the driver sends them one behind the other: the first leaves at once, each later one waits unoffered and leaves in the turn that acknowledges the one before it, and each gets its own INVALIDATED. The turn that sends the first returns the time of its first WHO HOLDS question, 9,000 microseconds on and ahead of the invalidates' deadline: the two that wait ask for no turn of their own.
 #[test]
 fn invalidates_of_one_key_and_interval_are_each_acknowledged_in_turn() {
     scene(0x1A9, |mut scene| {
         scene.open(1);
         let asked = Request::Invalidate { low: 0, high: 9 };
-        let deadline_us = scene.now() + 20_000;
+        let asks_us = scene.now() + 9_000;
         let ids = [0, 1, 2].map(|_| scene.submit(key(1), asked, &[], 20_000));
         assert_eq!(
             scene.round(),
-            Some(deadline_us),
+            Some(asks_us),
             "an invalidate that waits behind a pending one of its key and interval asked for a turn at once"
         );
         let ended = ids.map(|id| scene.end(id, 300));

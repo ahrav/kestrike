@@ -116,6 +116,10 @@ struct Owners<'m> {
     /// The driver's rows behind its last turn, which [`rows_kept`] holds the next turn's rows against, and THE ROWS' WORD as that turn left it.
     rows: Vec<PeerRow>,
     changed: bool,
+    /// The driver takes its turns at the returned times alone: a round ahead of `due_us` passes without one, whatever datagram stands toward it.
+    paced: bool,
+    /// The time the driver's last turn returned, `u64::MAX` where it returned none, and 0 behind a submit, which gives the next turn work at once.
+    due_us: u64,
 }
 
 /// A scene of `endpoints` endpoints under `slots`, over links of seed `seed`, with `homes` storages for the owners its case launches and the fixtures' table of [`ENTRIES`] operations, as [`owners_of`] builds it.
@@ -241,6 +245,8 @@ fn owners_with(
         turn: 0,
         rows: Vec::new(),
         changed: false,
+        paced: false,
+        due_us: 0,
     };
     afresh(|| body(scene));
 }
@@ -333,6 +339,8 @@ impl Owners<'_> {
             stranger,
             rows,
             changed,
+            paced,
+            due_us,
             ..
         } = self;
         let nets: Vec<_> = cells.iter().map(|cell| Rc::clone(&cell.net)).collect();
@@ -343,8 +351,11 @@ impl Owners<'_> {
         let mut next = None;
         let seen = RefCell::new(Vec::new());
         let mut drive = || {
-            next = driver.turn(now);
-            *changed = rows_kept(driver, rows);
+            if !*paced || now >= *due_us {
+                next = driver.turn(now);
+                *due_us = next.unwrap_or(u64::MAX);
+                *changed = rows_kept(driver, rows);
+            }
             // Every datagram toward an owner is in flight here at least once, since the owners receive after the driver's turn.
             for net in &nets {
                 let mut frames = Vec::new();
@@ -443,6 +454,7 @@ impl Owners<'_> {
             deadline_us: now + wait_us,
             buffer: buffer.into(),
         };
+        self.due_us = 0;
         (self.driver.submit(submit, now)).expect("the table takes the submit")
     }
 
@@ -2413,10 +2425,12 @@ fn purge_of(version: u64) -> Request {
     }
 }
 
-/// A service that only purges reaches the owner that serves behind the slot's second move. Behind [`the_slot_moves`] endpoint 1's owner stops, endpoint 0's owner acknowledges one purge and stops for good, and endpoint 1's address serves again under a third tenure. The service then submits purges one behind the other, each with a deadline of 50,000 microseconds, until one is acknowledged, 40 at the most. With `get`, one get goes ahead of them.
+/// A service that only purges reaches the owner that serves behind the slot's second move. Behind [`the_slot_moves`] endpoint 1's owner stops, endpoint 0's owner acknowledges one purge and stops for good, and endpoint 1's address serves again under a third tenure. The service then submits purges one behind the other, each with a deadline of 50,000 microseconds, until one is acknowledged, 40 at the most. With `get`, one get goes ahead of them. With `paced`, the driver takes its turns from the first of these purges on at the returned times alone, and each purge follows the turn that ended the one before it.
 ///
 /// The first acknowledged purge comes from endpoint 1 under the third tenure, and at most one purge goes ahead of it. Worked by hand from the fixtures' client, for the run with no get: no question left before, so the first purge's question is due 9 ms behind its admission and no question interval holds it back. That question takes endpoint 1 down for one opening time of 25 ms, so its session is opened 34 ms behind the admission, and the next question, 24 ms behind the first, finds the record down. The link drops nothing, so the handshake ends inside one bootstrap resend of 5 ms. The route moves at 39 ms at the latest, inside the first purge's 50 ms. A driver that shows endpoint 1 nothing leaves all 40 at the owner that stopped, and one that counts an expired purge as silence opens the session behind the first deadline, with two purges ahead.
-fn a_purge_reaches_the_successor_behind_a_second_move(get: bool) {
+///
+/// A paced driver reads the CHALLENGE at the first bootstrap resend, 5 ms behind its HELLO, and the READY in a turn at once behind that receive, so the route still moves inside the first purge's 50 ms. One whose sending turn returns the purge's deadline in place of its first question's time comes back at that deadline alone, where the purge ends ahead of the count of those that wait: no question leaves, and all 40 stay at the owner that stopped.
+fn a_purge_reaches_the_successor_behind_a_second_move(get: bool, paced: bool) {
     owners(0x6E1B, &a_pair_and_one()[..1], 2, 3, |mut scene| {
         the_slot_moves(&mut scene);
         scene.kill(1);
@@ -2433,6 +2447,7 @@ fn a_purge_reaches_the_successor_behind_a_second_move(get: bool) {
             let read = scene.submit(key(101), Request::Get, &[], 400_000);
             scene.end(read, 4_100);
         }
+        scene.paced = paced;
         let acknowledged = (2..42).find_map(|version| {
             let purged = scene.submit(key(100), purge_of(version), &[], 50_000);
             let ended = scene.end(purged, 600);
@@ -2455,12 +2470,17 @@ fn a_purge_reaches_the_successor_behind_a_second_move(get: bool) {
 
 #[test]
 fn a_service_that_only_purges_reaches_the_successor_behind_a_second_move() {
-    a_purge_reaches_the_successor_behind_a_second_move(false);
+    a_purge_reaches_the_successor_behind_a_second_move(false, false);
+}
+
+#[test]
+fn a_service_that_only_purges_and_turns_at_the_returned_times_alone_reaches_the_successor() {
+    a_purge_reaches_the_successor_behind_a_second_move(false, true);
 }
 
 #[test]
 fn control_one_get_ahead_of_the_purges_reaches_the_successor_behind_a_second_move() {
-    a_purge_reaches_the_successor_behind_a_second_move(true);
+    a_purge_reaches_the_successor_behind_a_second_move(true, false);
 }
 
 /// The control: with no question no standby is shown anything, and every purge stays at the owner that stopped.
@@ -2468,7 +2488,7 @@ fn control_one_get_ahead_of_the_purges_reaches_the_successor_behind_a_second_mov
 #[should_panic(expected = "no purge of 40 reached the owner that serves")]
 fn negative_control_with_no_question_no_purge_reaches_the_successor_behind_a_second_move() {
     let _planted = plant(Plant::NoQuestion);
-    a_purge_reaches_the_successor_behind_a_second_move(false);
+    a_purge_reaches_the_successor_behind_a_second_move(false, false);
 }
 
 /// A standby beside a live owner whose page write is slow is opened by the questions alone. Behind [`the_slot_moves`] both owners stand, and endpoint 0's owner answers each question with a HOLDER of its standing tenure and writes no coverage page for 200 ms. Four purges of four keys are submitted 6 ms apart and wait there.
@@ -2705,6 +2725,46 @@ fn a_gets_question_beside_a_purge(cancelled: bool) {
 fn a_gets_question_shows_the_standby_nothing_and_a_purges_own_question_beside_it_does() {
     a_gets_question_beside_a_purge(false);
     a_gets_question_beside_a_purge(true);
+}
+
+/// A purge admitted in the very turn of a get's question has waited nothing, so that question shows the standby nothing, also at the least first wait a client's build takes: 3 microseconds, three times a retry interval of 1. Behind [`the_slot_moves`] endpoint 0's owner stops taking turns and a get is admitted there. The next round's turn, 100 microseconds on, sends the get's question and the purge, and endpoint 1's record stays up. The turn behind it stands past the first wait of the purge and past the question interval of 8 microseconds, so its question is the purge's as well and takes the record down for one opening time. A schedule that gives a purge the admission of the earliest request that waits takes the record down a turn sooner.
+#[test]
+fn a_purge_admitted_in_the_turn_of_a_gets_question_shows_the_standby_nothing_in_that_turn() {
+    let (slots, least) = (one_slot(&[0, 1]), [(1, 1); 2]);
+    owners_with(
+        POLICY,
+        &least,
+        ENTRIES,
+        0x6E21,
+        &slots,
+        (2, 2),
+        |mut scene| {
+            the_slot_moves(&mut scene);
+            scene.cells[0].silent = true;
+            let _get = scene.submit(key(100), Request::Get, &[], 400_000);
+            scene.round();
+            let asked_us = scene.now();
+            let purge = scene.submit(key(102), purge_of(1), &[], 400_000);
+            let read = [(); 2].map(|()| {
+                scene.round();
+                (scene.driver.questions(), scene.driver.record_of(1).standing)
+            });
+            assert_eq!(
+                scene.driver.admitted_us(purge),
+                Some(asked_us),
+                "premise: the purge left in the turn of the get's question"
+            );
+            let next_open_us = asked_us + ROUND_US + OPEN_US;
+            assert_eq!(
+                read,
+                [
+                    (1, Standing::Up { silence_us: None }),
+                    (2, Standing::Down { next_open_us })
+                ],
+                "the questions sent and the standby's record, behind the get's question and behind the purge's"
+            );
+        },
+    );
 }
 
 /// A move of the slot beside a purge that is admitted at the owner that loses it at `admitted_us`, if the move has not come by then. Slot 0 lists endpoints 0, 1 and 2. Endpoint 2's owner serves under the first tenure, and endpoint 0's owner takes the slot under the second and stops taking turns, so endpoint 2's record reads up over a session the route has left. Behind endpoint 1's first failed opening an owner of the third tenure starts there. Returns the time of the turn whose poll takes that owner's READY, the questions of that turn, and the standing of endpoint 0's record one turn later; and beside them the standing of endpoint 2's record in that turn.

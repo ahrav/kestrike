@@ -690,3 +690,40 @@ fn negative_control_a_holder_that_needs_room_in_the_reply_ring_leaves_no_holder_
     let _planted = plant(Plant::HolderInTheRing);
     a_question_that_meets_a_full_reply_ring();
 }
+
+/// The turn that sends an INVALIDATE returns the time of its first WHO HOLDS question. The owner takes no turn and nothing else waits, so beside that question only the deadline, 40,000 microseconds out, is left. The question's first wait is three times the larger retry interval of the client's fetch and upload: 9,000 microseconds at the fixtures' 3,000 each, and 3 at the 1 of each that is the least a client's build takes. The sending turn asks nothing itself, at either wait, and the first round's turn at or behind the returned time asks once. A turn behind the owner's answer returns nothing.
+///
+/// A driver that counts a sent invalidate from its next turn on returns the deadline. One that asks for each next turn at once returns its own time. One that counts the purge from a time ahead of its admission returns an earlier time and, at the least wait, asks in the sending turn. One that keeps the admission past the invalidate's end returns a time to the idle driver.
+#[test]
+fn the_turn_that_sends_an_invalidate_returns_the_time_of_its_first_question() {
+    for (retries, first_wait_us) in [(None, 9_000), (Some((1, 1)), 3)] {
+        let sizes = Sizes { retries, ..SHIPPED };
+        scene_of(0x0B08, slot_zero, &[], sizes, 0, |mut scene| {
+            scene.open(1);
+            scene.silent = true;
+            scene.round();
+            assert_eq!(scene.round(), None, "premise: an idle driver names no turn");
+            let id = scene.submit(key(1), ASKED, &[], 40_000);
+            let now = scene.now();
+            let next = scene.round();
+            assert_eq!(
+                scene.driver.admitted_us(id),
+                Some(now),
+                "premise: the transport took the INVALIDATE in this turn"
+            );
+            assert_eq!(
+                (next, scene.driver.questions()),
+                (Some(now + first_wait_us), 0),
+                "the sending turn's returned time and questions, at a first wait of {first_wait_us}"
+            );
+            scene.turn_at(now + first_wait_us);
+            scene.round();
+            assert_eq!(scene.driver.questions(), 1, "the turn at that time asks");
+            scene.silent = false;
+            assert_eq!(scene.end(id, 100).outcome, Outcome::Acknowledged);
+            scene.drain();
+            scene.round();
+            assert_eq!(scene.round(), None, "an idle driver");
+        });
+    }
+}
