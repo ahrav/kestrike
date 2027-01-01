@@ -1739,20 +1739,24 @@ impl<'e> EnaPort<'e> {
 }
 
 impl Drop for EnaPort<'_> {
-    /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted no receive buffer, and its drop stops nothing: the function keeps the bus mastering the environment's probe turned on and the queues that probe programmed, and, where the driver's configure ran and its enable took effect, the event groups that configure enabled. A port dropped so inside a refused attach holds no lease for the registration's undo to wait on.
+    /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted no receive buffer, and on a thread that does not unwind its drop stops nothing: the function keeps the bus mastering the environment's probe turned on and the queues that probe programmed, and, where the driver's configure ran and its enable took effect, the event groups that configure enabled. A start that returns hands such a port to its release, whose port's stop stops it. A port dropped so inside a refused attach holds no lease for the registration's undo to wait on, and stops nothing on either thread.
+    ///
+    /// AN UNWIND STOPS AN ATTACHED PORT: an unwind of a start runs no release. So a port that holds its lease and that no start gave a receive pool, dropped on a thread that unwinds, stops itself there as a started port does: the clear of its bus mastering read back, the driver's stop, and the card's reset read back. The caller the unwind is bound for reads the function's bus mastering alone, and bus mastering that reads off does not show that the card writes no more; its reset read back does. Where that stop gives no proof the port asks its supervisor, as every port does that holds its lease.
     ///
     /// On a thread that already unwinds, the stop runs caught, so a panic of the stop ends in the drop: one that left a destructor there would abort the process ahead of the caller the first unwind is bound for, the caller left to read the function's stop. The catch ends a panic of the supervisor where the stop asks it to contain, and one whose payload panics in its own drop. The drop makes this one attempt at the stop. Where the caught panic left the port not lost, the stop came to no request of its own, and the drop runs what an unproven stop runs, once and caught as well: it marks the port lost, writes the line of an unshown stop where the port was lent a handoff, and asks the supervisor to contain where the port holds its lease. Where the port reads lost the stop has asked, and the drop asks no second time. Behind a caught panic the stop stays unproven: the port keeps its address claimed and its environment names it, the lease stays unreturned and keeps the registration held, and the first unwind goes on with its own payload where the supervisor returns or panics. On a thread that does not unwind, a panic of the stop leaves the drop, so its caller sees a request to contain that failed.
     fn drop(&mut self) {
-        if matches!(
+        let live = matches!(
             self.state,
             State::Started
                 | State::Configured
                 | State::Restarting
                 | State::Reset
                 | State::Reinitialized
-        ) && self.receive.is_some()
-        {
-            if std::thread::panicking() {
+        );
+        let unwinding = std::thread::panicking();
+        // AN UNWIND STOPS AN ATTACHED PORT: no release follows an unwind, so a port that holds its lease stops itself there also where no start gave it a receive pool.
+        if live && (self.receive.is_some() || (unwinding && self.lease.is_some())) {
+            if unwinding {
                 if crate::storage::contain(|| Port::stop(self)).is_err()
                     && self.state != State::Lost
                 {

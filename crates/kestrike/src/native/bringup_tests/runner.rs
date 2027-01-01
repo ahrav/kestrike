@@ -472,6 +472,130 @@ fn the_runner_holds_its_thread_behind_a_containment_request_where_no_iommu_holds
     });
 }
 
+/// The acquisition stages between the port's attach and the port's start, in the start's order: an unwind in one of them drops a port that attached, holds its lease and took no receive pool.
+const BEHIND_THE_ATTACH: [Stage; 7] = [
+    Stage::Map,
+    Stage::Verify,
+    Stage::CallerCheck,
+    Stage::View,
+    Stage::HeaderPool,
+    Stage::PayloadPool,
+    Stage::ReceivePool,
+];
+
+/// What the thread of a start whose scripted stage unwound tells: the notice of its park, or how the runner's call left its frame and whether the scripted card still writes there.
+#[derive(Debug, PartialEq, Eq)]
+enum Unwound {
+    Parked(String),
+    Left(Result<u8, String>, bool),
+}
+
+/// One start of the runner on a thread of its own, over a fresh scripted process, whose scripted `stage` unwinds. Where `unposted`, the port takes no receive pool at its attach, as a native port takes none ahead of its start. Where `deaf`, the card shows no reset. The host has no IOMMU and the start's words allow it, but where `contained`: the host then shows the function under an IOMMU.
+fn unwound(stage: Stage, unposted: bool, deaf: bool, contained: bool) -> mpsc::Receiver<Unwound> {
+    let (told, seen) = mpsc::channel();
+    let start = std::thread::spawn(move || {
+        let mut process = Process::new();
+        process.script.unposted.set(unposted);
+        process.script.card.resets.set(!deaf);
+        process.script.physical.set(!contained);
+        if contained {
+            under_a_unit(&process.stages.host.0, true);
+        }
+        HOST.set(Some(process.stages.host.0.clone()));
+        let parks = told.clone();
+        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            let _ = parks.send(Unwound::Parked(why.to_owned()));
+        })));
+        let supervisor = process.supervisor.clone();
+        let ending = (None, Some(Plant::Unwinds(stage)), false);
+        let ended = started(&mut process, supervisor, ending, false);
+        let _ = told.send(Unwound::Left(ended, process.script.card.writes()));
+    });
+    // A parked thread stands for the life of its process.
+    std::mem::forget(start);
+    seen
+}
+
+const UNSTARTED: &str = concat!(
+    "native::bringup_tests::runner::",
+    "a_port_that_attached_and_never_started_stops_itself_inside_the_runner_s_unwind",
+);
+
+/// An unwind between the port's attach and the port's start drops a port that holds its lease and took no receive pool, and that port stops itself inside the unwind, by its own stop with its card's reset behind it, as a started port does. Each of the seven stages there unwinds twice, on a host with no IOMMU that the start's words allow. Over a card that resets, the stop is proven: the runner's call leaves by the stage's own panic, and the card writes no more. Over a card that shows no reset, the stop gives no proof and the port asks its supervisor, which the runner records: its one ask for the function's stop reads bus mastering off, which is no proof of the card's reset, and its thread parks for good with the notice of a function shown stopped and not shown reset, with no end of the runner's call told inside [`UNRETURNED`] behind the park.
+///
+/// The case rejects a port whose drop stops nothing where no start gave it a receive pool: the runner then reads bus mastering off, finds no request on its record and resumes the unwind, so its process is free to end over a card that still writes, on a host whose IOMMU holds it to nothing.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn a_port_that_attached_and_never_started_stops_itself_inside_the_runner_s_unwind() {
+    run_in_scratch(UNSTARTED, CHILD, || {
+        let told = BEHIND_THE_ATTACH.map(|stage| {
+            // One start behind the other: the second begins once the first has told its end.
+            let reset = unwound(stage, true, false, false).recv_timeout(PROMPT);
+            let deaf = unwound(stage, true, true, false);
+            let first = deaf.recv_timeout(PROMPT);
+            (stage, reset, first, deaf.recv_timeout(UNRETURNED))
+        });
+        let ruled = BEHIND_THE_ATTACH.map(|stage| {
+            let panic = format!("the scripted {stage:?} stage unwinds");
+            (
+                stage,
+                Ok(Unwound::Left(Err(panic), false)),
+                Ok(Unwound::Parked(HELD_UNRESET.to_owned())),
+                Err(mpsc::RecvTimeoutError::Timeout),
+            )
+        });
+        assert_eq!(
+            told, ruled,
+            "each stage: over a card that resets, the stage's panic with the card silent; over \
+             one that shows no reset, the park's notice and no end of the call behind it"
+        );
+    });
+}
+
+const UNSTARTED_TWIN: &str = concat!(
+    "native::bringup_tests::runner::",
+    "an_unwind_behind_an_unstarted_port_ends_as_one_behind_a_started_port_does",
+);
+
+/// The right twin of [`a_port_that_attached_and_never_started_stops_itself_inside_the_runner_s_unwind`], over a card that shows no reset. On a host that shows the function under an IOMMU the same seven unwinds leave the runner's call by the stage's own panic, with the card still writing: the host's IOMMU holds the card to the process's memory, so an exit is safe there whatever the port's drop asked. And an unwind behind the port's start, at the stations' stage, over a port that holds its receive pool, parks on a host with no IOMMU with the notice of a function shown stopped and not shown reset: the started port's drop asks its supervisor, and the unstarted port's rows above are held to the same end.
+///
+/// The case rejects a runner that holds behind every unwind whatever its host shows, and a port whose drop asks nothing where its stop gave no proof.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn an_unwind_behind_an_unstarted_port_ends_as_one_behind_a_started_port_does() {
+    run_in_scratch(UNSTARTED_TWIN, CHILD, || {
+        let told = BEHIND_THE_ATTACH.map(|stage| {
+            let seen = unwound(stage, true, true, true);
+            (stage, seen.recv_timeout(PROMPT))
+        });
+        let ruled = BEHIND_THE_ATTACH.map(|stage| {
+            let panic = format!("the scripted {stage:?} stage unwinds");
+            (stage, Ok(Unwound::Left(Err(panic), true)))
+        });
+        assert_eq!(
+            told, ruled,
+            "under an IOMMU each stage's unwind leaves the call with the card still writing"
+        );
+        let started = unwound(Stage::Stations, false, true, false);
+        let read = (
+            started.recv_timeout(PROMPT),
+            started.recv_timeout(UNRETURNED),
+        );
+        let parked = Ok(Unwound::Parked(HELD_UNRESET.to_owned()));
+        assert_eq!(
+            read,
+            (parked, Err(mpsc::RecvTimeoutError::Timeout)),
+            "behind the port's start, on a host with no IOMMU, the thread parks"
+        );
+    });
+}
+
 const REFUSED: &str = concat!(
     "native::bringup_tests::runner::",
     "the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage",

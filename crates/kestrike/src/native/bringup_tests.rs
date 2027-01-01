@@ -402,6 +402,8 @@ pub(super) struct Script {
     allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    /// Whether the scripted port takes no receive pool at its attach, where a case sets it: a native port takes its receive pool at its start, so one that attached and never started has none where it drops. A case that sets it ends its start ahead of the port's start.
+    pub(super) unposted: Cell<bool>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -888,8 +890,8 @@ impl Stages<TestPlatform> for Scripted {
         let unproven = self.script.plants(Plant::Refuse(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
         let function = Function::file_backed(&self.pci.0).unwrap();
-        // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
-        let receive = Some(std::ptr::NonNull::dangling());
+        // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer. A case that scripts a port with none gets the port a native attach leaves.
+        let receive = (!self.script.unposted.get()).then(std::ptr::NonNull::dangling);
         let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
         let port = match self.script.ring.get() {
             Some(ring) => port.ringed(ring),
@@ -1059,6 +1061,10 @@ impl Stages<TestPlatform> for Scripted {
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
         self.script.card.started();
         assert!(
+        assert!(
+            !self.script.unposted.get(),
+            "a scripted port that took no receive pool at its attach is given none at a start"
+        );
             !self.script.plants(Plant::Strikes(Stage::PortStart)),
             "planted behind the driver's start"
         );

@@ -34,9 +34,11 @@
 //! with its read-back. The driver's close, which runs at an exit through
 //! the C library's exit alone, frees the function's queues and neither
 //! resets the function nor clears its bus mastering. A start whose
-//! caller's check unwinds runs no release and leaves the port unclosed,
-//! and its function ends with that close alone. That process stops no
-//! function ahead of its exit. The release of each of the two others stops
+//! caller's check unwinds runs no release and leaves the port unclosed.
+//! Its port attached and holds its lease, so it stops itself where the
+//! unwind drops it, by its own stop with its card's reset behind it, and
+//! the driver's close follows at the exit alone. The release of each of
+//! the two others stops
 //! its function, the port where it attached and else the function the
 //! environment probed. A port's stop that gives no proof asks the case's
 //! supervisor, which fails the run, and a clear that gives no proof holds
@@ -81,7 +83,10 @@
 //! returns. A clear that reads back is no proof of the reset a port's
 //! stop asks of its card. The runner records each request to contain its
 //! thread makes of a start's supervisor, as a port that holds its lease
-//! makes one behind an unproven stop. Behind a recorded request the thread
+//! makes one behind an unproven stop. A port that attached and never
+//! started makes it as well where an unwind drops it: the unwind runs no
+//! release, so the port stops itself there, and asks where that stop gave
+//! no proof. Behind a recorded request the thread
 //! parks as well, behind a line of its own, though the function's bus
 //! mastering is shown off, unless the host shows the function under an
 //! IOMMU. The runner's claim is the network function's alone: it
@@ -1002,7 +1007,14 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// first, so a held process has stopped what it could. The record is the
 /// calling thread's, on which a port that holds its lease asks where its
 /// stop gave no proof, and such a port proves no stop later: a watchdog's
-/// worker's request is none of it. The runner sets the record back at its
+/// worker's request is none of it. AN UNWIND STOPS AN ATTACHED PORT: a
+/// port that attached and never started holds its lease and no receive
+/// pool, and an unwind between its attach and its start runs no release.
+/// Such a port stops itself where the unwind drops it, by its own stop
+/// with its card's reset behind it, and asks on this thread where that
+/// stop gave no proof ([`EnaPort`]'s drop), so the unwind leaves a card
+/// whose reset was read back or a request on the record. The runner sets
+/// the record back at its
 /// entry and reads it where the bring-up returned and where it unwound.
 ///
 /// THE CASE'S OWN WRITE ENDS NOTHING: ahead of its claim the runner sets
@@ -1677,7 +1689,8 @@ impl CallerStage<TestPlatform> for Unwinds {
 
 /// The start of the three failed-start cases, none of whose processes is
 /// certain to stop its function ahead of its exit: the case whose caller's
-/// check unwinds runs no release, and the release of each of the two
+/// check unwinds runs no release, so its port stops itself where the
+/// unwind drops it, and the release of each of the two
 /// others stops the port where it attached and else the function the
 /// environment probed, and the case fails where that stop gives no proof:
 /// a port's unproven stop asks the case's supervisor, which fails the run,
@@ -1685,9 +1698,10 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// `start` runs with every role's configuration under which a host with no
 /// IOMMU is refused, and only where `protected`, the host's reading of the
 /// recorded function ([`protected`]), shows it under an IOMMU. The first
-/// case's process ends with its
-/// function configured and never stopped, and each of the two others',
-/// behind such a failure, with no proof that its function stopped, and
+/// case's process ends behind its port's own stop inside the unwind, and,
+/// where that stop gave no proof, with no proof that its function stopped,
+/// as each of the two others' does
+/// behind such a failure, and
 /// in no-IOMMU mode a process's exit is no proof that the function's DMA
 /// stopped. So where the host shows the function under none, or the
 /// reading cannot be made, nothing
@@ -1855,7 +1869,9 @@ fn the_view_case_starts_only_under_an_iommu() {
 
 /// A start whose caller's check unwinds, on the device: the bring-up runs
 /// no release stage, so the port is dropped unclosed with its queues
-/// configured and never set up, and the test process then exits with its
+/// configured and never set up. The port holds its lease, so it stops
+/// itself in that drop, by its own stop with its card's reset behind it
+/// (AN UNWIND STOPS AN ATTACHED PORT), and the test process then exits with its
 /// environment started. The case requires that its stage got neither its
 /// stop nor its detach. The storage environment's exit handler closes every
 /// bound device through the driver's close, which reads each configured
