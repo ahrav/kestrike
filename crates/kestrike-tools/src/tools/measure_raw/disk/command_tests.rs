@@ -2006,10 +2006,10 @@ fn clock_that_notes_a_pass(_: Instant, asked: Duration) -> Duration {
 fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
     bounded(|bound| {
         // The overwrites' time stays under the 75 s of one more run on every attempt, so a
-        // settled window has to be taken where no further run would fit, as under the 30 s that
-        // the case had. The point's fio outlasts that time and ends 11 s ahead of its own
-        // bound: a default point of 12 s that sleeps 31 s, or, where the overwrites' time is
-        // longer, a point of that many seconds that sleeps 19 s more.
+        // settled window has to be taken where no further run would fit. The point's fio
+        // outlasts that time and ends 11 s ahead of its own bound: a default point of 12 s that
+        // sleeps 31 s, or, where the overwrites' time is longer, a point of that many seconds
+        // that sleeps 19 s more.
         let most = bound.min(70);
         let (length, sleep) = match most < 31 {
             true => (String::new(), 31),
