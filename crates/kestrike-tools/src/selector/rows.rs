@@ -16,13 +16,22 @@
 //! A row's lines are the lines of its `tests`, in the order of that list. [`judge_rows`] adds a reason
 //! for the tests that no summary records as `ok`, for those recorded more than once, for a `bound` or a
 //! witness that other than one line matches, and for the members that the `member` pattern's group 1
-//! names on no line, outside `members`, or on more than one line. It then adds the reasons of the
+//! names on no line, outside `members`, or on more than one line. Those rules search the joined lines
+//! of the row's tests, so a row of more than one test names in `printed`, an object from a test to the
+//! patterns of the lines that test prints, which test prints which line, and [`judge_rows`] adds a
+//! reason for each test that prints a line of another's. It then adds the reasons of the
 //! row's fleet judge, for each id of [`FLEET_JUDGES`]: [`judge_fleet_scenarios`],
 //! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
 //! each test of the row with its own lines, and the two cycle judges the row's lines. It searches a
 //! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
+//!
+//! A row credits the lines its patterns name and repeats no comparison that a case makes itself. The
+//! row `fleet-replay` shows the limit: its member lines are the digests that the lane's own process
+//! prints for its pinned runs, and its witness is the one sentence of the case that compared the
+//! digests of two fresh processes with them. The lane prints no digest of a fresh process, so the row
+//! credits the local run's digests and that sentence, and no fresh process's digest.
 //!
 //! [`test_outputs`], [`judge_rows`] and the two cycle judges return [`Error::Fault`] for a line that
 //! holds a lone surrogate. [`judge_rows`], [`libtest_lane`] and [`judge_fleet_cycle_set`] return it for
@@ -827,8 +836,9 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
 /// number, a boolean or null; a row that is no object or lacks `tests`, `id` or `kind`; an array or
 /// object among the `tests` or as the `id`; and, for a row with a line, a `bound`, witness or `member`
 /// that is no string of scalar values, that [`Pattern::compile`] refuses or whose search exceeds the
-/// step limit, a missing `member` beside `members`, a `member` without a capturing group, and member
-/// names that mix a match with group 1 unset and a named one in one reason.
+/// step limit, a missing `member` beside `members`, a `member` without a capturing group, member
+/// names that mix a match with group 1 unset and a named one in one reason, a `printed` that is no
+/// object, a test's patterns in it that are no list, and such a pattern that fails as a witness does.
 pub fn judge_rows(
     top: &Path,
     declared: &Value,
@@ -927,6 +937,9 @@ fn verdict(
     if object.get("members").is_some() {
         member_reasons(row, object, &lines, &mut reasons)?;
     }
+    if let Some(declared) = object.get("printed") {
+        printer_reasons(declared, &printed, &mut reasons)?;
+    }
     let id = member(object, "id", ROW)?;
     match id {
         Value::String(name) => {
@@ -965,6 +978,28 @@ fn passes_where(
         .collect()
 }
 
+/// `search_fault` is the fault of a `pattern` the judge cannot search with, for `reason`.
+fn search_fault(pattern: &Value, reason: &dyn std::fmt::Display) -> Error {
+    Error::Fault(Text::from(format!(
+        "the judge cannot search with the pattern {}: {reason}",
+        python::repr(pattern)
+    )))
+}
+
+/// `compiled_of` reads `pattern`, a string of scalar values, and compiles it.
+fn compiled_of(pattern: &Value) -> Result<Pattern, Error> {
+    let text = match pattern {
+        Value::String(text) => text
+            .to_str()
+            .ok_or_else(|| search_fault(pattern, &"it holds a lone surrogate"))?,
+        other => {
+            let kind = python::type_name(other);
+            return Err(search_fault(pattern, &format_args!("it is of type {kind}")));
+        }
+    };
+    Pattern::compile(text).map_err(|refusal| search_fault(pattern, &refusal))
+}
+
 /// `searched` returns the match of `pattern` on each of `lines` that holds one, in the lines' order.
 /// It reads and compiles `pattern` once `lines` holds a line, so with no line every `pattern` gives
 /// an empty list.
@@ -972,32 +1007,102 @@ fn searched(pattern: &Value, lines: &[&Text]) -> Result<Vec<Match>, Error> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let fault = |reason: &dyn std::fmt::Display| {
-        Error::Fault(Text::from(format!(
-            "the judge cannot search with the pattern {}: {reason}",
-            python::repr(pattern)
-        )))
-    };
-    let text = match pattern {
-        Value::String(text) => text
-            .to_str()
-            .ok_or_else(|| fault(&"it holds a lone surrogate"))?,
-        other => {
-            return Err(fault(&format_args!(
-                "it is of type {}",
-                python::type_name(other)
-            )));
-        }
-    };
-    let compiled = Pattern::compile(text).map_err(|refusal| fault(&refusal))?;
+    let compiled = compiled_of(pattern)?;
     let mut found = Vec::new();
     for line in lines {
         let line = line
             .to_str()
             .expect("a line of `test_outputs` holds scalar values");
-        found.extend(compiled.search(line).map_err(|exceeded| fault(&exceeded))?);
+        let matched = compiled.search(line);
+        found.extend(matched.map_err(|exceeded| search_fault(pattern, &exceeded))?);
     }
     Ok(found)
+}
+
+/// `printer_reasons` adds the reasons that a test of the row prints a line of another's, by
+/// `declared`, the row's `printed` member: an object from a test to the list of the patterns of the
+/// lines that test prints. For each test of `printed` in its order, and each other test that
+/// `declared` names, in the member's order, the reason counts the test's lines that a pattern of the
+/// other matches and no pattern of its own does. The rules that every row holds search the joined
+/// lines of the row's tests, so without this reason a line moved between two of them, with both
+/// passing, changes no verdict. The function reads `declared` once a test of the row holds a line.
+///
+/// # Errors
+///
+/// [`Error::Fault`] for a `declared` that is no object, for a test's patterns that are no list, and
+/// for a pattern that is no string of scalar values, that [`Pattern::compile`] refuses or whose
+/// search exceeds the step limit.
+fn printer_reasons(
+    declared: &Value,
+    printed: &[Printed<'_>],
+    reasons: &mut Vec<Text>,
+) -> Result<(), Error> {
+    if printed.iter().all(|(_, lines)| lines.is_empty()) {
+        return Ok(());
+    }
+    let Value::Object(declared) = declared else {
+        return Err(unreadable("`printed` of the row", Some(declared)));
+    };
+    let mut owners: Vec<(&Text, Vec<(&Value, Pattern)>)> = Vec::new();
+    for (test, patterns) in declared.iter() {
+        let Value::Array(patterns) = patterns else {
+            let what = "the patterns of a test in `printed` of the row";
+            return Err(unreadable(what, Some(patterns)));
+        };
+        let compiled = patterns
+            .iter()
+            .map(|pattern| Ok((pattern, compiled_of(pattern)?)));
+        owners.push((test, compiled.collect::<Result<_, Error>>()?));
+    }
+    let prints = |patterns: &[(&Value, Pattern)], line: &Text| -> Result<bool, Error> {
+        let line = line
+            .to_str()
+            .expect("a line of `test_outputs` holds scalar values");
+        for (pattern, compiled) in patterns {
+            let matched = compiled.search(line);
+            if matched
+                .map_err(|exceeded| search_fault(pattern, &exceeded))?
+                .is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut judged: Vec<&Text> = Vec::new();
+    for (test, lines) in printed {
+        if judged.contains(test) {
+            continue;
+        }
+        judged.push(test);
+        let own = owners.iter().find(|(owner, _)| owner == test);
+        let own = own.map_or(&[][..], |(_, patterns)| patterns.as_slice());
+        let mut counts = vec![0usize; owners.len()];
+        for line in *lines {
+            if prints(own, line)? {
+                continue;
+            }
+            for (count, (owner, patterns)) in counts.iter_mut().zip(&owners) {
+                if owner != test && prints(patterns, line)? {
+                    *count += 1;
+                }
+            }
+        }
+        for (count, (owner, _)) in counts.into_iter().zip(&owners) {
+            if count > 0 {
+                let count = count.to_string();
+                reasons.push(text!(
+                    *test,
+                    " prints ",
+                    count,
+                    " lines that ",
+                    *owner,
+                    " prints"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `member_reasons` adds the reasons the names that group 1 of the row's `member` captures on `lines`

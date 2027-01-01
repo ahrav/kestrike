@@ -740,9 +740,15 @@
     "header": "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)",
     "obligations": ["worker-campaigns-replay-bundles-and-trees-in-fresh-processes", "lane-credit-derives-the-selection-verdict-from-the-raw-run", "barrier-credit-derives-the-scan-verdict-from-the-extents", "aggregation-judges-checker-and-fuzz-lanes-again-from-their-evidence", "qualified-row-lines-match-inside-the-rows-own-tests", "miri-controls-and-guest-exit-derive-from-their-bound-logs", "aggregation-reads-lane-files-under-the-acceptance-guards", "aggregation-bounds-each-lanes-reading-and-judgment", "lane-outputs-replace-only-regular-files", "envelope-names-its-install-record-by-repository-path", "aggregation-binds-a-receipts-run-to-its-artifact-name", "a-wrong-shape-receipt-is-only-its-lanes-incomplete-entry", "fleet-pinned-runs-report-one-digest-in-fresh-processes", "deploy-wave-and-planned-handoff-report-one-digest-in-fresh-processes", "owner-path-cells-report-one-digest-in-fresh-processes", "b-driver-runs-in-a-swept-cluster-run"],
     "witnesses": {
-      "choice::derivation_vectors_match_in_a_fresh_process": [[0, 10]],
+      "bundle::two_fresh_processes_record_one_bundle": [[0, 2]],
+      "replay::fresh_processes_replay_and_reduce_a_bundle": [[2, 6]],
+      "bundle::an_old_bundle_decodes_its_action_codes": [[6, 7]],
+      "suffix::fresh_processes_explore_a_composed_bounded_tree_alike": [[7, 8]],
+      "cluster::two_fresh_processes_record_and_replay_one_bundle": [[8, 9]],
+      "session::fresh_processes_commit_and_replay_one_session": [[9, 10]],
       "histories::each_history_replays_in_a_fresh_process": [[20, 39]],
-      "fleet::pinned_runs_report_their_digests": [[40, 52]]
+      "fleet::pinned_runs_report_their_digests": [[40, 51]],
+      "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run": [[51, 52]]
     }
   },
   "search": {
@@ -763,12 +769,27 @@
       "net::serve_search_tests::the_nightly_search_exhausts_its_bound": [[56, 57]],
       "net::serve_search_tests::the_prefinal_ack_search_exhausts_its_bound": [[58, 59]],
       "net::serve_search_tests::the_completed_held_search_exhausts_its_bound": [[62, 63]],
-      "net::serve_search_tests::negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get": [[66, 67]],
+      "net::serve_search_tests::the_pressed_search_exhausts_its_bound": [[66, 67]],
       "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell": [
         [69, 72],
         "fleet: scheduled volume impaired-reread root 2: pass",
         [72, 74],
-        [75, 299],
+        [75, 103]
+      ],
+      "net::takeover_history_tests::fleet::zone_tests::the_zone_scenarios_pass_on_their_scheduled_roots": [[103, 145]],
+      "net::takeover_history_tests::fleet::repair_tests::the_repair_and_host_scenarios_pass_on_their_scheduled_roots": [[145, 261]],
+      "net::takeover_history_tests::fleet::tests::the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots": [[261, 269]],
+      "net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries": [[269, 270]],
+      "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule": [[270, 271]],
+      "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_pair_drop_fails_the_zone_rule": [[271, 272]],
+      "net::takeover_history_tests::fleet::zone_tests::control_a_detach_request_into_a_down_zone_fails_the_zone_rule": [[272, 273]],
+      "net::takeover_history_tests::fleet::zone_tests::control_duties_with_no_listing_fail_the_pair_drop_witness": [[273, 274]],
+      "net::takeover_history_tests::fleet::zone_tests::control_a_loop_that_withholds_its_detaches_fails_the_detach_witness": [[274, 275]],
+      "net::takeover_history_tests::fleet::restarting_tests::a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt": [[275, 276]],
+      "net::takeover_history_tests::fleet::tests::the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay": [[276, 277]],
+      "net::takeover_history_tests::fleet::tests::control_a_withheld_error_window_fails_the_device_error_witness": [[277, 278]],
+      "net::takeover_history_tests::fleet::alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root": [
+        [278, 299],
         "fleet: scheduled alarms-held-ring root 1: pass",
         [299, 405],
         "fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"

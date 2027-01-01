@@ -1088,6 +1088,111 @@ fn the_composed_kinds_that_take_a_host_s_shards_count_at_most_six_rounds_a_run_t
     assert_eq!(above, kinds.map(|_| (false, vec![reason.to_owned()])));
 }
 
+/// The verdict of a row of the two tests `one` and `two` with the witness `^w [0-9]$` and `printed`,
+/// on a run of the worker's harness in which `one` prints `first` and `two` prints `second`: the
+/// row's reasons, or the fault's sentence.
+fn printed_verdict(printed: &str, first: &[&str], second: &[&str]) -> Result<Vec<String>, String> {
+    let top = Top::new();
+    let lane = format!(
+        r#"{{"crate": "kestrike", "target": "sim_worker", "rows": [{{"id": "row", "kind": "campaign",
+            "tests": ["one", "two"], "witnesses": ["^w [0-9]$"], "printed": {printed}}}]}}"#
+    );
+    let lane = json::parse(&lane).expect("the lane is JSON");
+    let mut run =
+        "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)\n\nrunning 2 tests\n"
+            .to_owned();
+    for (test, lines) in [("one", first), ("two", second)] {
+        run.extend(lines.iter().map(|line| format!("{line}\n")));
+        run.push_str(&format!("test {test} ... ok\n"));
+    }
+    run.push_str("\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n");
+    let text = Text::from(run);
+    let summaries = parse_summaries(&text).expect("the run's summaries read");
+    match judge_rows(top.path(), &lane, &text, &summaries) {
+        Ok(verdicts) => {
+            let reasons = array(at(&verdicts[0], "reasons")).iter();
+            Ok(reasons.map(|reason| str_of(reason).to_owned()).collect())
+        }
+        Err(Error::Fault(sentence)) => Err(sentence.to_string()),
+        Err(other) => panic!("a fault or a verdict, not {other:?}"),
+    }
+}
+
+/// `printed` gives a line to the test whose patterns match it. A line in the output of a test of the
+/// row that a pattern of another test matches, and none of its own, is refused with the count of such
+/// lines, beside what the rules of every row give: the witness still finds its one line in the
+/// joined lines. A line that a pattern of its own test matches counts for that test, whatever other
+/// test's pattern matches it as well, and a line no pattern matches gives no reason.
+#[test]
+fn a_line_counts_for_the_test_whose_printed_patterns_match_it() {
+    let owned = r#"{"two": ["^w [0-9]$", "^note "]}"#;
+    let credited = Ok(Vec::new());
+    assert_eq!(printed_verdict(owned, &[], &["w 1"]), credited);
+    assert_eq!(
+        printed_verdict(owned, &["aside"], &["w 1", "note"]),
+        credited
+    );
+    let moved = |count: usize| format!("one prints {count} lines that two prints");
+    assert_eq!(printed_verdict(owned, &["w 1"], &[]), Ok(vec![moved(1)]));
+    assert_eq!(
+        printed_verdict(owned, &["w 1", "note a"], &["note b"]),
+        Ok(vec![moved(2)])
+    );
+    assert_eq!(
+        printed_verdict(owned, &["w 1"], &["w 2"]),
+        Ok(vec!["repeated witness '^w [0-9]$'".to_owned(), moved(1)])
+    );
+    let shared = r#"{"one": ["^w 1$"], "two": ["^w [0-9]$"]}"#;
+    assert_eq!(printed_verdict(shared, &["w 1"], &[]), credited);
+    assert_eq!(printed_verdict(shared, &[], &["w 1"]), credited);
+    assert_eq!(printed_verdict(shared, &["w 2"], &[]), Ok(vec![moved(1)]));
+    let absent = r#"{"three": ["^w [0-9]$"]}"#;
+    assert_eq!(
+        printed_verdict(absent, &[], &["w 1"]),
+        Ok(vec!["two prints 1 lines that three prints".to_owned()])
+    );
+}
+
+/// The judge reads `printed` once a test of the row holds a line, as it reads a witness, and faults
+/// on a member that is no object, on a test's patterns that are no list and on a pattern that it
+/// cannot search with. A run whose tests print no line reads none of it.
+#[test]
+fn a_printed_member_the_judge_cannot_read_is_a_fault_once_the_row_holds_a_line() {
+    let cannot = "the judge cannot";
+    for (printed, sentence) in [
+        (
+            "[]",
+            format!("{cannot} read `printed` of the row: it is of type list"),
+        ),
+        (
+            r#"{"one": "^w"}"#,
+            format!(
+                "{cannot} read the patterns of a test in `printed` of the row: it is of type str"
+            ),
+        ),
+        (
+            r#"{"one": [7]}"#,
+            format!("{cannot} search with the pattern 7: it is of type int"),
+        ),
+    ] {
+        assert_eq!(
+            printed_verdict(printed, &[], &["w 1"]),
+            Err(sentence),
+            "{printed}"
+        );
+        assert_eq!(
+            printed_verdict(printed, &[], &[]),
+            Ok(vec!["missing witness '^w [0-9]$'".to_owned()]),
+            "{printed}"
+        );
+    }
+    let refused = printed_verdict(r#"{"one": ["^(w"]}"#, &[], &["w 1"]).expect_err("a fault");
+    assert!(
+        refused.starts_with("the judge cannot search with the pattern '^(w': "),
+        "{refused}"
+    );
+}
+
 const HEAD: &str = "{\"commit\": \"9b4b27093594c736dec9849eda09630fd5558b7d\", \
     \"interpreter\": \"CPython 3.9.25\", \"architecture\": \"aarch64\", \
     \"command\": [\"python3\", \"-I\", \"-B\", \"-c\", \"<program>\", \

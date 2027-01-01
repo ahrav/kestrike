@@ -1293,6 +1293,187 @@ fn the_member_expression_takes_the_bracketed_field_in_the_judge_s_form_alone() {
     }
 }
 
+/// The verdict of the row `id` of `lane` on the run `text`: whether the row is credited, and its
+/// reasons.
+fn row_verdict(lane: &Value, id: &str, text: &Text) -> (bool, Vec<String>) {
+    let summaries = crate::selector::parse_summaries(text).expect("the run's summaries read");
+    let verdicts = crate::selector::judge_rows(&top(), lane, text, &summaries);
+    let verdicts = verdicts.expect("the rows are judged");
+    let verdict = verdicts
+        .iter()
+        .find(|verdict| super::row_id(verdict) == id)
+        .expect("the row's verdict");
+    let credited = matches!(super::at(verdict, &["credited"]), Some(Value::Bool(true)));
+    let reasons = super::text_list(super::at(verdict, &["reasons"]));
+    (credited, reasons.iter().map(ToString::to_string).collect())
+}
+
+/// A test of a run with the lines it printed.
+type Case = (Text, Vec<Text>);
+
+/// The run of the target under `header` that executed `cases` in order and passed each. A case's
+/// lines stand behind its start line and ahead of a lone `ok` under libtest, and ahead of its
+/// outcome line under a harness of the target's own.
+fn lane_text(header: &str, cases: &[Case], libtest: bool) -> Text {
+    let mut outcomes = String::new();
+    for (name, lines) in cases {
+        match lines.split_first() {
+            Some((first, rest)) if libtest => {
+                outcomes.push_str(&format!("test {name} ... {first}\n"));
+                outcomes.extend(rest.iter().map(|line| format!("{line}\n")));
+                outcomes.push_str("ok\n");
+            }
+            _ => {
+                outcomes.extend(lines.iter().map(|line| format!("{line}\n")));
+                outcomes.push_str(&format!("test {name} ... ok\n"));
+            }
+        }
+    }
+    let ran = cases.len();
+    Text::from(format!(
+        "{header}\n\nrunning {ran} tests\n{outcomes}\ntest result: ok. {ran} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s\n"
+    ))
+}
+
+/// The lines of `tests` among `cases`, joined in the order of `tests`, as the rules that every row
+/// holds search the lines of a row's tests.
+fn joined_lines(cases: &[Case], tests: &[Text]) -> Vec<Text> {
+    let lines_of = |test: &Text| cases.iter().find(|(name, _)| name == test);
+    let printed = tests.iter().filter_map(lines_of);
+    printed.flat_map(|(_, lines)| lines.clone()).collect()
+}
+
+/// `cases` with `line` moved out of the test of `tests` that prints it into the test beside it in
+/// the order of `tests`, at the place that keeps [`joined_lines`]: to the front of the next test's
+/// lines where the line is its printer's last, and to the end of the lines of the test before where
+/// it is its printer's first. Beside the cases stand the printer and the test that takes the line.
+fn moved_beside(cases: &[Case], tests: &[Text], line: &Text) -> (Vec<Case>, String, String) {
+    let lines_of = |test: &Text| {
+        let found = cases.iter().find(|(name, _)| name == test);
+        found.map_or(&[][..], |(_, lines)| lines.as_slice())
+    };
+    let from = tests
+        .iter()
+        .position(|test| lines_of(test).contains(line))
+        .expect("a test of the row prints the line");
+    let own = lines_of(&tests[from]);
+    let onward = own.last() == Some(line) && from + 1 < tests.len();
+    assert!(
+        onward || (own.first() == Some(line) && from > 0),
+        "{line} stands at an edge of the lines of {}",
+        tests[from]
+    );
+    let to = if onward { from + 1 } else { from - 1 };
+    let mut moved = cases.to_vec();
+    for (name, lines) in &mut moved {
+        if *name == tests[from] {
+            lines.retain(|held| held != line);
+        } else if *name == tests[to] && onward {
+            lines.insert(0, line.clone());
+        } else if *name == tests[to] {
+            lines.push(line.clone());
+        }
+    }
+    (moved, tests[from].to_string(), tests[to].to_string())
+}
+
+/// Each row of the checkout's inventory that names more than one test and that the rules of every
+/// row judge alone: its lane, its id, the test that prints the last line of its sample, and the test
+/// beside that one in the row's order, which takes the line in the case below. The printers are read
+/// from the cases' sources: the worker's table of cases and the `println!` of each line.
+const MOVED: [[&str; 4]; 7] = [
+    [
+        "campaigns",
+        "worker-campaigns",
+        "session::fresh_processes_commit_and_replay_one_session",
+        "replay::fresh_processes_replay_and_reduce_a_bundle",
+    ],
+    [
+        "campaigns",
+        "fleet-replay",
+        "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run",
+        "fleet::pinned_runs_report_their_digests",
+    ],
+    [
+        "search-nightly",
+        "serve-search-pressed",
+        "net::serve_search_tests::the_pressed_search_exhausts_its_bound",
+        "net::serve_search_tests::negative_control_replies_first_after_a_poll_replies_fill_starves_a_due_get",
+    ],
+    [
+        "search-nightly",
+        "fleet-scheduled-roots",
+        "net::takeover_history_tests::fleet::alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root",
+        "net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries",
+    ],
+    [
+        "isa-aarch64",
+        "aarch64-sha2-lone",
+        "net::auth_tests::a_group_of_one_frame_runs_the_one_chain_kernel",
+        "net::auth_tests::a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel",
+    ],
+    [
+        "isa-aarch64",
+        "aarch64-polyval-crc",
+        "net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references",
+        "net::data_hash_tests::a_changed_body_bit_changes_the_digest_and_the_checksum_of_digest_with_crc",
+    ],
+    [
+        "isa-aarch64",
+        "aarch64-sha2-tail",
+        "net::tag_group_tests::header_only_groups_run_one_tail_pass_each",
+        "net::sha_lanes_tests::a_tail_outside_two_to_four_equal_chains_changes_nothing",
+    ],
+];
+
+/// A line counts from the test of its row that prints it. For each row of [`MOVED`], the lane's
+/// sample run is credited, and the run that differs from it by the row's last sample line, moved
+/// into the test beside its printer, is refused for that line: both tests still pass and the row's
+/// joined lines stand as they were, so the bound, each witness and the member expression hold.
+#[test]
+fn a_line_moved_to_the_test_beside_its_printer_is_refused_though_the_joined_lines_stand() {
+    let inventory = declared();
+    let all = samples(&inventory).expect("every row has sample lines");
+    let (mut found, mut refused, mut moves) = (Vec::new(), Vec::new(), Vec::new());
+    for [lane_name, id, printer, taker] in MOVED {
+        let lanes = test_lanes(&inventory).into_iter();
+        let (_, lane) = lanes
+            .into_iter()
+            .find(|(name, _)| **name == lane_name)
+            .expect("the lane");
+        let libtest = crate::selector::libtest_lane(&top(), lane).expect("the lane's harness");
+        let sample = super::lane_run(&top(), &inventory, lane, &all, None).expect("the sample");
+        let run = Text::from(format!("{}\n{}", sample.header, sample.outcomes));
+        let cases = crate::selector::test_outputs(&run, !libtest);
+        let cases = cases.expect("the sample's outputs read");
+        let placed = lane_text(&sample.header, &cases, libtest);
+        assert_eq!(row_verdict(lane, id, &placed), (true, Vec::new()), "{id}");
+        let row = super::lane_rows(lane)
+            .iter()
+            .find(|row| super::row_id(row) == id);
+        let tests = super::text_list(super::at(row.expect("the row"), &["tests"]));
+        let (_, lines) = all
+            .iter()
+            .find(|(held, _)| *held == id)
+            .expect("its sample");
+        let line = lines.last().expect("a sample line");
+        let (moved, from, to) = moved_beside(&cases, &tests, line);
+        assert_eq!(joined_lines(&moved, &tests), joined_lines(&cases, &tests));
+        found.push(row_verdict(
+            lane,
+            id,
+            &lane_text(&sample.header, &moved, libtest),
+        ));
+        refused.push((
+            false,
+            vec![format!("{taker} prints 1 lines that {printer} prints")],
+        ));
+        moves.push([from, to]);
+    }
+    assert_eq!(found, refused);
+    assert_eq!(moves, MOVED.map(|[_, _, printer, taker]| [printer, taker]));
+}
+
 /// The long-run lane of the checkout's inventory with the `fleet-scenarios` row alone, the lines of
 /// the row's sample run that the sweep prints, and those that the digest case prints.
 fn scenarios_lane() -> (Value, Vec<Text>, Vec<Text>) {
@@ -1374,5 +1555,89 @@ fn a_carriage_return_ahead_of_the_line_feed_ends_a_digest_row_and_stands_in_no_l
     assert_eq!(
         fleet_verdict(&lane, &Text::from(returned)),
         (true, Vec::new())
+    );
+}
+
+/// What `check` reports of the row `fleet-replay` of the checkout's inventory once `change` has
+/// edited the row's members.
+fn replay_problems(change: impl FnOnce(&mut crate::json::Object)) -> Vec<String> {
+    let inventory = declared();
+    let lanes = test_lanes(&inventory).into_iter();
+    let mut rows = lanes.flat_map(|(_, lane)| super::lane_rows(lane).iter());
+    let mut row = rows
+        .find(|row| super::row_id(row) == "fleet-replay")
+        .expect("the row")
+        .clone();
+    let Value::Object(members) = &mut row else {
+        panic!("the row is an object");
+    };
+    change(members);
+    let problems = super::printer_problems(&row).expect("the row's `printed` reads");
+    problems.iter().map(ToString::to_string).collect()
+}
+
+/// `check` holds a row of more than one test to its `printed` member. The row `fleet-replay` passes
+/// as the checkout declares it. Without the member it is refused, since a line of either test would
+/// count from the other; so is a test in the member that is none of the row's, and a sample line
+/// that the patterns of both tests match, or of neither.
+#[test]
+fn check_refuses_a_row_of_several_tests_whose_lines_lack_one_printer() {
+    const REPORT: &str = "fleet::pinned_runs_report_their_digests";
+    const ACROSS: &str = "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run";
+    const SENTENCE: &str = "fleet: 11 pinned digests reported alike by two fresh processes";
+    let patterns = |texts: &[&str]| {
+        Value::Array(
+            texts
+                .iter()
+                .map(|text| Value::String(Text::from(*text)))
+                .collect(),
+        )
+    };
+    let printed = |members: &mut crate::json::Object| -> crate::json::Object {
+        match members.remove("printed") {
+            Some(Value::Object(printed)) => printed,
+            other => panic!("the row's `printed`, not {other:?}"),
+        }
+    };
+    assert_eq!(replay_problems(|_| {}), Vec::<String>::new());
+    assert_eq!(
+        replay_problems(|members| drop(printed(members))),
+        [
+            "the qualified row fleet-replay names 2 tests and no `printed`: each line it judges needs the one test that prints it"
+        ]
+    );
+    let outside = replay_problems(|members| {
+        let mut named = printed(members);
+        named.insert("fleet::another", patterns(&["^none$"]));
+        members.insert("printed", Value::Object(named));
+    });
+    assert_eq!(
+        outside,
+        [
+            "`printed` of the qualified row fleet-replay names fleet::another, which is no test of the row"
+        ]
+    );
+    let of_both = replay_problems(|members| {
+        let mut named = printed(members);
+        named.insert(REPORT, patterns(&["^fleet: "]));
+        members.insert("printed", Value::Object(named));
+    });
+    let printed_by = |count: usize| {
+        format!(
+            "the sample line '{SENTENCE}' of the qualified row fleet-replay is printed by {count} of the tests in its `printed`, and one test prints a line"
+        )
+    };
+    assert_eq!(of_both, [printed_by(2)]);
+    let of_neither = replay_problems(|members| {
+        let mut named = printed(members);
+        named.insert(ACROSS, patterns(&[]));
+        members.insert("printed", Value::Object(named));
+    });
+    assert_eq!(of_neither, [printed_by(0)]);
+    let unread = crate::json::parse(r#"{"id": "row", "printed": {"one": ["("]}}"#);
+    let refused = super::printers(&unread.expect("the row is JSON")).err();
+    assert_eq!(
+        refused.expect("no regular expression").to_string(),
+        "the qualified row row needs a `printed` that gives each test a list of regular expressions"
     );
 }

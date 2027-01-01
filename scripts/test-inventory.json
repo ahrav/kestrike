@@ -11771,7 +11771,31 @@
             "^cluster: cluster-broad digest [0-9a-f]{64} recorded alike in two fresh processes and replayed in a third$",
             "^session: [1-9][0-9]* windows committed and replayed alike by fresh processes, chain [0-9a-f]{64}$",
             "^vocabulary: the old planted bundle decodes [1-9][0-9]* declared and [1-9][0-9]* carried action codes to their kinds, a complete violation of Bytes$"
-          ]
+          ],
+          "printed": {
+            "bundle::two_fresh_processes_record_one_bundle": [
+              "^bundle: [0-9a-f]{64} recorded alike by two fresh processes, complete pass with every obligation fired$",
+              "^bundle: contended digest [0-9a-f]{64} recorded alike by two fresh processes and replayed in a third, reaching every chaos point$"
+            ],
+            "replay::fresh_processes_replay_and_reduce_a_bundle": [
+              "^replay: the planted bundle reproduced in fresh processes; its regression of [1-9][0-9]* kept steps reproduced Bytes in another$",
+              "^replay: the acked bundle reproduced in fresh processes; its regression of [1-9][0-9]* kept steps reproduced History in another$",
+              "^replay: the corrupted bundle reproduced in fresh processes; its regression of [1-9][0-9]* kept steps reproduced Bytes in another$",
+              "^replay: the panicking bundle reduced under its panic in fresh processes; its regression of [1-9][0-9]* kept steps reruns to the run panicked at crates/kestrike/src/net/world_tests\\.rs:[0-9]+:[0-9]+: a planted panic once the upload published$"
+            ],
+            "suffix::fresh_processes_explore_a_composed_bounded_tree_alike": [
+              "^explore: the composed-bounded tree of [1-9][0-9]* leaves explored alike in two fresh processes$"
+            ],
+            "cluster::two_fresh_processes_record_and_replay_one_bundle": [
+              "^cluster: cluster-broad digest [0-9a-f]{64} recorded alike in two fresh processes and replayed in a third$"
+            ],
+            "session::fresh_processes_commit_and_replay_one_session": [
+              "^session: [1-9][0-9]* windows committed and replayed alike by fresh processes, chain [0-9a-f]{64}$"
+            ],
+            "bundle::an_old_bundle_decodes_its_action_codes": [
+              "^vocabulary: the old planted bundle decodes [1-9][0-9]* declared and [1-9][0-9]* carried action codes to their kinds, a complete violation of Bytes$"
+            ]
+          }
         },
         {
           "id": "history-cohorts",
@@ -11825,7 +11849,15 @@
           ],
           "witnesses": [
             "^fleet: 11 pinned digests reported alike by two fresh processes$"
-          ]
+          ],
+          "printed": {
+            "fleet::pinned_runs_report_their_digests": [
+              "^fleet: pinned (\\S+ root [0-9]+): credit pass; digest [0-9a-f]{64}$"
+            ],
+            "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run": [
+              "^fleet: 11 pinned digests reported alike by two fresh processes$"
+            ]
+          }
         }
       ]
     },
@@ -11899,7 +11931,13 @@
           "bound": "^serve-search-pressed: Exhaustive Totals \\{ .*, depth: 7 \\} activations: ",
           "witnesses": [
             "^serve-search-pressed: Exhaustive Totals \\{ alphabet: 9, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} activations: [1-9][0-9]*$"
-          ]
+          ],
+          "printed": {
+            "net::serve_search_tests::the_pressed_search_exhausts_its_bound": [
+              "^serve-search-pressed: Exhaustive Totals \\{ .*, depth: 7 \\} activations: ",
+              "^serve-search-pressed: Exhaustive Totals \\{ alphabet: 9, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} activations: [1-9][0-9]*$"
+            ]
+          }
         },
         {
           "id": "fleet-scheduled-roots",
@@ -12262,7 +12300,56 @@
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
             "^fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
-          ]
+          ],
+          "printed": {
+            "net::takeover_history_tests::fleet::volume_tests::the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell": [
+              "^fleet: scheduled volume .* root [0-9]+: pass$",
+              "^fleet: scheduled volume: 12 checks and 21 crash cells passed$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::the_zone_scenarios_pass_on_their_scheduled_roots": [
+              "^fleet: scheduled zone .* root [0-9]+: pass$",
+              "^fleet: scheduled zone: 41 checks passed$"
+            ],
+            "net::takeover_history_tests::fleet::repair_tests::the_repair_and_host_scenarios_pass_on_their_scheduled_roots": [
+              "^fleet: scheduled repair-and-host .* root [0-9]+: pass$",
+              "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$"
+            ],
+            "net::takeover_history_tests::fleet::tests::the_restart_host_loss_and_replay_checks_pass_on_their_scheduled_roots": [
+              "^fleet: scheduled roots-and-replays .* root [0-9]+: pass$",
+              "^fleet: scheduled roots-and-replays: 7 checks passed$"
+            ],
+            "net::takeover_history_tests::fleet::alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root": [
+              "^fleet: scheduled alarms-\\S+ root [0-9]+: pass$",
+              "^fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::a_zone_lost_after_a_pause_ends_only_the_resumed_hosts_leftover_entries": [
+              "^fleet: scheduled zone-rule paused root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_end_of_the_owners_entry_fails_the_zone_rule": [
+              "^fleet: scheduled zone-rule control role-end root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::control_a_down_zone_pair_drop_fails_the_zone_rule": [
+              "^fleet: scheduled zone-rule control pair-drop root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::control_a_detach_request_into_a_down_zone_fails_the_zone_rule": [
+              "^fleet: scheduled zone-rule control detach root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::control_duties_with_no_listing_fail_the_pair_drop_witness": [
+              "^fleet: scheduled zone-rule control listing-withheld root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::zone_tests::control_a_loop_that_withholds_its_detaches_fails_the_detach_witness": [
+              "^fleet: scheduled zone-rule control detach-withheld root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::restarting_tests::a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt": [
+              "^fleet: scheduled unknown-bump standby-takeover root 6: pass$"
+            ],
+            "net::takeover_history_tests::fleet::tests::the_sweeps_credit_only_the_required_outcome_beside_an_equal_replay": [
+              "^fleet: scheduled sweeps credit-and-refusals root 1: pass$"
+            ],
+            "net::takeover_history_tests::fleet::tests::control_a_withheld_error_window_fails_the_device_error_witness": [
+              "^fleet: scheduled cycles control errors-withheld root 1: pass$"
+            ]
+          }
         }
       ]
     },
@@ -15121,7 +15208,22 @@
             "^isa: hmac-lone ran 2 times; aarch64 sha2=true sha3=true$",
             "^isa: hmac-lone-tail ran 2 times; aarch64 sha2=true sha3=true$",
             "^isa: group-lone ran 4 times; aarch64 sha2=true sha3=true$"
-          ]
+          ],
+          "printed": {
+            "net::sha_lanes_tests::the_lone_chain_runs_the_one_chain_kernel_and_matches_the_reference": [
+              "^isa: sha2-lone ran 82 times; aarch64 sha2=true sha3=true$"
+            ],
+            "net::sha_lanes_tests::the_lone_tail_runs_one_pass_a_chain_and_matches_the_composition": [
+              "^isa: sha2-lone-tail ran 16 times; aarch64 sha2=true sha3=true$"
+            ],
+            "net::auth_tests::a_frame_tagged_and_authenticated_alone_runs_the_one_chain_kernel": [
+              "^isa: hmac-lone ran 2 times; aarch64 sha2=true sha3=true$",
+              "^isa: hmac-lone-tail ran 2 times; aarch64 sha2=true sha3=true$"
+            ],
+            "net::auth_tests::a_group_of_one_frame_runs_the_one_chain_kernel": [
+              "^isa: group-lone ran 4 times; aarch64 sha2=true sha3=true$"
+            ]
+          }
         },
         {
           "id": "aarch64-crc-lanes",
@@ -15173,7 +15275,12 @@
           ],
           "witnesses": [
             "^isa: polyval-crc ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true crc=true$"
-          ]
+          ],
+          "printed": {
+            "net::data_hash_tests::the_joined_kernel_runs_and_matches_the_references": [
+              "^isa: polyval-crc ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true crc=true$"
+            ]
+          }
         },
         {
           "id": "aarch64-polyval-copy",
@@ -15207,7 +15314,15 @@
           "witnesses": [
             "^isa: sha2-tail ran 12 times; aarch64 sha2=true$",
             "^isa: hmac-tail ran 12 times; aarch64 sha2=true$"
-          ]
+          ],
+          "printed": {
+            "net::sha_lanes_tests::the_tail_kernel_runs_one_pass_per_group_and_matches_its_three_compressions": [
+              "^isa: sha2-tail ran 12 times; aarch64 sha2=true$"
+            ],
+            "net::tag_group_tests::header_only_groups_run_one_tail_pass_each": [
+              "^isa: hmac-tail ran 12 times; aarch64 sha2=true$"
+            ]
+          }
         },
         {
           "id": "aarch64-entropy-svc",
