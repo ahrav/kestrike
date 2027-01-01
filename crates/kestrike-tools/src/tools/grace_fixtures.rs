@@ -1,11 +1,11 @@
 //! Traces of the grace model, `quint/grace.qnt`, for the replay against the `grace` module.
 //!
 //! A directed trace follows one recipe of [`RECIPES`]; a seeded trace takes [`STEPS`] steps of the model's
-//! own `step` under the seed beside its name in [`SEEDS`]. Every trace records under `#meta.grace` its
-//! recipe, which is empty for a seeded trace, its seed, its number of steps and the model's digest, and the
-//! replay refuses a trace whose digest differs from the model's.
+//! own `step` under the seed beside its name in [`SEEDS`] or, with `--seeds=LIST`, under a seed of that list.
+//! Every trace records under `#meta.grace` its recipe, which is empty for a seeded trace, its seed, its number
+//! of steps and the model's digest, and the replay refuses a trace whose digest differs from the model's.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ pub const NAME: &str = "grace_fixtures";
 
 pub(crate) const MODEL: Model = Model {
     tool: NAME,
-    about: "Grace model traces for the replay against the `grace` module: the directed recipes and seeded runs of `step`.",
+    about: "Grace model traces for the replay against the `grace` module: the directed recipes and seeded runs of `step`, or, with --seeds=LIST, one seeded run named seed_HEX for each comma-separated seed 0xHEX.",
     name: "grace",
     style: Style::Record,
     limit: Some(Duration::from_secs(60)),
@@ -55,6 +55,50 @@ pub const RECIPES: [(&str, &[&str]); 7] = [
 ];
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    let traces = fixtures::traces(&MODEL, &RECIPES, RECIPE_SEED, &SEEDS, STEPS);
-    fixtures::write(&MODEL, top, args, &traces, fixtures::keep)
+    let mut args = args.to_vec();
+    let Some(seeds) = listed(&mut args) else {
+        let traces = fixtures::traces(&MODEL, &RECIPES, RECIPE_SEED, &SEEDS, STEPS);
+        return fixtures::write(&MODEL, top, &args, &traces, fixtures::keep);
+    };
+    let names: Vec<String> = seeds.iter().map(|seed| format!("seed_{seed:x}")).collect();
+    let named: Vec<(&str, u64)> = names.iter().map(String::as_str).zip(seeds).collect();
+    let traces = fixtures::traces(&MODEL, &[], RECIPE_SEED, &named, STEPS);
+    fixtures::write(&MODEL, top, &args, &traces, fixtures::keep)
+}
+
+/// `listed` takes the first argument that opens with `--seeds=` out of `args` and returns the seeds it lists.
+/// It returns `None` where no argument opens so and where that one holds another form. Each such argument
+/// that stays is cut ahead of its first blank, since the writer's parser reads a word with a blank as a
+/// value, so as the output's path behind `--output`, and refuses the word without one as an unknown option.
+fn listed(args: &mut Vec<OsString>) -> Option<Vec<u64>> {
+    let opens = |arg: &OsString| arg.as_encoded_bytes().starts_with(b"--seeds=");
+    let first = args.iter().position(opens)?;
+    let seeds = distinct(&args[first]);
+    if seeds.is_some() {
+        args.remove(first);
+    }
+    for arg in args.iter_mut().filter(|arg| opens(arg)) {
+        let word = arg.to_string_lossy().into_owned();
+        *arg = word.split(' ').next().unwrap_or_default().into();
+    }
+    seeds
+}
+
+/// The comma-separated distinct seeds of a `--seeds=LIST`, or `None` for another form.
+fn distinct(arg: &OsStr) -> Option<Vec<u64>> {
+    let list = arg.to_str()?.strip_prefix("--seeds=")?;
+    let mut seeds = Vec::new();
+    for word in list.split(',') {
+        let digits = word.strip_prefix("0x")?;
+        // `from_str_radix` takes a sign, which no seed has.
+        if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            return None;
+        }
+        let seed = u64::from_str_radix(digits, 16).ok()?;
+        if seeds.contains(&seed) {
+            return None;
+        }
+        seeds.push(seed);
+    }
+    Some(seeds)
 }

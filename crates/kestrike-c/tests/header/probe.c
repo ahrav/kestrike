@@ -6,12 +6,16 @@
  * any native step (no record, a record at another size, one at another
  * version, one whose only defect is its null credential, one the hosted
  * client refuses for its empty list of nodes), and each call of a token
- * that names nothing. Behind the refused calls it reads back the start's
- * result whole, one member of the submit's record and one of the lend's,
- * and the three scalars a write, the rows' call and a cancel take: each as
- * it stood. It reads
- * nothing of the take's record and no other member of those two; the
- * boundary's own cases hold every out-parameter of every refused call.
+ * that names nothing. Behind the refused calls it reads back the token of
+ * the start's result, one member of the submit's record and one of the
+ * lend's, and the three scalars a write, the rows' call and a cancel take:
+ * each as it stood. It reads nothing of the take's record or of the
+ * rekey's and no other member of those three; the boundary's own cases
+ * hold every out-parameter of every refused call.
+ * Last come two starts the library refuses at load: a record that passes
+ * every check ahead of its client's fetch boxes, which are one below the
+ * fetch window, and the same record with boxes that hold the window and
+ * are one more than the receive buffers its reserve leaves.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -49,11 +53,16 @@ static uint64_t stated(const kestrike_config *config)
 			   config->no_iommu | config->principal |
 			   config->key_epoch | config->entries |
 			   config->metadata_cap | config->body_cap |
-			   config->key_function | config->port;
+			   config->key_function | config->supervisor |
+			   config->controller_endpoint_len |
+			   (uint32_t)config->controller_requests |
+			   (uint32_t)config->controller_acknowledgements |
+			   config->port;
 	int pointers = config->pools != NULL || config->nodes != NULL ||
 		       config->peers != NULL || config->hugepage_dir != NULL ||
 		       config->mappings != NULL || config->key != NULL ||
-		       config->clients != NULL || config->slots != NULL;
+		       config->clients != NULL || config->slots != NULL ||
+		       config->controller_endpoint != NULL;
 
 	return (uint64_t)(numbers != 0 || pointers);
 }
@@ -61,10 +70,43 @@ static uint64_t stated(const kestrike_config *config)
 int main(void)
 {
 	static const uint8_t credential[32] = { 0 };
+	static const uint32_t nodes[1] = { 0 };
+	static const uint8_t hugepages[] = "/dev/hugepages";
+	static const kestrike_pool whole[3] = {
+		{ KESTRIKE_POOL_READ_RESPONSE, 8, 16384 },
+		{ KESTRIKE_POOL_PACKET_RECEIVE, 8, 16384 },
+		{ KESTRIKE_POOL_PACKET_HEADER, 8, 4096 },
+	};
+	static const kestrike_peer peers[1] = { { { 10, 0, 2, 7 }, 9000 } };
+	static const uint32_t endpoints[1] = { 0 };
+	static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };
+	/*
+	 * In the record's order: the three retry times; the endpoint, the
+	 * principal, the slots and the window; the fetch's resends, its
+	 * window and its boxes, one box short of the window; the upload's
+	 * resends, the bootstrap's resends and the batch.
+	 */
+	static const kestrike_client clients[1] = { {
+		2000000, 2000000, 2000000,
+		1, 0x0C11, 2, 4,
+		8, 4, 3,
+		8, 4, 2,
+	} };
+	/*
+	 * The same client with 7 boxes: they hold its fetch window of 4, and
+	 * the pool of 8 receive buffers less the reserve of 2 holds 6.
+	 */
+	static const kestrike_client crowded[1] = { {
+		2000000, 2000000, 2000000,
+		1, 0x0C11, 2, 4,
+		8, 4, 7,
+		8, 4, 2,
+	} };
+	static const uint8_t mappings[] = "/var/lib/kestrike/bind/mappings";
 	kestrike_config config = KESTRIKE_CONFIG_INIT;
 	kestrike_config resized = KESTRIKE_CONFIG_INIT;
 	kestrike_config reversioned = KESTRIKE_CONFIG_INIT;
-	kestrike_start_result result = { { 7, 7 } };
+	kestrike_start_result result = { { 7, 7 }, 7, 7, { 7 } };
 	kestrike_runtime_token no_runtime = { 0, 0 };
 	kestrike_handle_token no_handle = { 0, 0 };
 	kestrike_stop_report report;
@@ -77,6 +119,7 @@ int main(void)
 	kestrike_ticket no_ticket = { 0, 0 };
 	kestrike_put put = { NULL, 1, 0, 1, 0, 1, 1 };
 	kestrike_taken taken;
+	kestrike_rekey_result rekeyed;
 	uint8_t key[KESTRIKE_OBJECT_KEY_LEN] = { 0 };
 	uint64_t written = 7;
 	uint32_t ended = 7;
@@ -98,6 +141,7 @@ int main(void)
 	config.page = KESTRIKE_PAGE_2M;
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
 	config.key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
+	config.supervisor = KESTRIKE_SUPERVISOR_PARKING;
 	line("start-no-credential", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_REFUSED);
 	config.key = credential;
@@ -152,10 +196,55 @@ int main(void)
 	line("completion-release-nothing",
 	     (uint64_t)kestrike_completion_release(no_handle, no_ticket),
 	     KESTRIKE_REFUSED);
+	line("rekey-nothing",
+	     (uint64_t)kestrike_rekey(no_handle, 1, credential, 1, &rekeyed),
+	     KESTRIKE_REFUSED);
 	line("submit-entry", submit.ticket.entry, 7);
 	line("lending-slot", lending.loan.slot, 7);
 	line("written", written, 7);
 	line("count", count, 7);
 	line("ended", ended, 7);
+	/*
+	 * A record that passes every check ahead of its client's fetch boxes.
+	 * Each of those checks reads the record alone, the mappings path by
+	 * its form, so the start is refused at load with the boxes' number.
+	 */
+	config.nodes = nodes;
+	config.nodes_count = 1;
+	config.recovery_us = 1;
+	config.teardown_us = 1;
+	config.hugepage_dir = hugepages;
+	config.hugepage_dir_len = (uint32_t)(sizeof(hugepages) - 1);
+	config.descriptors = 1;
+	config.batch = 1;
+	config.pools = whole;
+	config.pools_count = 3;
+	config.peers = peers;
+	config.peers_count = 1;
+	config.clients = clients;
+	config.clients_count = 1;
+	config.slots = slots;
+	config.slots_count = 1;
+	config.mappings = mappings;
+	config.mappings_len = (uint32_t)(sizeof(mappings) - 1);
+	config.port = 7000;
+	config.reserve = 2;
+	config.principal = 0x0C11;
+	line("start-few-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
+	/*
+	 * The record that passes every check of its one client, its session
+	 * policy's two values among them: a ceiling of the client's opening
+	 * time, its 4 bootstrap resends and one more, each 2000000 microseconds
+	 * apart, and a floor of its retry interval. Its client's boxes are one
+	 * more than the receive buffers the reserve leaves, so the start is
+	 * refused at load with the boxes' number, ahead of the checks behind
+	 * the clients'.
+	 */
+	config.clients = crowded;
+	config.backoff_ceiling_us = 10000000;
+	config.silence_floor_us = 2000000;
+	line("start-many-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
 	return 0;
 }

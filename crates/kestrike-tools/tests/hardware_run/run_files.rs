@@ -17,19 +17,23 @@
 //! transcripts alone, or run the role twice under one episode and give the second run's receipt the
 //! first run's two events, then its start event and then its exit event too.
 //!
-//! The judge credits a role only where the lane appended its `end` event with the status 0: the
-//! lane appends that event, with the role's code at that append, behind the last case, and the
+//! The judge credits a role only where the lane appended its `end` event with the status 0 and
+//! with the ordinal of the role's last exit event as its `last_exit`: the
+//! lane appends that event, with the role's code, behind the last case and the receipt's last
+//! write, and the
 //! judge holds the receipt to that event in the log. This holds for a role whose run alone
 //! appends to the log: another run of the role that appends at the same time can take a whole
-//! run's credit, or give credit to a run that ended otherwise. Of the cases of the role's end,
+//! run's credit, and gives no credit to a run that ended otherwise. Of the cases of the role's
+//! end,
 //! one ends a role on a signal behind its last case and rewrites the receipt's two summary
-//! lines, one cuts or changes the `end` event of a credited run, and the others hold the helper
+//! lines, one cuts or changes the `end` event of a credited run, one cuts or changes the link
+//! of that event, and the others hold the helper
 //! that sends that signal: to a process only where it carries the fixture's state, to threads
 //! whose masks it has read, and to reads that wait on no FIFO.
 
 use std::fs;
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,6 +67,38 @@ fn credited() -> (State, &'static str, String, PathBuf) {
     assert_eq!(whole, (0, line), "the whole receipt");
     let [reset, _] = packages();
     (state, profile, reset.case, receipt)
+}
+
+/// Every unlock of a file's lock fails in the role's process, so each append of the lane to
+/// the observer's log writes its event's whole line and then fails at its unlock: the start
+/// event, the four observations, the exit event and the role's `end` event. An event whose
+/// line stands in the log is an event the lane recorded: the role exits 0, the log holds each
+/// of the seven events once, and the judge credits the receipt beside that log, which holds
+/// the receipt's copy of the start event and of the exit event in every member and the
+/// `end` event that names that exit event. A lane that takes such an append for an event it
+/// could not record ends this role with the status 2 at its start event, beside a start event
+/// in the log, and one that appends such an event again leaves two of a kind there.
+#[test]
+fn a_run_whose_every_append_failed_at_its_unlock_behind_the_event_s_line_keeps_the_judge_s_credit()
+{
+    let (mut state, profile) = runnable();
+    state.refuse_unlocks();
+    let observer = state.observer();
+    let ran = state.lane(profile, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    let line = format!("{profile}: credited on platform row {ROW}\n");
+    assert_eq!(state.judge(profile, &[&receipt]), (0, line));
+    let log = PathBuf::from(observer).join("e7.jsonl");
+    let log = fs::read_to_string(log).expect("the observer's log reads");
+    let kinds: Vec<Value> = log
+        .lines()
+        .map(|event| member(&parsed(event), "kind"))
+        .collect();
+    let expected = [
+        "start", "observed", "observed", "observed", "observed", "exit", "end",
+    ];
+    assert_eq!(kinds, expected.map(text));
 }
 
 #[test]
@@ -108,6 +144,52 @@ fn a_receipt_of_a_second_run_with_no_observer_is_refused_beside_the_first_run_s_
         state.judge(profile, &[&second]),
         (1, refused),
         "the second run wrote no exit event"
+    );
+}
+
+/// The role runs whole and is then started again under the same episode, where the registry
+/// check refuses it: the lane opens no run for the second start and appends the role's `end`
+/// event of the status 2 behind the whole run's events, with no start and no exit event. The
+/// whole run's receipt, judged alone, keeps its credit: its own `end` event of the status 0
+/// stands first behind its last exit event, and a receipt alone is not asked whether the log
+/// holds more than one attempt of its role. A judge that takes the role's last `end` event
+/// refuses here, and so does one that holds a receipt alone to one `end` event of its role.
+#[test]
+fn a_whole_run_s_receipt_judged_alone_keeps_its_credit_beside_a_later_refusal_s_end_event() {
+    let (mut state, profile, _, receipt) = credited();
+    let observer = state.observer();
+    let refusal = "the registry was refused: a fixed answer";
+    fs::write(state.at("refusal"), refusal).expect("the refusal is written");
+    let ran = state.lane(profile, &["--observer", &observer]);
+    let line = format!("{profile}/owner: not credited: {refusal}\n");
+    assert_eq!(
+        (ran.code, ran.out.as_str()),
+        (2, line.as_str()),
+        "{}",
+        ran.err
+    );
+    let events = fs::read_to_string(log_of(&receipt)).expect("the observer's log reads");
+    let events: Vec<Object> = events.lines().map(parsed).collect();
+    let ends = events
+        .iter()
+        .filter(|event| member(event, "kind") == text("end"));
+    let statuses: Vec<Value> = ends.map(|end| member(end, "status")).collect();
+    assert_eq!(
+        statuses,
+        [integer(0), integer(2)],
+        "the two attempts' end events"
+    );
+    let last = events.last().expect("the log holds an event");
+    assert_eq!(
+        member(last, "status"),
+        integer(2),
+        "the refusal's event stands last"
+    );
+    let line = format!("{profile}: credited on platform row {ROW}\n");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (0, line),
+        "the whole run's receipt alone, beside the refused attempt's end event"
     );
 }
 
@@ -1170,21 +1252,43 @@ fn the_thread_scan_refuses_a_living_thread_whose_mask_it_did_not_read() {
     }
 }
 
-/// `interrupt_behind_the_case` waits until the observer's log `log` holds a case's exit event,
-/// pins the process the stand-in named in the file `lane` under `root` where that process
-/// carries `root` as the fixture's state, and sends it SIGTERM where one thread of it alone, the
-/// role's, does not block the signal. Only then does it move the FIFO the stand-in laid at
-/// `receipt.json` of the run directory to `root` and open it for reading and writing, which
-/// lets a save that waits on it go on: the role's thread takes the signal ahead of the end of
-/// its save, whatever the two processes' timing. It reads what the lane wrote into the FIFO, so
-/// that a receipt longer than a pipe holds does not stall the lane, until the role has written
-/// its exit code or `returned` has lost its sender, which the caller drops where the lane's
-/// call returns or unwinds. Each wait ends, with a panic, two minutes after the call, and a
-/// panic ahead of the role's exit code kills the pinned process. The log and the stand-in's
-/// file are each read through [`marker`], which opens without waiting for a FIFO's writer,
-/// requires a regular file and bounds its length: a read of the log that fails is a log with
-/// no exit event yet, so the deadline and the lane's return end that wait as well, and a read
-/// of the stand-in's file that fails ends the helper with a panic.
+/// Whether the process `pid` holds a descriptor of the file that stands at `log`, by the device
+/// and inode of each entry of its descriptor table, as a lane does from its open of the log to
+/// the close behind its append, the wait for the log's lock included.
+fn holds_open(pid: libc::pid_t, log: &Path) -> bool {
+    let Ok(wanted) = fs::metadata(log) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return false;
+    };
+    let same = |entry: fs::DirEntry| {
+        let open = fs::metadata(entry.path());
+        open.is_ok_and(|open| (open.dev(), open.ino()) == (wanted.dev(), wanted.ino()))
+    };
+    entries.filter_map(Result::ok).any(same)
+}
+
+/// `interrupt_behind_the_case` arranges that the lane takes SIGTERM behind its last case and
+/// ahead of the check at the role's end, and measures neither: under the lock it holds no
+/// append writes its line, and an append that gives up at the lock's limit fails the caller's
+/// assertions. It waits until the observer's
+/// log `log` holds the case's start event and an event of kind `observed` for each
+/// `observe: ` line of the stand-in's `plan.err` under `root`, so that the lane's relay has no
+/// event left to append, and until the stand-in has named the lane's process in the file
+/// `lane` under `root`. It pins that process where it carries `root` as the fixture's state.
+/// It then takes the log's exclusive lock and makes the file `go` under `root`, for which the
+/// stand-in waits, so the case ends and the lane's append of the case's exit event meets
+/// that lock. Once the pinned process holds the log open, by [`holds_open`], the helper sends
+/// it SIGTERM where one thread of it alone, the role's, does not block the signal, and only
+/// then frees the lock: no append of the lane wrote its line between the lock's taking and
+/// the send. It waits until the role has written its exit code or `returned`
+/// has lost its sender, which the caller drops where the lane's call returns or unwinds. Each
+/// wait ends, with a panic, two minutes after the call, and a panic ahead of the role's exit
+/// code kills the pinned process. The log and the stand-in's file are each read through
+/// [`marker`], which opens without waiting for a FIFO's writer, requires a regular file and
+/// bounds its length: a read of either that fails is a file that does not hold its text yet,
+/// so the deadline and the lane's return end those waits as well.
 fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
     let deadline = Instant::now() + Duration::from_secs(120);
     let over = || matches!(returned.try_recv(), Err(TryRecvError::Disconnected));
@@ -1192,49 +1296,66 @@ fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
         assert!(Instant::now() < deadline, "{what}");
         thread::sleep(Duration::from_millis(2));
     };
-    let exited = || {
-        let events = marker(log);
-        events.is_ok_and(|events| String::from_utf8_lossy(&events).contains(r#""kind": "exit""#))
+    let planned = fs::read_to_string(root.join("plan.err")).unwrap_or_default();
+    let planned = planned.matches("observe: ").count();
+    let relayed = || {
+        let Ok(events) = marker(log) else {
+            return false;
+        };
+        let events = String::from_utf8_lossy(&events);
+        let observed = events.matches(r#""kind": "observed""#).count();
+        events.contains(r#""kind": "start""#) && observed >= planned
     };
-    while !exited() {
-        assert!(!over(), "the lane returned with no exit event in the log");
-        pause("the log holds the case's exit event");
+    while !relayed() {
+        assert!(!over(), "the lane returned with no start event in the log");
+        pause("the log holds the case's start event and its observations");
     }
-    let lane = marker(&root.join("lane")).expect("the stand-in named the lane");
+    let named = || marker(&root.join("lane"));
+    while named().is_err() {
+        assert!(!over(), "the stand-in named the lane");
+        pause("the stand-in names the lane");
+    }
+    let lane = named().expect("the stand-in named the lane");
     let lane = String::from_utf8(lane).expect("the stand-in's file is UTF-8");
-    let (pid, run) = lane
-        .trim_end()
-        .split_once('\n')
-        .expect("the lane's process and its run directory");
+    let pid = lane.lines().next().expect("the lane's process");
     let pid: libc::pid_t = pid.parse().expect("a process id");
     let lane = Pinned::carrying(pid, STATE, root.as_os_str())
         .expect("the process the stand-in named carries the lane's state");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(log)
+        .expect("the log opens");
+    while lock.try_lock().is_err() {
+        pause("the log's lock is free");
+    }
+    fs::write(root.join("go"), "").expect("the stand-in is let go");
+    while !holds_open(pid, log) {
+        assert!(
+            !over(),
+            "the lane returned ahead of its wait for the log's lock"
+        );
+        pause("the lane waits for the log's lock");
+    }
     assert_eq!(open_to_sigterm(pid), 1, "one thread takes SIGTERM");
     let sent = lane.signal(libc::SIGTERM).expect("the signal is sent");
     assert!(sent, "the lane takes the signal");
-    let aside = root.join("receipt.fifo");
-    fs::rename(Path::new(run).join("receipt.json"), &aside).expect("the FIFO moves away");
-    let mut fifo = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&aside)
-        .expect("the FIFO opens");
-    let mut written = [0_u8; 4096];
+    drop(lock);
     while !root.join("code").exists() && !over() {
-        let _ = fifo.read(&mut written);
         pause("the role ends");
     }
     lane.released();
 }
 
 /// The lane ends a role uncredited for a cause that leaves nothing in a case's entry: a signal
-/// behind the last case. The stand-in case lays a FIFO at `receipt.json` of its run directory and
-/// names the lane's process, so the lane's save of the receipt behind the case cannot end until
-/// a reader opens the FIFO. The role's process starts with SIGTERM blocked, which leaves the
-/// role's thread as the one that takes it. A thread of this case waits for the case's exit event
-/// in the log, sends the lane SIGTERM and only then opens the FIFO, so the role takes the signal
-/// behind its last case and ahead of the end of that save. The lane exits 5 with the signal as the role's first failure, and the last line
+/// behind the last case. The stand-in case names the lane's process and waits for a file of the
+/// state. The role's process starts with SIGTERM blocked, which leaves the role's thread as the
+/// one that takes it. A thread of this case takes the log's lock, lets the case end, waits
+/// until the lane's process holds the log open, as it does while its append of the case's exit
+/// event waits on that lock, sends the lane SIGTERM and only then frees the lock: the thread
+/// arranges that the role takes the signal behind its last case and ahead of the check at its
+/// end, and the case asserts the outcome. The lane exits 5
+/// with the signal as the role's first failure, and the last line
 /// of the log is the role's `end` event with the
 /// status 5. The judge refuses the receipt as the lane left it by the pass's sentence. The
 /// receipt's `credited` line and its `first_failure` line are then rewritten as text, and no other
@@ -1248,12 +1369,12 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
     let observer = state.observer();
     let root = state.path.clone();
     let then = format!(
-        "run=$(/usr/bin/dirname \"$(/usr/bin/readlink /proc/$$/fd/1)\")\n\
-         /usr/bin/mkfifo \"$run/receipt.json\" || exit 9\n\
-         printf '%s\\n%s\\n' \"$PPID\" \"$run\" > '{}/lane'\n",
+        "printf '%s\\n' \"$PPID\" > '{0}/lane.new' || exit 9\n\
+         /usr/bin/mv '{0}/lane.new' '{0}/lane' || exit 9\n\
+         while [ ! -e '{0}/go' ]; do /usr/bin/sleep 0.01; done\n",
         root.to_str().expect("UTF-8")
     );
-    fs::write(state.at("plan.then"), then).expect("the stand-in's FIFO is planned");
+    fs::write(state.at("plan.then"), then).expect("the stand-in's wait is planned");
     let log = PathBuf::from(&observer).join("e7.jsonl");
     state.term_blocked = true;
     let (returns, returned) = mpsc::channel::<()>();
@@ -1325,7 +1446,7 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
 /// the case then sends it one through the child's own pidfd and reads the status of a process
 /// that the signal ended: the process that lived on is one that a SIGTERM ends. A helper that
 /// signals the id it reads ends the process ahead of that, also where this process ignores or
-/// blocks SIGTERM, and its later panic, at the receipt it finds no FIFO for, is not the
+/// blocks SIGTERM, and its later panic, at its wait for a lane that holds the log open, is not the
 /// refusal's.
 #[test]
 fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
@@ -1333,7 +1454,7 @@ fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
     let state = State::new();
     let root = &state.path;
     let log = root.join("log.jsonl");
-    fs::write(&log, "{\"kind\": \"exit\"}\n").expect("the log is written");
+    fs::write(&log, "{\"kind\": \"start\"}\n").expect("the log is written");
     let mut stray = Command::new("/usr/bin/sleep");
     stray.arg("60");
     crate::chaos_receipt_replay::defaulted(&mut stray, &[libc::SIGTERM]);
@@ -1393,7 +1514,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 
 /// The interrupter opens neither of its two files in a way that waits for a FIFO's writer. With
 /// a FIFO that has no writer at the log's path and the lane's call returned, it ends with the
-/// panic of a lane that returned with no exit event; with a log that holds an exit event and
+/// panic of a lane that returned with no start event; with a log that holds a start event and
 /// such a FIFO in the place of the stand-in's file, it ends with the panic of that file's read.
 /// Each helper runs in a thread of its own and has ten seconds to answer, by [`answered`]:
 /// behind them this case opens the FIFO for writing, again and again for up to twenty seconds
@@ -1406,15 +1527,15 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> &str {
 fn the_interrupter_waits_on_no_fifo_in_the_place_of_the_log_or_of_the_stand_in_s_file() {
     let state = State::new();
     let root = &state.path;
-    let exited = root.join("exited.jsonl");
-    fs::write(&exited, "{\"kind\": \"exit\"}\n").expect("the log is written");
+    let started = root.join("started.jsonl");
+    fs::write(&started, "{\"kind\": \"start\"}\n").expect("the log is written");
     let rows = [
         (
             root.join("log.fifo"),
             root.join("log.fifo"),
-            "the lane returned with no exit event in the log",
+            "the lane returned with no start event in the log",
         ),
-        (root.join("lane"), exited, "the stand-in named the lane"),
+        (root.join("lane"), started, "the stand-in named the lane"),
     ];
     for (fifo, log, refusal) in rows {
         let made = Command::new("/usr/bin/mkfifo").arg(&fifo).status();
@@ -1495,6 +1616,68 @@ fn a_receipt_whose_role_s_end_event_was_cut_from_the_observer_s_log_or_changed_t
         refused_by_its_files(profile, &gone),
         "the end event's line holds no line feed"
     );
+    fs::write(&log, &events).expect("the log is written");
+    assert_eq!(
+        state.judge(profile, &[&receipt]),
+        (0, format!("{profile}: credited on platform row {ROW}\n")),
+        "the log as the run left it"
+    );
+}
+
+/// A role's `end` event names the run it ends. The lane writes into it, as `last_exit`, the
+/// `ordinal` of the exit event that the role's last case records, which its observer gave that
+/// event under the log's lock: an integer, and the ordinal of the log's last exit event and of
+/// the receipt's copy alike. The judge credits the receipt beside that log. With the member
+/// cut from the event's line, and with it set to the next ordinal, the judge refuses the
+/// receipt by a reason that names the log, and with the log put back as the run left it the
+/// receipt credits again. A lane that writes no such member fails the first comparison, and a
+/// judge that takes the first `end` event behind the last exit event by its place credits
+/// both changed logs.
+#[test]
+fn a_credited_role_s_end_event_names_its_last_exit_event_and_the_judge_holds_it_to_that() {
+    let (mut state, profile, _, receipt) = credited();
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let of_kind = |kind: &str| {
+        let mut each = events.lines().map(parsed);
+        let last = each.rfind(|event| member(event, "kind") == text(kind));
+        last.unwrap_or_else(|| panic!("the log holds an event of kind {kind}: {events}"))
+    };
+    let (exit, end) = (of_kind("exit"), of_kind("end"));
+    let ordinal = member(&exit, "ordinal");
+    assert!(matches!(ordinal, Value::Integer(_)), "{exit:?}");
+    assert_eq!(
+        member(&end, "last_exit"),
+        ordinal,
+        "the end event names the last exit event: {end:?}"
+    );
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let recorded = at(first_case(&mut whole), "end");
+    assert_eq!(member(recorded, "ordinal"), ordinal, "the receipt's copy");
+    let Value::Integer(named) = &ordinal else {
+        unreachable!("the ordinal is an integer")
+    };
+    let link = format!(r#""last_exit": {named}, "#);
+    let next: u64 = named.to_string().parse().expect("an ordinal is a count");
+    let next = format!(r#""last_exit": {}, "#, next + 1);
+    let at = Text::from_os(log.as_os_str()).repr();
+    let reason = format!(
+        "the observer's log {at} holds an end event of the role behind its last case's exit event \
+         that does not name that exit event"
+    );
+    for (what, linked) in [
+        ("the link is cut from the end event", ""),
+        ("the end event names the next ordinal", next.as_str()),
+    ] {
+        let changed = events.replacen(&link, linked, 1);
+        assert_ne!(changed, events, "the log holds {link}");
+        fs::write(&log, changed).expect("the log is written");
+        assert_eq!(
+            state.judge(profile, &[&receipt]),
+            refused_by_its_files(profile, &reason),
+            "{what}"
+        );
+    }
     fs::write(&log, &events).expect("the log is written");
     assert_eq!(
         state.judge(profile, &[&receipt]),

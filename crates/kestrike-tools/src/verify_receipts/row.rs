@@ -838,13 +838,17 @@ pub(super) fn weighed(
 /// interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
 /// it.
+///
+/// Beside the verdict stands the SHA-256 of the lane's saved receipt, of the bytes that this
+/// judgment read, a stored run's and a clean-tree run's alike: the copy's evidence goes with
+/// the copy. It is `None` for a recipe that a signal interrupted, whose evidence is not judged.
 fn live(
     run: &Run<'_>,
     arm: &dyn Arm,
     stored: Option<&Path>,
     assumed: &[&str],
     mutated: bool,
-) -> Result<Verdict, Fault> {
+) -> Result<(Verdict, Option<String>), Fault> {
     let judged_from = |evidence: &Path, record: Option<String>, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
@@ -858,7 +862,7 @@ fn live(
         if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {
             binds(&lane.receipt, &record)?;
         }
-        Ok(judged)
+        Ok((judged, lane.imported_sha256))
     };
     if let Some(evidence) = stored {
         open_evidence(evidence, false)?;
@@ -872,7 +876,7 @@ fn live(
             None => {
                 let judged = judged_from(&evidence, None, true);
                 let failed = match &judged {
-                    Ok(judged) => judged.outcome == Outcome::Failure,
+                    Ok((judged, _)) => judged.outcome == Outcome::Failure,
                     Err(_) => true,
                 };
                 let report = fs::symlink_metadata(named(&evidence, "report.json"));
@@ -883,9 +887,9 @@ fn live(
                 let tree = copy.tree();
                 let ended = first_ended(tree.parent().unwrap_or(&tree));
                 match judged {
-                    Ok(mut judged) => {
+                    Ok((mut judged, imported_sha256)) => {
                         judged.said = format!("{}; {ended}", judged.said);
-                        Ok(judged)
+                        Ok((judged, imported_sha256))
                     }
                     Err(fault) => Err(Fault::new(
                         fault.class(),
@@ -895,7 +899,8 @@ fn live(
             }
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
-                Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
+                let stopped = Verdict::ended(run.judge, stopped, "interrupted", &reason);
+                Ok((stopped, None))
             }
         }
     })
@@ -1443,8 +1448,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     {
         reported(&checkout.inventory, package, target, own)?;
     }
-    let mut judged = match stopped {
-        Some(reason) => Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason),
+    let (mut judged, lane_receipt) = match stopped {
+        Some(reason) => {
+            let stopped = Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason);
+            (stopped, None)
+        }
         None => live(&run, arm, stored.as_deref(), &assumed, mutated)?,
     };
     let mut applied = false;
@@ -1510,6 +1518,10 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));
     let mode = if mutated { "mutant" } else { "live" };
+    let evidence = match stored {
+        Some(_) => "stored",
+        None => "clean-tree",
+    };
     let place = place.filter(|_| compared && applied == mutated);
     if let Some(place) = &place {
         let receipt = Receipt {
@@ -1522,13 +1534,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             started: &started,
             seconds: (clock.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
             commit: &commit,
+            evidence,
+            lane_receipt: lane_receipt.as_deref(),
         };
         written(place, &receipt)?;
     }
-    let evidence = match stored {
-        Some(_) => "stored",
-        None => "clean-tree",
-    };
     let verdict = Verdict {
         outcome,
         detail,

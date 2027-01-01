@@ -60,8 +60,9 @@ fn names(first: &[u8]) -> bool {
     script(first) && lettered(first)
 }
 
-/// `shell` returns `true` if `path` ends in `.sh` or `first` starts with `#!` and a token after
-/// `#!` ends in `sh`. `shell` splits tokens at whitespace, `/`, `=`, and quote marks. Either
+/// `shell` returns `true` if `path` ends in `.sh` or `first` is a script's, by [`script`], and a
+/// token after its `#!` ends in `sh`. `shell` splits tokens at ASCII whitespace, `/`, `=`, and
+/// quote marks. Either
 /// shebang token (`wish` or `--flush`) satisfies the suffix test.
 pub fn shell(path: &[u8], first: &[u8]) -> bool {
     let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
@@ -714,7 +715,9 @@ fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
 /// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
 /// `/`, the second, with a quote mark, a backslash, white space, a shell operator or the end of
 /// `held` behind the version. A name behind a backslash at a line's end and the white space
-/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it.
+/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it in a literal
+/// with escapes, and so does one behind the same bytes of a raw literal and one behind a backslash
+/// and a lone carriage return, which [`spelled`] leaves apart.
 fn spells(held: &[u8]) -> (bool, bool) {
     let (mut alone, mut path) = (false, false);
     found(held, b'y', |at| {
@@ -836,21 +839,35 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// - the value of a constant or static: a string literal that spells an absolute path whose last
 ///   part is the name;
 /// - the opening of a string literal that spells a script's text, its first line opening with
-///   `#!` and a word, in which the word behind an `exec` is such an absolute path.
+///   `#!` and a word that does not open with `[`, in which the word behind an `exec` on a later
+///   line is such an absolute path.
 ///
 /// A comment and a char literal hold no form. A literal of the first two forms counts by the
 /// bytes the source spells between its quotes, and a script's text by the bytes [`spelled`]
-/// gives for it. The function reads one source by its text, so these pass it: a name the source
-/// spells in pieces, with an escape or builds at run time, a name that a `let`, a parameter or
+/// gives for it. The function reads one source by its text, so these pass it: a name whose
+/// letters `python` the source spells in pieces alone, with an escape or builds at run time, a
+/// name in a literal of the first two forms with an escape or a backslash at a line's end
+/// inside it or directly ahead of it, as in `Command::new("python\x33")`, a constant's absolute path
+/// whose first `/` the source spells with an escape, as `"\x2fusr/bin/python3"`, of which the
+/// second form takes no line, a name in a script's
+/// text with another escape than [`spelled`] reads inside it or directly ahead of or behind it, a
+/// name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
-/// program that a function looks up on the `PATH`, a start behind another program or through a
-/// function other than `Command::new`, a line of a script's text that the shell itself joins
-/// with the next, a literal in parentheses, and the code of a doctest, which stands in a
-/// comment. Two kinds of start through another function draw their lines, as cases pin: the
-/// constructor of another type with a type argument named `Command`, as in
-/// `Factory::<Command>::new("python3")`, and the `new` of a type in angle brackets that ends
-/// in the word `Command` and is no path to it, as in `<&Command>::new("python3")`. Behind
+/// program that a function looks up on the `PATH`, the name as the argument of a call that the
+/// reader takes for no `Command::new`, in `Command::new("sh").arg("-c").arg("python3")` and
+/// `host_program("python3")`, a line of a
+/// script's text that the shell itself joins with the next, a literal in parentheses, a
+/// `Command::new` in parentheses that close ahead of its call, as in
+/// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. A start by a
+/// name is refused by the first form all the same where a constant or static of this source under
+/// that name holds the interpreter's, whatever the name means at the start: a `let`, a parameter or
+/// a constant whose own value passes. A field behind a dot is no such name. As cases
+/// pin, three starts by the `new` of
+/// another type pass, `Pair::<Command, u8>::new("python3")`,
+/// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
+/// lines: `Factory::<Command>::new("python3")` and, with a type in angle brackets that ends in
+/// the word `Command` and is no path to it, `<&Command>::new("python3")`. Behind
 /// either receiver a generic list of `new` is read by the count of `<` and `>` alone, so
 /// `<&Command>::new::<fn() -> u8>("python3")` passes and `<&Command>::new::<u8>("python3")`
 /// draws its line. One list is read otherwise behind the second receiver, where its
@@ -878,8 +895,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// macro's text whose parameter gives a bracket, can make a start out of pieces that are
 /// each harmless, and the reader draws no line for it.
 /// An `exec` of the bare name in a script's text, which
-/// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function
-/// either, and the second form of [`invokes`] takes both.
+/// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function,
+/// and the second form of [`invokes`] takes both where [`executed`] accepts the spelled bytes behind
+/// the `exec` on a line that [`invokes`] reads: the first line of each literal that [`heads`] or
+/// [`words`] takes, and each later line in whose spelling by the source [`words`] finds the name.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
@@ -897,9 +916,11 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `*mut`, `dyn`, `impl` or `fn` and is no path, ahead of a list
 /// that both readings end at one `>`, the places of its
 /// findings and its lines,
-/// take `most` bytes at the most together, [`SCRATCH`] for a tree. The bytes counted are the
-/// room that the reader asks for them ahead of each growth, so a source whose pieces and lists
-/// would fit in less can pass the limit: a source whose request passes it has no list of
+/// take `most` bytes at the most together, [`SCRATCH`] for a tree, once the source is cut:
+/// while [`pieces`] cuts it, each of the two lists that it gives is held to `most` alone, so the
+/// two can stand reserved above it together until then. The bytes counted are the room that
+/// the reader asks for them ahead of each growth, so a source whose pieces and lists would fit
+/// in less can pass the limit: a source whose requests pass it together has no list of
 /// lines, `None`, and so has one for which the memory is refused, the memory for the copy of a
 /// script's text among it. Successive repetitions of one `use` that may stand no time and
 /// open with `as`, as `$( as A )?$( as B )?`, record a number of renames that grows with
@@ -909,10 +930,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// host, has no verdict.
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
-    // that names `Command`, and every other form spells the name behind a `/`, in each case
-    // with or without a continuation between the two. A source that spells neither, its
-    // comments among its bytes, is read no further, which spares each build the cutting of
-    // nearly every source.
+    // that names `Command`, and every other form spells the name behind a `/`. `spells` reads
+    // both with nothing between the two or with a backslash that a line feed or a carriage return
+    // follows. A source that spells neither, its comments among its bytes, is read no further,
+    // which spares each build the cutting of nearly every source.
     let (alone, path) = spells(held);
     let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
     if !(path || alone && starts()) {
@@ -1589,9 +1610,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     Some(lines)
 }
 
-/// The most bytes that the pieces of one Rust source and the lists read from them take while
-/// the rule reads it, and, counted apart from those, the most that the list of a shell text's
-/// lines takes in [`forms`].
+/// The most bytes that the pieces of one Rust source and the lists read from them take
+/// together in each of its two readings, [`launches`] and [`invokes`], once the source is cut:
+/// until then each of the two lists that [`pieces`] gives is held to it alone. Counted apart
+/// from those, it is the most that the list of a shell text's lines takes in [`forms`].
 pub const SCRATCH: usize = 1 << 27;
 
 /// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
@@ -1835,22 +1857,30 @@ fn calls(ahead: &[u8]) -> bool {
 /// alone, and a start added or rewritten on any of them is a line with no row. A line of the
 /// source that holds white space alone, which the backslash takes with the line feed, or only
 /// the backslash that carries the text on, holds no such byte. The first form stands on
-/// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
-/// absolute path in a script's text, which [`launches`] takes with the line on which the
-/// literal opens: the form stays on that line, so the one start is one finding. A
+/// the line on which its literal opens, where its `#!` stands. So does each start by the second
+/// form on a later line of a script's text that [`executes`] takes, the test by which [`launches`]
+/// takes the line on which the literal opens: the `exec` of an absolute path and every other start
+/// of that line of the text stand on the literal's line alone. Where [`launches`] takes that line
+/// as well, the two readings give the one start one finding. Where [`spells`] stops it ahead of the
+/// source, as for a name behind two backslashes that each end a line, the line is a line of this
+/// function alone. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
 /// name behind an option of `env` or of `exec`, behind an assignment of `env` or behind a quote
 /// mark, a
-/// file that the text calls by its name with neither `exec` nor `env` ahead of it, and a name
-/// that a literal spells in pieces, with another escape than [`spelled`] reads or builds at run
-/// time.
+/// file that the text calls by its name with neither `exec` nor `env` ahead of it, a name
+/// whose letters `python` the source spells in pieces alone, with another escape than
+/// [`spelled`] reads or builds at run
+/// time, and a name with such an escape inside it or directly ahead of or behind it in the word
+/// behind an `exec` or an `env`, as in `"exec python\x33"`. The first form asks for the letters
+/// alone, so it takes `"#!/usr/bin/python\x33"`.
 ///
-/// The pieces of the source and the two lists the reader makes of them, the places of its
-/// findings and its lines, take `most` bytes at the most together, as [`launches`] counts
-/// them: a source whose request passes that limit has no list of lines, `None`, and so has one
-/// for which the memory is refused, the memory for the copy of a literal's text among it.
+/// The pieces of the source, the counts that [`pieces`] gives beside them and the two lists the
+/// reader makes of the pieces, the places of its findings and its lines, take `most` bytes at
+/// the most together once the source is cut, as [`launches`] counts them: a source whose
+/// requests pass that limit together has no list of lines, `None`, and so has one for which the
+/// memory is refused, the memory for the copy of a literal's text among it.
 pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // A source whose bytes pass neither test holds no literal that passes one, which spares
     // each build the cutting of nearly every source. The bytes ahead of `clear` spell a first
@@ -1930,9 +1960,9 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             }
                         }
                         if runs(&spelled) {
-                            // An `exec` of an absolute path in a script's text is a line of
-                            // the class on a program's name, on the line on which the
-                            // literal opens.
+                            // A later line of a script's text that `executes` takes stands on
+                            // the line on which the literal opens, where `launches` puts such a
+                            // line where it takes one, with every start of that line of the text.
                             if scripted && lines.any(executes) {
                                 formed(&mut opened, open)?;
                             } else {

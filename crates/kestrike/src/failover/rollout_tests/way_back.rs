@@ -4,6 +4,7 @@ use super::pairs::zone;
 use super::pairs_onset::{Layout, Shape};
 use super::*;
 
+mod abandoned;
 mod standby;
 
 const TICK_US: u64 = 20;
@@ -529,6 +530,8 @@ fn behind_a_gate_that_halts_over_the_controller_s_log_a_rollback_of_another_rele
         let abandon = |id| Command::Abandon { id };
         run.tick(standing.into_iter().map(abandon).collect());
         run.tick(another());
+        let next = 2 + u64::from(unreleased);
+        assert_eq!(run.admitted[restarts..], [(run.ticks, next)]);
         run.until(run.ticks + 8 * WINDOW_TICKS);
         assert_eq!((run.last, run.on_the_build()), (OWNERLESS, 0));
         for number in 5..=7 {

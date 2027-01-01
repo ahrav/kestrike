@@ -829,6 +829,15 @@ fn a_stale_release_writes_nothing_where_the_function_at_the_recorded_address_sho
         assert_eq!(world.record(Owner::A), None);
         assert_eq!((world.record(Owner::B), world.driver(X)), before);
     }
+    assert!(
+        RELEASE_SCOPE
+            .contains("with none there or with a function of another mark, is passed over"),
+        "the printed scope names the address that this release passed over: {RELEASE_SCOPE}"
+    );
+    assert!(
+        RELEASE_SCOPE.contains("leaves a device whose function has left its address"),
+        "the printed scope names what this release left: {RELEASE_SCOPE}"
+    );
 }
 
 #[test]
@@ -1751,6 +1760,10 @@ fn a_clear_passes_a_record_of_the_running_boot_that_names_its_volume_at_another_
     let outcome = world.release(Owner::B, true);
     assert_eq!(outcome.end, cleared(), "{outcome:?}");
     assert!(outcome.writes.is_empty() && outcome.commands.is_empty());
+    assert!(
+        RELEASE_SCOPE.contains("over a record of an earlier boot it restores no device"),
+        "the printed scope names what this clear left: {RELEASE_SCOPE}"
+    );
     assert!(world.gone(Owner::B), "the cleared record");
     assert!(world.bytes(Owner::A) == serving, "the other owner's record");
     assert_eq!(world.driver(Z), on_vfio());

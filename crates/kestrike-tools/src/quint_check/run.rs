@@ -150,19 +150,22 @@ fn shim(quint: &OsStr, session: bool) -> OsString {
     script.to_os().expect("shell quoting preserves OS text")
 }
 
-fn free_port() -> io::Result<u16> {
+pub(super) fn free_port() -> io::Result<u16> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()
         .map(|addr| addr.port())
 }
 
 #[derive(Debug)]
-enum PortClaim {
+pub(super) enum PortClaim {
     Claimed(u16, UdpSocket),
     Stopped(i32),
 }
 
-fn claim_port(draw: impl Fn() -> io::Result<u16>, interrupt: &Interrupt) -> io::Result<PortClaim> {
+pub(super) fn claim_port(
+    draw: impl Fn() -> io::Result<u16>,
+    interrupt: &Interrupt,
+) -> io::Result<PortClaim> {
     for _ in 0..PORT_DRAWS {
         if let Some(signal) = interrupt.recorded() {
             return Ok(PortClaim::Stopped(signal));
@@ -245,7 +248,7 @@ fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, S
     Ok(Duration::from_secs(seconds))
 }
 
-fn plain(name: &str) -> Result<&Path, String> {
+pub(super) fn plain(name: &str) -> Result<&Path, String> {
     if crate::paths::single(OsStr::new(name)) {
         Ok(Path::new(name))
     } else {
@@ -253,18 +256,18 @@ fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
-fn at(path: &Path, error: impl std::fmt::Display) -> String {
+pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
 }
 
-fn mkdir(path: &Path) -> Result<(), String> {
+pub(super) fn mkdir(path: &Path) -> Result<(), String> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(path)
         .map_err(|e| at(path, e))
 }
 
-fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
     let result = (|| {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         let wrote = file.write_all(bytes).and_then(|()| {
@@ -278,16 +281,60 @@ fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> 
     result.map_err(|e| at(path, e))
 }
 
+/// The variable that gives the session replay's test its instance. The test in the `kestrike` crate reads the same name.
+const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
+
 /// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
 /// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
 /// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
 /// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
 /// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
 /// making of `bin`.
+///
+/// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
+/// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,
+/// the two texts whose digests the case's record holds. A direct run of the test with the variable unset reads the
+/// checkout's file. One with it set by hand reads the file it names and writes no record. `directory` is absolute: the
+/// test's process starts in another directory.
 fn replay_environment(
     quint: &OsStr,
     session: bool,
     directory: &Path,
+    environ: &Environ,
+) -> Result<Environ, String> {
+    let mut environ = first_on_path(directory, "quint", &shim(quint, session), environ)?;
+    environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
+    environ::remove(&mut environ, "TMPDIR");
+    if session {
+        environ::set(
+            &mut environ,
+            REPLAY_SPEC,
+            directory.join("replay.qnt").into(),
+        );
+    }
+    Ok(environ)
+}
+
+/// The `java` shim prepends the jar from `TLA_TOOLS_JAR` to each `-cp` argument for `tlc2.TLC`
+/// invocations.
+fn tlc_environment(directory: &Path, environ: &Environ) -> Result<Environ, String> {
+    let jar = crate::tla_check::command::environment_jar(environ)?;
+    let jar = shell::join([&Text::from_os(jar.as_os_str())]);
+    let script = text!(
+        "#!/bin/sh\ncase \" $* \" in *' tlc2.TLC '*) jar=",
+        &jar,
+        ": ;; *) jar= ;; esac\nlast=\nfor word do\n  shift\n  [ \"$last\" != -cp ] || word=$jar$word\n",
+        "  last=$word\n  set -- \"$@\" \"$word\"\ndone\n",
+        "PATH=${PATH#*:}\nexport PATH\nexec java \"$@\"\n"
+    );
+    let script = script.to_os().expect("shell quoting preserves OS text");
+    first_on_path(directory, "java", &script, environ)
+}
+
+fn first_on_path(
+    directory: &Path,
+    name: &str,
+    script: &OsStr,
     environ: &Environ,
 ) -> Result<Environ, String> {
     if directory.as_os_str().as_encoded_bytes().contains(&b':') {
@@ -298,15 +345,12 @@ fn replay_environment(
     }
     let bin = directory.join("bin");
     mkdir(&bin)?;
-    let script = shim(quint, session);
-    write_new(&bin.join("quint"), script.as_encoded_bytes(), true)?;
+    write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "PATH", path);
-    environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
-    environ::remove(&mut environ, "TMPDIR");
     Ok(environ)
 }
 
@@ -454,7 +498,11 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let mut uncolored = self.environ.clone();
+        let mut uncolored = if f.command == Command::Tlc && f.temporal.is_some() {
+            tlc_environment(&directory, self.environ).map_err(|e| format!("{}: {e}", f.name))?
+        } else {
+            self.environ.clone()
+        };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
         let (cwd, environ) = replay
             .as_ref()
@@ -522,8 +570,21 @@ impl<'a> Runner<'a> {
         let status = Value::Integer(Integer::from(
             u64::try_from(status).map_err(|e| e.to_string())?,
         ));
+        let staged = |name: &str| {
+            let path = plain(name)?;
+            read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
+                .map_err(|e| at(&directory.join(path), e))
+        };
+        // The session replay's roster and the digest of its model come from this one read.
+        let mut model = None;
         let session = match (f.family.as_str(), f.command) {
-            ("session", Command::Replay | Command::Simulate) => {
+            ("session", Command::Replay) => {
+                let path = directory.join(super::session::MODEL);
+                let read = model.insert(staged(super::session::MODEL)?);
+                let text = str::from_utf8(read.bytes()).map_err(|e| at(&path, e))?;
+                super::SessionModel::new(text, &path).map_err(|e| e.0)?
+            }
+            ("session", Command::Simulate) => {
                 let model = loaded
                     .model("session")
                     .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
@@ -581,9 +642,10 @@ impl<'a> Runner<'a> {
         }
         let mut digests = Object::new();
         for (name, _) in &inputs {
-            let path = plain(name)?;
-            let read = read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
-                .map_err(|e| at(&directory.join(path), e))?;
+            let read = match model.take_if(|_| name == super::session::MODEL) {
+                Some(read) => read,
+                None => staged(name)?,
+            };
             digests.insert(name.as_str(), string(read.digest()));
         }
         record.insert("inputs", Value::Object(digests));

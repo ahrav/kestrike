@@ -522,18 +522,76 @@ earlier run on the volume. A run's storage spans the first 64 MiB of the
 volume and holds at most 32 records of up to 200,000 bytes there at a time:
 a pass shows nothing of a byte that no record and no metadata of the run
 took, inside that span or behind it, and of its speed only that each fill
-the run published took at most 30 seconds and that each read had ended by
-the first poll behind its 30 seconds. The read-back and the drain
+the run published took at most 30 seconds and that each read had its
+verdict by the end of the deadline collection behind its 30 seconds. The
+read-back and the drain
 share one patience
 from the read-back's first submit attempt: a read-back read still live at
 its end fails the run `Stalled`, whether or not another record is still
 unread, and where no read-back read is live there and a record is still
 unread, the run fails `Inconclusive`. A run whose record window closed
-ahead of the read-back's end fails `Unrenewed`. A read whose completion
-stands at the one poll behind the patience counts as whole where one
-command serves it, since its bytes are checked, and that holds for a read
-of the workload that is still out there as for a read of the read-back; a
-record that takes two commands can end `Stalled` there. The patience ends
+ahead of the read-back's end fails `Unrenewed`. A read's deadline is
+judged in a deadline collection: the first poll at or behind a read's 30
+seconds, the takes behind that poll and the judgment behind the last
+take. The poll is one whole poll and may dispatch: it gives a waiting
+read its command and submits what any poll submits. Behind it the soak
+takes the completions the device hands over, of any command, and checks
+what is verifiable of each read it took. The takes release no submission
+that waits: until it has judged, the soak gives no read its next command
+and advances no fill, and a take reaps the device's completions through a
+pick that leaves each command the driver accepted and has not yet
+released to the device unreleased, one the poll wrote among them. A take
+can write one kind of command: the second read of a read that failed its
+check or, on the kinds `nvme` and `hdd`, that the device failed or cut
+short. The shipped driver defers each command it accepts. On the kinds
+`ebs` and `hdd` its submit writes the read to its queue, whose submission
+doorbell the driver's next ordinary poll of that queue rings. On kind
+`nvme` it keeps the read, written to no queue, until a pick with room or
+the driver's ring behind a fill's write puts it on its queue, where it
+waits for the same doorbell. A take's pick rings no submission doorbell
+and a take advances no fill, so no take releases that read: it waits,
+accepted and not released to the device, for a later whole poll. A driver
+that hands a command to its device at the submit sends that read within
+the take, and its completion can come within the takes. A take is idle
+where it takes no completion from the device, applies none and leaves no
+read it took waiting for its check. The taking has three exits: an idle
+take, a ledger with no read left to judge, and a bound. The bound: the
+soak makes at most one take more than the commands the volume held behind
+the poll, the cancelled ones among them. Under a driver that defers, no
+other command can end within the takes. Under one that does not, the
+second read can: the bound counts no command for it, and a take that
+takes its completion and no other spends one of the bound as a take that
+ends no command does. A take spends one of that bound
+however many completions it takes, and a take that takes only completions
+which end no command spends one and ends none: a completion of no command,
+one part of a read or a write that the driver itself
+split, whose end pushes nothing until the command's last part, and a
+completion that the library answers by writing its command again, which it
+does on no controller the shipped driver connects, since that connect asks
+for no retry. The bound leaves room for one such take, so two of them can
+end the taking while a read's completion still stands posted at the
+device, and a device of kind `hdd` whose reads or writes the driver splits
+is a sound device that can bring a run there. The
+judgment reads the clock behind the last take: a read that
+then has no verdict and has reached its 30 seconds fails the run
+`Stalled`. A record that takes two commands ends `Stalled` there where
+its second command still waited for the soak to give it, and so do a read
+that waited for a free command and a read whose command the poll wrote
+and the driver deferred. The read-back judges so at its patience and the
+close ahead of its cancels, a read of the workload that is still out as a
+read of the read-back. The receipt witnesses a verdict by the end of the
+deadline collection and no time of arrival: the soak holds no time at
+which a completion arrived, and a completion handed over while it takes
+is credited though it may have arrived behind the 30 seconds. Two things
+leave at the device a completion that stood posted while the soak took: a
+taking that ends at its bound, and a driver whose take is idle while a
+completion waits, one that takes no completion from the device, applies
+none and leaves none waiting, which ends the taking as an idle device
+does. The read then
+fails `Stalled` though its completion stood posted, or the close cancels
+it with its bytes unchecked, which records no failure, and the printed
+lines cannot tell such a read from a real stall. `Stalled` keeps its act
+either way: keep the volume, start no run and escalate. The patience ends
 the wait for a read that does not come, and the
 read-back submits no read behind it. A withdrawal of the run's authority
 that the close learns of, up to the end of the volume's close, fails the
@@ -615,13 +673,17 @@ requests mode `0666`. The umask clears permission bits unless the directory
 has a default ACL, in which case the receipt inherits that ACL with
 permissions limited by `0666`.
 
-The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, two on
-kind `nvme` and four on `ebs` and `hdd`, at every `KESTRIKE_N_REG` it
-admits: its two reservation buffers hold 4 KiB
-each up to 62 registrants and at most 256 KiB each, at 4,094. DPDK's own
+The soak run maps its DMA arena from 2 MiB hugepages on NUMA node 0, three on
+kind `nvme`, six on `ebs` and eleven on `hdd`. The count on `ebs` holds at
+every `KESTRIKE_N_REG` the run admits: the two reservation buffers of that
+arena hold 4 KiB
+each up to 62 registrants and at most 256 KiB each, at 4,094, and the arenas
+of `nvme` and `hdd` hold no reservation buffer. The arena's
+maintenance pool holds 16 buffers, of 131,072 bytes each on `nvme`, 262,144
+on `ebs` and 1,048,576 on `hdd`. DPDK's own
 allocations draw from the same hugepage pool. In IOMMU mode the arena's
 registration requires a memlock limit of at least the arena's extent,
-4 MiB for two hugepages and 8 MiB for four. The limit is the soft `RLIMIT_MEMLOCK` of the
+6 MiB for three hugepages, 12 MiB for six and 22 MiB for eleven. The limit is the soft `RLIMIT_MEMLOCK` of the
 running thread. A thread that holds `CAP_IPC_LOCK` effective in the initial
 user namespace has no such limit; the capability in a child user namespace
 keeps the soft limit.
@@ -796,8 +858,9 @@ write with no answer among them, sends none of these commands and leaves
 what it registered, and a run on a single reach sends none. A failure
 behind the second Report leaves the registration removed: a refused stop,
 unregistration or detach then ends with exit status 2 and says so in its
-error, and a receipt that refuses its last line ends with exit status 1
-behind a line that says so. RB-bind-volume states
+error, a receipt that refuses its last line ends with exit status 1
+behind a line that says so, and a park of the release or of the driver
+says so ahead of its notice. RB-bind-volume states
 the steps under "What the run leaves on the volume".
 
 A stop that stays unproven keeps the process parked with its mappings and
@@ -818,7 +881,11 @@ outlasts its watchdog. So do the release's two parks, where
 its command table stays unquiesced or still owns a command. At the
 release's parks and the driver's, a run that ended on an error names that
 error in the failure's place, and the line of the release is such an
-error. The notice is two lines, `kestrike:
+error. At the same parks, a run on a shared reach that recorded no failure
+and whose second Report lacked its registration says as well that a Report
+showed the registration removed: its line reads `kestrike-soak: the soak
+recorded no failure ahead of this park, and a Report showed the run's
+registration removed`. The notice is two lines, `kestrike:
 <reason>; custody stays held until the host is contained` and `kestrike:
 SIGKILL, another fatal signal or a unit's stop timeout ends this custody,
 and none of them proves the device contained`; the notice is attempted
@@ -855,7 +922,7 @@ Remove neither: a soak lifts no mark of an earlier start. Run the soak on a
 host that serves nothing else. Behind a kill, and behind a park once SIGKILL
 has ended the process, start once the owner whose
 configuration names the state directory: it proves each recorded device
-quiet and lifts the mark, and its line ends `the next start goes on`. That
+quiet and lifts the mark, and its line holds `the next start goes on`. That
 owner can then end `ended rerun: Rerun(Records)` over what the soak wrote,
 which is no fault; stop it ahead of the next soak. Where no owner's
 configuration names the directory, and where the proof is refused,

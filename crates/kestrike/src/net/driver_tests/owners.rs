@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod rekeys;
+
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
@@ -91,6 +93,9 @@ struct Cell<'m> {
     invalidates: BTreeSet<([u8; 32], u64)>,
     /// Each HELLO toward the owner, by its bootstrap sequence, which no two bootstrap frames of a client share.
     hellos: BTreeSet<u64>,
+    /// The key epoch each frame toward the owner named, and the client nonce each HELLO bore, since a case last cleared them.
+    key_epochs: BTreeSet<u32>,
+    hello_nonces: BTreeSet<[u8; 16]>,
 }
 
 /// One driver beside its endpoints.
@@ -185,6 +190,8 @@ fn owners_with(
             begins: BTreeSet::new(),
             invalidates: BTreeSet::new(),
             hellos: BTreeSet::new(),
+            key_epochs: BTreeSet::new(),
+            hello_nonces: BTreeSet::new(),
         });
     }
     let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
@@ -369,7 +376,9 @@ impl Owners<'_> {
                 }
                 if header.kind == Kind::Hello {
                     cell.hellos.insert(header.sequence);
+                    cell.hello_nonces.insert(header.client_nonce);
                 }
+                cell.key_epochs.insert(header.key_epoch);
             }
             let Some(owner) = cell.owner.as_mut() else {
                 cell.net.borrow_mut().clear(1);
@@ -905,6 +914,69 @@ fn an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_n
     });
 }
 
+/// Spent request numbers at a slot's serving endpoint end each invalidate that its standby refuses. Slot 0 lists endpoints 0 and 1. Endpoint 1's owner serves first, under the slot's first tenure; endpoint 0's owner then takes the slot under the second, so endpoint 1's record reads up over a deposed session, as a standby's does where a tenure is one host's. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. Two invalidates of two keys are submitted together. The turn behind them offers each to endpoint 0, whose client refuses it with nothing sent, and then to endpoint 1, whose client refuses it for no route; past the slot's last endpoint each ends `OwnerUnavailable` in that turn, never admitted and decided by no endpoint, with its one terminal, and no INVALIDATE leaves toward either endpoint. Endpoint 0's policy record stands as it stood, and endpoint 1's reads down for one opening time: the standby's refusal is shown to its policy as any offer's is, and the refusal for spent request numbers shows the serving endpoint's policy nothing. A walk that leaves an invalidate waiting at the endpoint that refuses it behind the spent request numbers writes no terminal in that turn, and a walk that shows no policy a refusal behind them leaves endpoint 1's record up; each sends the invalidate where the second endpoint serves under the first's tenure, as the right walk does.
+#[test]
+fn each_invalidate_refused_for_spent_request_numbers_ends_owner_unavailable_past_a_deposed_second_endpoint()
+ {
+    owners(0x5BE4, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the first owner serves", |scene| scene.serves(1));
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the second owner's READY", |scene| scene.serves(0));
+        assert_eq!(
+            (
+                scene.driver.record_of(1).standing,
+                tenure_of(&scene, 1),
+                bound(&scene)
+            ),
+            (Standing::Up { silence_us: None }, Some(1), Some(2)),
+            "premise: the second endpoint reads up over a deposed session"
+        );
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let (before, now) = (scene.driver.record_of(0), scene.now());
+        assert!(before.up(), "premise: the first endpoint's record reads up");
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let ids = [100, 101].map(|n| scene.submit(key(n), asked, &[], 400_000));
+        scene.round();
+        for id in ids {
+            let Taken::Done(ended) = scene.driver.take(id) else {
+                panic!(
+                    "an invalidate that both endpoints refused outlived the turn that offered it"
+                );
+            };
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.admitted_us,
+                    ended.endpoint,
+                    ended.decided_us
+                ),
+                (Outcome::OwnerUnavailable, None, None, now),
+                "the invalidate that both endpoints refused"
+            );
+            assert_eq!(scene.driver.take(id), Taken::Gone, "its one terminal");
+        }
+        let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
+        assert_eq!(
+            (sent(0), sent(1)),
+            (0, 0),
+            "an INVALIDATE left toward an endpoint that refused it"
+        );
+        assert_eq!(
+            scene.driver.record_of(0),
+            before,
+            "the spent request numbers show the first endpoint's policy nothing"
+        );
+        assert_eq!(
+            scene.driver.record_of(1).standing,
+            Standing::Down {
+                next_open_us: now + OPEN_US
+            },
+            "the second endpoint's refusal for no route is shown to its policy"
+        );
+    });
+}
+
 /// A get that both endpoints of its slot refuse for no session counts once. Slot 0 lists endpoints 0 and 1 and no owner stands at either, so neither client holds a session. The first turn offers the get to endpoint 0, whose client refuses it for no session, then to endpoint 1, whose client refuses it alike, and past the slot's last endpoint it ends `OwnerUnavailable`. Each client counts its own refused offer, and the driver counts the one get once, at the first endpoint that refused it. A count summed over the clients, or a mark the get lost where the walk moved it, reads two.
 #[test]
 fn a_get_that_both_endpoints_of_its_slot_refuse_for_no_session_counts_once() {
@@ -1340,12 +1412,13 @@ fn a_standby_under_its_slots_fault_is_opened_within_one_opening_time_of_the_serv
     the_faulted_standby_behind_the_leaving();
 }
 
-/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
+/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, `launched` is called with it standing, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
 fn the_standby_answered_low_and_is_replaced(
     scene: &mut Owners<'_>,
     answered_us: u64,
     generation: u64,
     key: [u8; 32],
+    launched: impl FnOnce(&mut Owners<'_>),
 ) {
     let again = scene.driver.record_of(1);
     let standing = Standing::Down {
@@ -1358,6 +1431,7 @@ fn the_standby_answered_low_and_is_replaced(
     );
     scene.kill(1);
     scene.launch(1, (SHARDS[0], 3, 0));
+    launched(scene);
     assert!(
         scene.now() < answered_us + OPEN_US,
         "the third owner started behind the standby's next opening time"
@@ -1431,7 +1505,7 @@ fn the_deposed_standby_answers_behind_the_leaving() {
             (2, Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104), |_| ());
     });
 }
 
@@ -1492,7 +1566,7 @@ fn a_ready_to_an_opening_in_flight_at_the_serving_owners_leaving_is_classified()
             (Some(1), Some(2)),
             "the READY of the first tenure bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102), |_| ());
     });
 }
 
@@ -1878,7 +1952,7 @@ fn a_serving_endpoint_whose_session_ended_begins_the_recovery_by_its_latch() {
             (Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106), |_| ());
     });
 }
 

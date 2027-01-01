@@ -12,7 +12,7 @@ your own judgment.
 
 ### Decide and act
 - Make decisions yourself. When a choice is ambiguous, pick the most reasonable
-  option, record it and the reason in docs/DECISIONS.md, and keep going.
+  option, record it and the reason as docs/DECISIONS.md directs, and keep going.
 - Fix problems you find, including ones nobody asked about: duplicated code,
   flaky or missing tests, stale docs, slow paths. Consolidate instead of adding
   alongside.
@@ -56,8 +56,8 @@ End each run with a short report for a reader who saw none of your work: what
 changed, what you decided and why, what you tried that failed, and what comes
 next. List every behavior change, including small ones.
 
-**In this repository.** Decisions that change what this repository holds are recorded in `docs/DECISIONS.md`, each with its reason.
-A merge follows the decision under "Landing" there, and that decision is what "CI is green" means here.
+**In this repository.** Record decisions that change what this repository holds, each with its reason, as `docs/DECISIONS.md` directs.
+A merge follows the decision under "Landing" in `docs/DECISIONS.md`, and that decision is what "CI is green" means here.
 This repository is public, so no spend figure, account number, host name or credential is written into it.
 The campaigns that work on this project record what they provision, and what it costs a day, in their own records, outside this repository, where the owner reads it.
 An agent provisions only inside a campaign, through the role of that campaign that provisions.
@@ -77,6 +77,7 @@ Beside the section, three rules hold:
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
+- Before updating, pushing or landing a PR, follow [Source pushes](docs/agents/ci.md#source-pushes).
 - Before changing Rust code, read `docs/agents/code-style.md` and
   `docs/agents/design.md`. Search for existing functionality before
   adding types or helpers. Name the safety invariant each protocol change preserves.
@@ -373,7 +374,7 @@ Apply these rules to every commit and PR.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a shell file, a workflow, a Makefile or an entry of `scripts/`, or in a string literal's text or the code of a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a place that its guide names, as a `.sh` file, a YAML file under `.github/`, a Makefile or a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
 
 ## Documentation
 

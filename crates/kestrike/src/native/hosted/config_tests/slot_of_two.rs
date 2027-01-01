@@ -21,7 +21,7 @@ fn pair() -> Config {
     config
 }
 
-/// A configuration of `endpoints` endpoints in one slot, each client as the fixture's and each peer at an address of its own. Its pools are the fixture's, so it states the load's lists alone: the request driver's build refuses the fetch boxes of so many clients together.
+/// A configuration of `endpoints` endpoints in one slot, each client as the fixture's and each peer at an address of its own. Its pools are the fixture's, so it states the load's lists alone: the fixture's 32 data buffers hold the 4 fetch boxes of eight such clients together and of no more, which the load refuses behind its checks of the lists.
 fn listing(endpoints: u32) -> Config {
     let mut config = config();
     let (address, port) = config.dataplane.peers[0];
@@ -62,7 +62,7 @@ type ClientRow = (
 );
 
 /// Each check of a client's own value, by the field and the kind it refuses with.
-const CLIENT_ROWS: [ClientRow; 12] = [
+const CLIENT_ROWS: [ClientRow; 13] = [
     (
         "another principal than the runtime's",
         |config, at| config.clients[at].principal += 1,
@@ -150,6 +150,12 @@ const CLIENT_ROWS: [ClientRow; 12] = [
         |config, at| config.clients[at].caps.slots = config.entries + 1,
         "entries",
         |refusal| *refusal == ConfigError::Entries,
+    ),
+    (
+        "fetch boxes one below the fetch window",
+        |config, at| config.clients[at].fetch.boxes = config.clients[at].fetch.window - 1,
+        "clients.fetch.boxes",
+        |refusal| matches!(refusal, ConfigError::FetchBoxes(_)),
     ),
 ];
 
@@ -248,7 +254,7 @@ fn two_peers_at_one_address_are_refused_where_their_source_ports_overlap_at_load
     assert_eq!(ConfigError::Peers.field(), "dataplane.peers");
 }
 
-/// More peers than a peer index names are refused at load, by the wire's own charge. A peer index is 16 bits whose last value names no peer, so 65,535 peers are the most the wire takes. A slot that lists 65,536 endpoints, with a client and a peer at an address of its own for each, stands by the request driver's rule, and the load refuses it by the peers' field, as the wire's construction refuses those peers. One endpoint fewer passes that check and the wire's construction, and is refused behind it for another list, the pool of 8 read-response buffers, which gives so many clients no source slot each.
+/// More peers than a peer index names are refused at load, by the wire's own charge. A peer index is 16 bits whose last value names no peer, so 65,535 peers are the most the wire takes. A slot that lists 65,536 endpoints, with a client and a peer at an address of its own for each, stands by the request driver's rule, and the load refuses it by the peers' field, as the wire's construction refuses those peers. One endpoint fewer passes that check and the wire's construction, and is refused behind it and behind each client's own checks for the fetch boxes: the 4 boxes of each of so many clients together pass the 32 data buffers of the receive pool.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -265,7 +271,7 @@ fn more_peers_than_a_peer_index_names_are_refused_at_load_and_by_the_wire() {
         stood(65_536),
         (Err(ConfigError::Peers), Err(WireError::Peers))
     );
-    assert_eq!(stood(65_535), (Err(ConfigError::Sources), Ok(())));
+    assert_eq!(stood(65_535), (Err(ConfigError::Boxes), Ok(())));
 }
 
 /// The fixture's arena with `buffers` `ReadResponse` buffers of 4,096 bytes, validated.

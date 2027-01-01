@@ -1062,7 +1062,7 @@ pub(crate) trait Stages<P: Platform> {
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven. The start's caller calls it for every other end, and for none whose release made the call, so the function is asked once a start whose bring-up returns. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
+    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven. The start's caller calls it for every other end, and, where the bring-up returned, for none whose release made the call, so the function is asked once a start whose bring-up returns. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///
@@ -1080,7 +1080,7 @@ pub(crate) trait Stages<P: Platform> {
 
 /// The claim a start's caller made of the start's network function ahead of the bring-up, as a hosted start makes it, with what shows the start to control that function.
 ///
-/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, or the port is closed. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
+/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, the port is closed, or the environment's finish returns `Ok`: a finished environment holds no port, also where the start attached none, and a finish that failed shows nothing of it. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
 #[derive(Debug, Default)]
 pub(crate) struct Custody {
     claimed: Option<Claimed>,
@@ -1124,6 +1124,14 @@ impl Custody {
     /// A closed port is the environment's hold of the function no longer.
     pub(crate) fn closed(&mut self) {
         self.held = false;
+    }
+
+    /// Ends the control behind an environment's finish that returned `Ok`, since no port of a finished environment holds the function; a finish that failed changes nothing. Returns `finished` as it was given.
+    pub(crate) fn finished(&mut self, finished: Result<(), Unfinished>) -> Result<(), Unfinished> {
+        if finished.is_ok() {
+            self.held = false;
+        }
+        finished
     }
 
     /// [`Claimed::stop`] with what the readings showed.
@@ -1515,7 +1523,8 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn finish(&mut self, env: Environment, watchdog: &Watchdog) -> Result<(), Unfinished> {
-        env.finish(watchdog)
+        // SHOWN CONTROL: an environment that finished holds no port, so a start that attached none controls the function no longer either.
+        self.custody.finished(env.finish(watchdog))
     }
 
     fn drop_view(&mut self, view: PacketPool<'_>) {
@@ -1626,7 +1635,15 @@ impl<P: Platform> Stages<P> for Native {
 /// claim that unwinds does so ahead of the start's reservation, with nothing
 /// acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
-/// stays unproven, and no port is closed. The caller's stage gets neither
+/// stays unproven, and no port is closed. A stop that itself panics ahead
+/// of that request, as the pause in its wait for the function's pending
+/// request can where the host's system call policy refuses the sleep, ends
+/// in the drop's catch, and the drop then asks the supervisor in the
+/// stop's place, once. Where the supervisor returns or panics there, the
+/// unwind goes on with its own payload: it then shows the clear of bus
+/// mastering read back and does not show a request of the function's own
+/// gone, and the port keeps its lease, so the arena stays registered and
+/// mapped while the process lives. The caller's stage gets neither
 /// its stop nor its detach. The pools, the registration and the arena stay
 /// as a held release leaves them, and an environment that had started
 /// stays started, so a later start in the process then returns
@@ -1669,9 +1686,10 @@ impl<P: Platform> Stages<P> for Native {
 /// gives back, or is held there; and it reads the function's stop behind
 /// the return for every other end, whether the start was refused or
 /// stopped and whether the release ran
-/// or held. It is no example for an unwind out of this call: its reading
-/// does not stand on that path, where it keeps the lock of the mappings'
-/// directory and clears nothing. A caller that such an unwind can reach
+/// or held. It is the example for an unwind out of this call as well: it
+/// catches the unwind, makes the same reading with no release to read,
+/// and resumes the unwind only behind that reading, with the lock of the
+/// mappings' directory kept. A caller that such an unwind can reach
 /// reads the function's stop on that path itself. The rule holds for each
 /// function the start attached: a device that the caller's stage attached
 /// beside the port needs that stage's stop proven as well, which the
@@ -1734,11 +1752,21 @@ pub fn short_pool<R, E>(
     held: Option<&HeldStart>,
     free: &NodePages,
 ) -> Option<String> {
+    let unported = matches!(&ended.release, Err(held) if held.cause.unported());
+    shortage(config, (ended.body.as_ref().err(), unported), held, free)
+}
+
+fn shortage<E>(
+    config: &DataplaneConfig<'_>,
+    (refused, unported): (Option<&StartError<E>>, bool),
+    held: Option<&HeldStart>,
+    free: &NodePages,
+) -> Option<String> {
     let unprobed = matches!(
-        &ended.body,
-        Err(StartError::Environment(EnvError::Unprobed { .. }))
+        refused,
+        Some(StartError::Environment(EnvError::Unprobed { .. }))
     );
-    if unprobed || matches!(&ended.release, Err(held) if held.cause.unported()) {
+    if unprobed || unported {
         let count = free
             .total()
             .map_or("an unread count of".to_owned(), |free| free.to_string());
@@ -1748,7 +1776,7 @@ pub fn short_pool<R, E>(
             config.hugepage_dir.display()
         ));
     }
-    let Err(StartError::Arena(failure)) = &ended.body else {
+    let Some(StartError::Arena(failure)) = refused else {
         return None;
     };
     let short = InitError::Os {
@@ -2210,6 +2238,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     caller,
                     C::completed,
                     body,
+                    port::port_of,
                 );
                 let (made, laid) = rig.into_parts();
                 (*view, pools) = (Some(made), laid);
@@ -2338,7 +2367,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// decided here, once, for every set of stages. Under a claim the stage
     /// speaks of the network function alone: it asks the claim's own stop
     /// ([`Stages::stop_function`]), which the start's caller then asks no
-    /// second time, and makes no stop of the allowed functions. For a start
+    /// second time where the bring-up returns, and makes no stop of the allowed
+    /// functions. For a start
     /// that claimed nothing the stage hands that stop what shows the start's control: the
     /// environment, whose port at the recorded address the stop reads.
     fn stop_allowed<E>(&mut self, env: &Environment, leased: bool) -> Result<(), Refused<E>> {

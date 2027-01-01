@@ -1,0 +1,71 @@
+# 2026-12-31. The hardware lane's reads of a run's files open through one opener
+
+The lane's tools open a file of a run for reading through
+`open_regular` of `crates/kestrike-tools/src/ownership.rs`, which waits
+for no writer of a FIFO, keeps a terminal from becoming the controlling
+terminal and gives a file only where the opened descriptor names a
+regular file. Five opens keep flags and a look at the descriptor of
+their own and stand with it in one row of
+[Rules held twice](../agents/tools.md#rules-held-twice): the observer
+log's, the custody marker's and the fault controller's read of the
+mappings file, and the two opens for writing of
+[the decision on a run's opens](2026-12-31-0654-run-opens-and-bounded-reads.md).
+One helper of the cases states the rule once. A case holds the opener
+and each of those opens to it, but for the controller's open of its
+case log, which stands behind a whole run and is held by a case of its
+own to a FIFO with no reader and to one with a reader.
+
+Reason: ten functions of the lane's modules each stated the same rule
+again, with flags, words and errors of their own, and nothing held one
+copy to another. A change of the rule reached one copy and missed the
+others: three of them lacked `O_NONBLOCK` until the change of
+2026-12-30, and the controller's read of the mappings file opened
+without `O_NOCTTY`, so a terminal at that path could become the
+controlling terminal of a controller that leads a session and has
+none. That read now opens with the flag.
+
+The opener's file is frozen and gives one answer for every path that
+holds no entry. So the three opens for reading that need the open's own
+error, or their caller's options and `O_NOFOLLOW`, do not go through
+it, and the judge, whose sentence for a path that holds no entry is the
+kernel's own, looks such a path up once more for its words.
+
+What a user of the lane reads differently:
+
+- The judge refuses an entry that is no regular file by `the entry is
+  no regular file` also where the open of that entry would fail, as for
+  a socket; it gave the open's error there. Every path that holds no
+  entry keeps its sentence.
+- An entry that is no regular file is no longer opened where the lookup
+  of its path finds it to be none. The fault controller, the lane and
+  the launch give the answers they gave.
+- The custody census reads a marker through the opener (`marker_bytes`
+  of `crates/kestrike-tools/src/hardware_host/custody.rs`). A FIFO at
+  a marker's name, which a case that runs as the lane's user can leave
+  there, held the census under no deadline. A sweep takes that census
+  at its reservation (`reserve` of
+  `crates/kestrike-tools/src/hardware_run/sweep.rs`) and the fault
+  controller at its admission (`checked` of
+  `crates/kestrike-tools/src/fis_controller/entry.rs`); a role that
+  the lane runs by itself takes none. The FIFO now reads as
+  a marker that cannot be read, which holds the host by the words it
+  had, `<path> (unreadable)`. The boot identity and the records of the
+  process table keep their plain open: a host's callers name them under
+  the kernel's `/proc`.
+- The census reads a marker within 1 MiB (`MARKER_BYTES` of that
+  file), through the host module's bounded reader, and the sweep reads
+  a dead supervisor's sentinel within the same bound. A case that runs
+  as the lane's user can write a file of any length at either name,
+  and both were read to their end while a sweep or the fault controller
+  held the host's reservation. A longer marker reads as one that cannot
+  be read and holds the host; a longer sentinel names no case, as an
+  unreadable one does. The number is the lane's own for a listing of a
+  case and stands far above every marker the tools write.
+
+This replaces, in the entry of 2026-12-30 in [Decisions](../DECISIONS.md)
+that opens "The hardware lane's tools make four reads of a run's
+files", the words "each open with `O_NONBLOCK` and ask the descriptor
+what it opened": the judge's read of a receipt, the relay's open of a
+transcript and the controller's scan of its case log go through the
+one opener, and the observer's opens of its log keep their own, held to
+the opener's rule by a case.

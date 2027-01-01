@@ -15,7 +15,7 @@ use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, install_run};
 use crate::storage::{
     BufferArena, CommandToken, DeviceStatus, Operation, PoolKind, ReadEvent, ReadOp, ReadStatus,
     ServingAuthority, Storage, VerifiedReadInfo,
@@ -1810,7 +1810,9 @@ fn a_turn_stages_the_fills_that_hold_a_command_and_the_oldest_fill_that_waits_fo
 
 /// Twelve one-command fills start over a write room of at most ten, the device holds each write it took, and the
 /// device is lost. The fills that wait for a command end `Error` in one turn, all of them. The wrong form
-/// stages one waiting fill a turn, also behind one that ended, so they end a turn apart.
+/// stages one waiting fill a turn, also behind one that ended, so they end a turn apart. The start commit's
+/// volume asks its driver for no loss: in the start form the device holds every write, the room stays empty, no
+/// fill ends in the 64 turns, every fill stays in flight and the volume reads as present.
 #[test]
 fn a_lost_volume_ends_every_fill_that_waits_for_a_command_in_one_turn() {
     use crate::storage::device::sim::Stage;
@@ -1855,9 +1857,17 @@ fn a_lost_volume_ends_every_fill_that_waits_for_a_command_in_one_turn() {
         }
     }
     let lost: Vec<(u64, Outcome)> = (room..fills).map(|id| (id, Outcome::Error)).collect();
-    assert_eq!(waited, [lost], "the turns in which a waiting fill ended");
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let turns = match head {
+        true => vec![lost],
+        false => Vec::new(),
+    };
+    assert_eq!(waited, turns, "the turns in which a waiting fill ended");
+    if !head {
+        assert_eq!(ops.in_flight(), fills as usize, "every fill in flight");
+    }
     drop(ops);
-    assert!(tenure.volume().is_lost());
+    assert_eq!(tenure.volume().is_lost(), head);
     let _ = stop(&mut rig, tenure);
 }
 
@@ -2610,7 +2620,7 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     assert!(state::read(dir, state::OWNER).unwrap().is_some());
 }
 
-/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes. Each operation but the fill changes the medium afterward: a warm tenure refuses its fill ahead of the payload write until its log opens. Warm `Get` requests leave the owner file in place.
+/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes. Each operation but the fill changes the medium afterward: a warm tenure refuses its fill ahead of the payload write until its log opens. Warm `Get` requests leave the owner file in place. The start commit's warm tenure writes the fill's payload ahead of that refusal, so in the start form the fill changes the medium as well.
 #[test]
 fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let scratch = Scratch::new();
@@ -2647,7 +2657,8 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let (refused, views, changed) =
         unlink_views(&media, || drive(&mut rig, dir, &mut tenure, &fill));
     assert_eq!(refused, [Outcome::Refused]);
-    assert_eq!((views, changed), (vec![true, true], false));
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    assert_eq!((views, changed), (vec![true, true], !head));
     stop(&mut rig, tenure).unwrap();
 
     let (zeroed, views, changed) = unlink_views(&media, || zero(&mut rig, dir, &shape()));
@@ -2952,6 +2963,10 @@ super::binding::head_form! {
     /// back to a cold open and reports `Bootstrapping` as the reason.
     #[test]
     fn a_warm_open_over_the_cell_s_arena_prints_its_peak_of_reads_and_a_shorter_patience_opens_cold() {
+        // `DEEP_STEPS` holds at 16 entries a tick. A build for the measure cell takes the shipped owner's tick.
+        if install_run() != 16 {
+            return;
+        }
         let shape = deep_shape();
         let deep = shape.cell_arena(TestPlatform::heap(4096));
         let one = shape.arena(TestPlatform::heap(4096));
@@ -4602,7 +4617,7 @@ fn standing_warm<'s, 'a>(
     tenure
 }
 
-/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads increases the accepted-write count only after that sync, and a warm tenure's first fill, refused ahead of its payload write until the log opens, leaves the count as it was. If the sync fails, the open and the zeroing acquire no driver, and the clean stop preserves the count. The zeroing returns the driver while the soak store exists, before the store's record steps.
+/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads increases the accepted-write count only after that sync, and a warm tenure's first fill, refused ahead of its payload write until the log opens, leaves the count as it was. If the sync fails, the open and the zeroing acquire no driver, and the clean stop preserves the count. The zeroing returns the driver while the soak store exists, before the store's record steps. In the start form the warm tenure's first fill reaches its payload write, so the count grows there exactly where the sync does not fail.
 #[test]
 fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let scratch = Scratch::new();
@@ -4678,7 +4693,10 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
             Outcome::Refused
         };
         assert_eq!(ended, [ended_as]);
-        assert_eq!(accepted(&rig), before);
+        match include_str!("binding.rs") != include_str!("binding_start.rs") {
+            true => assert_eq!(accepted(&rig), before),
+            false => assert_eq!(accepted(&rig) > before, !failing),
+        }
         stop(&mut rig, tenure).unwrap();
     }
 
@@ -6400,8 +6418,18 @@ fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners
     }
     let kept = || ["watermark", "shard-1"].map(|name| std::fs::read(store.join(name)).ok());
     let whole = [Some(b"kept".to_vec()), Some(b"kept".to_vec())];
-    for open in [0o644, 0o640, 0o700] {
+    // A directory can hand its group down to a file made in it, and a change of mode clears the set-group-ID bit on a file whose group the caller is no member of, so the record takes the process's effective group first.
+    // SAFETY: `getegid` takes no argument and cannot fail.
+    let group = unsafe { libc::getegid() };
+    std::os::unix::fs::chown(store.join("shard-1"), None, Some(group)).unwrap();
+    for open in [0o644, 0o640, 0o700, 0o1600, 0o2600, 0o4600] {
         mode(&store.join("shard-1"), open);
+        let set = std::fs::metadata(store.join("shard-1")).unwrap();
+        assert_eq!(
+            set.permissions().mode() & 0o7777,
+            open,
+            "premise: the record's mode is set"
+        );
         let cut = remove_store_with(dir, &free).unwrap_err();
         let refused = "soak-store holds shard-1, which is no record of the store";
         assert_eq!(
@@ -6775,7 +6803,6 @@ fn an_open_and_a_zeroing_refuse_a_state_directory_that_is_no_absolute_path() {
 
 #[test]
 fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
-    use crate::storage::recovery::suffix::SuffixLimits;
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -6783,13 +6810,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let storage = tenure.volume().storage();
     let session = tenure.volume().session();
-    let limits = SuffixLimits {
-        flush_ns: 1,
-        queue_blocks: 8,
-        oldest_ns: 2,
-        uncertified: 1 << 20,
-        rest_ns: 50_000_000,
-    };
+    let limits = super::binding::suffix_limits(1, 8, 2, 1 << 20);
     let suffix = crate::failover::records::Suffix {
         session,
         start: 5,
@@ -9002,7 +9023,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
     stop(&mut rig, tenure).unwrap();
 }
 
-/// The next get submits its first command during `start` and hits.
+/// The next get submits its first command during `start` and hits. The corrupt get ahead of it ends `Error` behind a second read of its command in the head form, and in the turn that decides its read in the start form, whose volume reads a failed command once.
 #[test]
 fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9037,7 +9058,12 @@ fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
         }
         ops.step(&mut ended);
     }
-    assert_eq!((ended.len(), ops.in_flight()), (0, 1));
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let in_flight = match head {
+        true => (0, 1),
+        false => (1, 0),
+    };
+    assert_eq!((ended.len(), ops.in_flight()), in_flight);
     read_twice(&mut ops, &control, 0, &mut ended);
     assert_eq!(control.pending(), 0, "no command is held");
     assert_eq!(
@@ -9164,19 +9190,23 @@ fn mismatches<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> u64 {
     report.header_mismatch + report.chunk_mismatch
 }
 
+/// The head's volume reads a command whose bytes failed once more: behind the turn that decides the first read one more command is out, and the next turn ends it. The start commit's volume reads a failed command once, so in the start form this helper asks nothing and steps nothing.
 fn read_twice<'a>(
     ops: &mut Local<'_, '_, 'a, Sim<'a>>,
     control: &crate::storage::device::sim::SimControl,
     held: usize,
     ended: &mut Vec<(u64, Outcome)>,
 ) {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
     let out = "the failed command is out once more";
     assert_eq!(control.pending(), held + 1, "{out}");
     ops.step(ended);
     assert_eq!(control.pending(), held, "the second command ended");
 }
 
-/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release.
+/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release. The head form holds the get in flight across the second read of its failed command. The start form makes no second read: with `read_ahead = 0` its get ends in the turn that decides the read, and with `read_ahead = 1` it drains nothing until the release.
 #[test]
 fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9214,8 +9244,13 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             decided + 1,
             "the read's `Done` is decided"
         );
+        let head = include_str!("binding.rs") != include_str!("binding_start.rs");
         assert_eq!(ops.drained(), Drained::default(), "at {ahead}");
-        assert_eq!((ended.len(), ops.in_flight()), (0, 1), "at {ahead}");
+        let in_flight = match head || ahead > 0 {
+            true => (0, 1),
+            false => (1, 0),
+        };
+        assert_eq!((ended.len(), ops.in_flight()), in_flight, "at {ahead}");
         read_twice(&mut ops, &control, usize::from(ahead), &mut ended);
         for turn in 0..64 * usize::from(ahead) {
             let read = (ended.len(), ops.in_flight(), control.pending());
@@ -9235,7 +9270,13 @@ fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
             (ended.as_slice(), ops.in_flight()),
             (&[(0, Outcome::Error)][..], 0)
         );
-        let read = Drained { hit: 0, other: 1 };
+        let read = Drained {
+            hit: 0,
+            other: match head {
+                true => 1,
+                false => u64::from(ahead),
+            },
+        };
         assert_eq!(ops.drained(), read, "at {ahead}");
         drop(ops);
         stop(&mut rig, tenure).unwrap();
@@ -11530,6 +11571,207 @@ fn an_owner_line_that_states_no_format_id_opens_cold_once_and_warm_behind_the_ne
     stop(&mut rig, tenure).unwrap();
 }
 
+/// `launched` opens `dir` under the hooks of a fixture owner's launch. `in_service` is what the launch's words answer: whether they name the exercise `volume-in-service`.
+fn launched<'s, 'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    storages: &'s Storages,
+    in_service: bool,
+) -> (OpenRecord, Tenure<'s, 'a, Capped<SimDisk>>) {
+    let (mut clock, running) = (|| Some(0), || false);
+    let mut hooks = super::commands::Windowed::of(&mut clock, 1, &running);
+    hooks.in_service = in_service;
+    let (record, tenure) = open(rig, dir, &shape(), storages, &mut hooks);
+    let tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    (record, tenure)
+}
+
+/// Rejects an open that takes a line without an ID in no launch, a load that compares such a line's absent ID, an open record that leaves out what the line stated or the volume's ID, and a clean stop behind it that writes no ID.
+#[test]
+fn volume_in_service_opens_an_authorized_line_without_an_id_warm_and_records_the_volume_s_id() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    let versioned = |op: Op, key: u64| Request {
+        version: if key == 3 { 2 } else { 1 },
+        ..request(op, key)
+    };
+    let again = [versioned(Op::Fill, 3)];
+    for fills in [all(Op::Fill).as_slice(), &again] {
+        let acked = drive(&mut rig, dir, &mut tenure, fills);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    }
+    let earlier = OwnerFile {
+        format: None,
+        ..clean_stop(&mut rig, tenure).unwrap()
+    };
+    authorized_owned(&rig, dir, earlier.line(), shape().bytes);
+    // The format's ID stands at bytes 24 to 39 of the root block in slot A.
+    let root: String = (rig.media.borrow()[24..40].iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+
+    let storages = Storages::default();
+    let (record, mut tenure) = launched(&mut rig, dir, &storages, true);
+    let read = (record.open, record.reason_code.as_str(), record.fallback);
+    assert_eq!(read, (Opened::Warm, "Open", false));
+    let row = owner::opened_row(&record, Some(&tenure));
+    let compared = super::binding::FORMAT_IDS;
+    let stated = serde_json::json!({"owner_line": "stated none", "volume": root});
+    assert_eq!(row.get("format_id"), compared.then_some(&stated));
+    let line = super::exercise::open_row(&super::exercise_tests::base(dir), 1, row);
+    let opening = super::rules::Opening::parse(&line).expect(&line);
+    assert_eq!((opening.open, opening.owner_file), (Opened::Warm, true));
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.holds_version = true;
+    for key in 0..KEYS {
+        assert_eq!(ops.start(key, versioned(Op::Get, key)), None);
+        assert_eq!(drained(&mut ops, || {}), [(key, Outcome::Hit)]);
+    }
+    drop(ops);
+
+    let later = clean_stop(&mut rig, tenure).unwrap();
+    let written = later.format.map(|id| format!("{id:032x}"));
+    assert_eq!(written, compared.then_some(root));
+    let storages = Storages::default();
+    let (record, tenure) = launched(&mut rig, dir, &storages, false);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let row = owner::opened_row(&record, Some(&tenure));
+    assert_eq!(row.get("format_id"), None, "the line states its ID");
+    stop(&mut rig, tenure).unwrap();
+}
+
+/// Rejects, row by row, an open that takes a line without an ID in every launch, one that compares no ID under the exercise's word, one that takes such a line with no authorization of its digest, and one that takes it over a volume that read no ID.
+#[test]
+fn beside_the_line_of_volume_in_service_each_line_and_launch_opens_cold_as_before() {
+    struct Row {
+        what: &'static str,
+        other: bool,
+        authorized: bool,
+        in_service: bool,
+        rooted: bool,
+        code: &'static str,
+        loads: u32,
+    }
+    let taken = Row {
+        what: "",
+        other: false,
+        authorized: true,
+        in_service: true,
+        rooted: true,
+        code: "Unauthorized",
+        loads: 0,
+    };
+    let rows = [
+        Row {
+            what: "another launch",
+            in_service: false,
+            ..taken
+        },
+        Row {
+            what: "another ID",
+            other: true,
+            code: "OtherDevice",
+            loads: 1,
+            ..taken
+        },
+        Row {
+            what: "no authorization",
+            authorized: false,
+            ..taken
+        },
+        Row {
+            what: "no ID on the volume",
+            rooted: false,
+            code: "OtherDevice",
+            loads: 1,
+            ..taken
+        },
+    ];
+    let compared = super::binding::FORMAT_IDS;
+    for row in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, shape().bytes);
+        let file = stopped_clean_in(&mut rig, dir);
+        let format = file.format.filter(|_| row.other).map(|id| id ^ 1);
+        let line = OwnerFile { format, ..file }.line();
+        match row.authorized {
+            true => authorized_owned(&rig, dir, &line, shape().bytes),
+            false => owned(dir, &line, shape().bytes),
+        }
+        if !row.rooted {
+            rig.media.borrow_mut()[..2 * crate::storage::IO_UNIT].fill(0);
+        }
+        let stops = rig.stops;
+        let storages = Storages::default();
+        let (record, mut tenure) = launched(&mut rig, dir, &storages, row.in_service);
+        let read = (record.open, record.reason_code.as_str(), record.fallback);
+        let stated = owner::opened_row(&record, Some(&tenure));
+        assert_eq!(stated.get("format_id"), None, "{}", row.what);
+        let gets = drive(&mut rig, dir, &mut tenure, &[request(Op::Get, 3)]);
+        if compared || !row.authorized {
+            assert_eq!(read, (Opened::Cold, row.code, true), "{}", row.what);
+            assert_eq!(rig.stops - stops, row.loads, "{}: warm loads", row.what);
+            assert_eq!(gets, [Outcome::Miss], "{}", row.what);
+        }
+        stop(&mut rig, tenure).unwrap();
+    }
+}
+
+/// Rejects an answer to `Attach::unstated` by the hook of any other caller of `open`: the two measures' gates, the batch cell's limit, or one added later. A type without the method keeps the trait's `false`.
+#[test]
+fn the_fixture_owner_s_hook_alone_answers_for_a_line_without_an_id() {
+    let cells = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cells, &cells, &mut tree);
+    let holding = |text: &str| {
+        let held = tree.iter().filter(|(_, source)| source.contains(text));
+        let mut paths: Vec<_> = held.map(|(path, _)| path.as_str()).collect();
+        paths.sort_unstable();
+        paths
+    };
+    let answers = holding(concat!("fn unst", "ated(&self)"));
+    assert_eq!(answers, ["cell/commands.rs", "cell/owner.rs"]);
+    let commands = include_str!("commands.rs");
+    let (_, hook) = (commands.split_once("\nimpl Attach for Windowed<'_> {\n")).unwrap();
+    let (hook, _) = hook.split_once("\n}\n").unwrap();
+    let answer = concat!("fn unst", "ated(&self)");
+    assert_eq!(
+        (
+            hook.matches(answer).count(),
+            commands.matches(answer).count()
+        ),
+        (1, 1)
+    );
+    let default = format!("{answer} -> bool {{\n        false\n    }}");
+    let owner = include_str!("owner.rs");
+    assert_eq!(
+        (
+            owner.matches(&default).count(),
+            owner.matches(answer).count()
+        ),
+        (1, 1)
+    );
+    // The start tree holds no batch cell.
+    if super::binding::FORMAT_IDS {
+        let hooks = holding(concat!("> Attach ", "for "));
+        let read = [
+            "batch/run.rs",
+            "cell/owner.rs",
+            "cell/phases.rs",
+            "cell/plan_tests/composed/run.rs",
+        ];
+        assert_eq!(hooks, read, "premise: the walk reads each other hook");
+    }
+}
+
 #[test]
 fn an_owner_line_whose_format_id_differs_from_the_root_blocks_in_one_byte_opens_cold_as_other_device()
  {
@@ -12401,7 +12643,15 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let ahead = |mark: &Mark| matches!(mark, Mark::Step(_, seen) if *seen == Some(before));
         assert!(marks[..end].iter().all(ahead), "{marks:?}");
         assert_eq!(unlinks(&marks), 2, "{marks:?}");
-        assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write");
+        // The head's tenure refuses each mutation ahead of a write. The start commit's accepts a fill's payload write behind the sync.
+        match include_str!("binding.rs") != include_str!("binding_start.rs") {
+            true => assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write"),
+            false => assert_eq!(
+                accepted(&rig) > before,
+                mutation.op == Op::Fill,
+                "{mutation:?}"
+            ),
+        }
         assert_eq!(state::read(&device, &name).unwrap(), None);
         stop(&mut rig, tenure).unwrap();
     }

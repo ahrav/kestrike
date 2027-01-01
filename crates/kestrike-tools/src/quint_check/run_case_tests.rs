@@ -195,6 +195,9 @@ fn made(name: &str) -> Made {
     path.push(":/usr/bin:/bin");
     environ::set(&mut environ, "PATH", path);
     environ::set(&mut environ, "TMPDIR", "/nonexistent-scratch".into());
+    let jar = standins.0.join("tla2tools.jar");
+    fs::write(&jar, "").unwrap();
+    environ::set(&mut environ, "TLA_TOOLS_JAR", jar.into());
     if row.get("path") == Some(&Value::Bool(false)) {
         environ::remove(&mut environ, "PATH");
     }
@@ -217,7 +220,12 @@ fn made(name: &str) -> Made {
         _ => None,
     };
     let mask = masker(&output.0, &standins.0, source.parent().unwrap(), port);
-    let tree = directory.exists().then(|| listed_tree(&directory));
+    let mut tree = directory.exists().then(|| listed_tree(&directory));
+    if case.fields().temporal.is_some() {
+        let tree = tree.as_mut().expect("the case's directory");
+        assert_eq!(tree[..2], ["bin/", "bin/java"], "{name}");
+        tree.drain(..2);
+    }
     let mut files = BTreeMap::new();
     for entry in tree.iter().flatten().filter(|entry| !entry.ends_with('/')) {
         let path = directory.join(entry);
@@ -226,6 +234,14 @@ fn made(name: &str) -> Made {
             let started = b"argv: test --locked -p";
             assert!(bytes.windows(started.len()).any(|w| w == started), "{name}");
             bytes = replaced(&bytes, started, b"argv: test -p");
+        }
+        if entry == "quint.log" && case.fields().temporal.is_some() {
+            let own = format!("path: <output>/{wanted}/bin\n");
+            assert!(
+                bytes.windows(own.len()).any(|w| w == own.as_bytes()),
+                "{name}"
+            );
+            bytes = replaced(&bytes, own.as_bytes(), b"path: <standins>/bin\n");
         }
         let mode = fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o7777;
         files.insert(entry.clone(), (bytes, mode));
@@ -830,7 +846,7 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
     let quint =
         format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
-    let case = listed("progress");
+    let case = listed("safety");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
             // The signal follows the stand-in's mark. The wait for the mark spans the stand-in's
@@ -868,8 +884,8 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
         "the run returned {span:?} behind the record"
     );
     assert_eq!(ran.end, End::Stopped(143));
-    assert_eq!(ran.lines, "RUN  progress\n");
-    let directory = ran.output.0.join("progress");
+    assert_eq!(ran.lines, "RUN  safety\n");
+    let directory = ran.output.0.join("safety");
     assert!(directory.join("quint.log").exists());
     let words = fs::read_to_string(&args).unwrap();
     let endpoint = words

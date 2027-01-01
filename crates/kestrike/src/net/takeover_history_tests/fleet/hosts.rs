@@ -4648,14 +4648,15 @@ impl<'c> Fleet<'c> {
         let inputs = AgentInputs {
             statuses: &statuses,
             other_version_statuses: 0,
+            unstarted_owners: None,
             heartbeats: &heartbeat_bytes,
             probes: &probe_bytes,
             sync,
             clock: Clock::Trusted { sampled_at: t },
             wall_us: t,
             host: sample,
-            unread: None,
-            attempts: None,
+            unread: &[],
+            attempts: &[],
         };
         // A case's watch reads the slice this turn hands the agent, at the hand itself: each status of the
         // watched volume, in the slice's order, with the round. A status a case builds through

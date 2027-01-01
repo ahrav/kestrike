@@ -4,8 +4,11 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::block::{Differs, Ranges};
-use super::form::{EXTENTS, UNIT};
+use super::super::super::cell::exercise::record_name;
+use super::super::super::cell::tools::sha256_of;
+use super::block::{Block, Differs, Ranges, Tag};
+use super::form::{EXTENTS, Form, UNIT};
+use super::store::{Listing, stated, whole};
 use crate::storage::{Classification, DeviceStatus};
 
 /// The kind of the ask's name: `cell-takeover-ask.<ordinal>`.
@@ -94,6 +97,25 @@ impl Raw {
     fn whole(self) -> bool {
         DeviceStatus::from(self).classify(UNIT as u32) == Classification::Success
     }
+
+    /// Whether the device took a transfer of one unit with this status, whole or in part.
+    pub(super) fn accepted(self) -> bool {
+        match DeviceStatus::from(self).classify(UNIT as u32) {
+            Classification::Success => true,
+            Classification::Short { transferred } => transferred > 0,
+            Classification::Failed => false,
+        }
+    }
+
+    /// Whether this status is an error of the device or the kernel for a transfer: a count of bytes is none, and neither
+    /// is a command that was not sent.
+    pub(super) fn denied(self) -> bool {
+        match self {
+            Self::Nvme(_) => !self.accepted(),
+            Self::Kernel(result) => result < 0,
+            Self::Unsent => false,
+        }
+    }
 }
 
 /// How many of the stream's writes ended with one status.
@@ -106,7 +128,8 @@ pub(super) struct Terminals {
 /// The stream of the former's writes: the extents as `[start, end)` in bytes of the device, and the first
 /// sequence number. `together` is whether a pick found the driver with an accepted write of each extent at once
 /// (LIVE-ANSWER of `disk.rs`), and says nothing of a write that is still out. `ended` is null while the stream may still
-/// submit.
+/// submit. `store_files` stands in a start on a made mark alone: the listing of this state directory's store that the
+/// disk's worker took directly ahead of the record, or, in a later record of the stream's end, ahead of the first one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Pending {
     #[serde(flatten)]
@@ -115,6 +138,32 @@ pub(super) struct Pending {
     pub(super) first: u64,
     pub(super) together: bool,
     pub(super) ended: Option<Ended>,
+    #[serde(
+        default,
+        deserialize_with = "stated",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) store_files: Option<Listing>,
+}
+
+impl Pending {
+    /// `listed` passes a record of a running stream that states its store as a start of the form `form` does: whole on a
+    /// made mark, and not at all elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// The record's name with what it states.
+    pub(super) fn listed(&self, form: Form) -> Result<(), String> {
+        let what = match (&self.store_files, form.made()) {
+            (Some(Some(files)), true) if whole(files) => return Ok(()),
+            (None, false) => return Ok(()),
+            (Some(_), true) => "no whole listing of the store",
+            (None, true) => "no store_files beside a word that takes a made mark",
+            (Some(_), false) => "store_files beside a word that takes no made mark",
+        };
+        let name = record_name(Self::KIND, self.of.ordinal);
+        Err(format!("{name} states {what}"))
+    }
 }
 
 impl Pending {
@@ -123,6 +172,10 @@ impl Pending {
     /// end found a write with no terminal, or where a write ended with a status that deposes the owner
     /// ([`DeviceStatus::deposes`]), as a successor's preempt ends one. A stream whose every write landed, or failed
     /// with another status, had none on its way.
+    ///
+    /// Limit: it shows no write that was out at a preempt of another host. A write that the owner submitted behind such
+    /// a preempt ends with a reservation conflict as well, so in the forms of a made mark a stream of conflicts alone
+    /// leaves that open.
     pub(super) fn in_flight(&self) -> bool {
         let deposed = |terminal: &Terminals| DeviceStatus::from(terminal.status).deposes();
         let open = |ended: &Ended| ended.outstanding > 0 || ended.terminals.iter().any(deposed);
@@ -210,8 +263,9 @@ pub(super) trait Answer: Serialize + DeserializeOwned {
 
     fn of(&self) -> &Of;
 
-    /// Whether the record answers the ask it names, which was for `act`: the stream's does so only while its stream runs,
-    /// and a readback's only where it repeats the wait of that ask and names the overwrite that the ask names.
+    /// Whether the record answers the ask it names, which was for `act`: the stream's does so only while its stream runs
+    /// and once four of its writes were out together, and a readback's only where it repeats the wait of that ask and names
+    /// the overwrite that the ask names.
     fn answers(&self, _act: Act) -> bool {
         true
     }
@@ -243,7 +297,7 @@ impl Answer for Pending {
     }
 
     fn answers(&self, _act: Act) -> bool {
-        self.ended.is_none()
+        self.ended.is_none() && self.together
     }
 
     fn states(&self, ranges: &Ranges) -> bool {
@@ -259,12 +313,23 @@ impl Answer for Overwrite {
         &self.of
     }
 
+    /// A row's digest is the one of the verified block that its session, its extent and its sequence number give. One
+    /// overwrite numbers its blocks one behind the other in the order of the extents.
     fn states(&self, ranges: &Ranges) -> bool {
-        let stated = |(row, range): (&Written, &[u64; 2])| {
+        let first = self.extents[0].sequence;
+        let stated = |(extent, (row, range)): (u64, (&Written, &[u64; 2]))| {
+            let block = Block {
+                tag: Tag::Verified,
+                session: self.of.session,
+                extent,
+                sequence: row.sequence,
+            };
+            let numbered = first > 0 && first.checked_add(extent) == Some(row.sequence);
+            let named = numbered && row.sha256 == sha256_of(&block.bytes());
             let written = row.write.is_some_and(Raw::whole);
-            row.read.states(*range) && (written || !row.read.equal)
+            named && row.read.states(*range) && (written || !row.read.equal)
         };
-        self.extents.iter().zip(ranges).all(stated)
+        (0..).zip(self.extents.iter().zip(ranges)).all(stated)
     }
 
     fn reads(&self) -> impl Iterator<Item = &Reread> {

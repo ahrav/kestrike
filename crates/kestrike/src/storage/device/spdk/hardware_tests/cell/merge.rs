@@ -121,7 +121,8 @@ entries' earliest end_us and for load, steady and saturation a command_us of nul
 hit_bytes and fill_bytes within 64 bits, whose bound_ppm is 1 to 1000000 and refusal null or a text the merge
 writes at the step its units and phases name: beside phases, failure notes alone, each cell-samples: or
 cell-record: with a kind, standard output: with a kind, or cell-samples: or cell-record: its removal failed:
-with a kind, or cell-record: its rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
+with a kind, or cell-samples: or cell-record: another writer's entry stays: with the kind Other, or cell-record: its
+rewrite failed: with a kind, joined by '; ', where a kind is a name of letters
 and digits that opens with a capital, as an io::ErrorKind is named; beside units and no phase, the refusal of
 the one-device and owner CPU rule over the listed units read under the record's kind or read as volumes, since
 the merge reads every unit as a volume where any listed unit is of a volume kind; where that rule under the
@@ -254,17 +255,48 @@ merge compares their readings as they stand. No
 judge runs on the merged file.
 Exit 0: the merged cell-samples and the run's cell-record of exit 0 stand and RECORD is printed. Exit 1: a
 refusal, a write that failed or a print of RECORD that failed; the cell-record that stands reads exit 1 with
-its refusal and a samples_sha256 of null, and no cell-samples stands, but for two cases stated below: a record
-that can be neither written again nor removed, which may read exit 0 or be absent, and a samples file whose
-removal fails. Behind a
+its refusal and a samples_sha256 of null, and no cell-samples stands, but for three cases stated below: a
+record that can be neither written again nor removed, which may read exit 0 or be absent, a samples file
+whose removal fails, and an entry of another writer at either name. Behind a
 record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
 file; the record written again holds the refusal the first one held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
-and its file may stand. A failed print skips that retraction in one case: the record to print reads exit 1
-and the stored cell-record holds, byte for byte, the line the merge last sent to publish. In every other
+and its file may stand. A removal renames the entry to its name with .PID.aside behind it, PID being the merge's
+process number, and unlinks it there: where that unlink fails, or the merge is killed ahead of it, the file
+stands at that name, which a later merge of the same process number clears and no other does.
+The merge removes a record and a samples file only as the files it wrote, by device and
+inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
+in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
+An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
+rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
+AlreadyExists. Behind its removal of the samples file the merge lets that file go where its count of links
+reads zero, and keeps it where the count does not read. An entry that it finds at the name once that file is
+gone is another writer's, stays, and is named in the same way.
+Where an earlier write of the record handed it a file and a later one none, an entry that is
+none of its files is named as another writer's, and it can be the merge's own record of exit 1.
+Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
+earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
+writes over a regular file at the name. Where a write
+of the record, that look or the record's removal finds such an entry, the merge writes no record again and
+removes its samples file, and the entry stands in the place of the merge's record; where that look fails, the
+merge writes no record again either, and names the look's failure on standard error as a rewrite that failed.
+An entry of another writer at cell-record.tmp refuses a write of the record as well, with AlreadyExists. At the
+first write the merge removes its samples file, and the printed refusal alone names that entry, as cell-record:
+AlreadyExists. At the write that follows a failed print or a failed first write it writes no record again, removes
+its record and its samples file, and names the refusal on standard error as a rewrite that failed. At the one
+write more that follows where cell-samples could not be cleared, the merge names it there as well, and the record
+of exit 1 and the entry at cell-samples stay.
+Where its write of
+the samples file found one, the record reads exit 1 with cell-samples and the error's kind in its refusal.
+The merge removes and writes over no file that it has seen to be another writer's. That is no guard against a
+writer that moves between the look and the act: an entry that takes the name between the comparison and the
+removal, or between the look and the write, is not seen. The merge holds the run's owner lock until it ends,
+and the cell's own commands take that lock, so such a writer is a process that does not.
+A failed print skips that retraction in one case: the record to print reads exit 1
+and the stored cell-record holds, byte for byte, the line the merge prepared last. In every other
 case, a record to print of exit 0, a stored file of another line and a failed read among them, the merge
 tries the retraction above. The lines of an exit 1
 on standard error are written behind the release of the run's lock, with the record and the samples file as they
@@ -275,8 +307,10 @@ refusal. Where the failed record can be neither written again nor removed, it st
 the failed print left it, a record of exit 0 among the cases, or is absent, where no write of it landed or
 its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
-stands is the exit 1 line the merge last sent, whose write failed behind its rename, the merge tries the
-samples file's removal as well. Exit 2: this text, for a
+stands is the exit 1 line the merge prepared last, whose write failed behind its rename, the merge tries the
+samples file's removal as well. A record whose write failed at the unlock behind its rename is one of these:
+where the rewrite fails as well, it stands as that write left it, one of exit 0 among the cases, with its
+samples file beside it. Exit 2: this text, for a
 standard output that is not open for writing, which the merge checks ahead of its variables and every directory, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
@@ -776,7 +810,17 @@ struct Written {
     refill: Option<Keyed<Carried>>,
 }
 
-type Second = (Option<u32>, Option<u64>, Option<u64>, u64);
+type Second = (
+    Option<u32>,
+    Option<u64>,
+    Option<u64>,
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1862,6 +1906,7 @@ impl Shaped {
             gets: None,
             packets: None,
             kept_tails: false,
+            shared_tails: false,
             kept_bytes: crate::storage::KeptBytes::NONE,
         }
     }
@@ -2706,22 +2751,26 @@ pub(crate) fn prepared(
 }
 
 type Remove<'r> = dyn FnMut(&Path, &str) -> io::Result<()> + 'r;
-type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> io::Result<()> + 'p;
+type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> (Option<File>, io::Result<()>) + 'p;
+type Retire<'r> = dyn FnMut(&Path, &str, &[File]) -> Vec<io::Error> + 'r;
 
 #[derive(Clone, Copy)]
 enum Note<'n> {
     Put(&'n str),
     Print,
     Removal(&'n str),
+    Another(&'n str),
     Rewrite,
 }
 
-const NOTES: [Note<'static>; 6] = [
+const NOTES: [Note<'static>; 8] = [
     Note::Put(SAMPLES),
     Note::Put(RECORD),
     Note::Print,
     Note::Removal(SAMPLES),
     Note::Removal(RECORD),
+    Note::Another(SAMPLES),
+    Note::Another(RECORD),
     Note::Rewrite,
 ];
 
@@ -2739,27 +2788,39 @@ impl Note<'_> {
             Note::Put(name) => format!("{name}: {kind:?}"),
             Note::Print => format!("standard output: {kind:?}"),
             Note::Removal(name) => format!("{name}: its removal failed: {kind:?}"),
+            Note::Another(name) => format!("{name}: another writer's entry stays: {kind:?}"),
             Note::Rewrite => format!("{RECORD}: its rewrite failed: {kind:?}"),
         }
     }
 }
 
-/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter.
+/// `noted` accepts a prefix from `NOTES` followed by an ASCII alphanumeric suffix starting with an uppercase letter. The
+/// merge writes the note on another writer's entry with one kind, which [`state::replaced`]'s error has, so `noted` takes no
+/// other one there.
 fn noted(text: &str) -> bool {
     let kind = |name: &str| {
         let alphanumeric = name.bytes().all(|byte| byte.is_ascii_alphanumeric());
         name.starts_with(|first: char| first.is_ascii_uppercase()) && alphanumeric
     };
-    let of = |note: &Note<'_>| {
-        text.strip_prefix(note.text(&Unnamed).as_str())
-            .is_some_and(kind)
+    let of = |note: &Note<'_>| match note {
+        Note::Another(_) => text == note.text(&io::ErrorKind::Other),
+        _ => (text.strip_prefix(note.text(&Unnamed).as_str())).is_some_and(kind),
     };
     NOTES.iter().any(of)
 }
 
 fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
-    let names = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
-    for name in names.as_flattened() {
+    // An entry at a name aside of this process would refuse the merge's own removals. An absent name alone is left
+    // out: any other error of this look comes back at the check below, ahead of every removal.
+    let absent = |name: &String| match std::fs::symlink_metadata(state.join(name)) {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(_) => false,
+    };
+    let asides = [RECORD, SAMPLES].map(state::aside_name);
+    let staged = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
+    let names = asides.into_iter().filter(|name| !absent(name));
+    let names: Vec<String> = names.chain(staged.into_iter().flatten()).collect();
+    for name in &names {
         match std::fs::symlink_metadata(state.join(name)) {
             Ok(meta) if meta.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -2767,10 +2828,49 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
             Err(error) => return Err(format!("{name}: {:?}", error.kind())),
         }
     }
-    for name in names.as_flattened() {
+    for name in &names {
         remove(state, name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     }
     Ok(())
+}
+
+/// `retired` removes from `name` in `dir` each file of `held` that it finds there, the newest first, and no other
+/// entry. `held` are the files that this merge's publications under `name` handed back. Each removal goes
+/// through [`state::unlinked`], by device and inode and under the limit that its doc states. Where `retired`
+/// removed no file of `held`, it makes one further sync of `dir`, since the publication's rename may have no sync
+/// behind it. Where `held` is empty no publication handed a file back, or the samples file that one handed back has no
+/// link left, and `retired` removes nothing. An entry that then stands at the name can be a record whose publication
+/// failed at the unlock behind its rename or a file of another writer, and `retired` returns an error of kind
+/// `AlreadyExists` for it.
+///
+/// Returns the errors it met. Where another writer's entry stands at the name, which stays there, the first is
+/// the error that [`state::replaced`] reads true for. The error of the further sync follows it, or that of the sync
+/// behind the return of an entry that a removal took aside, in the further sync's place. A removal that fails
+/// otherwise ends the retirement, with its error alone.
+pub(crate) fn retired(dir: &Path, name: &str, held: &[File]) -> Vec<io::Error> {
+    if held.is_empty() {
+        return match std::fs::symlink_metadata(dir.join(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => vec![error],
+            Ok(_) => vec![io::Error::from(io::ErrorKind::AlreadyExists)],
+        };
+    }
+    let (mut another, mut unsynced, mut removed) = (None, None, false);
+    for file in held.iter().rev() {
+        match state::unlinked(dir, name, file) {
+            Ok(true) => (another, unsynced, removed) = (None, None, true),
+            Ok(false) => {}
+            Err(error) if state::replaced(&error) => another = Some(error),
+            Err(error) if state::restored_unsynced(&error) => {
+                (another, unsynced) = (Some(state::another(dir, name)), Some(error));
+            }
+            Err(error) => return vec![error],
+        }
+    }
+    if !removed && unsynced.is_none() {
+        unsynced = state::sync_directory(dir).err();
+    }
+    another.into_iter().chain(unsynced).collect()
 }
 
 pub(crate) struct Effects<'e> {
@@ -2779,17 +2879,34 @@ pub(crate) struct Effects<'e> {
     pub(crate) placed: &'e dyn Fn(&Path) -> io::Result<(u64, u64)>,
     pub(crate) lock: &'e mut dyn FnMut(&Path) -> io::Result<OwnerLock>,
     pub(crate) publish: &'e mut Publish<'e>,
+    /// `remove` removes an earlier merge's files by their names, ahead of the first publication.
     pub(crate) remove: &'e mut Remove<'e>,
+    /// `retire` removes a file that this merge published, as [`retired`] does.
+    pub(crate) retire: &'e mut Retire<'e>,
     pub(crate) told: &'e mut dyn FnMut(&str),
+}
+
+/// What a retirement leaves at the name it was asked for: no file of the merge, another writer's entry, or an
+/// unknown entry, behind a removal that failed or where the merge holds no file to compare the entry with.
+#[derive(PartialEq, Eq)]
+enum Left {
+    Gone,
+    Another,
+    Unknown,
 }
 
 struct Closing<'c, 'e> {
     given: &'c Given,
     state: &'c Path,
     publish: &'c mut Publish<'e>,
-    remove: &'c mut Remove<'e>,
+    retire: &'c mut Retire<'e>,
+    /// The files that the publications of the record and of the samples handed back, the oldest first. Behind a removal
+    /// of its own `samples` keeps the files that still have a link.
+    records: Vec<File>,
+    samples: Vec<File>,
     /// The record prepared for standard output. Behind the last publication it gains the notes of the removals
-    /// that failed, unless its refusal states the record limit in the place of its causes.
+    /// that failed or that left another writer's entry, unless its refusal states the record limit in the place
+    /// of its causes.
     written: Value,
     /// The line `put` last prepared: handed to `publish`, or held back while `foreign` is set. `stands`
     /// compares the stored file with it.
@@ -2797,18 +2914,40 @@ struct Closing<'c, 'e> {
     why: Vec<String>,
     left: Vec<String>,
     unstated: bool,
+    /// Set once a write of the record, the look ahead of a further one or its removal finds an entry that the
+    /// merge did not write, or that look fails. It is never cleared, and `put` publishes nothing while it is set.
     foreign: bool,
 }
 
 impl Closing<'_, '_> {
-    fn discard(&mut self, name: &str) -> bool {
-        match (self.remove)(self.state, name) {
-            Ok(()) => true,
-            Err(error) => {
-                let kind = error.kind();
-                self.left.push(Note::Removal(name).text(&kind));
-                false
+    fn discard(&mut self, name: &str) -> Left {
+        let held = match name == RECORD {
+            true => &self.records,
+            false => &self.samples,
+        };
+        let errors = (self.retire)(self.state, name, held);
+        // The volume gets the blocks of an unlinked file back at its last close, and the next record can need them, so the
+        // samples' go where their count of links reads zero, and an unread count keeps them. A file that another writer's
+        // entry replaced stays for the next look at the name. The files of the record are small, and the look ahead of its
+        // next write compares with them.
+        if name == SAMPLES && !errors.first().is_some_and(state::replaced) {
+            let unlinked = |file: &File| file.metadata().is_ok_and(|meta| meta.nlink() == 0);
+            self.samples.retain(|file| !unlinked(file));
+        }
+        for error in &errors {
+            let note = match state::replaced(error) {
+                true => Note::Another(name),
+                false => Note::Removal(name),
+            };
+            self.left.push(note.text(&error.kind()));
+        }
+        match errors.first() {
+            None => Left::Gone,
+            Some(error) if state::replaced(error) => {
+                self.foreign |= name == RECORD;
+                Left::Another
             }
+            Some(_) => Left::Unknown,
         }
     }
 
@@ -2851,10 +2990,30 @@ impl Closing<'_, '_> {
         if self.foreign {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let put = (self.publish)(self.state, RECORD, self.sent.as_bytes());
+        if let Err(another) = self.vacant_or_held() {
+            self.foreign = true;
+            return Err(another);
+        }
+        let (wrote, put) = (self.publish)(self.state, RECORD, self.sent.as_bytes());
+        self.records.extend(wrote);
         let foreign = |error: &io::Error| state::foreign_staging(error) || state::replaced(error);
         self.foreign = put.as_ref().is_err_and(foreign);
         put
+    }
+
+    /// `vacant_or_held` returns `Ok` where the record's name is vacant or holds a file that a write of the record
+    /// handed back, and where none handed one back, since the merge then has nothing to compare the entry with.
+    fn vacant_or_held(&self) -> io::Result<()> {
+        let path = self.state.join(RECORD);
+        let mut looked = Ok(());
+        for file in &self.records {
+            looked = state::installed(&path, file);
+            let kind = looked.as_ref().err().map(io::Error::kind);
+            if matches!(kind, None | Some(io::ErrorKind::NotFound)) {
+                return Ok(());
+            }
+        }
+        looked
     }
 
     fn stands(&self) -> bool {
@@ -2867,16 +3026,29 @@ impl Closing<'_, '_> {
         self.written["samples_sha256"] = Value::Null;
         self.written["exit"] = 1.into();
         self.written["refusal"] = self.refusal().into();
-        let rewritten = self.put().is_ok();
-        let retracted = rewritten || self.discard(RECORD) || self.stands();
-        let kept = retracted && !self.discard(SAMPLES);
+        // The removal behind a rewrite that found another writer's entry at the record's name names that entry. A look that
+        // failed and an entry at the staging name are named by nothing else.
+        let known = self.foreign;
+        let rewrite = self.put();
+        if let Err(error) = &rewrite
+            && (self.foreign && !known && !state::replaced(error))
+        {
+            self.left.push(Note::Rewrite.text(&error.kind()));
+        }
+        let rewritten = rewrite.is_ok();
+        let retracted = rewritten || self.discard(RECORD) != Left::Unknown || self.stands();
+        let kept = retracted && self.discard(SAMPLES) != Left::Gone;
         self.written["refusal"] = self.refusal().into();
         if rewritten
             && kept
             && let Err(error) = self.put()
         {
             let kind = error.kind();
-            self.left.push(Note::Rewrite.text(&kind));
+            let note = match state::replaced(&error) {
+                true => Note::Another(RECORD),
+                false => Note::Rewrite,
+            };
+            self.left.push(note.text(&kind));
             self.written["refusal"] = self.refusal().into();
         }
     }
@@ -2893,6 +3065,7 @@ pub(crate) fn command(
         lock,
         publish,
         remove,
+        retire,
         told,
     } = effects;
     let given = match given(var) {
@@ -2946,7 +3119,9 @@ pub(crate) fn command(
         given: &given,
         state: &held,
         publish,
-        remove,
+        retire,
+        records: Vec::new(),
+        samples: Vec::new(),
         written: Value::Null,
         sent: String::new(),
         why: Vec::new(),
@@ -2955,16 +3130,18 @@ pub(crate) fn command(
         foreign: false,
     };
     let (phases, samples_sha256) = match outcome {
-        Ok((text, phases)) => match (closing.publish)(&held, SAMPLES, text.as_bytes()) {
-            Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
-            Err(error) => {
-                if !state::replaced(&error) {
+        Ok((text, phases)) => {
+            let (wrote, published) = (closing.publish)(&held, SAMPLES, text.as_bytes());
+            closing.samples.extend(wrote);
+            match published {
+                Ok(()) => (phases, Some(sha256_of(text.as_bytes()))),
+                Err(error) => {
                     closing.discard(SAMPLES);
+                    closing.why.push(Note::Put(SAMPLES).text(&error.kind()));
+                    (phases, None)
                 }
-                closing.why.push(Note::Put(SAMPLES).text(&error.kind()));
-                (phases, None)
             }
-        },
+        }
         Err(why) => {
             closing.why.push(why);
             (Value::Array(Vec::new()), None)
@@ -3025,8 +3202,9 @@ pub(crate) fn run() -> ! {
             built: &built,
             placed: &identity,
             lock: &mut OwnerLock::acquire,
-            publish: &mut state::publish,
+            publish: &mut state::published,
             remove: &mut state::remove,
+            retire: &mut retired,
             told: &mut told,
         },
     ));

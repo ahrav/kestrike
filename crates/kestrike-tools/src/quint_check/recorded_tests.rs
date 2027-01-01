@@ -121,9 +121,10 @@ const BEHIND: &[(&str, &str)] = &[
     ("join", "saturation.qnt"),
     ("settle", "settle.qnt"),
     ("window", "window.qnt"),
+    ("suffix", "suffix.qnt"),
+    ("join", "suffix.qnt"),
     ("prefix", "prefix.qnt"),
     ("join", "prefix.qnt"),
-    ("join", "joins.qnt"),
 ];
 
 /// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
@@ -1733,6 +1734,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                     | "creation"
                     | "detect"
                     | "displaced"
+                    | "join"
                     | "keyops"
                     | "loss"
                     | "prefix"

@@ -7,18 +7,20 @@
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
 //! lane from then on. A case starts only while no failure stands.
 
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::entry::{Prepared, RoleHost, cases, object};
-use super::lane::{Host, Lane, Role};
+use super::lane::{Host, Lane, Role, recorded};
 use super::options::Options;
 use crate::cpuinfo::cpu_model;
+use crate::fixtures::close;
 use crate::hardware_host::{System, host_facts};
 use crate::hardware_lane as hl;
-use crate::host_stop::{Delivered, Record};
+use crate::host_stop::{Delivered, Disk, Files, Links, Record, within};
 use crate::json::{self, Integer, Object, Value};
 use crate::process::Interrupt;
 use crate::python::{repr, say};
@@ -43,7 +45,9 @@ const BUILD_ENVIRONMENT: [&str; 9] = [
 ];
 
 /// One role between its preparation and its end. `rows` maps each hardware-privileged registry row's
-/// `id` to the row the registry check returned.
+/// `id` to the row the registry check returned. `directory` is the descriptor of the run directory
+/// that the execution holds from the first call of [`Execution::run_directory`] whose open
+/// succeeds.
 pub(super) struct Execution<'a> {
     pub(super) args: &'a Options,
     pub(super) host: &'a RoleHost<'a>,
@@ -52,6 +56,7 @@ pub(super) struct Execution<'a> {
     pub(super) lane: Option<Lane<'a, System>>,
     pub(super) rows: Object,
     first: Option<Text>,
+    directory: Option<File>,
 }
 
 /// `Halt` carries exit code 2 or 5 when a step ends the role before its verdict.
@@ -72,6 +77,7 @@ impl<'a> Execution<'a> {
             lane: None,
             rows: Object::new(),
             first: None,
+            directory: None,
         }
     }
 
@@ -209,6 +215,10 @@ impl<'a> Execution<'a> {
         };
         if let Err(stop) = self.prepared.run.open(&fallback, host) {
             return Err(self.halted(stop).into());
+        }
+        if let Err(error) = self.run_directory() {
+            let reason = text!("the run directory cannot be held: ", error.to_string());
+            return Err(self.faulted(reason).into());
         }
         let record = self.prepared.run.record_mut();
         if let Some(Value::Object(environment)) = record.get_mut("environment") {
@@ -375,23 +385,113 @@ impl<'a> Execution<'a> {
         role.map_err(|error| self.faulted(Text::from(error.to_string())))
     }
 
-    /// `save` sets the hardware section's `first_failure` and, where the run has a directory, writes
-    /// the receipt in place as `<run directory>/receipt.json`.
+    /// The run directory as a save names it, and none where the run has no directory:
+    /// `/proc/self/fd/<descriptor>/.` of the descriptor this execution holds of that directory,
+    /// by [`within`]. The first call whose open succeeds holds the directory, with no link
+    /// followed at its last name: a name under that path resolves in the
+    /// directory that stood at the run's path at that open, whatever has been put at the
+    /// path since, and under whatever name that directory stands then.
+    fn run_directory(&mut self) -> io::Result<Option<PathBuf>> {
+        let Some(dir) = self.prepared.run.dir() else {
+            return Ok(None);
+        };
+        if self.directory.is_none() {
+            self.directory = Some(Disk.open_directory(dir, Links::Refuse)?);
+        }
+        Ok(self.directory.as_ref().map(within))
+    }
+
+    /// `save` sets the hardware section's `first_failure` and, where the run has a directory,
+    /// writes the receipt as `receipt.json` of the run directory this execution holds, by
+    /// [`Execution::run_directory`]. It writes the text into a new regular file
+    /// `receipt.json.new` there, which it creates behind the removal of an earlier one, and,
+    /// where the write took the whole text, closes it with the close checked and renames it
+    /// over `receipt.json`. It syncs nothing. No step
+    /// opens what stands at `receipt.json`: a link there is replaced and the file it names is
+    /// not written, a FIFO there is replaced and holds no save, and the save's own writes leave
+    /// the receipt of an earlier save whole until the rename. That holds where the lane alone
+    /// changes the entry `receipt.json.new` during a save: the rename moves whatever stands at
+    /// that name then.
+    ///
+    /// # Errors
+    ///
+    /// `save` returns the error of the directory's open, and of the removal of an earlier
+    /// `receipt.json.new` that stands and cannot be removed, each with no further step. It
+    /// returns the error of the create, the write, the close or the rename, behind which it
+    /// tries to remove what stands at `receipt.json.new` and passes over a removal that fails.
     pub(super) fn save(&mut self) -> io::Result<()> {
         let first = self
             .first_failure()
             .cloned()
             .map_or(Value::Null, Value::String);
         self.section().insert("first_failure", first);
-        let Some(dir) = self.prepared.run.dir() else {
+        let Some(run) = self.run_directory()? else {
             return Ok(());
         };
         let mut written =
             json::indented_by_nonfinite(&Value::Object(self.prepared.receipt.clone()), 2);
         written.push('\n');
-        std::fs::write(dir.join("receipt.json"), written)
+        let new = run.join("receipt.json.new");
+        match fs::remove_file(&new) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let created = OpenOptions::new().write(true).create_new(true).open(&new);
+        let filled = |mut file: File| {
+            file.write_all(written.as_bytes())
+                .and_then(|()| close(file))
+        };
+        let saved = created.and_then(filled);
+        let saved = saved.and_then(|()| fs::rename(&new, run.join("receipt.json")));
+        if saved.is_err() {
+            let _ = fs::remove_file(&new);
+        }
+        saved
     }
 
+    /// The `ordinal` of the exit event that the receipt's last case records under `end`, and
+    /// none where the receipt records no case or its last case records no exit event.
+    fn last_exit(&mut self) -> Option<Value> {
+        let Value::Array(cases) = self.section().get("cases")? else {
+            return None;
+        };
+        let Value::Object(exit) = object(cases.last()?).get("end")? else {
+            return None;
+        };
+        exit.get("ordinal").cloned()
+    }
+
+    /// `finish` ends the role in three steps, whose order decides what a failure of each
+    /// leaves; a fatal end returns ahead of the three, with the status 1 and no event. It
+    /// decides the role's code at its one check of a recorded signal. It writes the
+    /// receipt with `credited` as that code says, and a write that fails sets the code to 2. It
+    /// then appends the role's `end` event with that code as `status` and, as `last_exit`, the
+    /// `ordinal` of the exit event that the receipt's last case records, where it records one:
+    /// the event names the run it ends. So no role for which `finish` decides another code
+    /// than 0 leaves an `end` event of the status 0. A signal recorded behind the check changes
+    /// neither the code nor the receipt; the save, the append, the custody and the output's
+    /// write still decide how the role ends. An append whose unlock or close failed behind its
+    /// whole line,
+    /// [`ObserverError::Written`](crate::hardware_host::ObserverError::Written), leaves the
+    /// role as that line says: [`recorded`] reads it as the event the role recorded. Where the
+    /// append fails
+    /// otherwise under the code 0, no whole line stands: the role's failure is that it could
+    /// not record its end, its code is 2, and the receipt is written again as uncredited.
+    /// Where that second write fails too, `finish` removes the receipt of the first write,
+    /// which reads credited, from the run directory, and passes over a removal that fails.
+    ///
+    /// A receipt that the first write saved under the code 0 reads credited on disk until a
+    /// second write succeeds or that removal does. So a credited
+    /// receipt stands beside no `end` event where that second write and the removal both fail,
+    /// where the lane
+    /// is killed behind the first write and ahead of the event's line, or behind a failed
+    /// append and ahead of the second write's end, and where the role runs with no
+    /// observer log, whose append writes nothing and fails nothing. The judge's reads
+    /// of a run's files refuse it, and a judgment that reads a receipt alone does not refuse
+    /// it for the missing event.
+    /// The custody status 4, and the status 1 of an output line that cannot be written, can
+    /// follow a credited receipt and an `end` event of the status 0: the role's process then
+    /// exits with another status than the code `finish` decided.
     pub(super) fn finish(
         mut self,
         ended: Result<u8, Ending>,
@@ -409,31 +509,43 @@ impl<'a> Execution<'a> {
             self.fail(text!("interrupted by signal ", signal));
             code = hl::INTERRUPTED;
         }
+        self.section()
+            .insert("credited", Value::Bool(code == CREDITED));
+        let mut saved = self.save();
+        if saved.is_err() {
+            code = REJECTED;
+        }
         let mut status = Object::new();
         status.insert("status", Value::Integer(Integer::from(u64::from(code))));
+        if let Some(exit) = self.last_exit() {
+            status.insert("last_exit", exit);
+        }
         let delivered = Delivered::new();
         let appended =
             self.prepared
                 .observer
                 .append(&mut System, &mut Record::new(&delivered), "end", status);
-        if let Err(error) = appended {
-            self.fail(text!(
-                "the role could not record its end: ",
-                error.to_string()
-            ));
-            if code == CREDITED {
+        match recorded(appended) {
+            Ok(_) => {}
+            Err(error) if code == CREDITED => {
+                self.fail(text!(
+                    "the role could not record its end: ",
+                    error.to_string()
+                ));
                 code = REJECTED;
+                self.section().insert("credited", Value::Bool(false));
+                saved = self.save();
+                // The receipt that stands behind a failed second write is the first write's and
+                // reads credited, so it is removed.
+                if saved.is_err()
+                    && let Ok(Some(run)) = self.run_directory()
+                {
+                    let _ = fs::remove_file(run.join("receipt.json"));
+                }
             }
+            Err(_) => {}
         }
-        if let Some(signal) = self.terminated()
-            && code == CREDITED
-        {
-            self.fail(text!("interrupted by signal ", signal));
-            code = hl::INTERRUPTED;
-        }
-        self.section()
-            .insert("credited", Value::Bool(code == CREDITED));
-        match self.save() {
+        match saved {
             Err(error) => {
                 let line = format!("rejected input: receipt.json could not be written ({error})\n");
                 out.write_all(line.as_bytes())?;

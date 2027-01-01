@@ -21,9 +21,11 @@
 //! store lane a case starts run their jobs on the worker thread, so the
 //! process stays on one thread between stopped boundaries.
 //!
-//! The module tree's tests and their fixtures compile here without the
-//! harness that runs them, so the worker allows the dead code and unused
-//! imports and macros they leave; its own cases keep those lints.
+//! A module of the tree's tests compiles here without the harness that runs
+//! them, by its plain `mod` or, where `test_module!` declares it, because the
+//! worker's root macros pass its tokens through. So the worker allows the
+//! dead code and unused imports and macros that the fixtures leave; its own
+//! cases keep those lints.
 
 #![allow(
     dead_code,
@@ -152,7 +154,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 68 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 69 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -371,6 +373,10 @@ mod cases {
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
+        (
+            OTHER_SEEDS,
+            traces_of_sixteen_other_seeds_replay_against_the_grace_words,
+        ),
         #[cfg(protocol_contract)]
         (contract::NAME, contract::every_form_parses),
     ];
@@ -460,12 +466,15 @@ mod cases {
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
 
+    /// The long-run lane selects `OTHER_SEEDS` with `--ignored`.
+    const OTHER_SEEDS: &str = "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words";
+
     /// The cases of [`CASES`] a run reports ignored unless `--ignored` or
     /// `--include-ignored` selects them, as libtest treats an ignore
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 24] = [
+    pub(super) const IGNORED: [&str; 25] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -490,6 +499,7 @@ mod cases {
         ATTACHED_CUTS,
         ATTACHED_REPLACEMENTS,
         COLLISION,
+        OTHER_SEEDS,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -4623,7 +4633,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
     /// dimensions, with no unsuccessful line. The same bundle with one draw
-    /// changed does not replay: a fourth process reports where it diverged.
+    /// changed does not replay: a fourth process reports that it diverged at
+    /// a semantic record behind the changed draw and no later than the
+    /// record of the turn that the draw selected, the places read from the
+    /// bundle's own records.
     /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
@@ -4691,15 +4704,26 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
         // The control: the recorded bundle with one draw changed, the first
         // selection among several candidates moved to the next candidate.
+        // The places are of the semantic records, which count `Begin` as 0
+        // and which the edited records start behind: the changed selection's
+        // and that of the first turn record behind it, which holds the
+        // candidate that the selection chose.
         let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let (mut drawn, mut turned) = (0, 0);
         let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
             let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
-            let selection = (records.iter_mut())
-                .find(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
+            let at = (records.iter())
+                .position(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
                 .expect("a selection among several candidates");
+            let selection = &mut records[at];
             let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
             let next = (value + 1) % bound(&selection[..]);
             selection[5..13].copy_from_slice(&next.to_le_bytes());
+            let turn = crate::sim::trace::Tag::Turn as u8;
+            let behind = (records[at + 1..].iter())
+                .position(|record| record[0] == turn)
+                .expect("a turn record behind the selection");
+            (drawn, turned) = (at + 1, at + 1 + behind + 1);
         });
         create(dir, "changed.bundle", &changed)?;
         let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
@@ -4710,9 +4734,17 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             output.as_os_str(),
         ])?;
         let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
-        if diverged.status.code() != Some(DIVERGED) || !printed.starts_with("replay: diverged") {
+        // The replay takes the changed draw as the tape gives it and departs
+        // from the tape where the turn it selects does something else: at a
+        // decision that turn draws, or at the turn's own record.
+        let placed = printed
+            .strip_prefix("replay: diverged at semantic record ")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(at, _)| at.parse::<usize>().ok())
+            .is_some_and(|at| drawn < at && at <= turned);
+        if diverged.status.code() != Some(DIVERGED) || !placed {
             return Err(format!(
-                "the cluster bundle with one changed draw replayed {}: {printed}",
+                "the cluster bundle with one changed draw, its semantic record {drawn}, whose turn's record is {turned}, replayed {}: {printed}",
                 diverged.status
             ));
         }
@@ -6231,6 +6263,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "the fingerprint-collision scenario on 16 roots, each with a run behind a warm restart, and root 1 with the keys apart; the long-run lane runs it with --ignored"]
     fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
         for line in crate::net::world_tests::boundary::tests::collision_lines()? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// The pinned Quint makes one trace of the grace model under each of sixteen seeds that no committed trace
+    /// records, and each replays against the `grace` module; one of them then fails under a driver whose unpin
+    /// runs nothing. The case starts the trace writer and `quint` as child processes and reads of the host
+    /// `KESTRIKE_REPLAY_TOOLS`, `PATH`, `TMPDIR` and `HOME`, which select those tools and the scratch place.
+    #[ignore = "sixteen traces of the grace model under seeds no committed trace records, made with the pinned Quint and replayed; the long-run lane runs it with --ignored"]
+    fn traces_of_sixteen_other_seeds_replay_against_the_grace_words() -> Result<(), String> {
+        for line in crate::storage::grace_replay_tests::traces_of_other_seeds()? {
             println!("{line}");
         }
         Ok(())

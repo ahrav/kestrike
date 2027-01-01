@@ -155,13 +155,17 @@
 //!   pinned native sources and in the kernel's stable tree at v6.12.120; the
 //!   distribution's kernel is not read. A hosted start claims its network
 //!   function ahead of its bring-up and has the function's bus mastering
-//!   shown off with no request of its own pending, once. Where its
+//!   shown off with no request of its own pending, once where its bring-up
+//!   returns. Where its
 //!   registration or its port's attach refuses, the bring-up's release
 //!   asks that at its port's stop stage, ahead of everything it gives
 //!   back, and is held there where it is not shown. At every other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
-//!   no stop of its port proven. Either way it clears the bus mastering and
+//!   no stop of its port proven. Where its bring-up unwinds behind a stage
+//!   that completed, the start asks it as well, whatever the release had
+//!   asked or proven: an unwind shows the start no release. Either way it
+//!   clears the bus mastering and
 //!   reads the clear back where a port of its environment shows it to
 //!   control the function, and it reads the function's command register,
 //!   writing nothing, where none does. Where
@@ -191,7 +195,7 @@ mod arena_pool_charge_tests;
 mod arrivals;
 mod bringup;
 #[cfg(test)]
-mod bringup_tests;
+pub(crate) mod bringup_tests;
 mod burst;
 #[cfg(test)]
 mod burst_poison_tests;
@@ -318,6 +322,7 @@ pub use handoff::{Drained, Handoff, Tally, ignore_write_signals};
 pub use hosted::run_client;
 #[cfg(test)]
 pub(crate) use hosted::runtime::in_reach;
+pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};

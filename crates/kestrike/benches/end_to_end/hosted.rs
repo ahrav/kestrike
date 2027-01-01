@@ -1,7 +1,9 @@
 //! The handle's side of the adapter's seam: each call of the seam that reaches a cache is one
 //! call of the hosted client's handle, but for the peer rows, which take two; a snapshot is the
-//! handle's counters under their names with the port's six counts, the instant of their read
-//! and the count of the polling thread's turns; and the wall clock is the host's.
+//! handle's counters under their names with the port's six counts, the instant of their read,
+//! the count of the polling thread's turns and the longest turn of the span that an opening
+//! snapshot began; the polling thread's CPU time is the handle's read of that thread's own
+//! clock; and the wall clock is the host's.
 //!
 //! The handle copies its peer rows into a slice the caller sizes and answers their count. So
 //! this side asks the count with a slice of no row, then the rows with a slice of that count,
@@ -92,6 +94,14 @@ impl Hosted for Handle {
     fn snapshot(&self) -> Snapshot {
         mapped(&Handle::counters(self))
     }
+
+    fn opening(&self) -> Snapshot {
+        mapped(&Handle::counters_opening(self))
+    }
+
+    fn poll_cpu_us(&self) -> Option<u64> {
+        Handle::poll_cpu_us(self)
+    }
 }
 
 impl Loan for Lent {
@@ -154,10 +164,13 @@ impl Done for Completion {
 /// their read stand as the handle gives them, a count the port did not give absent. Every
 /// other count stands under its field path, with an array's places numbered from zero, and a
 /// member that is absent gives no name: a counter the handle does not have is never a zero.
-/// `last_failure` is an error number and `link` a state, and neither is a count, so neither has
-/// a name. The count of the polling thread's turns stands as the snapshot's turns, under no
-/// name. Each pattern names every field of its type, so a member that the handle's snapshot
-/// gains is a member this function names.
+/// `last_failure` is an error number, `link` a state and `key_epoch` a key's epoch, and none of
+/// them is a count, so none has a name. The count of the polling thread's turns stands as the
+/// snapshot's turns and the longest turn of the open span as its longest turn, as the handle
+/// states it or states none, each under no name. The thread's CPU time is no member of the
+/// handle's counters, and the seam takes it apart from the snapshot. Each pattern
+/// names every field of its type, so a member
+/// that the handle's snapshot gains is a member this function names.
 pub(crate) fn mapped(counters: &Counters) -> Snapshot {
     let Counters {
         fetch,
@@ -166,6 +179,8 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         busy,
         late_results,
         strangers,
+        received,
+        stale,
         bw_in_allowance_exceeded,
         bw_out_allowance_exceeded,
         pps_allowance_exceeded,
@@ -179,12 +194,18 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         port_recoveries,
         link: _,
         poll_turns,
+        poll_longest_us,
+        key_epoch: _,
+        rekeys_decided,
     } = *counters;
     let mut names = BTreeMap::from([
         ("entries_in_use".to_owned(), entries_in_use),
         ("busy".to_owned(), busy),
         ("late_results".to_owned(), late_results),
         ("strangers".to_owned(), strangers),
+        ("received".to_owned(), received),
+        ("stale".to_owned(), stale),
+        ("rekeys_decided".to_owned(), rekeys_decided),
     ]);
     for (name, count) in [
         ("failed_polls", failed_polls),
@@ -278,5 +299,6 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         },
         port_read_us,
         turns: Some(poll_turns),
+        longest_us: Some(poll_longest_us),
     }
 }

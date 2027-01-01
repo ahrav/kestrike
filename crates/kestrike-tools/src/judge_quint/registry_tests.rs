@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 385] = [
+static CITED: [(&str, &str, &str); 437] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -625,6 +625,101 @@ static CITED: [(&str, &str, &str); 385] = [
         "coverage-fence-and-acknowledgment-model",
         "coverage-mutant-repeat-before-fenced",
         "violation NoAckBeforeAuthoritative",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-follower-serves-under-an-older-leader",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-window-opens-with-no-Report",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-follow-over-a-newer-leader",
+        "violation followsNeverFall",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-under-alone-lets-a-former-generation-follow",
+        "violation followsNeverFall",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-under-alone-shuts-a-new-generation-out",
+        "violation leaderMayFollow",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-two-leaders-of-one-tenure",
+        "violation equalPairIsOwn",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-thread-takes-a-tenure-that-it-did-not-write",
+        "violation tenureTakenOnce",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-transfer-ahead-of-a-follower-s-withdrawal",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-two-hosts-serve-behind-such-a-transfer",
+        "violation oneHostServes",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-range-starts-again-behind-the-exit",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-flip-asked-for-ahead-of-a-follower-s-withdrawal",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-range-read-ahead-of-its-follow",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-transfer-ahead-of-a-follower-s-drain",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-detach-leaves-a-write-open",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-lands-a-write",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-passes-over-an-INVALIDATE",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-with-one-owner",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-late-attach-lands-a-write-with-one-owner",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "followers-of-one-volume-serve-under-its-leader-model",
+        "following-control-follow-with-no-Report",
+        "violation progress",
     ),
     (
         "coverage-fence-and-acknowledgment-model",
@@ -922,6 +1017,26 @@ static CITED: [(&str, &str, &str); 385] = [
         "violation InvalidationNotReinstated",
     ),
     (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-recover-reads-acks-alone",
+        "violation CoveredExcluded",
+    ),
+    (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-cover-at-submission",
+        "violation ExclusionCovered",
+    ),
+    (
+        "join-pass-publication-named-cut-membership-model",
+        "join-pass-publication-mutant-publish-before-read-back",
+        "violation NamedCutGivesOneMembership",
+    ),
+    (
+        "join-pass-publication-named-cut-membership-model",
+        "join-pass-publication-mutant-replay-from-earlier-cut",
+        "violation NamedCutGivesOneMembership",
+    ),
+    (
         "preserve-takeover-chain-model",
         "preserve-mutant-total-eviction-behind-a-fenced-crash",
         "violation LossIsFaultLocal",
@@ -970,6 +1085,41 @@ static CITED: [(&str, &str, &str); 385] = [
         "tenure-no-epoch-reuse-model",
         "tenure-run-againRefusesBesideAPausedTwin-goes-on-by-a-read",
         "violation NoEpochReuse",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-pausedStartLosesItsCloseToTheResume-close-commits-at-any-version",
+        "violation PausedStartYieldsToSuccessor",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-pausedRestartLosesItsCloseToTheResume-close-commits-at-any-version",
+        "violation PausedStartYieldsToSuccessor",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-pausedStartClosesAheadOfTheResumesBump-bump-asks-no-version",
+        "violation PausedStartYieldsToSuccessor",
+    ),
+    (
+        "tenure-paused-start-yields-to-successor-model",
+        "tenure-run-activationWriteStandsAheadOfTheTenure-commands-at-the-boundary",
+        "violation UntenuredWritesActivationOnly",
+    ),
+    (
+        "tenure-mark-in-doubt-settles-model",
+        "tenure-run-markInDoubtSettlesAheadOfTheLoopsNextStep-goes-on-with-no-write-back",
+        "violation SettledMarkNeverLands",
+    ),
+    (
+        "tenure-gone-waits-for-each-held-listing-model",
+        "tenure-run-goneWaitsForTheHeldListing-gone-asks-the-view-alone",
+        "violation EndedAttachNeverRetires",
+    ),
+    (
+        "tenure-gone-waits-for-the-attach-asked-again-model",
+        "tenure-run-goneWaitsForTheAttachAskedAgain-gone-does-not-wait",
+        "violation EndedAttachNeverRetires",
     ),
     (
         "binding-end-model",
@@ -1432,6 +1582,21 @@ static CITED: [(&str, &str, &str); 385] = [
         "violation TransferKeepsRecord",
     ),
     (
+        "suffix-drain-loss-accounts-damage-model",
+        "suffix-mutant-drain-loss-drop-without-damage",
+        "violation DrainLossAccountsDamage",
+    ),
+    (
+        "suffix-drain-loss-accounts-damage-model",
+        "suffix-mutant-drain-loss-drop-behind-older-damage",
+        "violation DrainLossAccountsDamage",
+    ),
+    (
+        "suffix-drain-loss-accounts-damage-model",
+        "suffix-mutant-drain-loss-with-open-block",
+        "violation DrainLossAccountsDamage",
+    ),
+    (
         "suffix-closed-admission-model",
         "suffix-closed-mutant-close-read-ahead-of-the-gate-alone",
         "violation ClosedReturnUntaken",
@@ -1522,8 +1687,18 @@ static CITED: [(&str, &str, &str); 385] = [
         "violation DamageFromFault",
     ),
     (
+        "suffix-journal-command-model",
+        "suffix-mutant-terminal-counts-an-uncarried-block",
+        "violation DamageFromFault",
+    ),
+    (
         "suffix-ring-model",
         "suffix-mutant-stray-keeps-the-ring",
+        "violation HistoryNotReused",
+    ),
+    (
+        "suffix-ring-model",
+        "suffix-mutant-failed-run-keeps-the-ring",
         "violation HistoryNotReused",
     ),
     (
@@ -2432,6 +2607,21 @@ static CITED: [(&str, &str, &str); 385] = [
         "violation progress",
     ),
     (
+        "purge-by-versions-spares-what-the-coverage-admits-model",
+        "coverage-mutant-spare-foresees-no-hull",
+        "violation SparedIsAdmitted",
+    ),
+    (
+        "purge-by-versions-spares-what-the-coverage-admits-model",
+        "coverage-mutant-spare-foresees-no-saturation",
+        "violation SparedIsAdmitted",
+    ),
+    (
+        "purge-by-versions-spares-what-the-coverage-admits-model",
+        "keyops-mutant-spare-judges-the-attempt-by-the-resident",
+        "violation SparedLiesAbove",
+    ),
+    (
         "binder-two-owner-record-authority-model",
         "binder-mutant-consult-passes-earlier-record",
         "violation OneLiveRecordPerVfioDevice",
@@ -2455,6 +2645,26 @@ static CITED: [(&str, &str, &str); 385] = [
         "binder-two-owner-record-authority-model",
         "binder-mutant-release-passes-standing-device",
         "violation RecordBeforeDriverExit",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-end-ignores-volume-loss",
+        "violation lossEndNeedsLost",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-end-displaces-served-volume",
+        "violation ServesOwnVolume",
+    ),
+    (
+        "loss-idempotent-provisioning-model",
+        "loss-mutant-withdrawal-ignores-version",
+        "violation namedActiveNotRetired",
+    ),
+    (
+        "loss-shard-naming-model",
+        "loss-mutant-flip-skips-named-first-volume",
+        "violation displacedLeftActive",
     ),
     (
         "b-shell-protocol-ends-every-request",
@@ -2502,9 +2712,59 @@ static CITED: [(&str, &str, &str); 385] = [
         "violation NamedSlotHoldsItsCapture",
     ),
     (
+        "prefix-slot-placement-model",
+        "prefix-mutant-stage-numbered-at-placement",
+        "violation NamedIsPossible",
+    ),
+    (
+        "suffix-closed-end-model",
+        "suffix-mutant-load-reads-a-damaged-block",
+        "violation ClosedEndExact",
+    ),
+    (
         "recovery-history-accounting-inductive-model",
         "saturation-mutant-write-moves-the-reserved-slot",
         "violation SlotInductive",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-terminal-ends-the-first-member-alone",
+        "violation RunEndsWhole",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut",
+        "violation FailedRunFailsEveryMember",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-publish-asks-the-other-member",
+        "violation PublishedBehindItsRun",
+    ),
+    (
+        "shared-page-answered-ahead-of-its-write-model",
+        "tails-control-row-asked-by-the-slot",
+        "violation HitServesItsOwnBytes",
+    ),
+    (
+        "shared-page-answered-ahead-of-its-write-model",
+        "tails-control-row-asked-under-the-slot-s-mark",
+        "violation SoundObjectIsServed",
+    ),
+    (
+        "shared-page-answered-ahead-of-its-write-model",
+        "tails-control-INVALIDATE-leaves-the-waiting-INSERT",
+        "violation JournalNamesTheIndex",
+    ),
+    (
+        "shared-page-answered-ahead-of-its-write-model",
+        "tails-control-bad-end-keeps-its-objects-in-the-index",
+        "violation LostIsAMiss",
+    ),
+    (
+        "shared-page-answered-ahead-of-its-write-model",
+        "tails-control-stop-counts-no-answered-object",
+        "violation StopCountsItsLosses",
     ),
 ];
 

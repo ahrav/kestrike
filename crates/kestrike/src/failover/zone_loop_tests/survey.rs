@@ -339,6 +339,7 @@ impl Scene {
             dropped: 0,
             refused: Vec::new(),
             absent: Vec::new(),
+            undecoded: Vec::new(),
         }
     }
 
@@ -4833,7 +4834,7 @@ fn a_fresh_need_takes_a_host_of_the_lost_owners_partition_and_color() {
     assert_eq!(state_of(&plan, 1), (enrolling, None));
 }
 
-/// ORDER: among steps in flight a fresh-host need comes first, then shard number.
+/// Among steps in flight a fresh-host need comes first, then shard number.
 #[test]
 fn in_flight_steps_order_by_need_then_shard() {
     let mut scene = Scene::new(vec![
@@ -9459,7 +9460,7 @@ fn the_reclaim_steps_follow_the_in_flight_steps_and_precede_the_reservations() {
     );
 }
 
-/// ORDER: every `ReleaseAttach` follows every `Attach` and `Detach` of the plan, whatever their shards, so a
+/// Every `ReleaseAttach` follows every `Attach` and `Detach` of the plan, whatever their shards, so a
 /// release runs after each listing those steps read in the call.
 #[test]
 fn the_gone_marks_follow_every_attach_and_detach_of_the_plan() {

@@ -30,6 +30,7 @@ const WITNESSES: &[&str] = &[
     "witnessCaptured",
     "witnessReused",
     "witnessStrayed",
+    "witnessSettledUnderAStage",
 ];
 
 macro_rules! slot_refusal {
@@ -136,6 +137,24 @@ const MUTANTS: &[Planted] = &[
             ),
         )],
     ),
+    (
+        "stage-numbered-at-placement",
+        "NamedIsPossible",
+        &[
+            (
+                "nextId' = nextId, possible' = possible,",
+                "nextId' = nextId + 1, possible' = possible.union(Set(slot)),",
+            ),
+            (
+                "val p = { id: nextId, slot: stage.slot,",
+                "val p = { id: stage.capture, slot: stage.slot,",
+            ),
+            (
+                "possible' = possible.union(Set(stage.slot)), nextId' = nextId + 1,",
+                "possible' = possible, nextId' = nextId,",
+            ),
+        ],
+    ),
 ];
 
 const SLOTS_EXHAUSTED: &[&str] = &["capture(1)", "capture(1)", "capture(1)"];
@@ -204,13 +223,13 @@ const THREE_PUBLISHED: usize = 9;
 /// a posted success: the third goes into slot 1, which the second capture's success quarantined.
 const REUSED_BEHIND_SUCCESS: &[&str] = &[
     "drain",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(1)",
     "succeedId(1)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(2)",
     "succeedId(2)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(3)",
     "succeedId(3)",
     "recover",
@@ -219,20 +238,32 @@ const REUSED_BEHIND_SUCCESS: &[&str] = &[
 /// capture leaves the quarantined slot 1 and goes into slot 2.
 const STRAYED_KEEPS_THE_QUARANTINE: &[&str] = &[
     "drain",
-    "placed(1, true)",
+    "placed(1,true)",
     "applyId(1)",
     "succeedId(1)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(2)",
     "succeedId(2)",
-    "placed(1, false)",
+    "placed(1,false)",
     "applyId(3)",
     "succeedId(3)",
     "recover",
 ];
+/// A capture in three steps with the success of a Confirm between its unit writes and its Publish: the success
+/// settles the set to slot 0, and the Publish then enters slot 1, commits and settles the set to it.
+const SUCCESS_UNDER_A_STAGE: &[&str] = &[
+    "place(1)",
+    "writeUnits(true)",
+    "confirm",
+    "applyId(1)",
+    "succeedId(1)",
+    "publish",
+    "applyId(2)",
+    "succeedId(2)",
+];
 /// Each committed replay trace's name with its recipe: the recipe of each registered run that the unchanged model
 /// takes. `cxA2field` and `confirmField` run two of them under the `FIELD` mutation.
-pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 8] = [
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 11] = [
     ("slotsExhausted", SLOTS_EXHAUSTED),
     ("entriesAboveCap", ENTRIES_ABOVE_CAP),
     ("cxA2", CXA2),
@@ -241,6 +272,9 @@ pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 8] = [
     ("ceWarm", CE_WARM),
     ("ceE4", CE_E4),
     ("unknownLands", UNKNOWN_LANDS),
+    ("reusedBehindSuccess", REUSED_BEHIND_SUCCESS),
+    ("strayedKeepsTheQuarantine", STRAYED_KEEPS_THE_QUARANTINE),
+    ("successUnderAStage", SUCCESS_UNDER_A_STAGE),
 ];
 const RUNS: &[(&str, &[&str], &str)] = &[
     (
@@ -439,6 +473,12 @@ fn cases_with(reused: &[String]) -> Result<Vec<Case>, Refusal> {
             "(recovered == \"warm\" and named == 2 and namedId == 3 and content.get(1) == 1 ",
             "and quar == Set(0, 1) and not(reuses) and loose == Set((1, 1, 1)))"
         ),
+    )?);
+    cases.push(run(
+        "prefix-run-successUnderAStage",
+        steps(SUCCESS_UNDER_A_STAGE),
+        "safety",
+        "(ev == \"succeed\" and named == 1 and namedId == 1 and possible == Set(1) and quar == Set())",
     )?);
     cases.extend(shrink(reused)?);
     cases.push(stray_kept()?);

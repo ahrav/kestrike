@@ -17,6 +17,7 @@ use super::held::{document_in, flat_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
+use crate::pre_push_checks::file_size::{case_alone, soft_file_size_at_least};
 use crate::scratch_support::{Held, scratch_root};
 
 /// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
@@ -32,7 +33,11 @@ impl Tree {
         Self(made, held)
     }
 
+    /// `write` fails the case ahead of the write where the test process's soft file size limit is
+    /// below the length of `bytes`: a write past that limit raises `SIGXFSZ`, whose default action
+    /// ends the process and every case in it.
     pub(super) fn write(&self, path: &str, bytes: &[u8]) -> PathBuf {
+        soft_file_size_at_least(u64::try_from(bytes.len()).expect("a length"));
         assert!(
             below(path),
             "{path:?} names no path below the case's directory"
@@ -2126,18 +2131,47 @@ fn a_word_row_refuses_a_symlink_in_a_document_s_parent_path() {
 }
 
 #[test]
-fn a_word_row_refuses_a_document_one_byte_over_eight_mib() {
+fn a_word_row_refuses_a_document_one_byte_over_sixteen_mib() {
     let tree = Tree::new();
-    tree.write("long.txt", &vec![b'x'; (8 << 20) + 1]);
+    tree.write("long.txt", &vec![b'x'; (16 << 20) + 1]);
     failed_on(
         "long.txt",
         tree.row(&row_on("long.txt", "[]", &within("x"))),
-        &["it holds more than 8388608 bytes"],
+        &["it holds more than 16777216 bytes"],
     );
 }
 
+const CATALOG: &str = "verification/obligations.json";
+
+/// Every committed word row over the obligation catalog holds on a copy of the catalog that blanks pad
+/// to 16,777,216 bytes, the longest file the reader takes. A row check that reads or parses a document
+/// under a lower limit fails each of these rows.
 #[test]
-fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit() {
+fn every_word_row_over_the_obligation_catalog_holds_on_a_catalog_of_sixteen_mib() {
+    let mut catalog = read_file(&top(), Path::new(CATALOG))
+        .expect("the committed catalog reads")
+        .into_bytes();
+    catalog.resize(16 << 20, b' ');
+    let tree = Tree::new();
+    tree.write(CATALOG, &catalog);
+    let (tables, refused) = super::walking::tables(&super::tables());
+    assert_eq!(refused, NONE);
+    let rows: Vec<&Row> = tables
+        .iter()
+        .flat_map(|table| table.rows())
+        .filter(|row| matches!(&row.form, Form::Words { document, .. } if document == CATALOG))
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "premise: a committed word row names the catalog"
+    );
+    for row in rows {
+        assert_eq!(tree.held(row), NONE);
+    }
+}
+
+#[test]
+fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit() {
     let (open, close) = HAND_ROW.split_at(HAND_ROW.len() - 1);
     let padded = |length: usize| {
         let mut table = open.as_bytes().to_vec();
@@ -2145,31 +2179,85 @@ fn the_walk_refuses_a_table_one_byte_over_eight_mib_and_reads_one_at_the_limit()
         table.extend_from_slice(close.as_bytes());
         table
     };
+    for length in [1 << 10, 16 << 20] {
+        let tree = Tree::new();
+        let at = tree.write("tables/long.json", &padded(length));
+        assert_eq!(tree.walk(Kind::Forms), NONE);
+        let read = at.metadata().expect("the table's length reads").len();
+        eprintln!("walked a table of {read} bytes");
+    }
     let tree = Tree::new();
-    tree.write("tables/long.json", &padded((8 << 20) + 1));
+    tree.write("tables/long.json", &padded((16 << 20) + 1));
     alone(
         &tree,
         Kind::Forms,
-        "tables/long.json: it holds more than 8388608 bytes",
+        "tables/long.json: it holds more than 16777216 bytes",
     );
-    let at_limit = Tree::new();
-    at_limit.write("tables/long.json", &padded(8 << 20));
-    assert_eq!(at_limit.walk(Kind::Forms), NONE);
 }
 
 #[test]
 fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
+    let length = 1 << 40;
+    soft_file_size_at_least(length);
     let tree = Tree::new();
     let long = tree.write("long.txt", b"");
     OpenOptions::new()
         .write(true)
         .open(&long)
-        .and_then(|file| file.set_len(1 << 40))
+        .and_then(|file| file.set_len(length))
         .expect("the sparse file is made");
     assert_eq!(
         read_file(&tree.0, Path::new("long.txt")),
-        Err("it holds more than 8388608 bytes".to_owned())
+        Err("it holds more than 16777216 bytes".to_owned())
     );
+}
+
+/// The document control, the sparse control and the table control each run alone in a child whose soft
+/// file size limit of 16 MiB is below the longest file it makes, and fail by name: the message of the
+/// child's panic holds the limit and that file's length. A control whose longest file meets no check
+/// ends its child by `SIGXFSZ`. The table control's child first writes and walks a table of 1,024 bytes
+/// and one of 16 MiB, so its row fails where the check refuses either, as it does where [`Tree::write`]
+/// holds the longest table's length against the limit at each write.
+#[test]
+fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "a_word_row_refuses_a_document_one_byte_over_sixteen_mib",
+            "16777217 bytes",
+            &[],
+        ),
+        (
+            "a_file_far_over_the_limit_is_refused_from_its_first_bytes",
+            "1099511627776 bytes",
+            &[],
+        ),
+        (
+            "the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit",
+            "16777217 bytes",
+            &[
+                "walked a table of 1024 bytes",
+                "walked a table of 16777216 bytes",
+            ],
+        ),
+    ];
+    for (name, needed, walked) in rows {
+        let case = crate::case_id(module_path!(), name);
+        let (status, shown) = case_alone(&case, 16 << 20);
+        assert_eq!(status.code(), Some(101), "{case}: {status}: {shown}");
+        // A panic names its place, which holds the checkout's path, on one line and its message on the next.
+        let mut lines = shown.lines();
+        let ahead: Vec<&str> = lines
+            .by_ref()
+            .take_while(|line| !line.contains(" panicked at "))
+            .filter(|line| line.starts_with("walked "))
+            .collect();
+        let message = lines.next().unwrap_or_default();
+        // Behind a space, a length does not match the end of a longer one.
+        for figure in ["limit of 16777216 bytes", &format!(" {needed}")] {
+            assert!(message.contains(figure), "{case}: no {figure:?}: {shown}");
+        }
+        assert_eq!(ahead, walked, "{case}: {shown}");
+    }
 }
 
 /// A row reads a runbook as the readiness check reads one. A reader that opens the joined path with

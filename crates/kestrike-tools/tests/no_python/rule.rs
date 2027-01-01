@@ -335,13 +335,36 @@ fn the_faults_name_each_path_and_stand_in_the_order_of_the_paths() {
     );
 }
 
-/// Each row's line is one the rule takes in a file the rule reads, so a row can stand for a line
-/// of the tree; a row of another kind would fail every tree.
+/// A row is sound where the rule, given a tree whose one file at the row's path holds the row's
+/// line alone, draws no fault with that row in the list. The first two rows are sound: the line of a
+/// shell file and the line of a Rust source outside `scripts/` that holds an `exec` in a literal's
+/// text. The next three are not: a comment and a Rust source's line in no form, of which the rule
+/// takes no line, and a program's name, which no row spares. That rejects a rule that takes no line
+/// and one that refuses a form's line its row. Each row of the checkout's list is sound as well, and
+/// its line holds no line feed and no `"#`, which ends the text of a row's line. A row whose line
+/// starts an interpreter by another line of its file, as a line of a script that its `#!` line alone
+/// names, fails here.
 #[test]
 fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
+    let sound = |path: &str, line: &str| {
+        let found = findings(path.as_bytes(), Some(line.as_bytes()));
+        faults(&found, &[(path, line)]).is_empty()
+    };
+    for (path, line) in [
+        ("tools/run.sh", "python3 tools/demo"),
+        (SOURCE, r#"    let line = "exec python3 run";"#),
+    ] {
+        assert!(sound(path, line), "{path}: {line}");
+    }
+    for (path, line) in [
+        ("tools/run.sh", "# python3 tools/demo"),
+        ("scripts/plain.rs", "python3 tools/demo"),
+        (SOURCE, r#"    Command::new("python3");"#),
+    ] {
+        assert!(!sound(path, line), "{path}: {line}");
+    }
     for (path, line) in LEFT {
-        assert!(scanned(path.as_bytes(), b""), "{path}");
-        assert!(starts(line.as_bytes()), "{path}: {line}");
+        assert!(sound(path, line), "{path}: {line}");
         assert!(
             !line.contains('\n') && !line.contains("\"#"),
             "{path}: {line:?}"
@@ -2452,6 +2475,38 @@ fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() 
     }
 }
 
+/// The class passes five texts beside its forms, each written by hand. In the first two
+/// `Command` stands in another type's list with a `,` or a second `>` behind it, and in the
+/// third the call stands behind the parentheses that hold the `new`: a reader that takes every
+/// `Command` of a receiver for the receiver, or a `new` with no call directly behind it for a
+/// start, refuses them. The third row pins a limit and no goal: a reader that reads a call
+/// behind such parentheses may draw its line, and the row then changes with it. The fourth
+/// opens with `#![`, as a Rust attribute does: a reader that takes every `#!` for a script's
+/// refuses the `exec` below it. The fifth holds its `exec` on the script's first line, a comment
+/// to the shell, above a line that starts nothing: a reader that searches that first line as it
+/// searches the later ones refuses it. The
+/// control is a script's text that a start hands to a shell, which draws its line: a reader that
+/// passes whatever goes to another program passes it.
+#[test]
+fn a_start_by_another_type_s_new_and_an_exec_outside_a_script_s_later_lines_pass_the_class() {
+    for line in [
+        r#"    Pair::<Command, u8>::new("python3");"#,
+        r#"    <Factory<Command>>::new("python3");"#,
+        r#"    (<&Command>::new)("python3");"#,
+        r##"    plant("#![tools]\nexec /usr/bin/python3");"##,
+        r##"    plant("#!/bin/sh exec /usr/bin/python3\necho ok");"##,
+    ] {
+        let source = around(line);
+        let taken = launches(source.as_bytes(), usize::MAX);
+        assert_eq!(taken, Some(Vec::new()), "{line}");
+    }
+    let handed =
+        r##"    Command::new("sh").arg("-c").arg("#!/bin/sh\nexec /usr/bin/python3").status();"##;
+    let source = around(handed);
+    let taken = launches(source.as_bytes(), usize::MAX);
+    assert_eq!(taken, Some(vec![handed.as_bytes()]));
+}
+
 /// The compiler compares two identifiers in their composed form, so a name that ends in U+00C9
 /// and one that ends in U+0045 U+0301 are one name, and the reader holds no table of composed
 /// forms: a name spelled with a byte above 127 leaves open which name it is, and the finding is
@@ -3638,10 +3693,11 @@ fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on
 /// reports the line on which the literal opens, once for a literal, gives one finding for each
 /// of the first four sources.
 ///
-/// The script line stands on the line on which its literal opens. An `exec` of an absolute
-/// path in a script's text is a line of the class on a program's name, on the line on which
+/// The script line stands on the line on which its literal opens. In these sources, whose first
+/// line is no shell's, a line of a script's text behind its first that holds an `exec` of an
+/// absolute path is a line of the class on a program's name, on the line on which
 /// the literal opens, and no starting line beside it, on a later line of the source as on the
-/// first; a bare name in the same text is a starting line on each line of the source that
+/// first; a bare name on another line of such a text is a starting line on each line of the source that
 /// holds its line of the text, here the line on which the literal opens and the line that the
 /// backslash carries it on to. Two literals open on lines of the same bytes: a reading that
 /// tells a line of that class by its bytes, and not by its place, passes the second. A reading

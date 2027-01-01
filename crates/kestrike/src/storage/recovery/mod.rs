@@ -149,6 +149,8 @@ mod persisted;
 test_module! { mod persisted_tests; }
 #[cfg(test)]
 pub(crate) mod read_mark_tests;
+#[cfg(test)]
+mod reference_fold_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;
@@ -164,6 +166,8 @@ mod session;
 test_module! { mod session_move_tests; }
 #[cfg(test)]
 mod session_tests;
+#[cfg(test)]
+mod short_removal_tests;
 #[cfg(test)]
 mod slot_counts_tests;
 #[cfg(test)]

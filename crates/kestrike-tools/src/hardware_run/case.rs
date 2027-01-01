@@ -31,23 +31,37 @@
 //! The lane's memory does not follow the length of a file that a case's profile or its inputs
 //! name, or that its executable writes ahead of the case's start. The digest of the abrupt-death
 //! evidence is taken over a streamed read through a block of fixed size, so the entry's `evidence`
-//! holds the SHA-256 of every byte of a file of any length. Each listing is read through the host
+//! holds the SHA-256 of every byte of a file of any length, up to the length the file's
+//! descriptor reported when the digest began: the read takes no byte past that length, faults
+//! the role where the file ended short of it, and asks the role's interrupt ahead of each block,
+//! so a recorded signal ends the digest and the case stays unstarted. Each listing is read
+//! through the host
 //! module's reader with a bound, which stops one byte past [`LISTING_BYTES`], and a longer one
-//! fails the role and leaves the case unstarted, with neither count recorded. A case's two
-//! transcripts are read whole behind the start, and the observer's log is read whole ahead of the
-//! start and behind it.
+//! fails the role and leaves the case unstarted, with neither count recorded. So does a listing
+//! that the reader does not return: the lane records no count of a file it did not read. A case's two
+//! transcripts are read behind the start, each within the host module's budget of a transcript,
+//! and a longer one fails the role as an unread one does, with no part of it read as the case's
+//! output. The observer's log is read ahead of the start and behind it, within the observer's
+//! budget of a log.
 //!
 //! The entry's `summary`, `executed`, `witness_counts`, `missing_witnesses` and `closed` are read
 //! from the case's two transcripts. A transcript that the host module's reader does not return
 //! fails the role, and the entry then holds none of the five: an unread stream is not recorded
-//! as one that printed nothing. The failure's sentence names the transcript's path and is the
+//! as one that printed nothing. So does a transcript whose name holds another file than the one
+//! the lane made for the case: the lane keeps a handle of each of the two files from ahead of the
+//! case's start, and the read behind the case holds the file it opens by name to that handle's
+//! device and inode, so what a case put at a transcript's name is not read as what it printed.
+//! The failure's sentence names the transcript's path and is the
 //! role's first failure only where no earlier failure stands. In either case the entry shows
 //! it: one that holds `end` and no `summary` is of a case whose transcript the lane did not
 //! read.
 //!
 //! The abrupt-death evidence is opened only at the path the environment holds under the name of
-//! the profile's `evidence`. With that variable unset the case is unrun, as where the path names
-//! no regular file, and the lane opens no path for it.
+//! the profile's `evidence`. With that variable unset or empty the case is unrun, as where the path
+//! names no regular file, and the lane opens no path for it: an empty value names no path. A
+//! relative path under that name fails the
+//! role by the words of a relative path input, ahead of any open: the entry would record a path
+//! that names no file without the lane's directory.
 //!
 //! A case whose entry records a mappings file starts with [`RECORD_SHA256`] set to the digest of
 //! the read ahead of its start, the `sha256` of the entry's `mappings`, so the case can hold the
@@ -57,32 +71,25 @@
 //! holds under the name.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::entry::object;
-use super::lane::Case;
+use super::lane::{Case, recorded};
 use super::role::{Execution, Halt};
 use crate::environ::Environ;
-use crate::hardware_host::{self as hh, MappingsRead, MappingsRefusal, read};
+use crate::hardware_host::{self as hh, MappingsRead, MappingsRefusal};
 use crate::hardware_lane::{self as hl, CHANNEL, MAPPINGS_FORMAT, PATH_INPUTS};
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
+use crate::process::Interrupt;
 use crate::python::{repr, truthy};
 use crate::selector::parse_summaries;
-use crate::test_run::{Supervised, supervise};
+use crate::test_run::{LISTING_BYTES, Supervised, supervise};
 use crate::text::{Text, text};
-
-/// The most bytes of a listing the lane reads. A listing is what the test executable prints for
-/// `--list --exact <id>`: one line of the id and seven bytes more for each test of that name, and
-/// libtest's count line. The whole listing of the longest id of the committed manifest is under
-/// 200 bytes. 1 MiB stands some five thousand times above that, so no listing of a manifest's
-/// case meets it, and it holds the lane's read of a listing to that size whatever the executable
-/// prints.
-const LISTING_BYTES: usize = 1 << 20;
 
 /// The variable under which a case gets the SHA-256 the lane recorded of its mappings file ahead
 /// of its start, as 64 lowercase hexadecimal digits. The hardware release case reads it under this
@@ -187,8 +194,12 @@ impl Execution<'_> {
                     ));
                     return Ok(());
                 };
+                let Some(lines) = lines else {
+                    let at = Text::from_os(out.as_os_str()).repr();
+                    self.fail(text!(id, " has a listing at ", at, " that cannot be read"));
+                    return Ok(());
+                };
                 let count = lines
-                    .unwrap_or_default()
                     .splitlines()
                     .iter()
                     .filter(|line| **line == wanted)
@@ -241,11 +252,26 @@ impl Execution<'_> {
         if let Some(Value::String(evidence)) = self.profile().get("evidence").cloned()
             && !evidence.is_empty()
         {
-            let path = value_of(&environment, &evidence);
+            let path = value_of(&environment, &evidence).filter(|path| !path.is_empty());
+            if let Some(path) = path
+                .as_ref()
+                .filter(|path| !path.as_bytes().starts_with(b"/"))
+            {
+                self.fail(text!(
+                    id,
+                    " names a relative ",
+                    &evidence,
+                    " ",
+                    path.repr(),
+                    "; the lane takes an absolute path"
+                ));
+                return Ok(());
+            }
             let (path, file) = match (path.as_ref().map_or(Ok(None), evidence_file), path) {
                 (Ok(Some(file)), Some(path)) => (path, file),
                 (Err(error), Some(path)) => return Err(self.faulted(unread(&path, &error))),
-                // No variable, which names no path to open, or no regular file at its path.
+                // No variable or an empty one, which names no path to open, or no regular file
+                // at its path.
                 _ => {
                     let unrun = text!("no abrupt-death evidence named by ", &evidence);
                     entry.insert("unrun", Value::String(unrun.clone()));
@@ -253,8 +279,18 @@ impl Execution<'_> {
                     return Ok(());
                 }
             };
-            let digest = match crate::guest_binder::sha256(&file) {
-                Ok(digest) => digest,
+            let digest = match evidence_digest(&file, self.interrupt) {
+                Ok(Ok(digest)) => digest,
+                Ok(Err(signal)) => {
+                    self.fail(text!(
+                        "interrupted by signal ",
+                        signal,
+                        " before ",
+                        id,
+                        " started"
+                    ));
+                    return Ok(());
+                }
                 Err(error) => return Err(self.faulted(unread(&path, &error))),
             };
             let mut named = Object::new();
@@ -502,10 +538,26 @@ impl Execution<'_> {
     }
 
     /// `after_case` records the case's exit and its exit event, then what its two transcripts
-    /// print. A transcript that the host module's reader does not return fails the role ahead of
+    /// print. The entry's `end` is the exit event that the log holds: the event of an append
+    /// that returned, and the event of one whose unlock or close failed behind its whole line,
+    /// as [`recorded`] reads it. An append error other than `Written` ends the role as a
+    /// fault, with `exit` and no `end` in the entry and no transcript read, and a lane with
+    /// no observer log, whose append is no error, stores a null `end`. It reads each transcript
+    /// by its name and holds the file it opens there to the
+    /// handle the lane kept of the file it made for the case: a transcript that the host module's
+    /// reader does not return, one longer than the budget of a transcript, and one whose name
+    /// holds another file than that one, each fail the
+    /// role ahead of
     /// every verdict, by a sentence with its path that is the role's first failure where no
     /// earlier one stands, and the entry then holds none of `summary`, `executed`,
-    /// `witness_counts`, `missing_witnesses` and `closed`.
+    /// `witness_counts`, `missing_witnesses` and `closed`. A role that declares a kill fails, by
+    /// the words of a case that was not killed at its declared point, where the entry holds no
+    /// `killed`, where the case's status is not -9, and where what the lane stored of its kill
+    /// holds `ended`: the leader had then ended ahead of the lane's send, as by a SIGKILL of its
+    /// own, and the kill at the declared point did not end it. An entry that holds custody
+    /// beside its `killed` fails by its group's outliving the kill, in those words' place, and
+    /// the words are the role's first failure only where no earlier one stands, as a kill that
+    /// the lane stored as `unrecorded` leaves one.
     #[expect(clippy::too_many_arguments)]
     fn after_case(
         &mut self,
@@ -544,6 +596,10 @@ impl Execution<'_> {
             fields.insert(member, Value::String(after.clone()));
         }
         let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
+        // `supervise` stores the handles of the two transcripts at every start it reports as
+        // started, and this step runs only behind such a start.
+        let made = lane.transcripts.take();
+        let made = made.expect("a started case's transcripts are held until this read");
         let delivered = Delivered::new();
         let appended = lane.observer.append(
             &mut lane.clocks,
@@ -551,17 +607,28 @@ impl Execution<'_> {
             "exit",
             fields,
         );
-        match appended {
+        match recorded(appended) {
             Ok(event) => entry.insert("end", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }
         let mut output = Text::new();
-        for (path, between) in [(stdout, ""), (stderr, "\n")] {
-            let Some(transcript) = read(path) else {
-                let at = Text::from_os(path.as_os_str()).repr();
-                let reason = text!(id, " has a transcript at ", at, " that cannot be read");
-                self.fail(reason);
-                return Ok(());
+        for ((path, between), made) in [(stdout, ""), (stderr, "\n")].into_iter().zip(&made) {
+            let transcript = match hh::read_made(path, made, hh::TRANSCRIPT_BYTES) {
+                Ok(Some(transcript)) => transcript,
+                unread => {
+                    let why = match unread {
+                        Err(hh::Refused::Replaced) => {
+                            Text::from(" that is not the file the lane gave the case")
+                        }
+                        Err(hh::Refused::TooLong) => {
+                            text!(" that is longer than ", hh::TRANSCRIPT_BYTES, " bytes")
+                        }
+                        _ => Text::from(" that cannot be read"),
+                    };
+                    let at = Text::from_os(path.as_os_str()).repr();
+                    self.fail(text!(id, " has a transcript at ", at, why));
+                    return Ok(());
+                }
             };
             output.push_str(between);
             output.push_text(&transcript);
@@ -638,9 +705,14 @@ impl Execution<'_> {
             )
         });
         if role.get("kill").is_some() {
+            // A stored kill that holds `ended` found the leader ended ahead of the lane's send.
+            let ended = |killed: &Value| match killed {
+                Value::Object(kill) => kill.get("ended").is_some(),
+                _ => false,
+            };
             if entry.get("custody").is_some() && entry.get("killed").is_some() {
                 self.fail(text!(id, "'s process group outlived its scheduled SIGKILL"));
-            } else if entry.get("killed").is_none() || status != Some(-libc::SIGKILL) {
+            } else if entry.get("killed").is_none_or(ended) || status != Some(-libc::SIGKILL) {
                 let shown = status.map_or_else(|| "None".to_owned(), |status| status.to_string());
                 self.fail(text!(
                     id,
@@ -732,16 +804,17 @@ fn named_mappings(path: &Value) -> Result<MappingsRead, MappingsRefusal> {
     }
 }
 
-/// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it attempts one nonblocking
-/// open, and the digest reads through the returned descriptor. `evidence_file` returns `Ok(None)`
-/// for an opened nonregular file; a nonblocking FIFO read-open completes without waiting for a
-/// writer. After an open error, `evidence_file` returns `Ok(None)` if the metadata lookup by path
+/// `evidence_file` returns `Ok(None)` if `path.to_os()` fails. Otherwise it opens the path's pure
+/// form once through the crate's opener, [`open_regular`], and the digest reads through the
+/// returned descriptor. `evidence_file` returns `Ok(None)` for a path that holds no entry and
+/// for an entry that is no regular file; the opener waits for no writer of a FIFO. After an
+/// error of the opener, `evidence_file` returns `Ok(None)` if the metadata lookup by path
 /// fails or identifies a nonregular file.
 ///
 /// # Errors
 ///
-/// `evidence_file` returns the open error if metadata by path identifies a regular file. After a
-/// successful open, it propagates any error reading the opened file's metadata.
+/// `evidence_file` returns the opener's error, of its lookup, its open or its read of the
+/// opened file's status, if metadata by path identifies a regular file.
 fn evidence_file(path: &Text) -> io::Result<Option<File>> {
     let Some(path) = path.to_os() else {
         return Ok(None);
@@ -749,13 +822,12 @@ fn evidence_file(path: &Text) -> io::Result<Option<File>> {
     let path = PathBuf::from(OsString::from_vec(crate::paths::pure_bytes(
         path.as_bytes(),
     )));
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(&path);
-    match opened {
-        Ok(file) => Ok(file.metadata()?.is_file().then_some(file)),
-        Err(error) if std::fs::metadata(&path).is_ok_and(|status| status.is_file()) => Err(error),
+    match open_regular(&path) {
+        Ok(Opened::File(file)) => Ok(Some(file)),
+        Ok(Opened::Absent | Opened::Other) => Ok(None),
+        Err(error) if std::fs::metadata(&path).is_ok_and(|status| status.is_file()) => {
+            Err(error.into_error())
+        }
         Err(_) => Ok(None),
     }
 }
@@ -767,6 +839,60 @@ fn unread(path: &Text, error: &io::Error) -> Text {
         " cannot be read: ",
         error.to_string()
     )
+}
+
+/// The SHA-256 of the evidence file behind `file`, over the bytes up to the length the descriptor
+/// reports ahead of the read, or the signal that `interrupt` held at the start of a block. The
+/// digest reads no byte past that length, so a file that grows under the read does not hold the
+/// case from its start, and it asks the interrupt ahead of each block of the digest's reader.
+///
+/// # Errors
+///
+/// `evidence_digest` returns the error of the status read or of a read, and an error of the kind
+/// `UnexpectedEof` where the file ended short of the reported length: such a digest would be of
+/// bytes that no reading of the file's length held together.
+fn evidence_digest(file: &File, interrupt: &Interrupt) -> io::Result<Result<String, i32>> {
+    let length = file.metadata()?.len();
+    let mut captured = Captured {
+        file,
+        left: length,
+        interrupt,
+        stopped: None,
+    };
+    let digest = crate::guest_binder::sha256(&mut captured);
+    if let Some(signal) = captured.stopped {
+        return Ok(Err(signal));
+    }
+    let digest = digest?;
+    if captured.left != 0 {
+        let read = length - captured.left;
+        let short = format!("it ended at {read} of {length} bytes");
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, short));
+    }
+    Ok(Ok(digest))
+}
+
+/// The reader of [`evidence_digest`]: `left` is what remains of the captured length, and
+/// `stopped` the signal that ended the read.
+struct Captured<'a> {
+    file: &'a File,
+    left: u64,
+    interrupt: &'a Interrupt,
+    stopped: Option<i32>,
+}
+
+impl Read for Captured<'_> {
+    fn read(&mut self, block: &mut [u8]) -> io::Result<usize> {
+        if let Some(signal) = self.interrupt.recorded() {
+            self.stopped = Some(signal);
+            return Err(io::Error::other("a recorded signal ended the read"));
+        }
+        let most = usize::try_from(self.left).map_or(block.len(), |left| left.min(block.len()));
+        let mut file = self.file;
+        let count = file.read(&mut block[..most])?;
+        self.left -= u64::try_from(count).unwrap_or(self.left).min(self.left);
+        Ok(count)
+    }
 }
 
 fn count(text: &Text, needle: &Text) -> usize {

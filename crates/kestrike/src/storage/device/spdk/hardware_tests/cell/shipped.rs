@@ -68,6 +68,7 @@ use crate::storage::device::connect::{
     connect_single_restart,
 };
 use crate::storage::page_coverage::page_len;
+use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::store::sim::SimStore;
 use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
@@ -228,6 +229,7 @@ pub(super) struct Seats {
     pub lines: LaidLines,
     pub changes: bool,
     pub prepares: Prepares,
+    pub ttl_ms: u32,
 }
 
 impl Seats {
@@ -243,6 +245,7 @@ impl Seats {
             lines: LaidLines::Cache,
             changes: false,
             prepares: Prepares::Authority,
+            ttl_ms: super::peer::TTL_MS,
         }
     }
 }
@@ -262,6 +265,23 @@ pub(super) struct Plan {
     shard: u32,
     /// What each listing waits, in milliseconds, and the listing period in microseconds.
     pub(super) listing: (u64, u64),
+}
+
+/// The processors of the checks: `picked`, the product's own choice, or, where the seat's set spans two memory nodes and
+/// that choice lies on the other one, as many of the set's highest processors on the owner's `node`, or all it has there.
+/// The checks read the owner's buffers, which lie on its node; the lane and its helpers may stand apart.
+pub(super) fn near(
+    picked: &[usize],
+    recovery: CpuSet,
+    node: Option<u32>,
+    node_of: impl Fn(usize) -> Option<u32>,
+) -> Vec<usize> {
+    let on = |cpu: &usize| node_of(*cpu) == node;
+    let own: Vec<usize> = recovery.cpus().filter(on).collect();
+    if node.is_none() || own.is_empty() || picked.iter().all(on) {
+        return picked.to_vec();
+    }
+    own[own.len().saturating_sub(picked.len())..].to_vec()
 }
 
 impl Plan {
@@ -327,6 +347,7 @@ impl Plan {
             keys_max: sizes.keys_max,
             object_bytes: sizes.object_bytes,
             engine_bytes: sizes.engine_bytes,
+            engine_absent: false,
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
@@ -353,7 +374,12 @@ impl Plan {
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
             Some(_) => {
-                let checks = product.body_check_cpus().to_vec();
+                let node_of = |cpu: usize| {
+                    let cpu = u32::try_from(cpu).ok();
+                    cpu.and_then(super::binding::node_of)
+                };
+                let picked = product.body_check_cpus();
+                let checks = near(picked, seats.recovery, seats.node, node_of);
                 product.seated(seats.recovery, (&checks, None), seats.node)?
             }
             None => product,
@@ -497,9 +523,23 @@ pub(super) struct Control {
     pub looks: AtomicBool,
     pub evicts: AtomicBool,
     pub written: std::sync::atomic::AtomicU64,
+    pub command: std::sync::atomic::AtomicU64,
+    pub unjournaled: AtomicBool,
+}
+
+impl Control {
+    pub(super) fn commanded(&self) {
+        let (set, kept) = (Ordering::AcqRel, Ordering::Acquire);
+        let now = super::loads::clock().unwrap_or(0);
+        let _ = (self.command).compare_exchange(0, now, set, kept);
+    }
 }
 
 impl Flags for Control {
+    fn command(&self) -> Option<u64> {
+        Some(self.command.load(Ordering::Acquire)).filter(|&at| at != 0)
+    }
+
     fn live(&self) -> bool {
         self.live.load(Ordering::Acquire)
     }
@@ -602,6 +642,7 @@ pub(super) struct Report {
     pub start_order: &'static str,
     pub start: &'static str,
     pub live_us: Option<u64>,
+    pub loaded: Option<[u64; 2]>,
     pub closed_cleanly: bool,
     pub ended_by: String,
     pub stopped: Result<(), String>,
@@ -623,6 +664,10 @@ pub(super) struct Report {
     pub commands: Vec<serde_json::Value>,
     /// For each phase, the fills that began to wait for a fill record: the growth of the owner's `PutReport::record_waits`.
     pub record_waits: Vec<serde_json::Value>,
+    /// For each phase, the growth of the owner's `PutReport::command_waits`.
+    pub command_waits: Vec<serde_json::Value>,
+    /// For each phase, the fewest free blocks of the owner's log, as [`Room`] read them.
+    pub journal_least_room: Vec<serde_json::Value>,
     /// For each phase, the datagrams the owner dropped, by the name of each `DropReason` that grew.
     pub dropped_by: Vec<serde_json::Value>,
     pub arena_bytes: u64,
@@ -709,7 +754,7 @@ fn stated(
     })
 }
 
-const REFUSALS: [&str; 32] = [
+const REFUSALS: [&str; 33] = [
     "dropped",
     "maintenance_refused",
     "serve_refused_busy",
@@ -735,6 +780,7 @@ const REFUSALS: [&str; 32] = [
     "put_reserve_refused",
     "put_failed_receive",
     "put_failed_publish",
+    "put_record_refused",
     "put_failed_timed_out",
     "put_cancelled",
     "put_failed_other",
@@ -789,6 +835,7 @@ fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         put.reserve_refused,
         put.failed_receive,
         put.failed_publish,
+        put.record_refused,
         put.failed_timed_out,
         put.cancelled,
         put.failed_other,
@@ -813,25 +860,65 @@ const BUSY: &str = "Unavailable";
 fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     duties: Open,
-) -> (bool, serde_json::Value) {
+) -> (bool, Option<(u64, u64)>, serde_json::Value) {
     let read = (owner.storage()).with_suffix(|log| {
         let floor = log.turning().unwrap_or(log.recorded().start);
         let used = log.head().saturating_sub(floor);
-        (log.is_open(), log.head(), log.durable(), used)
+        (log.is_open(), log.durable(), used, free(log), log.head())
     });
     match read {
-        Ok((open, head, durable, used)) => {
+        Ok((open, durable, used, free, head)) => {
             let stated = serde_json::json!({
                 "open": open,
                 "blocks_in_use": used,
+                "blocks_free": free.map(|(_, free)| free),
                 "blocks_sealed": head,
                 "blocks_durable": durable,
                 "duties": format!("{duties:?}"),
             });
-            (open && duties == Open::Opened, stated)
+            (open && duties == Open::Opened, free, stated)
         }
-        Err(CaptureError::Unavailable) => (false, serde_json::json!({"unread": BUSY})),
-        Err(error) => (false, serde_json::json!({"unread": format!("{error:?}")})),
+        Err(CaptureError::Unavailable) => (false, None, serde_json::json!({"unread": BUSY})),
+        Err(error) => {
+            let unread = serde_json::json!({"unread": format!("{error:?}")});
+            (false, None, unread)
+        }
+    }
+}
+
+/// The head of an open log and the free blocks between it and the log's capacity.
+fn free(log: &SuffixLog) -> Option<(u64, u64)> {
+    log.headroom().map(|(free, _)| (log.head(), free))
+}
+
+/// The fewest free blocks of the owner's log in a phase.
+///
+/// The log's head and its capacity only rise while it is open, and a checkpoint's settled floor raises the capacity.
+/// The room is therefore least right ahead of such a rise, where neither end of a phase shows it. Each look holds the
+/// head it reads against the capacity of the look before: a block sealed behind the rise counts as one ahead of it, so
+/// the stated room is never above the true one, and below it by what the owner seals between two looks at the most.
+#[derive(Default)]
+pub(super) struct Room {
+    capacity: Option<u64>,
+    least: Option<u64>,
+}
+
+impl Room {
+    /// Takes one reading of [`free`]. A log that is not open has no capacity to hold the next head against.
+    pub(super) fn looked(&mut self, read: Option<(u64, u64)>) {
+        self.capacity = read.map(|(head, free)| {
+            let capacity = head.saturating_add(free);
+            let before = self.capacity.unwrap_or(capacity).min(capacity);
+            let free = before.saturating_sub(head);
+            self.least = Some(self.least.map_or(free, |least| least.min(free)));
+            capacity
+        });
+    }
+
+    /// Takes the reading at a phase's end and states the phase's least. The next phase begins with that reading.
+    pub(super) fn closed(&mut self, read: Option<(u64, u64)>) -> serde_json::Value {
+        self.looked(read);
+        std::mem::replace(&mut self.least, read.map(|(_, free)| free)).into()
     }
 }
 
@@ -1243,6 +1330,18 @@ fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     Ok((HostGate::serving(), StandbyGate::qualified()))
 }
 
+/// The host's answer to whether this lab build was built on it, ahead of the run's first device.
+#[cfg(all(kestrike_lab, not(test)))]
+pub(super) fn built_here() -> Result<(), String> {
+    let asked = crate::host::BuiltHere::ask(&crate::bind::Host::system());
+    asked.map(drop).map_err(|refused| refused.to_string())
+}
+
+#[cfg(not(all(kestrike_lab, not(test))))]
+pub(super) fn built_here() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(all(kestrike_lab, not(test)))]
 fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     let admitted = local.lock.admitted_binding(local.host, local.metadata);
@@ -1250,7 +1349,8 @@ fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     if assignment.fields().content != crate::failover::assignment::Content::Format {
         return Err("the assignment gives no permission to format".to_owned());
     }
-    let qualification = crate::host::LabQualification::new(&assignment);
+    let here = crate::host::BuiltHere::ask(local.host).map_err(|refused| refused.to_string())?;
+    let qualification = crate::host::LabQualification::new(&assignment, here);
     Ok((
         HostGate::lab(&qualification),
         StandbyGate::lab(&qualification),
@@ -1304,6 +1404,25 @@ fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Re
     }
 }
 
+/// The store retains the committed bump even if `Session::activate` or `Client::drop_checkpoint` returns `Err`.
+pub(super) fn uncheckpointed(plan: &Plan, (store, marks): (&Behind, &Marks)) -> Result<(), String> {
+    let shard = Shard::new(plan.shard).ok_or("the shard")?;
+    let unopened = |error: std::io::Error| format!("the store's client: {error}");
+    let log = marks.log().map_err(unopened)?;
+    let mut client = Client::open(store.clone(), log).map_err(unopened)?;
+    let refused = |step: &str, error: &dyn std::fmt::Debug| format!("{step}: {error:?}");
+    let read = client.read::<ShardRecord>(Key::Shard(shard));
+    let read = read.map_err(|error| refused("the shard record", &error))?;
+    let named = read.value().checkpoint;
+    let named = named.ok_or("the shard record names no checkpoint")?;
+    let bumped = client.bump(&read).map_err(|error| refused("the bump", &error))?;
+    let read = bumped.committed().clone();
+    let session = crate::storage::Session::activate(bumped);
+    let session = session.map_err(|error| refused("the session", &error))?;
+    let dropped = client.drop_checkpoint(&read, &session, named);
+    dropped.map(drop).map_err(|error| refused("the checkpoint's drop", &error))
+}
+
 /// One life of the product's owner. An owner of shared reach fences by reservations through a connector that takes no
 /// admission; an owner of single reach is admitted ahead of its bump.
 pub(super) fn life<'s, 'a, 'm, 'l, P, V, T>(
@@ -1314,6 +1433,7 @@ where
     V: Device<'a, P> + 'a,
     T: Datagrams<'a>,
 {
+    parts.control.commanded();
     let (plan, storage, arena, device) = (parts.plan, parts.storage, parts.arena, parts.device);
     let (depth, grant) = (plan.product().depth(), plan.product().grant());
     let joined = Joined::default();
@@ -1374,6 +1494,8 @@ where
     } = parts;
     let (gate, standby) = gates(&local)?;
     let (product, mapped) = (plan.product(), plan.mapped());
+    let payload = product.layout().units * crate::storage::IO_UNIT as u64;
+    super::seconds::payload_from(Some(payload));
     let volume = VolumeId::new(&mapped.volume).ok_or("the volume's ID names no record")?;
     let holder = Holder {
         volume,
@@ -1538,11 +1660,15 @@ where
     let (passes, stood) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let driven = RefCell::new(Vec::new());
     let mut passed = Passed::default();
+    let (rooms, mut room) = (RefCell::new(Vec::new()), Room::default());
     let waits = RefCell::new(Vec::new());
     let mut waits_before = 0_u64;
+    let held = RefCell::new(Vec::new());
+    let mut held_before = 0_u64;
     let drops = RefCell::new(Vec::new());
     let mut drops_before = [0_u64; DropReason::COUNT];
     let live_us = Cell::new(None::<u64>);
+    let loaded = Cell::new(None::<[u64; 2]>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
     let totals = RefCell::new(serde_json::Value::Null);
@@ -1591,6 +1717,10 @@ where
                 if counted.turns == 0 {
                     live_us.set(Some(done.saturating_sub(began) / 1_000));
                     checkers.set(owner.body_check_threads());
+                    let pool = owner.storage().pool_report().and_then(|pool| pool.ledger);
+                    let held = pool.map(|pool| pool.slots.resident as u64);
+                    let put = owner.recovery_report().warm.installed;
+                    loaded.set(held.map(|held| [held, put]));
                     held_back.replace(joined.page.take().map(HeldBack::over));
                     control.live.store(true, Ordering::Release);
                 }
@@ -1623,7 +1753,8 @@ where
                 passed.turned(pass, done / 1_000);
                 let asked = control.phase.load(Ordering::Acquire);
                 let read = (asked != phase).then(|| journal(owner, duties.open()));
-                if let Some((open, logged)) = read.filter(|(_, logged)| logged["unread"] != BUSY) {
+                if let Some((open, free, logged)) = read.filter(|(.., logged)| logged["unread"] != BUSY)
+                {
                     records = true;
                     let spent = [
                         counted.busy_ns,
@@ -1665,12 +1796,15 @@ where
                         );
                         evicted_before = evicted;
                     }
-                    let waited = owner.put_report().record_waits;
+                    let puts = owner.put_report();
+                    let (waited, without) = (puts.record_waits, puts.command_waits);
                     if phase != 0 {
                         let share = waited.saturating_sub(waits_before);
                         placed(phase as usize - 1, share.into(), &mut waits.borrow_mut());
+                        let share = without.saturating_sub(held_before);
+                        placed(phase as usize - 1, share.into(), &mut held.borrow_mut());
                     }
-                    waits_before = waited;
+                    (waits_before, held_before) = (waited, without);
                     let dropped = owner.report().dropped_by;
                     if phase != 0 {
                         let grown = DROPS.iter().filter_map(|&reason| {
@@ -1684,7 +1818,9 @@ where
                     drops_before = dropped;
                     hashed_before = (tag, crc);
                     let span = passed.closed();
+                    let least = room.closed(free);
                     if phase != 0 {
+                        placed(phase as usize - 1, least, &mut rooms.borrow_mut());
                         placed(phase as usize - 1, span, &mut passes.borrow_mut());
                         placed(phase as usize - 1, standing(owner), &mut stood.borrow_mut());
                     }
@@ -1697,11 +1833,15 @@ where
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
                 }
-                if !control.journal.load(Ordering::Relaxed) && now.saturating_sub(looked) >= LOOK_US
-                {
-                    looked = now;
-                    let (open, _) = journal(owner, duties.open());
-                    control.journal.store(open, Ordering::Release);
+                if now.saturating_sub(looked) >= LOOK_US {
+                    (looked, records) = (now, true);
+                    if let Ok(read) = owner.storage().with_suffix(|log| free(log)) {
+                        room.looked(read);
+                    }
+                    if !control.journal.load(Ordering::Relaxed) {
+                        let (open, ..) = journal(owner, duties.open());
+                        control.journal.store(open, Ordering::Release);
+                    }
                 }
                 if cfg!(test) {
                     let commands = owner.put_report().write_commands;
@@ -1720,6 +1860,7 @@ where
                     let (volume, put) = (owner.volume_report(), owner.put_report());
                     *totals.borrow_mut() = serde_json::json!({
                         "received": base.received,
+                        "run_fragments": base.run_fragments,
                         "sent": base.sent,
                         "requests": serve.requests,
                         "completed": serve.completed,
@@ -1730,7 +1871,7 @@ where
                         "maintained": base.maintained,
                         "evicted": base.maintenance_evicted,
                     });
-                    let (open, logged) = journal(owner, duties.open());
+                    let (open, _, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                     *dutied.borrow_mut() = logged.to_string();
                 }
@@ -1867,6 +2008,7 @@ where
         start_order: START_ORDER,
         start: opening.get(),
         live_us: live_us.get(),
+        loaded: loaded.get(),
         closed_cleanly: matches!(exit, Exit::Stopped) && stopped.is_ok(),
         ended_by: format!("{exit:?}"),
         stopped,
@@ -1884,6 +2026,7 @@ where
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
             "large_prepares": seats.prepares.word(),
+            "ttl_s": seats.ttl_ms / 1000,
             "node": seats.node,
         }),
         work,
@@ -1895,6 +2038,8 @@ where
         hits_hashed: hashed.take(),
         evicted: evictions.take(),
         record_waits: waits.take(),
+        command_waits: held.take(),
+        journal_least_room: rooms.take(),
         dropped_by: drops.take(),
         passes: passes.take(),
         stood: stood.take(),
@@ -2313,6 +2458,7 @@ fn driven(
     let policy = DmaPolicy {
         allow_no_iommu: no_iommu_allowed(),
     };
+    control.commanded();
     let registered = ArenaRegistration::register(custody.env, &arena, policy);
     let registration = match registered {
         Ok(registration) => registration,

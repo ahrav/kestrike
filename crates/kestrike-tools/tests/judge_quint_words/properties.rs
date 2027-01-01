@@ -12,7 +12,7 @@ use super::observed::{made, quoted, snapshot, started};
 /// Each model under `quint/` with the names `properties` prints for it: the property of each
 /// passing, unmutated check or simulation of the model's family, and each name of the model that
 /// such a property reaches through its conjuncts.
-const MODELS: [(&str, &[&str]); 59] = [
+const MODELS: [(&str, &[&str]); 61] = [
     (
         "allowance.qnt",
         &[
@@ -75,6 +75,7 @@ const MODELS: [(&str, &[&str]); 59] = [
             "NoAckBeforeAuthoritative",
             "NoAdoptionFromUnknown",
             "NoCoveredResidency",
+            "SparedIsAdmitted",
             "safety",
         ],
     ),
@@ -83,8 +84,11 @@ const MODELS: [(&str, &[&str]); 59] = [
         &[
             "CreationReturnsItsOwnRecord",
             "OneAttachForLife",
+            "OneShardPerVolume",
             "PagesBeforeTheShard",
+            "ShardNamesItsVolume",
             "WitnessMeansRecorded",
+            "firstSafety",
             "safety",
         ],
     ),
@@ -212,6 +216,20 @@ const MODELS: [(&str, &[&str]); 59] = [
         ],
     ),
     (
+        "following.qnt",
+        &[
+            "equalPairIsOwn",
+            "followsNeverFall",
+            "hitReadsItsOwnWrite",
+            "leaderMayFollow",
+            "oneHostServes",
+            "progress",
+            "removedStaysRemoved",
+            "safety",
+            "tenureTakenOnce",
+        ],
+    ),
+    (
         "gate.qnt",
         &[
             "AdmitsExactlyOnce",
@@ -238,6 +256,7 @@ const MODELS: [(&str, &[&str]); 59] = [
         "joins.qnt",
         &[
             "AcksAgree",
+            "CoveredExcluded",
             "DropCovered",
             "ExclusionCovered",
             "FloorBelowReachable",
@@ -262,6 +281,7 @@ const MODELS: [(&str, &[&str]); 59] = [
             "RemovalLegal",
             "ReuseAtZero",
             "RevokedNeverPublishes",
+            "SparedLiesAbove",
             "UnitsConserved",
             "safety",
         ],
@@ -312,6 +332,7 @@ const MODELS: [(&str, &[&str]); 59] = [
             "retiredIsLost",
             "safety",
             "spareReadUnheld",
+            "withdrawnSafety",
         ],
     ),
     (
@@ -435,6 +456,7 @@ const MODELS: [(&str, &[&str]); 59] = [
     (
         "put.qnt",
         &[
+            "GrantNeedsStandingRecord",
             "HeaderLast",
             "PublishedClientBytes",
             "PublishedComplete",
@@ -592,6 +614,7 @@ const MODELS: [(&str, &[&str]); 59] = [
             "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
             "DamageFromFault",
+            "DrainLossAccountsDamage",
             "DrainedEntryRetained",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
@@ -635,6 +658,17 @@ const MODELS: [(&str, &[&str]); 59] = [
             "TailIsWrittenOnce",
             "UnitWaitsForItsWrites",
             "progress",
+            "safety",
+        ],
+    ),
+    (
+        "tails.qnt",
+        &[
+            "HitServesItsOwnBytes",
+            "JournalNamesTheIndex",
+            "LostIsAMiss",
+            "SoundObjectIsServed",
+            "StopCountsItsLosses",
             "safety",
         ],
     ),

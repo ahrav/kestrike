@@ -1,18 +1,22 @@
 //! The observer log of one episode. Under an exclusive lock, [`Observer::append`] counts the log's
 //! nonblank lines, numbers its event one past that count unless a caller's `ordinal` field replaces
-//! the number, and writes the event and a line feed behind the log's last byte.
+//! the number, and writes the event and a line feed behind the log's last byte; a log that holds
+//! text and does not end at a line boundary refuses the append, which then writes nothing. Every
+//! open of the log waits on no FIFO and takes a regular file alone, and every read of it stops at
+//! the host module's budget of a log: a longer log is refused whole.
 
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::clock::Clocks;
+use super::facts::LOG_BYTES;
 use crate::fixtures::close;
 use crate::host_stop::{Interrupted, Record};
 use crate::json::{self, Integer, Object, Value};
@@ -53,11 +57,11 @@ struct Log {
 pub enum ObserverError {
     /// Making the log's directory and its parents failed.
     Directory(io::Error),
-    /// Opening the log failed, a link at its name included, or the opened log cannot seek, as a FIFO
-    /// cannot.
+    /// Opening the log failed, a link at its name included, or the opened log is no regular file:
+    /// a directory by `EISDIR`, and every other entry, as a FIFO, by `ESPIPE`.
     Open(io::Error),
     /// A lock attempt failed other than by a lock another holder keeps, or the unlock failed behind a
-    /// read that gave its text or behind an append's write; the append's line then stands in the log.
+    /// read that gave its text.
     Lock(io::Error),
     /// Another holder kept the lock until the deadline; `errno` is the refused attempt's.
     Held {
@@ -74,6 +78,12 @@ pub enum ObserverError {
     Undecodable {
         log: Text,
     },
+    /// The log holds more than `most` bytes, the reader's budget of a log; none of it is read as
+    /// the log, and an append writes nothing.
+    TooLong {
+        log: Text,
+        most: usize,
+    },
     /// A nonempty line of a read is no JSON value.
     Malformed {
         log: Text,
@@ -84,11 +94,25 @@ pub enum ObserverError {
         log: Text,
         error: json::Error,
     },
+    /// The log under an append holds text and does not end at a line boundary, so an event
+    /// written behind it would join its last line; nothing is written.
+    Unterminated {
+        log: Text,
+    },
     /// Reading [`NODE`] failed.
     Node(io::Error),
-    /// Writing the event's line, or closing the log after it, failed; the line may stand whole, in part
-    /// or not at all.
+    /// Writing the event's line failed; the line may stand in part or not at all.
     Write(io::Error),
+    /// The unlock or the close failed behind an append's write, which took every byte of the
+    /// event's line with its line feed. It says nothing of a sync, or of what stood in the log
+    /// ahead of the line. It holds the event of that line, as the append returns it where no
+    /// step fails, so a caller that takes the line for the event it recorded has the event
+    /// with no read of the log, and the failed step's error, [`ObserverError::Lock`] for the
+    /// unlock and [`ObserverError::Write`] for the close. It is written by that error's words.
+    Written {
+        event: Object,
+        error: Box<ObserverError>,
+    },
     /// A field nests arrays and objects so deep that the event's line would pass [`json::MAX_DEPTH`],
     /// which a read refuses; nothing is written.
     Depth {
@@ -137,14 +161,24 @@ impl fmt::Display for ObserverError {
             Self::Clock(error) => write!(f, "the monotonic clock cannot be read: {error}"),
             Self::Read(error) => write!(f, "the observer log cannot be read: {error}"),
             Self::Undecodable { log } => write!(f, "the observer log {log} is no UTF-8"),
+            Self::TooLong { log, most } => {
+                write!(f, "the observer log {log} is longer than {most} bytes")
+            }
             Self::Malformed { log, error } => {
                 write!(f, "the observer log {log} is malformed: {error}")
             }
             Self::Line { log, error } => {
                 write!(f, "a line of the observer log {log} is no JSON: {error}")
             }
+            Self::Unterminated { log } => {
+                write!(
+                    f,
+                    "the observer log {log} ends in a line that no line feed ends"
+                )
+            }
             Self::Node(error) => write!(f, "{NODE} cannot be read: {error}"),
             Self::Write(error) => write!(f, "the observer log cannot be written: {error}"),
+            Self::Written { error, .. } => write!(f, "{error}"),
             Self::Depth { key } => write!(
                 f,
                 "the observer event's field {} would nest the event's line past {} levels",
@@ -219,8 +253,18 @@ impl Observer {
         self.log.as_ref().map(|log| log.path.as_path())
     }
 
+    /// This observer with `unlock` in the place of [`File::unlock`], for a case of another module
+    /// that makes an unlock fail behind an append's write.
+    #[cfg(test)]
+    pub(crate) fn unlocking(mut self, unlock: fn(&File) -> io::Result<()>) -> Self {
+        self.unlock = unlock;
+        self
+    }
+
     /// Every event of the log, in order, from one read under the shared lock: the nonempty lines, split
     /// at Python's line boundaries once `\r\n` and `\r` read as `\n`. No log and an absent file give none.
+    /// The open does not wait on a FIFO, and an entry at the log's name that is no regular file is
+    /// refused by [`ObserverError::Open`].
     /// Behind the read, whatever it gave, this function unlocks through the log's descriptor, then
     /// closes the log once, and parses lines only after a successful unlock and close. An unlock that
     /// succeeds ends the lock for every copy of that descriptor, a forked child's included. A close
@@ -232,7 +276,7 @@ impl Observer {
     ///
     /// [`ObserverError::Open`], the shared lock's [`ObserverError::Lock`], [`ObserverError::Held`],
     /// [`ObserverError::Interrupted`] and [`ObserverError::Clock`], [`ObserverError::Read`] for a failed
-    /// read or close, [`ObserverError::Undecodable`] for invalid UTF-8, [`ObserverError::Lock`] for a
+    /// read or close, [`ObserverError::TooLong`] for a log past [`LOG_BYTES`], [`ObserverError::Undecodable`] for invalid UTF-8, [`ObserverError::Lock`] for a
     /// failed unlock behind a read that gave its text, and [`ObserverError::Malformed`] for the first
     /// nonempty line that fails to parse as JSON.
     pub fn events(
@@ -249,7 +293,7 @@ impl Observer {
             Err(error) => return Err(ObserverError::Open(error)),
         };
         let held = self.lock(&file, Share::Shared, log, clocks, record)?;
-        let read = read_text(&file, log);
+        let read = read_text(&file, log, LOG_BYTES);
         let unlocked = held.release();
         let closed = close(file);
         let text = settled(read, unlocked, closed)?;
@@ -269,14 +313,16 @@ impl Observer {
     /// Appends one event and returns it, or returns none when there is no log. A field whose nesting
     /// would pass [`json::MAX_DEPTH`] in the event's line refuses the append before anything is made.
     /// The directory is made with its parents; the log is opened for reading and appending, made with
-    /// mode 0644 when absent, refused when it cannot seek, and locked exclusively. The event's
+    /// mode 0644 when absent, refused where it is no regular file, and locked exclusively. A log
+    /// that holds text and does not end at a line boundary, a line feed or a carriage return, refuses
+    /// the append with [`ObserverError::Unterminated`] ahead of the parse of its lines. The event's
     /// `ordinal` is one past the count of nonblank lines after `\r\n` and a lone `\r` are normalized to
     /// `\n`;
     /// `monotonic_ns`, `wall_diagnostic` and `host` are read under the lock. The event holds `episode`,
     /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then each member of `fields`,
     /// which takes the place of a member of the same key, `ordinal` included. The line is the event as
-    /// `json.dumps(event, sort_keys=True)` writes it, and a newline, written after the log's last byte
-    /// whatever that byte is. Behind the write this function unlocks through the log's descriptor,
+    /// `json.dumps(event, sort_keys=True)` writes it, and a newline, written after the log's last byte,
+    /// which ends a line or is absent. Behind the write this function unlocks through the log's descriptor,
     /// which on success ends the lock for every copy of that descriptor, a forked child's included;
     /// then the log is closed once and the close checked, and nothing is synced. An error behind the
     /// lock's taking returns as it is: the unlock is attempted before the descriptor closes, and its
@@ -285,9 +331,13 @@ impl Observer {
     /// # Errors
     ///
     /// [`ObserverError::Depth`], the directory, the open, the lock, the read,
-    /// [`ObserverError::Undecodable`], [`ObserverError::Line`] for the first nonblank line that is no
-    /// JSON value, the clock, [`NODE`]'s read, the write, [`ObserverError::Lock`] for a failed unlock
-    /// behind the write, which returns ahead of the close and leaves the line in the log, and the close.
+    /// [`ObserverError::TooLong`] for a log past [`LOG_BYTES`],
+    /// [`ObserverError::Undecodable`], [`ObserverError::Unterminated`], [`ObserverError::Line`] for
+    /// the first nonblank line that is no
+    /// JSON value, the clock, [`NODE`]'s read, the write, and [`ObserverError::Written`] behind a
+    /// write that took the whole line, with the event of that line: over
+    /// [`ObserverError::Lock`] for a failed unlock, which returns ahead of the close, and over
+    /// [`ObserverError::Write`] for a failed close.
     ///
     /// The calling process must ignore `SIGXFSZ`, so that a write past the soft file size limit fails
     /// with `EFBIG`. A write that stores part of the line before it fails leaves that part in the log.
@@ -404,7 +454,7 @@ impl Observer {
         if let Some(parent) = log.path.parent() {
             fs::create_dir_all(parent).map_err(ObserverError::Directory)?;
         }
-        let mut file = log
+        let file = log
             .open(
                 OpenOptions::new()
                     .read(true)
@@ -413,11 +463,16 @@ impl Observer {
                     .mode(0o644),
             )
             .map_err(ObserverError::Open)?;
-        file.stream_position().map_err(ObserverError::Open)?;
         let held = self.lock(&file, Share::Exclusive, log, clocks, record)?;
+        let text = read_text(&file, log, LOG_BYTES)?;
+        if !text.is_empty() && !text.ends_with('\n') {
+            return Err(ObserverError::Unterminated {
+                log: log.text.clone(),
+            });
+        }
         let mut count: usize = 0;
         let mut earlier = Vec::new();
-        for line in read_text(&file, log)?.split('\n') {
+        for line in text.split('\n') {
             if strip_str(line).is_empty() {
                 continue;
             }
@@ -460,9 +515,17 @@ impl Observer {
         // line.
         record.read().map_err(ObserverError::Interrupted)?;
         Write::write_all(&mut &file, line.as_bytes()).map_err(ObserverError::Write)?;
-        held.release().map_err(ObserverError::Lock)?;
-        close(file).map_err(ObserverError::Write)?;
-        Ok(Some(event))
+        let ended = match held.release() {
+            Ok(()) => close(file).map_err(ObserverError::Write),
+            Err(error) => Err(ObserverError::Lock(error)),
+        };
+        match ended {
+            Ok(()) => Ok(Some(event)),
+            Err(error) => Err(ObserverError::Written {
+                event,
+                error: Box::new(error),
+            }),
+        }
     }
 
     /// `frontier` maps each other role of this profile among `earlier` to its last ordinal. For an
@@ -589,9 +652,23 @@ impl Observer {
 }
 
 impl Log {
-    /// Opens the log with `options` and `O_NOFOLLOW`, so a link at its name is refused.
+    /// Opens the log with `options` and `O_NOFOLLOW`, so a link at its name is refused, and with
+    /// `O_NONBLOCK | O_NOCTTY`, so the open of a FIFO does not wait for the other end and a
+    /// terminal's open leaves the process's controlling terminal as it was. The opened descriptor
+    /// decides what stands there: a directory is refused with `EISDIR` and every other entry that
+    /// is no regular file, a FIFO among them, with `ESPIPE`. An open with `O_NONBLOCK` fails at
+    /// once with `EWOULDBLOCK` where another process holds a lease on the file that the open
+    /// conflicts with, where a blocking open waited for the lease to break: a write lease
+    /// conflicts with every open, and a read lease lets an open for reading alone through.
     fn open(&self, options: &mut OpenOptions) -> io::Result<File> {
-        options.custom_flags(libc::O_NOFOLLOW).open(&self.path)
+        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY;
+        let file = options.custom_flags(flags).open(&self.path)?;
+        let kind = file.metadata()?.file_type();
+        match (kind.is_file(), kind.is_dir()) {
+            (true, _) => Ok(file),
+            (_, true) => Err(io::Error::from_raw_os_error(libc::EISDIR)),
+            _ => Err(io::Error::from_raw_os_error(libc::ESPIPE)),
+        }
     }
 }
 
@@ -694,10 +771,20 @@ fn settled(
     read
 }
 
-/// The whole file from its start as UTF-8, with `\r\n` and `\r` read as `\n`.
-fn read_text(mut file: &File, log: &Log) -> Result<String, ObserverError> {
+/// The file from its start as UTF-8, with `\r\n` and `\r` read as `\n`, through a read that stops
+/// one byte past `most`: a log of more bytes is [`ObserverError::TooLong`], whatever it holds.
+fn read_text(file: &File, log: &Log, most: usize) -> Result<String, ObserverError> {
+    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(ObserverError::Read)?;
+    file.take(past)
+        .read_to_end(&mut bytes)
+        .map_err(ObserverError::Read)?;
+    if bytes.len() > most {
+        return Err(ObserverError::TooLong {
+            log: log.text.clone(),
+            most,
+        });
+    }
     String::from_utf8(bytes)
         .map(newlines)
         .map_err(|_| ObserverError::Undecodable {
