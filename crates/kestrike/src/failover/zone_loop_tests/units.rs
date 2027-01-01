@@ -1466,8 +1466,10 @@ struct TickRead {
     /// The attach calls that the zone double takes in the tick's actuation, by volume and instance.
     calls: Vec<(VolumeId, InstanceId)>,
     fifth: (ShardState, Option<Blocker>),
+    /// Whether shard 5 holds a slot in flight in the store whose entry, where it has one, is not closed.
+    fifth_in_flight: bool,
     /// Whether shard 5 needs a start, by the survey's evidence and the store: its record names a standby whose host
-    /// reads lost, and the shard has no slot in flight whose entry, where it has one, is not closed.
+    /// reads lost, and the shard has no such slot.
     needs_fifth: bool,
     /// Whether the plan reserves a host for shard 5.
     reserves_fifth: bool,
@@ -1654,6 +1656,7 @@ fn read_tick(cell: &Cell, survey: &Survey, owner: Host) -> TickRead {
             .collect(),
         calls: Vec::new(),
         fifth: (plan.shards[4].state, plan.shards[4].blocker),
+        fifth_in_flight,
         needs_fifth: fifth_lost && !fifth_in_flight,
         reserves_fifth: (plan.steps.iter())
             .any(|step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(5))),
@@ -1694,14 +1697,19 @@ fn first_stuck(run: &Silence) -> Option<(usize, usize)> {
     run.ticks.iter().enumerate().find_map(stuck)
 }
 
-/// Holds that no slot of the four holds a unit from the first tick that reads the owner other than live on, and
-/// that from there on shard 5 is reserved in each tick in which it needs a start and in no other, since a unit is
-/// free in each. The first of those ticks reads its need as `need`.
+/// Holds that no slot of the four holds a unit from the first tick that reads the owner other than live on, that the
+/// plan counts shard 5's slot in flight alone, and that from there on shard 5 is reserved in each tick in which it
+/// needs a start and in no other, since a unit is free in each. The first of those ticks reads its need as `need`.
 fn leaves_the_units(tick: usize, run: &Silence, need: Need) {
     for read in run.behind() {
         assert_eq!(
             read.held[..4],
             [false; 4],
+            "silent from tick {tick}: {read:?}"
+        );
+        assert_eq!(
+            read.inflight,
+            usize::from(read.fifth_in_flight),
             "silent from tick {tick}: {read:?}"
         );
         assert_eq!(
