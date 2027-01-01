@@ -219,6 +219,10 @@ pub(super) enum Plant {
     Unconfigured,
     /// The environment stage refuses its configuration, and the kernel then refuses the unmap of the arena's release.
     UnconfiguredUnmappable,
+    /// The environment stage refuses with its timers' failure, as an initialization does behind a native step that returned 0 and the environment's finalizer.
+    TimersFailed,
+    /// The environment stage refuses with another core than the configured one, as an initialization does behind a native step that returned 0 and its two finalizers.
+    OtherCore,
     /// The port's attach, where the script fails it, refuses with this error of the port's own, as the attach of a recorded interface does: a qualification's error ahead of the driver's configure, or a native step's behind it.
     Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
@@ -805,7 +809,15 @@ impl Stages<TestPlatform> for Scripted {
             }
         }
         if refused {
-            return Err(EnvError::Init(-libc::ENOMEM));
+            // Where the script plants one of the initialization's own refusals behind a native step that returned 0, it stands in the failed step's place.
+            return Err(match self.script.plant.get() {
+                Some(Plant::TimersFailed) => EnvError::Timers(-libc::ENOMEM),
+                Some(Plant::OtherCore) => EnvError::Core {
+                    expected: CORE,
+                    found: CORE + 1,
+                },
+                _ => EnvError::Init(-libc::ENOMEM),
+            });
         }
         self.script.card.probed();
         for listed in self.script.listed.borrow().iter() {
