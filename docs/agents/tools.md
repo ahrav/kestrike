@@ -422,9 +422,11 @@ On Linux with glibc, each process of `tools`, a case that is started again inclu
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
 executable:
 
-- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
-  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
-  to the kernel a free top of that size or more.
+- `mallopt` fixes the trim threshold at 128 KiB, glibc's built-in default, in the place of a value
+  the environment gave. The call ends glibc's raising of the mmap and trim thresholds at the free of
+  a large mapped block. Not every later free tries a trim, and a trim can return nothing: the module
+  text of `crates/kestrike-tools/src/restart/watcher.rs`, which fixes the same threshold for the
+  library's test executable, says which frees try one.
 - A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
   makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
 
@@ -7755,7 +7757,9 @@ and a guard returns each mode to 0700 ahead of the scratch tree's removal. One c
 the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
 path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
 row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
-0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
+0600 directory fail on Linux where the lookup is taken out of `bound` of
+`crates/kestrike-tools/src/fis_controller/bound.rs`, which `resolved_by` calls and which the fault
+controller's close-out calls for the hardware manifest's path.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints and the script's `LISTED` to the tool's, the lines of `archives` and the
 digest of `patches` to the host's `sha256sum`, `apply` to a Git tree of its own and the answer of
