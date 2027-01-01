@@ -251,10 +251,15 @@ fn released<'e>(
 /// among the entry's `observed`, `killed` and `ready`, which the order judge reads, one event of
 /// each name, under `observed` and equal to the log's in every member. And it holds the start
 /// event, the two observations and the exit event to the word of
-/// the run that the lane writes into each of its events and into the receipt's directory. A
-/// caller of the pass alone, as
-/// [`judge_launch`](super::judge_launch) is, reads no log and has the entry's word for the
-/// release.
+/// the run that the lane writes into each of its events and into the receipt's directory.
+///
+/// The command `hardware-lane judge` alone holds a run to its files, so it is the one caller
+/// whose credit of a release rests on a run. A caller of the pass with a decoded receipt alone,
+/// as [`judge_launch`](super::judge_launch) and each importer of a receipt is, reads no log and
+/// is held to the receipt's own members. For a release that is the entry's word twice over:
+/// the two events under a null are the receipt's copies, and an entry whose `mappings_after`
+/// is the recorded digest passes with no event of a release at all, which the command refuses
+/// beside the run's files. Such a caller takes no release as shown by the pass.
 ///
 /// The rule compares two reads by path and holds no more than they show. It finds a file that
 /// differs at the lane's second read. A file replaced and put back between the two reads passes it,
