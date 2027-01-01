@@ -221,7 +221,7 @@ pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> i
 /// `Ok` is no proof that the entries of `directory` stand behind the next
 /// boot: a file system whose device failed can answer so over a lost entry.
 /// A caller that holds the file it wrote asks again with [`sync_named`], and
-/// every other caller syncs with [`sync_entries`].
+/// one behind a removal or an absence syncs with [`sync_entries`].
 #[inline(always)]
 pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
     admitted(RecordStep::DirectorySync, Some(directory))?;
@@ -229,8 +229,7 @@ pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
 }
 
 /// Syncs `directory` and asks the directory itself once more
-/// ([`sync_named`]): for an entry that was removed or is absent, and for one
-/// that names a file which another descriptor wrote.
+/// ([`sync_named`]), for an entry that was removed or is absent.
 ///
 /// # Errors
 ///
@@ -242,8 +241,9 @@ pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
 }
 
 /// Asks the file system once more, right behind the sync of a directory,
-/// whether it still keeps what it was given: sets the modification time of
-/// `file`, which an entry of that directory names, to now, and syncs `file`.
+/// whether it still keeps what it was given: asks for the modification time
+/// of `file`, which an entry of that directory names, to be set to now, and
+/// for a sync of `file`.
 /// `file` is the descriptor that wrote the file, since a sync through one
 /// that was opened behind the write can answer with success over a block
 /// that the device refused. A directory has no such writer: `file` can be
@@ -251,12 +251,17 @@ pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
 /// caller made in it.
 ///
 /// A directory's sync can answer with success over an entry that the file
-/// system lost, where the device under it refused a write. On ext4 the sync
-/// of `file` tells that loss. On XFS the setting of the time tells it, and
-/// the sync behind it can answer with success again. So the answer of each
-/// call counts, and a caller takes an error of this function as it takes one
-/// of the directory's sync. `Ok` says nothing of a device that loses a block
-/// and reports no error.
+/// system lost, where the device under it refused a write. Over such losses
+/// the sync of `file` was seen to fail on ext4, and the setting of the time
+/// on XFS, where the sync behind it could succeed again. So the answer of
+/// each call counts, and a caller takes an error of this function as it
+/// takes one of the directory's sync. Where all three calls answer with
+/// success, the change stands behind the next boot as far as the device and
+/// its file system report a lost write. `Ok` says nothing of a loss that
+/// none of them reports.
+///
+/// The time can equal the one that stood, or lie ahead of it, as under a
+/// clock that was set back. No caller relies on a newer one.
 ///
 /// # Errors
 ///
@@ -272,7 +277,7 @@ pub fn sync_named(file: &File) -> io::Result<()> {
 
 /// The errno of each call of one [`sync_named`], or `None` for a call that
 /// runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Behind {
     pub(crate) time: Option<i32>,
     pub(crate) sync: Option<i32>,
@@ -385,6 +390,12 @@ pub(crate) fn scripted_run<T>(
         script.outcomes.is_empty(),
         "every scripted outcome was reached: {:?}",
         script.outcomes
+    );
+    let behind = BEHIND.take();
+    assert_eq!(
+        behind,
+        Behind::default(),
+        "a scripted call behind a sync was not made"
     );
     (result, script.reached)
 }

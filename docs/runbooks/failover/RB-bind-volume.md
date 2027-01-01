@@ -2310,11 +2310,12 @@ What the read does not see:
     - `kestrike-bind: Mappings(Io(...))` whose error is of kind `Other`, with the words
       `no record stands in <directory> and that directory's sync failed`, at a bind and at a release: an
       `--other-state-dir` holds no mappings record, and the tool's sync of that directory failed, or one of the
-      two calls behind it: the setting of the directory's modification time and a second sync, which tell an
-      entry that the first sync passed over. The tool asks
-      the three ahead of its own record, so that a record removed there with no sync behind it cannot come back
-      behind a power cut beside the record of this run. A directory on a mount that is read-only gives the line
-      at every run. A bind that prints the line wrote no driver file, no
+      two calls behind it: the setting of the directory's modification time and a second sync. The tool asks the
+      three ahead of its own record and goes on only where none fails: a record removed there with no sync
+      behind it then does not come back behind a power cut beside the record of this run, as far as the disk and
+      its file system report a lost write. The calls want a mount that can be written, and a caller who owns the
+      directory or has `CAP_FOWNER`. Without them each run that reaches this check in that directory prints the
+      line. A bind that prints the line wrote no driver file, no
       network state and no record; a release that prints it restored no device and kept its record. Run the same
       command once more, and where it prints the line again escalate to `{escalation_owner}` with the output.
     - `kestrike-bind: Mappings(OtherVersion { record: <n>, build: <m> })`, at a release and, for the record of

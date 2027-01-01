@@ -1391,9 +1391,10 @@ static size_t lined(char *pairs)
  * program's own, an entry removed and then made anew so that no entry another
  * left there is written through, synced and renamed, and the directory
  * synced. A directory's sync can succeed over an entry that a failed device
- * lost, so behind it the file's time is set and the file synced once more.
- * Returns whether the record stands: a staged entry is not left
- * behind a failure, nor a record for which one of these calls failed.
+ * lost, so behind it the file's times are set and the file synced once more.
+ * Returns whether each of these calls succeeded. Behind a failure it tries to
+ * unlink the staged entry, or the record where the rename went through, and a
+ * record whose unlink fails too can stand.
  */
 static int recorded(int state, const char *name, const char *pairs)
 {

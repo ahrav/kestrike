@@ -1313,9 +1313,13 @@ fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
-/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to one above the lowest free descriptor above 2. That leaves
-/// two free ones, of which a duplicate takes the upper alone: it takes none below 3. The two staged files take both,
-/// and each stays open until it is asked behind its directory's sync, so a duplicate for that sync fails with `EMFILE`.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2. Descriptor 0 alone is
+/// free then, and a duplicate takes none below 3. A tick with no seal fails for its duplicate of the directory ahead
+/// of its first change, so the old seal and the old document stand.
+///
+/// With the limit one higher two are free, of which a duplicate takes the upper alone. A tick with a seal takes both
+/// for its two staged files, and each stays open until it is asked behind its directory's sync, so a duplicate for
+/// that sync fails with `EMFILE`.
 #[test]
 fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
     const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
@@ -1343,20 +1347,31 @@ fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicat
         0
     );
     let free = directory.as_fd().try_clone_to_owned().unwrap();
-    let full = libc::rlimit {
-        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd() + 1).unwrap(),
-        ..limit
-    };
+    let upper = libc::rlim_t::try_from(free.as_raw_fd()).unwrap();
+    let [one, two] = [upper, upper + 1].map(|rlim_cur| libc::rlimit { rlim_cur, ..limit });
     drop(free);
     // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
     assert_eq!(unsafe { libc::close(0) }, 0);
-    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
+    // SAFETY: `one` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &one) }, 0);
+    let unsealed = publish(&directory, &json!({ "tick": 2 }), None);
+    // SAFETY: `two` is one initialized `rlimit`, and it stays inside this one-case process as well.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &two) }, 0);
+    let between = [JSON, SEALED].map(|name| fs::read(scratch.path().join(name)).unwrap());
     let duplicates = [(); 2].map(|()| directory.as_fd().try_clone_to_owned());
     let duplicates = duplicates.map(|made| made.map(drop).map_err(|error| error.raw_os_error()));
     let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
     // SAFETY: `limit` is one initialized `rlimit`.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let emfile = io::Error::from_raw_os_error(libc::EMFILE);
+    assert_eq!(
+        (unsealed.map_err(|error| error.to_string()), between),
+        (
+            Err(format!("{SEALED}: {emfile}")),
+            [b"{\n  \"tick\": 1\n}\n".to_vec(), b"sealed-1".to_vec()]
+        ),
+        "(a tick with no seal and one free descriptor, the document and the seal behind it)"
+    );
     assert_eq!(
         duplicates,
         [Ok(()), Err(Some(libc::EMFILE))],

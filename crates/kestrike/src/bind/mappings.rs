@@ -2395,14 +2395,15 @@ impl Mappings {
 
     /// Syncs `directory` through a readable descriptor of it, opened through the held one. `Ok` alone does not show
     /// that an entry of `directory` stands behind the next boot: a caller asks that of the file it wrote, behind this
-    /// call ([`sync_named`]). One that wrote no file calls [`sync_entries_in`](Self::sync_entries_in) in its place.
+    /// call ([`sync_named`]). Behind a removal or an absence [`sync_entries_in`](Self::sync_entries_in) stands in its
+    /// place.
     pub(crate) fn sync_in(directory: &HeldDirectory) -> io::Result<()> {
         Self::synced(step(RecordStep::DirectoryOpen, || directory.readable()))
     }
 
     /// Syncs `directory` as [`sync_in`](Self::sync_in) does and asks the directory itself once more behind it
-    /// ([`sync_named`]): for a removal, for an absence, and for an entry that names an earlier run's file. It sets the
-    /// directory's modification time, which the process can do as the directory's owner or as root.
+    /// ([`sync_named`]): for a removal and for an absence. It sets the directory's modification time to a given value,
+    /// which its owner or a holder of `CAP_FOWNER` can do, on a mount that can be written.
     ///
     /// # Errors
     ///
@@ -2417,8 +2418,9 @@ impl Mappings {
         super::record_step::sync_directory(&readable)
     }
 
-    /// Syncs the directory holding `path`, so a rename into it or an unlink
-    /// from it is durable.
+    /// Syncs the directory holding `path`, behind a rename into it or an unlink from it. `Ok` says that this one sync
+    /// answered with success, and not that the name's change stands behind the next boot: a caller that says so asks
+    /// the file the name leads to, or the directory, once more behind it ([`sync_named`]).
     ///
     /// # Errors
     ///

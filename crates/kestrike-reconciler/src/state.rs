@@ -147,8 +147,9 @@ pub struct State {
     handle: HeldDirectory,
 }
 
-/// Syncs the directory that holds the entry `path`, so the entry's creation is durable. The root has no parent, and
-/// for it the call returns at once.
+/// Syncs the directory that holds the entry `path`, behind the entry's creation. The root has no parent, and for it
+/// the call returns at once. `Ok` says that this one sync answered with success, and not that the entry stands behind
+/// the next boot: [`LockedState::create`] asks the directory it made once more behind it.
 fn sync_parent(path: &Path) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
@@ -216,9 +217,9 @@ impl LockedState {
         })
     }
 
-    /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent so
-    /// the directory's entry is durable, whether this call or an earlier one made it, then opens it as
-    /// [`LockedState::open`] does and asks the directory itself once more behind its parent's sync ([`sync_named`]).
+    /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent behind
+    /// the directory's entry, whether this call or an earlier one made it, then opens and locks it as
+    /// [`LockedState::open`] does and asks the directory that it locked once more behind that sync ([`sync_named`]).
     ///
     /// # Errors
     ///
@@ -232,8 +233,8 @@ impl LockedState {
         }
         sync_parent(path).map_err(StateError::Io)?;
         let state = Self::open(path)?;
-        let made = opened(path).and_then(|made| sync_named(&made));
-        made.map_err(StateError::Io)?;
+        let held = state.state.handle.as_fd().try_clone_to_owned();
+        (held.and_then(|held| sync_named(&held.into()))).map_err(StateError::Io)?;
         Ok(state)
     }
 

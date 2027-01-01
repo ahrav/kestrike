@@ -1439,13 +1439,15 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     private_to(trusted, state_dir)
 }
 
-/// `named` syncs the parent of `made`, a directory its caller created, and then `made` itself
-/// ([`sync_named`](super::sync_named)), so that a power cut keeps the name ahead
-/// of the first record in it. Where either fails it removes the empty directory, and the next call creates
-/// and syncs it again.
+/// `named` syncs the parent of `made`, a directory its caller created, and then asks `made` itself
+/// ([`sync_named`](super::sync_named)), ahead of the first record in it. It opens `made` as a directory and follows no
+/// link there. Where a call fails it tries to remove the empty directory, and the next call creates and syncs it
+/// again. The open needs the owner's read bit, as the state directory's lock does, which opens it behind this call.
 fn named(made: &Path) -> io::Result<()> {
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let synced = Mappings::sync_directory_of(made)
-        .and_then(|()| super::record_step::sync_named(&fs::File::open(made)?));
+        .and_then(|()| super::held_directory::opened_path(made.components().as_path(), flags, 0))
+        .and_then(|made| super::record_step::sync_named(&made));
     synced.inspect_err(|_| {
         let _ = fs::remove_dir(made);
     })

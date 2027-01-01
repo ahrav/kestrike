@@ -716,7 +716,8 @@ pub fn publish(
 }
 
 /// [`publish`], with its caller's `sync_named`. It is asked of the seal behind the sync that follows the seal's
-/// rename, or of the directory where the tick has no seal, and of the document behind the last sync.
+/// rename, or of the directory where the tick has no seal, and of the document behind the last sync. Each descriptor
+/// that it asks is taken ahead of the first rename or removal, so a tick that lacks one leaves both files as they stood.
 fn published(
     directory: &HeldDirectory,
     document: &Value,
@@ -726,11 +727,13 @@ fn published(
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let (json, document) = stage(directory, JSON, &text).map_err(named(JSON))?;
-    let seal = sealed
-        .map(|bytes| stage(directory, SEALED, bytes).map_err(named(SEALED)))
-        .transpose()?;
+    let sealing = match sealed {
+        Some(bytes) => stage(directory, SEALED, bytes).map(|(staged, file)| (Some(staged), file)),
+        None => (directory.as_fd().try_clone_to_owned()).map(|held| (None, held.into())),
+    };
+    let (seal, asked) = sealing.map_err(named(SEALED))?;
     match &seal {
-        Some((staged, _)) => directory
+        Some(staged) => directory
             .rename(OsStr::new(staged), OsStr::new(SEALED))
             .map_err(named(SEALED))?,
         None => match directory.unlink(OsStr::new(SEALED)) {
@@ -741,11 +744,7 @@ fn published(
         },
     }
     directory.sync().map_err(named(SEALED))?;
-    let asked = match &seal {
-        Some((_, file)) => sync_named(file),
-        None => (directory.as_fd().try_clone_to_owned()).and_then(|held| sync_named(&held.into())),
-    };
-    asked.map_err(named(SEALED))?;
+    sync_named(&asked).map_err(named(SEALED))?;
     directory
         .rename(OsStr::new(&json), OsStr::new(JSON))
         .map_err(named(JSON))?;

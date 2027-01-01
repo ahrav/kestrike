@@ -1895,7 +1895,8 @@ fn each_writer_refuses_a_foreign_entry_its_rename_installed_ahead_of_its_directo
 }
 
 /// The errno of the first call comes back with the file's time as it stood, and the second call's errno is left for the next
-/// call of the function: it did not run. A form that takes the last answer alone gives the second errno, or none.
+/// call of the function: it did not run. A form that takes the last answer alone gives the second errno, or none. The
+/// kernel refuses the sync of a pipe, so a form that makes no last sync, or drops its answer, fails there.
 #[test]
 fn sync_named_answers_its_first_error_and_makes_no_call_behind_it() {
     use super::record_step::{BEHIND, Behind, sync_named};
@@ -1915,6 +1916,14 @@ fn sync_named_answers_its_first_error_and_makes_no_call_behind_it() {
     assert_eq!(
         answers,
         [(Err(time), true), (Err(sync), false), (Ok(()), false)]
+    );
+    let (pipe, _writer) = std::io::pipe().unwrap();
+    let pipe = fs::File::from(std::os::fd::OwnedFd::from(pipe));
+    let refused = sync_named(&pipe).map_err(|error| error.raw_os_error());
+    assert_eq!(
+        refused,
+        Err(Some(libc::EINVAL)),
+        "a pipe takes a time and no sync"
     );
 }
 

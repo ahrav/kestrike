@@ -1135,7 +1135,8 @@ fn a_failed_write_over_another_writer_s_file_is_not_reported_as_this_run_s_publi
 /// file, syncs its directory first and writes the two files behind it. On a second host, a failure at the
 /// host key and at the assignment, of its staging file and of the sync behind its rename, stops the provision
 /// with the files ahead of it standing, and the run behind the last of them writes nothing and leaves an
-/// assignment the host key verifies. Each line says why the provision ended and which files stand.
+/// assignment the host key verifies. A run sets no time of a directory where it keeps every file, since root can own
+/// that directory. Each line says why the provision ended and which files stand.
 #[test]
 fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provision() {
     let rig = Rig::new();
@@ -1188,26 +1189,28 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         )),
         "written"
     );
-    let [time, sync] = Scripted::behind(libc::EIO);
-    for outcome in [on_files, time, sync] {
-        let (ended, _) = run(&[(RecordStep::DirectorySync, outcome)]);
-        let unsynced = Unprovisioned::Unsynced(File::Keys, eio.clone());
-        assert_eq!(ended, Err(unsynced), "kept");
-        assert_eq!(provision.stand(&lock), stands, "kept");
-        assert_eq!(
-            line(ended, || provision.stand(&lock)),
-            Err(format!(
-                "the principal key file stands and is kept as it stood, and this run's sync of its directory \
+    let (ended, _) = run(&[(RecordStep::DirectorySync, on_files)]);
+    let unsynced = Unprovisioned::Unsynced(File::Keys, eio.clone());
+    assert_eq!(ended, Err(unsynced), "kept");
+    assert_eq!(provision.stand(&lock), stands, "kept");
+    assert_eq!(
+        line(ended, || provision.stand(&lock)),
+        Err(format!(
+            "the principal key file stands and is kept as it stood, and this run's sync of its directory \
              failed: {eio}; this failure is no ground to remove it, since init writes no kept file again as \
              it was, and where an earlier run reported a failed write under this file's name, that \
              run's line stands; the next run syncs its directory again, and nothing is written behind it \
              in this run; of the three files these stand: the principal key file"
-            )),
-            "kept"
-        );
-    }
+        )),
+        "kept"
+    );
+    let above = fs::File::open(rig.files.path("")).unwrap();
+    let past = std::time::UNIX_EPOCH;
+    above.set_modified(past).unwrap();
     let (wrote, reached) = run(&[]);
     assert_eq!(wrote, Ok([false, true, true]));
+    let time = above.metadata().unwrap().modified().unwrap();
+    assert_eq!(time, past, "the kept file's directory keeps its time");
     let first = |step| reached.iter().position(|(at, _)| *at == step);
     let (Some(synced), Some(created)) =
         (first(RecordStep::DirectorySync), first(RecordStep::Create))
@@ -1270,17 +1273,13 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
     // The three files stand. A kept host key whose directory's sync fails is reported as kept, apart from the
     // host key this host's second run wrote, and its bytes stay.
     let host_key = fs::read(rig.state.path("host.key")).unwrap();
-    let [time, file] = Scripted::behind(libc::EIO);
-    for outcome in [on_state, time, file] {
-        assert_eq!(
-            run(&[(sync, pass), (sync, outcome)]),
-            (
-                Err(Unprovisioned::Unsynced(File::HostKey, eio.clone())),
-                [Some(true); 3]
-            ),
-            "{outcome:?}"
-        );
-    }
+    assert_eq!(
+        run(&[(sync, pass), (sync, on_state)]),
+        (
+            Err(Unprovisioned::Unsynced(File::HostKey, eio.clone())),
+            [Some(true); 3]
+        )
+    );
     assert_eq!(fs::read(rig.state.path("host.key")).unwrap(), host_key);
     assert_eq!(
         line(
@@ -1295,7 +1294,11 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
              these stand: the principal key file, the host key"
         ))
     );
+    let above = fs::File::open(rig.state.path("")).unwrap();
+    above.set_modified(past).unwrap();
     assert_eq!(provision.written(&lock, HOST, no_draw), Ok([false; 3]));
+    let time = above.metadata().unwrap().modified().unwrap();
+    assert_eq!(time, past, "the kept files' directory keeps its time");
     lock.verified_assignment()
         .expect("the host key verifies the assignment signed behind the failures");
     assert_eq!(
