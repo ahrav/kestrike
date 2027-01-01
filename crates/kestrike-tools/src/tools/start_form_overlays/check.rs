@@ -12,10 +12,12 @@
 //! two passes of `cargo check` over the package's library test target under the supervisor, the
 //! first with the test profile's debug assertions on and the second, behind a first that compiled,
 //! with them off, as the measured release build compiles. A pass compiles where its build ends
-//! well, names no error and shows that it compiled the overlay with the debug assertions the
-//! pass asked for ([`shown`]): by Cargo's closing line, the artifact line of the row's own unit and
-//! the unit's record, which names the exchanged file and each other laid source file but those
-//! the row states as read by no build of its start form, and none of those. A build that ends
+//! well, names no error and shows that it compiled the overlay ([`shown`]): by Cargo's closing
+//! line, by the artifact line of the row's own unit, whose profile states the debug assertions
+//! the pass asked for, and by the unit's record, which holds a rule for the `.rmeta` file that
+//! line names and names the exchanged file and each other laid source file but those
+//! the row states as read by no build of its start form, and none of those. The laid source
+//! files are one set for both passes, listed once behind the lay ([`listed`]). A build that ends
 //! well and lacks one of them
 //! gives the row no verdict. The JSON messages of the first pass
 //! that does not compile give the row's lines.
@@ -43,7 +45,8 @@
 //! install or `cargo
 //! metadata`, is waited for under the record: a signal ends it by SIGKILL, and the tool reaps it
 //! ahead of the removal; a process that child started is not waited for. The lay's Git calls,
-//! and the Git read of `HEAD`'s lock, run to their end. Ahead of the build a SIGKILL of the tool
+//! the listing of the laid source files behind them
+//! and the Git read of `HEAD`'s lock run to their end. Ahead of the build a SIGKILL of the tool
 //! leaves the directory and the worktree, a Git of the lay, which runs to its end, and the child
 //! of the step in hand, which nothing stops: `cargo metadata` can wait on a registry for minutes
 //! and write `Cargo.lock` in the tree that stays.
@@ -67,14 +70,14 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use super::NAME;
 use super::install;
 use super::lock;
-use super::messages::{Place, faults, sources, unit};
+use super::messages::{Place, Written, faults, sources, unit};
 use super::table::{Lock, Row};
 use crate::environ::{Environ, get, set};
 use crate::json::Value;
@@ -451,9 +454,11 @@ struct Pass {
     log: &'static str,
 }
 
-/// The two passes of a row's build, in their order. The first states the debug assertions as on,
-/// so that a profile of the caller's Cargo configuration cannot turn them off; the second turns
-/// them off, as the measured release build compiles.
+/// The two passes of a row's build, in their order. The first states the test profile's debug
+/// assertions as on, so that the test profile of the caller's Cargo configuration does not turn
+/// them off. A profile setting for the package itself still can, and the check of the artifact
+/// line ([`shown`]) is what finds it. The second states them as off, as the measured release
+/// build compiles.
 const PASSES: [Pass; 2] = [
     Pass {
         assertions: true,
@@ -473,45 +478,77 @@ const PASSES: [Pass; 2] = [
 /// only behind a first one that compiled, and behind a
 /// read of the record of signals: a signal recorded by then ends the row. A line that names an
 /// item compiled under debug assertions alone passes the first and fails the second, as it fails
-/// the release build. `stop` is the one [`pass`] takes.
+/// the release build. Both passes are held to `files`, the one set of the row's laid source files
+/// that [`built`] listed behind the lay. `stop` is the one [`pass`] takes.
 fn compiled(
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
-    cargo: &Environ,
+    (cargo, files): (&Environ, &[String]),
     said: &mut dyn Write,
     stop: &mut Option<Unstopped>,
 ) -> Outcome {
     let [first, second] = &PASSES;
-    let outcome = pass(first, run, row, place, cargo, said, stop);
+    let outcome = pass(first, run, row, place, (cargo, files), said, stop);
     if !matches!(outcome, Outcome::Compiles(_)) {
         return outcome;
     }
     if run.interrupt.recorded().is_some() {
         return no_verdict("a signal ended the row");
     }
-    pass(second, run, row, place, cargo, said, stop)
+    pass(second, run, row, place, (cargo, files), said, stop)
+}
+
+/// `listed` returns the row's laid source files, the `.rs` files below its laid paths in the
+/// start tree at `tree`, in Git's order: the files there that the tree's Git does not track,
+/// read in the environment `children`. The lay held each to `HEAD`'s blob. [`built`] asks once,
+/// behind the lay and ahead of every build, so a build that takes a laid file away or makes a
+/// `.rs` file there does not change the set that both passes are held to.
+///
+/// # Errors
+///
+/// Git's refusal of the listing, by [`whole`].
+fn listed(row: &Row<'_>, tree: &Path, children: &Environ) -> Result<Vec<String>, String> {
+    let untracked = ["ls-files", "--others", "-z", "--"];
+    let listing = whole(children, tree, &[&untracked[..], row.overlay.laid].concat())?;
+    let sources = listing
+        .split_terminator('\0')
+        .filter(|file| file.ends_with(".rs"));
+    Ok(sources.map(str::to_owned).collect())
 }
 
 /// `shown` holds a pass whose build ended well with no error to what shows that it compiled the
-/// row's overlay with the debug assertions `which` asked for. A build can end well and have
-/// compiled none of it: one that compiles no unit, one whose target compiles none of the
-/// overlay's module, and one that a Cargo configuration gave other debug assertions than the
-/// pass stated, as a profile setting for the package itself does, which stands above the one
+/// row's overlay, under a profile that states the debug assertions `which` asked for. A build can
+/// end well and show less: one that compiles no unit, one whose target compiles none of the
+/// overlay's module, and one whose profile a Cargo configuration gave other debug assertions than
+/// the pass stated, as a profile setting for the package itself does, which stands above the one
 /// the pass gives. The pass counts where Cargo's `messages` hold the closing line of a build that
 /// succeeded and the one artifact line of the row's own unit, the library test target of its
-/// package (`messages::unit`), where that line states the debug assertions of `which`, and
-/// where the unit's record, the dependency file the compiler wrote beside the unit's `.rmeta`
-/// file, names the exchanged file at its path inside the start tree at `tree` and agrees with
-/// the row's list of unread files over every laid source file. The laid source files are the
-/// `.rs` files below the row's laid paths in the start tree, which the lay held to `HEAD`'s
-/// blobs: the files there that the tree's Git does not track, read in the environment `cargo`.
-/// The record has to name each of them that the row does not state as read by no build of its
-/// start form (`Row::unread`), and none that it does, so a list that no longer fits the sources
-/// ends the row in either direction. The function returns how many the build read and how many
-/// the row states as unread. The record says
-/// that the compiler read a file and not that it compiled the file as a module: a source that
-/// takes a file in as text, by `include_str!`, names it there as well.
+/// package (`messages::unit`), where that line's profile states the debug assertions of `which`,
+/// and where the unit's record shows the overlay. The check of the debug assertions compares
+/// that one value, the profile's `debug_assertions` as Cargo reports it for the unit, and not the
+/// mode the compiler ran in: a compiler flag in a Cargo configuration that the tool accepts can
+/// ask for debug assertions apart from the profile.
+///
+/// The record is the dependency file the compiler wrote beside the unit's `.rmeta` file, and it
+/// is read as the record of that file where two things hold. The `.rmeta` file that the line
+/// names stands below the row's target directory ([`target_directory`]), by the name's members:
+/// the name opens with that directory's, and each member behind them is a plain name, so a name
+/// that leaves the directory by `..` is outside it. And the record holds a rule whose output is
+/// that file, member for member. Neither check reads the disk, and the record's read follows a
+/// link below the target directory. That the record at a pass's name is of that pass, and of no
+/// older build, rests on Cargo's naming, which gives the two passes two names: the tool compares
+/// no date.
+///
+/// The record then has to name the exchanged file at its path inside the start tree at `tree`,
+/// and to agree with the row's list of unread files over `files`, the row's laid source files as
+/// [`listed`] gave them behind the lay, one set for both passes. Each entry of the list
+/// (`Row::unread`) has to be one of them, once. The record has to name each of them that the
+/// list does not state, and none that it does, so a list that no longer fits the sources ends
+/// the row in either direction. The function returns how many the build read and how many the
+/// row states as unread. The record says that the compiler read a file and not that it compiled
+/// the file as a module: a source that takes a file in as text, by `include_str!`, names it
+/// there as well.
 ///
 /// # Errors
 ///
@@ -519,18 +556,24 @@ fn compiled(
 /// `messages::unit`; `the pass asked for debug assertions ASKED, and the build compiled the
 /// library test target at ROOT with them HAD`, with `on` or `off` for each and `unstated` for a
 /// line that states none; `the artifact of the library test target at ROOT names no one .rmeta
-/// file, so its record is not found`; the record's path and the error's kind for a record that
-/// does not read; the record's path and the words of `messages::sources` for one that is no
-/// dependency file of one build; `the record RECORD does not name FILE, so the build of the
-/// library test target at ROOT did not read that laid file`, for the exchanged file first and
-/// then for the first laid source file in Git's order that is not on the row's list; Git's
-/// refusal of the listing; and `the record RECORD names FILE, which the row states as read by no
-/// build of its start form`.
+/// file, so its record is not found`; `the artifact of the library test target at ROOT names
+/// FILE, which is no absolute path below the row's target directory DIRECTORY, so its record is
+/// not read`; the record's path and the error's kind for a record that does not read; the
+/// record's path and the words of `messages::sources` for one that is no dependency file of one
+/// build; `the record RECORD holds no rule for the output FILE, so it does not show what the
+/// build of the library test target at ROOT read`; `the record RECORD does not name FILE, so the
+/// build of the library test target at ROOT did not read that laid file`, for the exchanged
+/// file; for the first entry of the row's list that meets one, `the row states ENTRY as read by
+/// no build of its start form, and the row lays no source file at that path` or `the row states
+/// ENTRY more than once as read by no build of its start form`; and then, for the first laid
+/// source file in the listing's order that meets one, the sentence that the record does not
+/// name it, for a file off the row's list, or `the record RECORD names FILE, which the row
+/// states as read by no build of its start form`, for one on it.
 fn shown(
     which: &Pass,
     row: &Row<'_>,
     tree: &Path,
-    cargo: &Environ,
+    files: &[String],
     messages: &str,
 ) -> Result<Laid, String> {
     let unit = unit(row, tree, messages)?;
@@ -547,13 +590,35 @@ fn shown(
             worded(unit.assertions)
         ));
     }
-    let Some(record) = unit.record else {
+    let Some(Written { metadata, record }) = unit.written else {
         return Err(format!(
             "the artifact of {target} names no one .rmeta file, so its record is not found"
         ));
     };
+    let directory = target_directory(tree);
+    let below = metadata.strip_prefix(&directory).is_ok_and(|rest| {
+        rest.components()
+            .all(|member| matches!(member, Component::Normal(_)))
+    });
+    if !below {
+        return Err(format!(
+            "the artifact of {target} names {}, which is no absolute path below the row's \
+             target directory {}, so its record is not read",
+            metadata.display(),
+            directory.display()
+        ));
+    }
     let text = fs::read_to_string(&record).map_err(|error| unread(&record, &error))?;
-    let read = sources(tree, &text).map_err(|words| format!("{} {words}", record.display()))?;
+    let (outputs, read) =
+        sources(tree, &text).map_err(|words| format!("{} {words}", record.display()))?;
+    if !outputs.iter().any(|output| Path::new(output) == metadata) {
+        return Err(format!(
+            "the record {} holds no rule for the output {}, so it does not show what the build \
+             of {target} read",
+            record.display(),
+            metadata.display()
+        ));
+    }
     let unnamed = |file: &str| {
         format!(
             "the record {} does not name {file}, so the build of {target} did not read that \
@@ -565,15 +630,22 @@ fn shown(
     if !read.contains(&form) {
         return Err(unnamed(&form));
     }
-    let untracked = ["ls-files", "--others", "-z", "--"];
-    let listing = whole(cargo, tree, &[&untracked[..], row.overlay.laid].concat())?;
-    let mut laid = Laid::default();
-    for file in listing.split_terminator('\0') {
-        if !file.ends_with(".rs") {
-            continue;
+    for (at, entry) in row.unread.iter().enumerate() {
+        if !files.iter().any(|file| file == entry) {
+            return Err(format!(
+                "the row states {entry} as read by no build of its start form, and the row lays \
+                 no source file at that path"
+            ));
         }
-        let named = read.iter().any(|read| read == file);
-        match (named, row.unread.contains(&file)) {
+        if row.unread[..at].contains(entry) {
+            return Err(format!(
+                "the row states {entry} more than once as read by no build of its start form"
+            ));
+        }
+    }
+    let mut laid = Laid::default();
+    for file in files {
+        match (read.contains(file), row.unread.contains(&file.as_str())) {
             (true, false) => laid.read += 1,
             (false, true) => laid.unread += 1,
             (false, false) => return Err(unnamed(file)),
@@ -590,10 +662,11 @@ fn shown(
 }
 
 /// `pass` builds the library's test target of the row's package in the start tree, at the
-/// check depth, under the supervisor and the run's limit, with the debug assertions as `which`
-/// states them, and reads Cargo's messages. Cargo's
+/// check depth, under the supervisor and the run's limit, stating the test profile's debug
+/// assertions as `which` has them, and reads Cargo's messages. Cargo's
 /// standard output and its standard error go to the two files of `which`, both in the
-/// row's directory. `cargo` is the environment of [`pinned`]. A build that ended well and named
+/// row's directory. `cargo` is the environment of [`pinned`], and `files` the row's laid source
+/// files as [`listed`] gave them. A build that ended well and named
 /// no error is a pass that compiled only where [`shown`] finds what shows it, and gets no
 /// verdict with that function's words otherwise. A build that the supervisor stopped
 /// at its limit always gets the limit's line, behind each error the compiler had reported by then.
@@ -609,7 +682,7 @@ fn pass(
     run: &Run<'_>,
     row: &Row<'_>,
     place: &RowTree,
-    cargo: &Environ,
+    (cargo, files): (&Environ, &[String]),
     said: &mut dyn Write,
     stop: &mut Option<Unstopped>,
 ) -> Outcome {
@@ -671,7 +744,7 @@ fn pass(
     let found = faults(row, &place.tree, &read);
     if found.is_empty() {
         return match ended {
-            Ok(ended) if ended.success() => match shown(which, row, &place.tree, cargo, &read) {
+            Ok(ended) if ended.success() => match shown(which, row, &place.tree, files, &read) {
                 Ok(laid) => Outcome::Compiles(laid),
                 Err(missing) => no_verdict(missing),
             },
@@ -713,6 +786,13 @@ fn pass(
     Outcome::Lines { broken, lines }
 }
 
+/// The row's target directory, `target` inside its start tree at `tree`. [`pinned`] names it to
+/// each Cargo start of the row, and [`shown`] holds the `.rmeta` file of an artifact line to a
+/// name below it.
+fn target_directory(tree: &Path) -> PathBuf {
+    tree.join("target")
+}
+
 /// `pinned` is the environment of each Cargo start of a row, the reads of the configuration and
 /// of the host among them: `children` with the target directory,
 /// the intermediate build directory and the lock's path at places inside the row's start tree, as
@@ -722,7 +802,7 @@ fn pass(
 /// scratch directory that holds a brace.
 fn pinned(children: &Environ, tree: &Path) -> Environ {
     let mut cargo = children.clone();
-    let target = tree.join("target");
+    let target = target_directory(tree);
     set(&mut cargo, "CARGO_TARGET_DIR", target.clone().into());
     set(&mut cargo, "CARGO_BUILD_BUILD_DIR", target.into());
     let lock = tree.join("Cargo.lock");
@@ -854,11 +934,12 @@ fn hosted(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<(), Str
     }
 }
 
-/// `built` lays the row's overlay of `head` into the row's directory, refuses a configured build
+/// `built` lays the row's overlay of `head` into the row's directory, lists the laid source files
+/// ([`listed`]), refuses a configured build
 /// target that is not the host's own ([`hosted`]), readies the install's record and the lock, and
 /// compiles. It reads the record of signals behind the lay and behind each of those steps, and
 /// starts nothing further behind a recorded signal: the row ends with no build. The lay's Git
-/// calls run to their end; each child of a later step is waited for under the record, by
+/// calls and the listing run to their end; each child of a later step is waited for under the record, by
 /// [`hosted`] and by [`ended`]. `stop` is the one [`compiled`] takes.
 fn built(
     run: &Run<'_>,
@@ -874,6 +955,10 @@ fn built(
     if let Err(words) = laid(row.overlay, run.top, head, &place.tree, children) {
         return no_verdict(format!("the lay failed: {words}"));
     }
+    let files = match listed(row, &place.tree, children) {
+        Ok(files) => files,
+        Err(words) => return no_verdict(words),
+    };
     if signalled() {
         return ends();
     }
@@ -906,7 +991,7 @@ fn built(
     if signalled() {
         return ends();
     }
-    compiled(run, row, place, &cargo, said, stop)
+    compiled(run, row, place, (&cargo, &files), said, stop)
 }
 
 /// `judged` judges one row and returns its outcome with the one text for standard error on the

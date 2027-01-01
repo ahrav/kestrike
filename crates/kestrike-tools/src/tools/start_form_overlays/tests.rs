@@ -69,6 +69,13 @@ const SUPERVISOR: &str = "#!/bin/sh\n\
 /// succeeded. The good answer names the library root `src/lib.rs` of the working directory and
 /// each laid source file of the fixture's rows, at the test profile, with the debug assertions
 /// that the last word of the start asked for.
+///
+/// The stand-in writes three things as the real ones write them. The two passes name two files:
+/// the unit's `.rmeta` file and its record hold one hash for the pass whose last word asks for
+/// the debug assertions and another for the pass that asks for none. `record` writes a file's
+/// name with each blank behind a backslash and leaves the output's name as it is. And
+/// `artifact` prints the library root and the unit's `.rmeta` file as JSON strings, with each
+/// backslash and each double quote behind a backslash.
 const CARGO: &str = "#!/bin/sh\n\
     case \"$1\" in -Zunstable-options|-vV)\n\
     printf '%s: %s\\n' \"$(pwd)\" \"$*\" >> \"$0.probes\"\n\
@@ -83,16 +90,20 @@ const CARGO: &str = "#!/bin/sh\n\
     >> \"$0.places\"\n\
     word=$1; plan=$1\n\
     while [ $# -gt 0 ]; do [ \"$1\" = -p ] && plan=$2; asked=${1##*=}; shift; done\n\
-    unit=$CARGO_TARGET_DIR/debug/deps/lib$plan-0123456789abcdef.rmeta\n\
+    hash=0123456789abcdef; [ \"$asked\" = false ] && hash=fedcba9876543210\n\
+    unit=$CARGO_TARGET_DIR/debug/deps/lib$plan-$hash.rmeta\n\
     record() {\n\
     mkdir -p \"${unit%/*}\"\n\
-    { printf '%s: %s\\n\\n' \"$unit\" \"$*\"; printf '%s:\\n' \"$@\"; } \
-    > \"${unit%/*}/$plan-0123456789abcdef.d\"\n\
+    files=$(printf '%s\\n' \"$@\" | sed 's/ /\\\\ /g')\n\
+    { printf '%s: %s\\n\\n' \"$unit\" \"$(printf '%s' \"$files\" | tr '\\n' ' ')\"\n\
+    printf '%s\\n' \"$files\" | sed 's/$/:/'; } > \"${unit%/*}/$plan-$hash.d\"\n\
     }\n\
+    string() { printf '%s' \"$1\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'; }\n\
     artifact() {\n\
-    printf '{\"reason\":\"compiler-artifact\",\"target\":{\"src_path\":\"%s\"},' \"$1\"\n\
+    printf '{\"reason\":\"compiler-artifact\",\"target\":{\"src_path\":\"%s\"},' \
+    \"$(string \"$1\")\"\n\
     printf '\"profile\":{\"debug_assertions\":%s,\"test\":%s},' \"$3\" \"$2\"\n\
-    printf '\"filenames\":[\"%s\"]}\\n' \"$unit\"\n\
+    printf '\"filenames\":[\"%s\"]}\\n' \"$(string \"$unit\")\"\n\
     }\n\
     closing() { printf '%s\\n' '{\"reason\":\"build-finished\",\"success\":true}'; }\n\
     good() {\n\
@@ -226,12 +237,14 @@ impl Fixture {
         Self::new().admit()
     }
 
-    /// `compiled_by_cargo` is a fixture whose row the Cargo that runs the case builds, where the
+    /// `compiled_by_cargo` is a fixture whose row a real Cargo builds, where the
     /// tool's rules admit its scratch directory ([`Fixture::admit`]): the package `one`, with no
     /// dependency and a lock of its own, whose library root is `lib` at the start commit and
     /// whose module `src/kind` is laid with `start_form` as the form for the start commit. The
-    /// tool's supervisor is the stand-in, and the directory of that Cargo stands ahead on the
-    /// fixture's `PATH`, where its compiler is found: the tool gives a child no other variable
+    /// tool's supervisor is the stand-in. The directory of the program that the variable `CARGO`
+    /// names stands ahead on the fixture's `PATH`, and the tool starts `cargo` by name, so the
+    /// search path gives the build the `cargo` of that directory where one stands there, and a
+    /// compiler likewise: the tool gives a child no other variable
     /// of the toolchain. The Cargo home under the fixture's home keeps Cargo off the network,
     /// since the tool's words for a build hold no `--offline`, and holds `profiles`, the
     /// profile tables of the case.
@@ -756,7 +769,8 @@ fn a_row_compiles_where_both_of_its_passes_do() {
 /// A build that ends well and names no error is a pass only on what shows that it compiled the
 /// row's unit: Cargo's closing line of a build that succeeded, the one artifact line of the
 /// library test target at the row's library root, with the debug assertions the pass asked for,
-/// and the unit's record, which names the exchanged file and each other laid source file. Each
+/// and the unit's record, which holds a rule for the `.rmeta` file that line names, below the
+/// row's target directory, and names the exchanged file and each other laid source file. Each
 /// answer of the stand-in below
 /// ends at 0 and lacks one of them, and the row gets `no verdict` with the words of what it
 /// lacks, at exit 3: a check that takes a good exit with no error for a pass prints `compiles
@@ -764,9 +778,27 @@ fn a_row_compiles_where_both_of_its_passes_do() {
 /// assertions and to the `.rmeta` file the line names: a check that judges the first of two
 /// artifact lines, one that takes a line with no stated assertions for the ones it asked for,
 /// and one that makes a record's name from another file of the line each print `compiles over`
-/// for its answer. The record is known by where its files stand, so one that names the laid
-/// source files behind `./` and by their whole paths passes. Each expected record is below the
-/// working directory the stand-in recorded.
+/// for its answer.
+///
+/// Six answers hold the record to the pass and the laid files to one set. A record whose one
+/// output rule names another file, and one of per-file rules alone, are no record of the file
+/// the line names: a check that reads whatever stands at the record's name prints `compiles
+/// over` for both. An artifact line whose `.rmeta` file stands outside the row's target
+/// directory, by a name that enters that directory and leaves it by `..`, with a whole record
+/// beside it, passes a check that reads the record wherever the line puts it. A second pass
+/// that names its own artifact and writes no record gets `no verdict` by that record's name,
+/// while the first pass's record stands: under a stand-in that gives both passes one name it
+/// reads as compiled. A laid file that the build takes away and that the record does not name
+/// is still one of the row's laid source files: a check that lists them behind the build
+/// prints `compiles over` with a count of three. And a record that leaves out one laid file
+/// that is not the exchanged one, with every file standing, gets `no verdict` by that file's
+/// name: a check that counts each laid file off the row's list as read passes it.
+///
+/// Two answers pass. A record's names are brought to the same one form as a message's paths, so
+/// one that names laid source files behind `./` and by their whole paths passes. And the
+/// artifact line of another unit beside the row's own changes nothing, where a check that
+/// counts every artifact line of the messages for its rule of one line gives `no verdict`. Each
+/// expected path is below the working directory the stand-in recorded.
 #[test]
 fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() {
     let Some(fixture) = Fixture::admitted() else {
@@ -776,14 +808,15 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
     // The answers whose row did not get the one line of its cause, each with what the run gave.
     let mut differing = Vec::new();
     // A build whose stand-in runs `plan` gets the row's line of `cause`, with the record's path
-    // for `RECORD` there.
+    // for `RECORD` there and the start tree's for `TREE`.
     let mut lacks = |plan: &str, cause: &str, context: &str| {
         fixture.plan("one", &format!("{plan}\n"));
         let found = fixture.run(&rows);
         let cwd = fixture.recorded("cargo.cwd");
         let tree = cwd.lines().last().expect("the build started");
         let record = format!("{tree}/target/debug/deps/one-0123456789abcdef.d");
-        let line = format!("one: no verdict: {}\n", cause.replace("RECORD", &record));
+        let cause = cause.replace("RECORD", &record).replace("TREE", tree);
+        let line = format!("one: no verdict: {cause}\n");
         if found != (NO_VERDICT, line, String::new()) {
             differing.push(format!("{context}: {found:?}"));
         }
@@ -858,19 +891,111 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
          target at src/lib.rs did not read that laid file",
         "a record that does not name the exchanged file",
     );
+    let unruled = "the record RECORD holds no rule for the output \
+                   TREE/target/debug/deps/libone-0123456789abcdef.rmeta, so it does not show \
+                   what the build of the library test target at src/lib.rs read";
+    lacks(
+        &format!(
+            "held=$unit; unit=${{unit%/*}}/libother-$hash.rmeta; {named}; unit=$held; {own}; \
+             closing"
+        ),
+        unruled,
+        "a record whose output rule names another file",
+    );
+    lacks(
+        &format!("{named}; sed -i '/: /d' \"${{unit%/*}}/one-$hash.d\"; {own}; closing"),
+        unruled,
+        "a record of per-file rules alone",
+    );
+    lacks(
+        &format!(
+            "unit=$CARGO_TARGET_DIR/../elsewhere/debug/deps/libone-$hash.rmeta; {named}; {own}; \
+             closing"
+        ),
+        "the artifact of the library test target at src/lib.rs names \
+         TREE/target/../elsewhere/debug/deps/libone-0123456789abcdef.rmeta, which is no \
+         absolute path below the row's target directory TREE/target, so its record is not read",
+        "an artifact line whose .rmeta file stands outside the target directory",
+    );
+    lacks(
+        &format!("case $asked in true) good;; *) {own}; closing;; esac"),
+        "TREE/target/debug/deps/one-fedcba9876543210.d: NotFound",
+        "a second pass that writes no record of its own",
+    );
+    lacks(
+        &format!(
+            "rm -f src/kind/measure.rs; record src/lib.rs src/kind/deep/part.rs \
+             src/kind/form.rs src/kind/form.start.rs; {own}; closing"
+        ),
+        "the record RECORD does not name src/kind/measure.rs, so the build of the library test \
+         target at src/lib.rs did not read that laid file",
+        "a laid file that the build takes away",
+    );
+    lacks(
+        &format!(
+            "record src/lib.rs src/kind/form.rs src/kind/form.start.rs src/kind/measure.rs; \
+             {own}; closing"
+        ),
+        "the record RECORD does not name src/kind/deep/part.rs, so the build of the library \
+         test target at src/lib.rs did not read that laid file",
+        "a record that leaves out one laid file that is not the exchanged one",
+    );
     assert_eq!(differing, Vec::<String>::new());
     assert_eq!(
         starts, 9,
         "the second pass started behind the one first pass that showed its compile"
     );
 
-    // A record is known by where its files stand: one that names each laid source file behind
-    // `./` or by its whole path passes.
+    // A record's names are brought to one form: one that names each laid source file behind
+    // `./` or by its whole path, but for one that stands plain, passes.
     let spelled = "record \"$(pwd)/src/lib.rs\" ./src/kind/deep/part.rs ./src/kind/form.rs \
                    \"$(pwd)/src/kind/form.start.rs\" src/kind/measure.rs";
     fixture.plan("one", &format!("{spelled}; {own}; closing\n"));
     let passed = format!("one: compiles over {}{READ}\n", fixture.start);
     assert_eq!(fixture.run(&rows), (0, passed, String::new()));
+    // The artifact line of another unit beside the row's own changes nothing.
+    fixture.plan("one", &format!("{named}; {other}; {own}; closing\n"));
+    let beside = format!("one: compiles over {}{READ}\n", fixture.start);
+    assert_eq!(
+        fixture.run(&rows),
+        (0, beside, String::new()),
+        "another unit's artifact line beside the row's own"
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A row's list of unread files is held as a set of the row's laid source files. An entry that
+/// names no laid source file, as one whose file is gone while the list keeps its name, gives
+/// the row `no verdict` with the entry named, at exit 3, over the stand-in's good answer: a
+/// check that asks the list only about the files it finds passes the entry over and prints
+/// `compiles over` with a second count short of the list. An entry that stands twice gives `no
+/// verdict` as well, over a record that leaves its file out, where the same check counts the
+/// file once and prints `compiles over`.
+#[test]
+fn an_entry_of_the_row_s_list_that_is_not_one_laid_source_file_once_gets_no_verdict() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let mut row = fixture.row("one");
+    row.unread = &["src/kind/absent.rs"];
+    let absent = "one: no verdict: the row states src/kind/absent.rs as read by no build of its \
+                  start form, and the row lays no source file at that path\n";
+    assert_eq!(
+        fixture.run(&[row]),
+        (NO_VERDICT, absent.to_owned(), String::new())
+    );
+    row.unread = &["src/kind/measure.rs", "src/kind/measure.rs"];
+    fixture.plan(
+        "one",
+        "record src/lib.rs src/kind/deep/part.rs src/kind/form.rs src/kind/form.start.rs\n\
+         artifact \"$(pwd)/src/lib.rs\" true \"$asked\"\nclosing\n",
+    );
+    let twice = "one: no verdict: the row states src/kind/measure.rs more than once as read by \
+                 no build of its start form\n";
+    assert_eq!(
+        fixture.run(&[row]),
+        (NO_VERDICT, twice.to_owned(), String::new())
+    );
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
@@ -906,14 +1031,17 @@ const ASSERTED: &str = "#[cfg(debug_assertions)]\npub fn asserted() {}\nmod last
 /// A start form that calls the item of [`ASSERTED`], on its second line.
 const CALLS: &str = "pub fn call() {\n    crate::asserted();\n}\n";
 
-/// A pass counts with the debug assertions it asked for and no other. The tool states them on
+/// A pass counts where the profile of its unit states the debug assertions it asked for. The
+/// tool states them on
 /// Cargo's command line, and a profile setting for the package itself stands above that: under a
 /// Cargo home that turns the debug assertions on for the package, the second pass compiles the
 /// unit with them on, ends well and names no error in a laid line that calls an item compiled
-/// under debug assertions alone. Cargo's artifact line states the assertions that were in force,
+/// under debug assertions alone. Cargo's artifact line states the assertions of the unit's
+/// profile,
 /// and the row gets `no verdict` by them, where a check of the exit and the errors alone prints
 /// `compiles over`. Without that setting the second pass names the error in the laid file, by
-/// the start form's path at `HEAD`, at exit 1. The Cargo that runs the case builds both.
+/// the start form's path at `HEAD`, at exit 1. A real Cargo runs both builds
+/// ([`Fixture::compiled_by_cargo`]), and neither row compiles.
 #[test]
 fn a_pass_that_cargo_compiled_with_other_debug_assertions_than_it_asked_for_gets_no_verdict() {
     let asserting = "[profile.test.package.one]\ndebug-assertions = true\n";
@@ -944,8 +1072,9 @@ fn a_pass_that_cargo_compiled_with_other_debug_assertions_than_it_asked_for_gets
 /// row gets `no verdict` with the record and the file named, where a check of the exit and the
 /// errors alone prints `compiles over`. With the condition true the row compiles, and its line
 /// counts the start form under its own name, which no `mod` line names, as the one laid file
-/// the row states as unread. The Cargo that
-/// runs the case builds both.
+/// the row states as unread. A real Cargo runs both builds
+/// ([`Fixture::compiled_by_cargo`]), and this row is the one of the two cases that prints the
+/// good line.
 #[test]
 fn a_build_that_did_not_read_the_exchanged_file_gets_no_verdict() {
     let form = "pub fn call() {}\n";
@@ -1152,7 +1281,8 @@ fn a_broken_row_and_a_row_with_no_verdict_give_both_lines_and_exit_1_in_either_o
 }
 
 /// The tool brings each path that a compiler message names to one form ahead of every match, so
-/// a file is known by where it stands and not by its path's text: a path that enters a laid
+/// a file is known by its path's one form and not by the words the compiler wrote: a path that
+/// enters a laid
 /// directory and leaves it by `..` is outside the laid files, and a laid file behind `./` or
 /// behind the start tree's own path is laid. The exchanged file is named by the start form's path
 /// behind the same form, a call site goes through it as a primary span does, and a path that `..`
@@ -1691,7 +1821,9 @@ fn a_scratch_directory_the_tool_cannot_take_is_refused_ahead_of_every_row() {
 
 /// A Cargo configuration in effect for the start tree that sets `build.target` to another platform
 /// than the host's own refuses the row ahead of the install's reads and of the build: the build
-/// names no target, so it would compile for that platform, read neither overlay and pass. A
+/// names no target, so it would compile for that platform and read neither overlay, and the row
+/// would end with no verdict for what such a build does not show; the refusal names the cause
+/// ahead of the build. A
 /// target of the host's own builds, with no `--target` among the build's words; the
 /// host is asked for only where a target is configured; a list is the host's own where it holds
 /// a member and each member is, with `host-tuple` as the host's name, so a list with one other

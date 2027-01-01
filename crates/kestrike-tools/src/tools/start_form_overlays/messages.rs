@@ -7,15 +7,17 @@
 //!
 //! Of a build that ended well with no such message the tool reads what shows that it compiled the
 //! row's overlay: the closing line of a build that succeeded and the one artifact line of the
-//! row's own unit, the library test target of its package ([`unit`]), and the files that the
-//! unit's record names ([`sources`]). The record is the dependency file the compiler writes beside
-//! the unit's `.rmeta` file. It names each file the compiler read and not the road a file came
-//! by: a file that a source takes in as text, by `include_str!`, stands there as a module's file
-//! does.
+//! row's own unit, the library test target of its package ([`unit`]), and the outputs and the
+//! files that the unit's record names ([`sources`]). The record is the dependency file the
+//! compiler writes beside the unit's `.rmeta` file, with a rule for that file. It names each file
+//! the compiler read and not the road a file came by: a file that a source takes in as text, by
+//! `include_str!`, stands there as a module's file does.
 //!
-//! A file is known by where it stands and not by its path's text: each path a span, an artifact
-//! line or a record names is brought to one form ([`formed`]) ahead of every match with the
-//! row's paths, and a row's line prints that form.
+//! A file is known by its path's text and not by a read of the disk: each path a span, an
+//! artifact line or a record names is brought to one form ([`formed`]) ahead of every match with
+//! the row's paths, and a row's line prints that form. The limit holds in both directions: a name
+//! that reaches a laid file through a link is not known as that file, and a name whose `link/..`
+//! cancels in the text can read as a laid file that the file system does not reach.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -62,9 +64,10 @@ fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 /// `formed` brings the path `file` of a compiler message to its one form inside the start tree
 /// at `tree`: the tree's own path goes from its front where it ends at a member's boundary, each
 /// `.` and each empty member goes, and each `..` takes the member before it. It reads no disk and
-/// resolves no link. `None` for a path outside the tree, which keeps the compiler's words: one
-/// that is absolute behind the first step, one that a `..` leads above the tree's root, and one
-/// that names the root itself.
+/// resolves no link, so the form is the text's: a member that is a link goes with the `..` behind
+/// it as a directory's name would. `None` for a path outside the tree, which keeps the compiler's
+/// words: one that is absolute behind the first step, one that a `..` leads above the tree's
+/// root, and one that names the root itself.
 fn formed(tree: &Path, file: &str) -> Option<String> {
     let path = Path::new(file);
     let mut members: Vec<&str> = Vec::new();
@@ -167,23 +170,34 @@ pub(super) fn faults(row: &Row<'_>, tree: &Path, messages: &str) -> Vec<Fault> {
     found
 }
 
+/// The one `.rmeta` file that an artifact line names, and the record beside it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Written {
+    /// The `.rmeta` file, by the name the line gives it.
+    pub(super) metadata: PathBuf,
+    /// The unit's record, as the line places it: beside that file, under the file's name without
+    /// its `lib` and with `.d` at its end.
+    pub(super) record: PathBuf,
+}
+
 /// What a build's messages state of the row's own unit, the library test target of its package.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Unit {
-    /// The debug assertions the unit was compiled with, and `None` where its artifact line
-    /// states none.
+    /// The debug assertions of the unit's profile, as its artifact line states them, and `None`
+    /// where the line states none.
     pub(super) assertions: Option<bool>,
-    /// The unit's record, as its artifact line places it: beside the one `.rmeta` file the line
-    /// names, under that file's name without its `lib` and with `.d` at its end. `None` where
+    /// The one `.rmeta` file the unit's artifact line names, with the unit's record. `None` where
     /// the line names no such file, or several.
-    pub(super) record: Option<PathBuf>,
+    pub(super) written: Option<Written>,
 }
 
 /// `unit` reads from the build's `messages` what a build that compiled the row's unit prints: the
 /// closing line of a build that succeeded, a line that reads as a JSON object whose `reason` is
 /// `build-finished` and whose `success` is true, and the one artifact line of the row's own unit,
 /// one whose `reason` is `compiler-artifact`, whose `target.src_path` is the row's library root
-/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. The library
+/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. One such
+/// closing line is enough, also where another closing line stands beside it: Cargo prints one
+/// closing line for one call. The library
 /// root tells the unit from every other package's, and the test profile's mark tells it from the
 /// same library compiled for another target of the package.
 ///
@@ -237,28 +251,37 @@ pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, S
             .collect(),
         _ => Vec::new(),
     };
-    let record = match named.as_slice() {
+    let written = match named.as_slice() {
         &[metadata] => metadata
             .file_stem()
             .and_then(|stem| stem.to_str()?.strip_prefix("lib"))
-            .map(|name| metadata.with_file_name(format!("{name}.d"))),
+            .map(|name| Written {
+                metadata: metadata.to_owned(),
+                record: metadata.with_file_name(format!("{name}.d")),
+            }),
         _ => None,
     };
     Ok(Unit {
         assertions: profile(line, "debug_assertions"),
-        record,
+        written,
     })
 }
 
-/// `sources` returns the files that the dependency file `record` names, in the order of its
-/// per-file rules, each in its one form inside the start tree at `tree` ([`formed`]); a file
-/// outside that tree is left out. The compiler names a file by its path from the directory it
-/// ran in, which is the start tree for a package of the tree's workspace.
+/// `sources` returns what the dependency file `record` names: the outputs of its rules, in the
+/// order of those rules, and its files in the order of its per-file rules, each in its one form
+/// inside the start tree at `tree` ([`formed`]); a file outside that tree is left out. The
+/// compiler names a file by its path from the directory it ran in, which is the start tree for a
+/// package of the tree's workspace. An output stands as its rule writes it: the compiler escapes
+/// a blank of a file's name and writes an output's name as it is.
 ///
 /// # Errors
 ///
 /// The words of `orderings::built::ruled` for a text that is no dependency file of one build.
-pub(super) fn sources(tree: &Path, record: &str) -> Result<Vec<String>, String> {
-    let (_, files) = ruled(record)?;
-    Ok(files.iter().filter_map(|file| formed(tree, file)).collect())
+pub(super) fn sources<'a>(
+    tree: &Path,
+    record: &'a str,
+) -> Result<(Vec<&'a str>, Vec<String>), String> {
+    let (outputs, files) = ruled(record)?;
+    let files = files.iter().filter_map(|file| formed(tree, file)).collect();
+    Ok((outputs, files))
 }

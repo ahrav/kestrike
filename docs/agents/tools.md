@@ -4970,13 +4970,18 @@ compiler wrote beside the `.rmeta` file that line names, the exchanged file at i
 start tree and each other laid source file of the row, but for the files that the row states as
 read by no build of its start form, of which the record may name none. The record is the unit's
 dependency file, under the `.rmeta` file's name without `lib`
-and ending `.d`. The laid source files are the `.rs` files below the row's laid paths in the start
+and ending `.d`. It counts as the record of that file where the file's name is an absolute path
+below the row's target directory, the tree's own `target`, and the record holds a rule whose
+output is that file: the tool holds both ahead of every comparison of laid files. The laid source files are the `.rs` files below the row's laid paths in the start
 tree, which the lay has held to `HEAD`'s blobs; the tool lists them by Git in the start tree, as
-the files it does not track there. A build that ends well without one of the four gives the row no verdict, in the
+the files it does not track there, once, behind the lay and ahead of the first pass, and holds
+both passes to that one set. Each entry of the row's list has to be one of them, once. A build that ends well without one of the four gives the row no verdict, in the
 words of the first that is missing in that order. A profile setting of the operator's Cargo
 configuration for the package itself stands above the debug assertions a pass states, and the
-artifact line states the ones that were in force; a build whose target compiles none of the
-overlay's module reads no file of it, and its record names none. The tool compares the library
+artifact line states the ones of the unit's profile, which is all that the tool compares: it
+does not measure the mode the compiler ran in, and a compiler flag in a Cargo configuration can
+ask for debug assertions apart from the profile; a build whose target compiles none of the
+overlay's module takes no file of it as a module's file. The tool compares the library
 root's path and not the package's name, which stands on an artifact line inside an id whose form is
 Cargo's. The limit of 30 minutes is each pass's. Each Cargo start of a row, the read of the configuration,
 `cargo -vV`, `cargo metadata` for the lock and
@@ -5004,8 +5009,10 @@ One line a row goes to standard output, in the table's order, and each notice to
 | The build's messages do not read | `ROW: no verdict: PATH: KIND`, with `PATH` the row's `messages.json`, or `messages.unasserted.json` for the second pass, and `KIND` the read's error, whatever the build's exit; the limit's line follows it where the build passed its limit | 3 |
 | A build that ended well printed no closing line of a build that succeeded | `ROW: no verdict: Cargo's messages hold no closing line of a build that succeeded` | 3 |
 | Behind that line, the messages name no artifact of the row's own unit, or more than one | `ROW: no verdict: Cargo's messages name no artifact of the library test target at crates/kestrike/src/lib.rs`, or `ROW: no verdict: Cargo's messages name N artifacts of the library test target at crates/kestrike/src/lib.rs, and the tool judges one` | 3 |
-| The unit was compiled with other debug assertions than the pass asked for | `ROW: no verdict: the pass asked for debug assertions ASKED, and the build compiled the library test target at crates/kestrike/src/lib.rs with them HAD`, with `on` or `off` for each, and `unstated` as `HAD` for an artifact line that states none | 3 |
-| The unit's record does not show that the build read a laid source file: the exchanged file first, and then each other that the row does not state as unread, in Git's order | `ROW: no verdict: the record RECORD does not name FILE, so the build of the library test target at crates/kestrike/src/lib.rs did not read that laid file`, with `FILE` by its path inside the start tree; `ROW: no verdict: RECORD: KIND` for a record that does not read; `ROW: no verdict: RECORD is no dependency file of one build: line N is no rule` for one whose lines are no rules of one build; and `ROW: no verdict: the artifact of the library test target at crates/kestrike/src/lib.rs names no one .rmeta file, so its record is not found` | 3 |
+| The unit's artifact line states other debug assertions of its profile than the pass asked for | `ROW: no verdict: the pass asked for debug assertions ASKED, and the build compiled the library test target at crates/kestrike/src/lib.rs with them HAD`, with `on` or `off` for each, and `unstated` as `HAD` for an artifact line that states none | 3 |
+| The unit's record is not found, or is not the record of the file that the artifact line names | `ROW: no verdict: the artifact of the library test target at crates/kestrike/src/lib.rs names no one .rmeta file, so its record is not found`; `ROW: no verdict: the artifact of the library test target at crates/kestrike/src/lib.rs names FILE, which is no absolute path below the row's target directory DIRECTORY, so its record is not read`, with `FILE` the line's `.rmeta` file; `ROW: no verdict: RECORD: KIND` for a record that does not read; `ROW: no verdict: RECORD is no dependency file of one build: line N is no rule` for one whose lines are no rules of one build; and `ROW: no verdict: the record RECORD holds no rule for the output FILE, so it does not show what the build of the library test target at crates/kestrike/src/lib.rs read` | 3 |
+| The unit's record does not show that the build read a laid source file: the exchanged file first, and then, behind the check of the row's list, each other that the row does not state as unread, in Git's order | `ROW: no verdict: the record RECORD does not name FILE, so the build of the library test target at crates/kestrike/src/lib.rs did not read that laid file`, with `FILE` by its path inside the start tree | 3 |
+| An entry of the row's list of unread files is no laid source file of the row, or stands in the list more than once | `ROW: no verdict: the row states ENTRY as read by no build of its start form, and the row lays no source file at that path`, or `ROW: no verdict: the row states ENTRY more than once as read by no build of its start form` | 3 |
 | The unit's record names a laid source file that the row states as read by no build of its start form | `ROW: no verdict: the record RECORD names FILE, which the row states as read by no build of its start form` | 3 |
 | The Cargo configuration in effect for the start tree sets `build.target` to another platform than the host's | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to another platform than this host's, HOST`, with `HOST` the host's triple | 3 |
 | It sets `build.target` to a list with no member | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to an empty list, which names no platform, so Cargo compiles no unit` | 3 |
@@ -5117,7 +5124,7 @@ each step ahead of the build, the reads of the Cargo configuration and of the ho
 reads and the lock, and starts nothing further behind a signal. A child of such a step, a read of
 Cargo's, a digest script, a query of the install or `cargo metadata`, is ended by SIGKILL at a recorded signal and reaped
 ahead of the removal; a process that an ended child started is not waited for. The lay's Git calls,
-and the Git read of `HEAD`'s lock, run to their end. A SIGKILL of the tool takes none of this way out: the
+the listing of the laid source files behind them and the Git read of `HEAD`'s lock run to their end. A SIGKILL of the tool takes none of this way out: the
 directory stays, and the kernel sends the supervisor SIGTERM when the tool's process ends. That
 signal's delivery is no confirmed stop. A supervisor that answers it stops the build's process group,
 as at a recorded signal. One that did not answer the tool's own SIGTERM, which is the case of a tool
@@ -5147,7 +5154,10 @@ What a pass does not show:
 - It compiles each row twice at the check depth of the test profile, with debug assertions on and
   then off, where the measured executable is a release build. The second pass reads each line that
   `cfg(not(debug_assertions))` keeps and misses each item that stands under `cfg(debug_assertions)`
-  alone, as the release build does. It takes no other setting of the release profile and generates
+  alone, as the release build does. It holds each pass to the debug assertions of the unit's
+  profile as Cargo's artifact line states them, and does not measure the mode the compiler ran
+  in: a compiler flag in a Cargo configuration that the tool accepts can ask for debug
+  assertions apart from the profile. It takes no other setting of the release profile and generates
   no code: an error that only the release build's optimisation, its link or another `cfg` gives
   passes both.
 - It judges `HEAD`, and only where someone runs it.
@@ -5156,15 +5166,15 @@ What a pass does not show:
   that is taken in as text alone meets the record's rule and is shown as read, not as compiled.
   Three laid files are known to be named that way alone: the cell's `binding_start.rs` under its
   own name, its `binding/kinds.rs`, and `cell_form.start.rs` of the row `io2`. The tool holds no
-  list of them. In the row `cell`, `binding_tests.rs` and `arrival_tests.rs` also take the
-  exchanged file `binding.rs` in that way, so its name in the record does not show by itself that
-  the module was compiled; both stand in the same overlay, so the record shows that the overlay
-  was.
-- A laid file that no `mod` line of the start tree names and no source takes in is read by nobody,
+  list of them. Each row's exchanged file is taken in that way as well: `binding.rs` by
+  `binding_tests.rs` and `arrival_tests.rs` of the cell, and `cell_form.rs` by
+  `measure_tests.rs` and `pass_tests.rs` of `io2`. So the exchanged file's name in the record
+  shows that the compiler read it, and does not show that it was compiled as a module.
+- A laid source file that the compiler reads in no build of the start form stands in no record,
   and the build shows nothing about it. A row states each such file by name, in `unread` of
-  `table.rs`, and the tool holds that list in both directions: a laid source file off the list
-  that the record does not name gives the row no verdict, and so does one on the list that the
-  record names. The row `io2` states none: the record has to name each of its laid source files.
+  `table.rs`, and the tool holds that list as a set of the row's laid source files: an entry
+  that is no such file or that stands twice, a laid source file off the list that the record
+  does not name, and one on the list that the record names each give the row no verdict. The row `io2` states none: the record has to name each of its laid source files.
   The row `cell` states fifteen, each below `cell/binding/`: `bounded.rs`, `bounded_tests.rs`,
   `forward_tests.rs`, `held_log.rs`, `held_log_tests.rs`, `journal.rs`, `journal/beside.rs`,
   `journal/pass.rs`, `journal/refused.rs`, `kinds/gated.rs`, `kinds/gated_tests.rs`,
@@ -5176,8 +5186,15 @@ What a pass does not show:
   build of it reads them. The record has to name every other laid source file of the cell. A
   source file added below a laid directory whose `mod` line stands in a file that a start form
   is exchanged for gives its row no verdict, by that file's name, until the row states it.
-- It resolves no link of a path the compiler names: a laid file that a message names through a link
-  inside the start tree is read by the name the compiler wrote.
+- It ties a record to its pass by two names and by Cargo's naming, and by no date: the `.rmeta`
+  file of the artifact line stands below the row's target directory, the record beside it holds
+  a rule for that file, and Cargo names the two passes' files apart. The row's target directory
+  is made new for the row, so the first pass is the one earlier build there. The two names are
+  compared as text, and the record's read follows a link below the target directory.
+- It compares names as text and resolves no link of a path that a message, an artifact line or a
+  record names, in both directions: a laid file that is named through a link inside the start
+  tree is read by the name that was written and is not known as that laid file, and a name whose
+  `link/..` cancels in the text can read as a laid file that the file system does not reach.
 - Four more start forms stand under the hardware tests and have no row:
   `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_duties/host_form.start.rs`,
   `crates/kestrike/src/storage/device/spdk/hardware_tests/io2_ceiling/cell_form.start.rs` and
@@ -5197,9 +5214,14 @@ both, a build that ends well without each thing that shows its compile, by nothi
 lines that do not parse, by the artifact line of another package alone, by the library's line
 outside the test profile, by no closing line, by two artifact lines of the unit, by other debug
 assertions than either pass asked for, by an artifact line that states none, by one that names no
-`.rmeta` file and by a record that is absent, that is no
-dependency file or that does not name the exchanged file, a record that names each laid source
-file behind `./` or by its whole path, which passes, a file on the row's list of unread files that the record names, messages that were not read behind a failed build, behind a good one and at the
+`.rmeta` file, by a record that is absent, that is no
+dependency file or that does not name the exchanged file, by a record whose output rule names
+another file or that holds per-file rules alone, by a `.rmeta` file outside the row's target
+directory with a whole record beside it, by a second pass that names its own artifact and writes
+no record, by a laid file that the build takes away and by a record that leaves out one laid
+file other than the exchanged one, a record that names each laid source
+file behind `./` or by its whole path, but for one that stands plain, and the artifact line of
+another unit beside the row's own, which both pass, a file on the row's list of unread files that the record names, an entry of that list that names no laid source file and one that stands twice, messages that were not read behind a failed build, behind a good one and at the
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
@@ -5236,20 +5258,21 @@ fixture's image hands the word `native-install answer` to the test executable, w
 as the tool's image does. The stand-in for Cargo answers a check of a package with no plan by the
 good answer of a build: the artifact line of the package's library test target with the debug
 assertions the pass asked for, the closing line, and a record under the target directory that names
-each laid source file of the fixture's rows; a plan calls the same answer or one part of it. Two cases take the Cargo that
-runs them, by the variable `CARGO`, in the stand-in's place, with its directory ahead on the
-fixture's `PATH` for its compiler, over a package of their own with no dependency and a Cargo home
-that keeps Cargo off the network. One holds that a pass compiled with other debug assertions than
+each laid source file of the fixture's rows; a plan calls the same answer or one part of it. The
+stand-in names the two passes' files apart, writes a blank of a record's file name escaped and
+prints an artifact line's paths as JSON strings, as Cargo and the compiler do. Two cases build
+with a real Cargo in the stand-in's place: the directory of the program that the variable `CARGO`
+names stands ahead on the
+fixture's `PATH`, where the tool starts `cargo` by name and Cargo finds its compiler, over a package of their own with no dependency and a Cargo home
+that keeps Cargo off the network. One holds that a pass whose artifact line states other debug assertions than
 it asked for gets no verdict, under a Cargo home that sets them for the package, over a laid line
 that calls an item compiled under debug assertions alone, and that the same line is an error of
 the second pass without that setting. One holds that a module whose line stands behind a condition
 false on the host gets no verdict by its record, and compiles with the condition true, where its
 line counts the start form under its own name as the one laid file the row states as unread: a
 file on the list that the record does not name passes. A Cargo that
-fails there fails the case. No case of its own holds the first direction of a row's list for a
-laid source file other than the exchanged one: a tool that counted such a file as read, off the
-list and not named by the record, would fail no case that stands. No
-case builds a start form or reads a real install's metadata: the two rows' real builds are runs on a checkout of
+fails there fails the case. No
+case builds the start form of either row of the table or reads a real install's metadata: the two rows' real builds are runs on a checkout of
 the repository.
 
 ## The tool record-places

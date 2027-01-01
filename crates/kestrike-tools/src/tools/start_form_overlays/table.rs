@@ -5,8 +5,8 @@
 //! overlay of the device kind `io2` as the tool `baseline-executor` holds it, so this file holds no
 //! copy of that kind's constants. Two values of a row stand here alone, for the check's read of what
 //! a build shows: the library root of the row's package, and the laid source files that no build of
-//! the row's start form reads, a list that `check.rs` holds to the record of each pass in both
-//! directions. `checked` of `check.rs` takes its rows as a value, so a case hands
+//! the row's start form reads, a list that `check.rs` holds as a set of the row's laid source
+//! files, and to the record of each pass. `checked` of `check.rs` takes its rows as a value, so a case hands
 //! it the rows of a scratch repository.
 
 use crate::tools::baseline_executor::overlay::{IO2, IO2_PACKAGE, Overlay, Patch};
@@ -49,8 +49,9 @@ pub(super) struct Row<'a> {
     /// file whose `mod` line stands in the file the start form is exchanged for, and each file
     /// below such a module. The row lays them with its directory, nothing in the start tree
     /// declares them, and no source takes one in as text, so the record of the row's unit names
-    /// none. The tool holds the list in both directions: the record names each laid source file
-    /// that is not on it and none that is.
+    /// none. The tool holds the list as a set of the row's laid source files: each entry is one
+    /// of them and stands once, and the record names each laid source file that is not on the
+    /// list and none that is.
     pub(super) unread: &'a [&'a str],
     pub(super) lock: Lock,
     /// The native install the build asks for, and `None` for a row whose build asks for none.
