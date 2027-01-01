@@ -2503,14 +2503,7 @@ as no pair.
   between the two is not seen.
 - The start block runs the `cell::` cases in both builds of the start checkout, and each run has to pass: the
   block runs under `set -e`, so a run that fails ends it ahead of the listing, the release build and the
-  publishing. Two cases of that filter fail in the start tree:
-  `phases_tests::an_ungated_run_writes_the_bytes_its_build_form_seals` and
-  `phases_tests::an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants`. Each pins a SHA-256 of an
-  ungated run's samples for the start form, and the start tree's run gives another value. While they fail, the
-  block ends at its dev run and publishes nothing. A
-  reader holds the names of the failing cases against these two: a run that fails in these two alone has met
-  this stop, and the reader publishes nothing from it and takes none of the block's
-  later lines by hand; any other failing case is a fault of its own. Two cases more need a premise of the
+  publishing. Two cases need a premise of the
   host and fail where it is absent:
   `device_tests::the_bound_rig_holds_var_lib_kestrike_cell_to_root_s_rule_and_admits_it_where_the_real_reader_sees_process_one_s_views`
   needs a `/var/lib` that passes root's rule, and
