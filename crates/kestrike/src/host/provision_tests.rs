@@ -750,12 +750,14 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
 /// links, and one that emptied a file with a second name would lose the bytes that name holds. Each of the
-/// three is opened held to the state directory's mount: with that comparison failed at the first name,
-/// through the bind module's seam, the reset ends with the line of the supervisor's records and nothing is
+/// three is opened held to the state directory's mount: with that comparison failed at each name in turn,
+/// the first of the files that stand,
+/// through the bind module's seam, the reset ends with the line of the supervisor's records and that name, and nothing is
 /// removed or emptied, where a reset that opened the files by their names alone would carry the failure on
-/// to the store directory's entries and end with their line. No file mount is made by the case.
+/// to the store directory's entries and end with their line, and one that held the first file alone to the
+/// mount would open the other two by name. No file mount is made by the case.
 #[test]
-fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
+fn a_reset_empties_the_supervisor_s_three_record_files_in_place_and_refuses_a_kept_or_linked_file_under_a_record_s_name()
  {
     use std::io::Write;
     let rig = Rig::new();
@@ -842,6 +844,28 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
                    file, and a reset empties records alone; nothing is removed";
     assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
     assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+
+    // The mount's comparison at the other two names: with the supervisor's record away the first file the
+    // reset opens is the open file, and with that away too the registrant file.
+    fs::remove_dir(&record).unwrap();
+    for (name, path) in [("open", &open), ("registrant", &registrant)] {
+        fs::write(path, b"a record's line\n").unwrap();
+        let before = rig.entries();
+        crate::bind::UNREAD.set(Some(libc::EIO));
+        let unplaced = provision.reset(&mut lock);
+        crate::bind::UNREAD.take();
+        let unplaced = unplaced.expect_err("a mount that cannot be compared");
+        let opening = format!(
+            "supervisor's records: the entry {name:?} does not open, and nothing is removed: "
+        );
+        assert!(unplaced.starts_with(&opening), "{unplaced}");
+        assert_eq!(
+            rig.entries(),
+            before,
+            "{name}: nothing is removed or emptied"
+        );
+        fs::remove_file(path).unwrap();
+    }
 }
 
 /// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of

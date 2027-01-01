@@ -6732,8 +6732,13 @@ fn each_client_of_a_paced_store_gives_a_request_no_less_than_the_stated_time() {
     );
 }
 
+/// The ranges' store at a count of one range, a form that no road of the owner program opens: an owner alone
+/// on its drive keeps the table, and the ranges' store is opened for several owners. The case holds what the
+/// store itself does there, for a drive of each reach: the first record states the reach of its device, a
+/// later call writes none, and the range's own client reads the record. The cases of a split drive hold the
+/// same store over two ranges of a local drive.
 #[test]
-fn the_first_record_of_one_owner_s_volume_states_the_reach_of_its_device_and_opens_that_owner_s_client()
+fn a_ranges_store_of_one_range_states_its_device_s_reach_in_the_first_record_and_opens_that_range_s_client()
  {
     for (row, drive, reach) in [
         (
