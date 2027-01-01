@@ -1599,23 +1599,25 @@ mod program {
     /// reads it: the get fails, since an object put from the change on is
     /// one the owner holds. A put at another endpoint than the put before
     /// it shows a change though its own session was not read alike twice:
-    /// behind a takeover under the act `moved`, and under a limit of 12 ms,
-    /// which leaves no rest behind its second attempt, whose end stands
-    /// 7 ms into the step, the status states that put
-    /// with no session, the get behind it passes every miss of what stood
-    /// ahead of it, and `first_hit_us` is 20,000. A put whose submit is
-    /// refused then takes that figure out of the status, as a put that
-    /// publishes does.
+    /// behind a whole fill and a takeover under the act `moved`, and under
+    /// a limit of 12 ms, which leaves no rest behind its second attempt,
+    /// whose end stands 7 ms into the step, the status states that put with
+    /// no session, the get behind it passes every miss of what stood ahead
+    /// of it, that fill's four among them, and `first_hit_us` is 20,000. A
+    /// put whose submit is refused then takes that figure out of the status,
+    /// as a put that publishes does.
     ///
     /// The case rejects a session read behind the completion alone, a put
     /// that is put again behind such a read where its limit leaves no time
     /// for the rest, a
     /// change read against an owner that was not read, on either side, at
     /// one endpoint, a change that asks both sessions read where the
-    /// endpoints differ, a change read from the nonce or the endpoint
-    /// alone, a get that passes a miss of the fill set or of a put with no
-    /// change seen, the miss of a put from the change on, or the miss of an
-    /// object by its first place alone, a get that is offered again behind
+    /// endpoints differ, a start that forgets the fill ahead of such a
+    /// change only where the new session was read, a change read from the
+    /// nonce or the endpoint alone, a get that passes a miss of the fill set
+    /// or of a put with no change seen, the miss of a put from the change on,
+    /// or the miss of an object by its first place alone, a get that is
+    /// offered again behind
     /// the 5 ms of a put's rest, a `first_hit_us` that the next put leaves
     /// standing, whether it publishes or not, or a later get counts anew,
     /// and an instant that a get with no object read leaves for the next
@@ -1787,6 +1789,10 @@ mod program {
                     us(12)
                 ),
             ),
+            said(
+                "fill --seed 7 --limit-ms 1000",
+                format!("ok {stored} us={}", us(4)),
+            ),
             said("!takeover moved", String::new()),
             within(8, 2, 12),
             said(get, format!("ok get={last} us={}", us(13))),
@@ -1830,13 +1836,17 @@ mod program {
     /// a put publishes at the same owner, and the get fails on one miss of
     /// the set and reads that put's object whole. A fill of seed 8 of which
     /// one put failed changes nothing, and the get fails on that miss again.
+    /// Neither does a put at the same endpoint whose session was not read
+    /// alike twice, under the act `moved` and a limit of 6 ms, which leaves
+    /// no time for a further attempt: it shows no change, and the get fails
+    /// on that miss once more.
     ///
     /// The case rejects a start that passes each miss of the fill set once
     /// it saw a change, one that keeps a fill behind a later change, one that
     /// keeps a fill that failed, one that a failed fill, of the same seed or
     /// of another, makes forget the fill ahead of it, one that forgets the
-    /// fill at each put, and one that keeps that a fill passed and not its
-    /// seed.
+    /// fill at each put, or at a put whose session it did not read, and one
+    /// that keeps that a fill passed and not its seed.
     #[test]
     fn a_get_passes_no_miss_of_a_fill_set_that_a_fill_published_behind_the_change() {
         let scene = Scene::made();
@@ -1931,6 +1941,22 @@ mod program {
             unfilled(8),
             missed(),
             unmoved(),
+            said("!moved gets:missing,read", String::new()),
+            said(
+                "put --seed 7 --cycle 2 --place 4 --limit-ms 6",
+                "ok put=104.9:Published us=1000 attempts=1".to_owned(),
+            ),
+            said(
+                &get(7),
+                format!(
+                    "{fails} get={},100.9:Missing:-,101.9:Missing:-,{},{},{} us={}",
+                    lost(7),
+                    read(2),
+                    read(3),
+                    read(4),
+                    us(9)
+                ),
+            ),
         ];
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
