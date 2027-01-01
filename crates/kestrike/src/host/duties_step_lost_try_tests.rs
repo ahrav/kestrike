@@ -1352,14 +1352,14 @@ fn a_certified_end_behind_a_step_whose_committed_write_answered_unknown_lands_fr
 /// as a step's certification does, and hands the duties the completion of that step: its apply of the certified
 /// end lost its try, and the step returned `refusal`. Returns what the case read: the durable end, the store's
 /// ends, the log's ends and room, the lane's count of write attempts and the volume's certain end behind that
-/// completion; the turns, counted from the one that took the completion, on which a view went out up to the first;
-/// and the store's ends, the log's ends, the count of write attempts and the volume's certain end on the turn
-/// behind that view, which adopts it.
-fn refused_behind_a_lost_certification(refusal: WriteRefused) -> (AtCompletion, u32, AtView) {
+/// completion; when the first view behind that completion went out; and the store's ends, the log's ends, the
+/// count of write attempts and the volume's certain end on the turn behind that view, which adopts it.
+fn refused_behind_a_lost_certification(refusal: WriteRefused) -> (AtCompletion, ViewSent, AtView) {
     use crate::failover::records::Ancestry;
     use crate::host::duties::tests::rewrite;
     use crate::host::lane::Done;
     let (mut behind, mut sent, mut viewed) = (None, None, None);
+    let (mut deadline, mut due) = (None, None);
     staged_over(warm_volume_certified(0), |mut stage| {
         let (store, _, writes) = Planted::over(&stage.store);
         let mut duties = step_duties_on(&stage, store, None, 1 << 40);
@@ -1395,6 +1395,7 @@ fn refused_behind_a_lost_certification(refusal: WriteRefused) -> (AtCompletion, 
                         short: false,
                     };
                     (duties.writing, duties.stepping) = (true, true);
+                    deadline = Some((duties.view_at, now));
                     assert_eq!(duties.adopt(owner, stepped, now, &mut || now), None);
                     let ends = stored(&shared, session).expect("the tenure's suffix");
                     let certain = owner.certified_to();
@@ -1403,6 +1404,9 @@ fn refused_behind_a_lost_certification(refusal: WriteRefused) -> (AtCompletion, 
                 }
                 let exit = duties.turn(owner, now);
                 if let Some(at) = at {
+                    if due.is_none() && deadline.is_some_and(|(deadline, _)| now >= deadline) {
+                        due = Some(turn - at);
+                    }
                     if sent.is_none() && duties.views != views {
                         sent = Some(turn - at);
                     } else if sent.is_some() && viewed.is_none() {
@@ -1423,11 +1427,29 @@ fn refused_behind_a_lost_certification(refusal: WriteRefused) -> (AtCompletion, 
         );
         assert_eq!(served.exit, Exit::Stopped);
     });
+    let (deadline, completed) = deadline.expect("premise: the step's completion");
     (
         behind.expect("premise: the step's completion"),
-        sent.expect("a view behind the completion"),
+        ViewSent {
+            at: sent.expect("a view behind the completion"),
+            lead: deadline.saturating_sub(completed),
+            due,
+        },
         viewed.expect("the turn that adopts that view"),
     )
+}
+
+/// When the first view behind a step's completion went out. Each turn is counted from the one that took the
+/// completion.
+#[derive(Debug, Clone, Copy)]
+struct ViewSent {
+    /// The turn on which the view went out.
+    at: u32,
+    /// The microseconds from the completion's reading to the view deadline that the duties held ahead of the
+    /// completion (`view_at`); 0 where that deadline had passed.
+    lead: u64,
+    /// The first turn whose reading stood at or past that deadline; `None` where the case ended ahead of one.
+    due: Option<u32>,
 }
 
 /// The durable end, the store's ends, the log's ends and room, the lane's count of write attempts on the shard
@@ -1444,7 +1466,9 @@ type AtView = (Ends, Ends, usize, u64);
 /// at 24 as well, as it does behind the adoption of a committed read. The first row hands in a store error of
 /// unknown outcome, behind which the duties drop their read and send the view on the same turn. The second hands
 /// in `Chain`, behind which the duties keep their read and the view goes out at its own deadline, turns later:
-/// duties that leave the ends to the next view behind a store error alone leave the log at 23 there. `Chain` is
+/// the case keeps the deadline that the duties held ahead of the completion and reads the view on the first turn
+/// whose reading stands at or past it, so duties that ask for a view behind `Chain` send it ahead of that turn,
+/// and duties that leave the ends to the next view behind a store error alone leave the log at 23 there. `Chain` is
 /// what a step returns beside a lost certification where the reservation of the same sample is refused ahead of
 /// its request, the certification goes out alone, and the reservation is refused again; by a reading of the step
 /// and its reservation, which no case runs, no step of a deployed owner comes to that refusal.
@@ -1464,12 +1488,24 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
              record, and the volume's certain end stands at 23"
         );
         assert_eq!(
-            *sent == 0,
+            sent.at == 0,
             *at_once,
             "{refusal:?}: premise: the view goes out on the turn of the completion behind a store error and \
-             at its own deadline behind another refusal: it went out {sent} turns behind the completion"
+             on a later turn behind another refusal: {sent:?}"
         );
     }
+    let (_, chain, _) = read[1];
+    assert!(
+        chain.lead >= 2 * ROUND_US,
+        "premise: ahead of the completion that returned `Chain` the view's deadline lay two rounds or more \
+         behind it, so a view sent one turn behind the completion goes out ahead of its deadline: {chain:?}"
+    );
+    assert_eq!(
+        Some(chain.at),
+        chain.due,
+        "behind `Chain` the view goes out at its own deadline, on the first turn whose reading stands at or \
+         past the deadline that the duties held ahead of the completion: {chain:?}"
+    );
     // For each row: the log's ends, the store's ends and the write attempts on the shard record since the
     // completion, on the turn that adopts the view.
     let landed =
