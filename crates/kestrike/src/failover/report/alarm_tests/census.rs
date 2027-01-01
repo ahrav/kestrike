@@ -4,7 +4,9 @@
 //! A standing series holds the row's condition on every record. A returning series holds it for a phase, clears it for
 //! a phase and holds it again. A flipping series holds and clears it in turn. The census takes a row's shape from the
 //! row's operator, source, signal, window and `again` count and names no row, so a row that joins the catalog is
-//! walked as it stands, and a row whose operator has no series here fails the case.
+//! walked as it stands, and a row whose operator has no series here fails the case. It reads those fields from the
+//! catalog's JSON and asks the evaluator for none of them, so a field that the evaluator misreads moves the firings
+//! and leaves the expected count where the catalog puts it.
 //!
 //! A row that fires once a tenure does so through one of two sets of its series: a row over `entries.retention`
 //! through the one keyed by the activated tenure, and an `above` row of the report through the one keyed by the tenure
@@ -17,7 +19,7 @@ use core::slice;
 use serde_json::Value;
 
 use super::controls::{self, STEP, Step};
-use super::{Deltas, Input, Rule, accepted, catalog, evaluate, row, with_value};
+use super::{Deltas, Input, accepted, catalog, evaluate, row, with_value};
 use crate::failover::report::VolumeEntry;
 use crate::net::ownership::ActivatedEpoch;
 
@@ -55,9 +57,17 @@ enum Over {
     Flipping,
 }
 
-/// What the census reads of a row.
+/// The entry parts whose fields a row reads once a tenure or once an ended exit, whatever its operator.
+const ONCE: [&str; 2] = ["entries.retention.", "entries.ended_exit."];
+
+/// What the census reads of a row, each field from the row's JSON.
 struct Shape<'r> {
-    rule: Rule<'r>,
+    row: &'r Value,
+    op: &'r str,
+    signal: &'r str,
+    /// The window of a row that counts reports, and the window of a row that counts microseconds.
+    reports: Option<u64>,
+    us: Option<u64>,
     per: Per,
     /// The consecutive records that fill the row's window. For a window in microseconds they span it and one step
     /// more, because both of the evaluator's comparisons with it are strict: `Rule::expire` keeps a rise that is
@@ -69,20 +79,29 @@ struct Shape<'r> {
 
 impl<'r> Shape<'r> {
     fn of(row: &'r Value) -> Self {
-        let rule = Rule::of(row);
-        let above = rule.op == "above" && rule.source == "report";
-        let per = match (rule.op, rule.again) {
-            _ if above || rule.retention() || rule.ended() => Per::Tenure,
+        let signal = row["signal"].as_str().unwrap();
+        let op = row["condition"]["op"].as_str().unwrap();
+        let (reports, us) = (
+            row["window"]["reports"].as_u64(),
+            row["window"]["us"].as_u64(),
+        );
+        let again = (row.get("again")).map_or(1, |again| again["reports"].as_u64().unwrap());
+        let above = op == "above" && row["source"] == "report";
+        let per = match (op, again) {
+            _ if above || ONCE.iter().any(|part| signal.starts_with(part)) => Per::Tenure,
             ("delta", 0) => Per::Rise,
             _ => Per::Start,
         };
-        let window = rule.us.map(|us| us / STEP + 1).or(rule.reports).unwrap();
-        let phase = window.max(rule.again);
+        let window = us.map(|us| us / STEP + 1).or(reports).unwrap();
         Self {
-            rule,
+            row,
+            op,
+            signal,
+            reports,
+            us,
             per,
             window: window as usize,
-            phase: phase as usize,
+            phase: window.max(again) as usize,
         }
     }
 
@@ -107,7 +126,7 @@ impl<'r> Shape<'r> {
     /// window in microseconds the flips are the gaps of an `absent` row, each past the window behind the status
     /// ahead of it, and the bursts of a `delta` row, each one record and more than the window behind the last.
     fn flip(&self) -> (usize, usize) {
-        match (self.rule.us, self.rule.op) {
+        match (self.us, self.op) {
             (None, _) => (1, 1),
             (Some(_), "absent") => (self.window, 1),
             (Some(_), _) => (1, self.window - 1),
@@ -143,7 +162,7 @@ impl<'r> Shape<'r> {
     /// `absent` row reads evaluation instants, and statuses where the absence ends. Either series opens with one
     /// record that clears: the baseline of a count, and the status an absence is measured from.
     fn compose(&self, shows: &[Shows]) -> Vec<Input> {
-        let (row, op) = (self.rule.row, self.rule.op);
+        let (row, op) = (self.row, self.op);
         let last = |history: &str| {
             let mut steps = controls::history(row, row[history].as_str().unwrap());
             steps.pop().unwrap()
@@ -183,33 +202,30 @@ impl<'r> Shape<'r> {
     /// holds is its baseline and the row fires on the phase's last record. No count reaches the level at which the
     /// row reads it as saturated, from where it fires on every record.
     fn count(&self, shows: &[Shows], inputs: &mut [Input]) {
-        let delta = self.rule.op == "delta";
-        let step = self.rule.condition["at_least"].as_u64().unwrap_or(1);
-        let level = self.rule.condition["saturated"].as_u64();
+        let delta = self.op == "delta";
+        let condition = &self.row["condition"];
+        let step = condition["at_least"].as_u64().unwrap_or(1);
+        let level = condition["saturated"].as_u64();
         let mut count = 0;
         for (input, shows) in inputs.iter_mut().zip(shows) {
             if delta == (*shows != Clear) {
                 count += step;
             }
             let rises = level.is_none_or(|level| count < level);
-            assert!(
-                rises,
-                "{}: a count at its saturated level",
-                self.rule.row["id"]
-            );
-            *input = with_value(slice::from_ref(input), self.rule.signal, &count.into()).remove(0);
+            assert!(rises, "{}: a count at its saturated level", self.row["id"]);
+            *input = with_value(slice::from_ref(input), self.signal, &count.into()).remove(0);
         }
     }
 
     fn fired(&self, shows: &[Shows]) -> usize {
-        evaluate(self.rule.row, &self.compose(shows), Deltas::ResetAware).len()
+        evaluate(self.row, &self.compose(shows), Deltas::ResetAware).len()
     }
 
     /// The firings the row's shape gives over a series. A flip lasts one record under a window of reports, so a
     /// [`Per::Start`] row fires at each return under a window of one report and at none under a longer one. Under a
     /// window in microseconds it fires on each burst or gap.
     fn expected(&self, over: Over) -> usize {
-        let brief = self.rule.reports.is_some_and(|reports| reports > 1);
+        let brief = self.reports.is_some_and(|reports| reports > 1);
         match (self.per, over) {
             (Per::Start, Over::Standing) => 1,
             (Per::Start, Over::Returning | Over::Across) => 2,
@@ -264,7 +280,7 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
         let counts: Vec<(Over, usize)> = (shape.series().iter())
             .map(|&over| (over, shape.fired(&shape.shows(over))))
             .collect();
-        let (id, op) = (row["id"].as_str().unwrap(), shape.rule.op);
+        let (id, op) = (row["id"].as_str().unwrap(), shape.op);
         let printed: Vec<String> = (counts.iter())
             .map(|(over, fired)| format!("{over:?} {fired}"))
             .collect();
