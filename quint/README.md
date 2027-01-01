@@ -17954,8 +17954,8 @@ bounds refuse a region of two blocks.
 Behind each step the replay compares:
 
 - while the log is open, the capacity with `given`, whether it refuses a fill for
-  its capacity or as exhausted where `top` has reached `given`, whether the tenure
-  still gains room with `turns`, and the head, the durable end, the count of queued
+  its capacity or as exhausted where `top` has reached `given`, whether the log is
+  in turning mode with `turns`, and the head, the durable end, the count of queued
   blocks and whether a block waits for a write;
 - between a start and that open, that the log refuses a fill as closed and that no
   block waits;
