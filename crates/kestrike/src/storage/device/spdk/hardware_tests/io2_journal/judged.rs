@@ -1,4 +1,4 @@
-//! The ignored case `judged` of the journal tenure: the checker of one cycle's measure run, in the form of the io2 case's. It reads the record that the case `measure` of this module published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints. Beside the record it reads the two samples files of the run, each for its digest alone. It starts no tool and writes no file, and it reads no variable that names a device. The case compares no figure with a target: it holds each condition that the measure case held ahead of its print again from the numbers the record states, and `ok` is true where the record states exit 0, no cut and each of its three groups of rows as printed.
+//! The ignored case `judged` of the journal tenure: the checker of one cycle's measure run, in the form of the io2 case's. It reads the record that the case `measure` of this module published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints. Beside the record it reads the three samples files of the run, each for its digest alone. It starts no tool and writes no file, and it reads no variable that names a device. The case compares no figure with a target: it holds each condition that the measure case held ahead of its print again from the numbers the record states, and `ok` is true where the record states exit 0, no cut and each of its three groups of rows as printed.
 //!
 //! - THE-RECORD-AND-ITS-SAMPLES: every condition is read from the record's own members, and each samples file that the record names a digest of is held to that digest ([`samples_held`]). A record of another form, run, cycle or kind, a record that lacks a member the case reads, a count that does not add up, a group that the record names withheld beside a printed line, and a samples file of other bytes than the ones the record names are each refused with words of their own, with exit 1 and no `RESULT` line.
 //! - THE-CONDITIONS-AGAIN: a group stated as printed is refused where its stretch's numbers do not let it stand, and a group withheld with a word that the numbers give, `unrun`, `flight`, `unread`, `released`, `share`, `records` or `pass`, where the numbers read another word or none.
@@ -21,7 +21,7 @@ use super::super::cell::tools::{Printed, limits_as_errors, sha256_through};
 use super::super::cell::units::digest_formed;
 use super::super::io2::admission::KIND;
 use super::super::io2::tenure::SHARE_PERCENT;
-use super::measure::{CAPTURE_SAMPLES, id, named};
+use super::measure::{CAPTURE_SAMPLES, LOAD_SAMPLES, id, named};
 use super::run::Rows;
 
 /// The reason of a run whose record states a cut, or an exit other than 0.
@@ -36,14 +36,15 @@ const MARKS: [&str; 4] = ["teardown", "unstopped", "release", "limit"];
 
 const USAGE: &str = "\
 judged reads cell-record, the record that the case measure of this module published in the state directory,
-and the two samples files that the record names digests of, cell-samples and cell-samples-capture, and
-prints one line: RESULT and one JSON object with the members ok, open, reason_code, format_version,
-first_hit_ms and refill_s. Run its ignored case behind the measure case of the same run and cycle:
+and the three samples files that the record names digests of, cell-samples-load, cell-samples and
+cell-samples-capture, and prints one line: RESULT and one JSON object with the members ok, open, reason_code,
+format_version, first_hit_ms and refill_s. Run its ignored case behind the measure case of the same run and
+cycle:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2_journal::judged::judged --nocapture
 Variables; every other variable of the measure case is left unread:
   KESTRIKE_CELL_RUN    the run's name, as the measure case reads it
   KESTRIKE_CELL_CYCLE  the cycle, a whole number
-  KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads three files
+  KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads four files
                        in it
 ok is true where the record states exit 0, no cut and each of its three groups of rows as printed: the load's
 rate, the two rows of the span journal and the two rows of the span journal-capture. Otherwise reason_code
@@ -69,9 +70,9 @@ where the stretches are not the run's own, the load, the span journal and the sp
 and in that order as far as the run closed them, or where a stretch holds other counts than its workload's:
 a load of another count of acknowledged fills than the population, a span whose hits and acknowledged fills
 are together another count than the rate's rows of the steady seconds, or whose fills are another count than
-the shift of the second samples file's miss keys;
+the shift of the third samples file's miss keys;
 where the pass reads intact beside what ended it early, or beside no unit, pace or encode of its stage;
-where the record names two digests of its first samples file;
+where the record names two digests of the samples file at the cell's name, the span journal's;
 where a group is named withheld beside a printed line, or is stated as printed with a word of why not, as
 withheld with none, or as printed beside other ids than its rows';
 where a group is stated as printed and the numbers of its stretch do not let it stand: no stretch of its name,
@@ -253,12 +254,12 @@ fn read(rows: Rows, stretches: &[Stretch], intact: bool) -> Option<&'static str>
     }
 }
 
-/// The name of a group of rows in the record, and of its samples file under `samples_sha256`.
+/// The name of a group of rows in the record, and of its stretch's samples file under `samples_sha256`.
 fn named_in(rows: Rows) -> (&'static str, &'static str) {
     match rows {
         Rows::Journal => ("journal", "journal"),
         Rows::Capture => ("capture", "capture"),
-        Rows::Rate => ("rate", "journal"),
+        Rows::Rate => ("rate", "load"),
     }
 }
 
@@ -337,7 +338,7 @@ fn group(
     Ok((printed, withheld, targets.len() as u64))
 }
 
-/// The `RESULT` object of the measure run whose record is `text`, where that record is the journal case's, of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` is the measure case's serialized form of the value it parses to, with at most one line feed behind it: the comparison refuses a member stated twice at any depth, since the parser keeps the last value of a name. The record's stretches are each held to their own counts ([`stretch`]) and together to the run's own stretches and their workload's counts ([`expected`]), its pass where it reads intact to no early end and a stage that it encoded and paced, its two digests of the first samples file to each other, its three groups to the stretches' numbers ([`group`]), its `measures` to the ids the groups state, and its exit to its lines: exit 0 stands beside one id or more and the cell's marks of an end that is not clean as null, another exit beside no id, and an exit other than 0 beside a cut that states by what. `ok` is true where the record states exit 0, no cut and each group as printed. The reasons stand in this order: [`CUT`] for a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture span's group alone is withheld, with the word `share` or `released`, and [`LINES`] for every other group withheld. The object holds the six members of the cell's `check`, four of them null: the run makes no restart.
+/// The `RESULT` object of the measure run whose record is `text`, where that record is the journal case's, of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` is the measure case's serialized form of the value it parses to, with at most one line feed behind it: the comparison refuses a member stated twice at any depth, since the parser keeps the last value of a name. The record's stretches are each held to their own counts ([`stretch`]) and together to the run's own stretches and their workload's counts ([`expected`]), its pass where it reads intact to no early end and a stage that it encoded and paced, its two digests of the samples file at the cell's name to each other, its three groups to the stretches' numbers ([`group`]), its `measures` to the ids the groups state, and its exit to its lines: exit 0 stands beside one id or more and the cell's marks of an end that is not clean as null, another exit beside no id, and an exit other than 0 beside a cut that states by what. `ok` is true where the record states exit 0, no cut and each group as printed. The reasons stand in this order: [`CUT`] for a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture span's group alone is withheld, with the word `share` or `released`, and [`LINES`] for every other group withheld. The object holds the six members of the cell's `check`, four of them null: the run makes no restart.
 pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
@@ -380,7 +381,9 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
     };
     let samples = stated(journal, "samples_sha256")?;
     if stated(&record, "samples_sha256")? != stated(samples, "journal")? {
-        return Err("the record names two digests of its first samples file".to_owned());
+        return Err(
+            "the record names two digests of the samples file at the cell's name".to_owned(),
+        );
     }
     let numbers = (stretches.as_slice(), intact);
     let mut ids = 0u64;
@@ -433,8 +436,8 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
     }))
 }
 
-/// The digests that the record `text` names for the run's two samples files, the first file's and the capture span's, by the files' names in the state directory: `None` for a file the run did not publish. `text` is a record that [`resulted`] read.
-fn named_samples(text: &str) -> Result<[(&'static str, Option<String>); 2], String> {
+/// The digests that the record `text` names for the run's three samples files, the load's, the span "journal"'s and the capture span's, by the files' names in the state directory: `None` for a file the run did not publish. `text` is a record that [`resulted`] read.
+fn named_samples(text: &str) -> Result<[(&'static str, Option<String>); 3], String> {
     let record: Value =
         serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
     let samples = stated(stated(&record, "journal_run")?, "samples_sha256")?;
@@ -446,6 +449,7 @@ fn named_samples(text: &str) -> Result<[(&'static str, Option<String>); 2], Stri
         )),
     };
     Ok([
+        (LOAD_SAMPLES, named("load")?),
         (SAMPLES, named("journal")?),
         (CAPTURE_SAMPLES, named("capture")?),
     ])
@@ -458,7 +462,7 @@ fn named_samples(text: &str) -> Result<[(&'static str, Option<String>); 2], Stri
 /// The file's name with what kept it from being read, or with the refusal of bytes that are not the ones the record names.
 pub(super) fn samples_held(
     state: &std::path::Path,
-    named: &[(&'static str, Option<String>); 2],
+    named: &[(&'static str, Option<String>); 3],
 ) -> Result<(), String> {
     use std::os::unix::fs::OpenOptionsExt;
     for (name, digest) in named {

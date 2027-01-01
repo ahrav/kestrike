@@ -10,7 +10,7 @@ use super::super::cell::record::RECORD;
 use super::super::io2::pass::Flight;
 use super::judged::{judged_as, resulted};
 use super::measure::Judged;
-use super::measure_tests::{KIND, both, stated};
+use super::measure_tests::{KIND, all, stated};
 use super::run::Measured;
 use super::run_tests::{TAPE, plan, played};
 use super::tenure_tests::Dir;
@@ -23,9 +23,9 @@ fn ran() -> Measured {
     played(&plan(), TAPE).0
 }
 
-/// The record that the measure case states for a whole run whose two files both judged.
+/// The record that the measure case states for a whole run whose three files each judged.
 fn whole() -> Value {
-    stated(Some(&ran()), &both()).record
+    stated(Some(&ran()), &all()).record
 }
 
 /// What the checker makes of `record` as the text the measure case writes for it.
@@ -74,7 +74,7 @@ fn lacking(record: &Value, pointer: &str, name: &str) -> Value {
     changed
 }
 
-/// A whole run's record reads `ok`, with or without one line feed behind its text, and each run that withheld a group reads its reason, in the checker's order. A capture span whose pass stood in flight for a microsecond less than 95 percent of it, or read released for one, reads `judged:capture-withheld` beside exit 0. A span "journal" in which a poll read a pass in flight, and a first samples file that its judge refused, read `judged:lines`. A run cut in its capture span, which printed the other three lines and exits 0, and a run with no tenure, which printed none and exits 1, read `judged:cut`.
+/// A whole run's record reads `ok`, with or without one line feed behind its text, and each run that withheld a group reads its reason, in the checker's order. A capture span whose pass stood in flight for a microsecond less than 95 percent of it, or read released for one, reads `judged:capture-withheld` beside exit 0. A span "journal" in which a poll read a pass in flight, and a samples file of that span that its judge refused, read `judged:lines`. A run cut in its capture span, which printed the other three lines and exits 0, and a run with no tenure, which printed none and exits 1, read `judged:cut`.
 #[test]
 fn a_whole_run_reads_ok_and_each_withheld_group_reads_its_reason() {
     let whole = whole();
@@ -83,7 +83,7 @@ fn a_whole_run_reads_ok_and_each_withheld_group_reads_its_reason() {
     assert_eq!(resulted(&fed, RUN, KIND), result(None));
     assert_eq!((&whole["exit"], &whole["measures"]), (&json!(0), &json!(5)));
 
-    let judges = both();
+    let judges = all();
     let of = |ran: &Measured| read(&stated(Some(ran), &judges).record);
     let length_us = ran().closed[2].span.length_us;
     let mut short = ran();
@@ -113,8 +113,11 @@ fn a_whole_run_reads_ok_and_each_withheld_group_reads_its_reason() {
     assert_eq!(word, &json!("unread"));
     assert_eq!(read(&stated_unread), result(Some("judged:lines")));
     let refused: Judged = Some(Err("the judge refused the samples".to_owned()));
-    let unjudged = stated(Some(&ran()), &(refused, judges.1.clone()));
-    assert_eq!((unjudged.exit, unjudged.measures.len()), (0, 2));
+    let unjudged = stated(
+        Some(&ran()),
+        &[judges[0].clone(), refused, judges[2].clone()],
+    );
+    assert_eq!((unjudged.exit, unjudged.measures.len()), (0, 3));
     assert_eq!(read(&unjudged.record), result(Some("judged:lines")));
 
     let mut cut = ran();
@@ -124,7 +127,7 @@ fn a_whole_run_reads_ok_and_each_withheld_group_reads_its_reason() {
     let ended = stated(Some(&cut), &judges);
     assert_eq!((ended.exit, ended.measures.len()), (0, 3));
     assert_eq!(read(&ended.record), result(Some("judged:cut")));
-    let unrun = stated(None, &(None, None));
+    let unrun = stated(None, &[None, None, None]);
     assert_eq!((unrun.exit, unrun.measures.len()), (1, 0));
     assert_eq!(read(&unrun.record), result(Some("judged:cut")));
 }
@@ -267,7 +270,10 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
             "/journal_run/pass",
             vec!["intact", "ended", "units", "pace_us", "encode_us"],
         ),
-        ("/journal_run/samples_sha256", vec!["journal", "capture"]),
+        (
+            "/journal_run/samples_sha256",
+            vec!["load", "journal", "capture"],
+        ),
         ("/journal_run/samples_held", vec!["capture"]),
         ("/journal_run/samples_held/capture", vec!["shift"]),
         (
@@ -360,7 +366,7 @@ fn a_record_that_contradicts_itself_is_refused() {
         let marked = set(&whole, &format!("/{mark}"), json!("a mark"));
         assert_eq!(refused(&marked), contradicts, "{mark}");
     }
-    let unrun = stated(None, &(None, None)).record;
+    let unrun = stated(None, &[None, None, None]).record;
     assert_eq!(refused(&set(&unrun, "/exit", json!(0))), contradicts);
 
     let undigested = set(&whole, "/journal_run/samples_sha256/capture", json!("0f"));
@@ -471,12 +477,12 @@ fn a_record_of_other_stretches_counts_or_pass_than_the_run_s_is_refused() {
         assert_eq!(refused(&unstaged), unsound, "{member}");
     }
 
-    let unrun = stated(None, &(None, None)).record;
+    let unrun = stated(None, &[None, None, None]).record;
     assert_eq!(read(&unrun), result(Some("judged:cut")), "premise");
     let uncut = "the record's exit is not 0 and its cut states nothing";
     assert_eq!(refused(&set(&unrun, "/cut", Value::Null)), uncut);
     let other = set(&whole, "/samples_sha256", json!("0".repeat(64)));
-    let twice = "the record names two digests of its first samples file";
+    let twice = "the record names two digests of the samples file at the cell's name";
     assert_eq!(refused(&other), twice);
 }
 
@@ -516,11 +522,12 @@ impl std::io::Write for Refusing {
 fn the_case_prints_one_result_line_for_the_record_of_its_run_and_cycle() {
     let state = Dir::new();
     let ran = ran();
-    let whole = stated(Some(&ran), &both()).record;
+    let whole = stated(Some(&ran), &all()).record;
     let line = format!("\nRESULT {}\n", result(None).unwrap());
     assert_eq!(checked(&variables(state.path(), "1")), (1, String::new()));
     std::fs::write(state.path().join(RECORD), format!("{whole}\n")).unwrap();
-    let (journal, capture) = (
+    let (load, journal, capture) = (
+        state.path().join("cell-samples-load"),
         state.path().join("cell-samples"),
         state.path().join("cell-samples-capture"),
     );
@@ -529,11 +536,12 @@ fn the_case_prints_one_result_line_for_the_record_of_its_run_and_cycle() {
         (1, String::new()),
         "no samples file"
     );
+    std::fs::write(&load, ran.load.text()).unwrap();
     std::fs::write(&journal, ran.journal.text()).unwrap();
     assert_eq!(
         checked(&variables(state.path(), "1")),
         (1, String::new()),
-        "no second samples file"
+        "no third samples file"
     );
     std::fs::write(&capture, ran.capture.text()).unwrap();
     assert_eq!(checked(&variables(state.path(), "1")), (0, line.clone()));

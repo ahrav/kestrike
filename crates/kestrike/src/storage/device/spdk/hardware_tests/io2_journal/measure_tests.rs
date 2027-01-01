@@ -1,4 +1,4 @@
-//! The measure case's own parts over the cell's simulated rig: the words it refuses ahead of the input check, the rows it prints and withholds for a run, and the record it states. The judge's lines are the tools' program's own: the cases run `measure-tape` and `measure-judge`, by the words the case sends them, over the two samples files that a whole run's writer makes on the simulated rig ([`judging`]). The program is the one the checkout's launcher builds, or the one `KESTRIKE_REPLAY_TOOLS` names, as a tree that holds other tools is handed the measured head's. The case's driver, its admission and its stand over a bound volume run on the cell alone.
+//! The measure case's own parts over the cell's simulated rig: the words it refuses ahead of the input check, the rows it prints and withholds for a run, and the record it states. The judge's lines are the tools' program's own: the cases run `measure-tape` and `measure-judge`, by the words the case sends them, over the three samples files that a whole run's writer makes on the simulated rig ([`judging`]), and over the files of a run whose first span is cut. The program is the one the checkout's launcher builds, or the one `KESTRIKE_REPLAY_TOOLS` names, as a tree that holds other tools is handed the measured head's. The case's driver, its admission and its stand over a bound volume run on the cell alone.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -8,13 +8,14 @@ use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
+use super::super::cell::binding::OwnerLock;
 use super::super::cell::commands::lifecycle;
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::{Stopped, Untenured};
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{FORM, Shape};
 use super::super::cell::phases::Plan;
-use super::super::cell::record::Ended;
+use super::super::cell::record::{Ended, SAMPLES};
 use super::super::cell::samples::FILE_LIMIT;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
@@ -23,9 +24,9 @@ use super::super::io2::measure::AdmittedDir;
 use super::ceiling::CEILINGS;
 use super::judged::resulted;
 use super::measure::{
-    CAPTURE, CAPTURE_SAMPLES, Filed, Group, JOURNAL, Judged, Needed, RATE, Stated, TARGETED, TIMES,
-    budgeted, cycle_held, entered, filed, finished, judge_words, lines, recorded, reserved,
-    staged_at, stale, taken, tenure_concluded, unsealed, words,
+    CAPTURE, CAPTURE_SAMPLES, Filed, Group, JOURNAL, Judged, LOAD_SAMPLES, Needed, RATE, Stated,
+    TARGETED, TIMES, budgeted, cycle_held, entered, filed, finished, judge_words, lines, published,
+    recorded, reserved, staged_at, stale, taken, tenure_concluded, unsealed, words,
 };
 use super::run::{Measured, Rows};
 use super::run_tests::{FIRST_US, Hooked, TAPE, clocked, held, plan, played};
@@ -118,11 +119,19 @@ fn program(words: &[OsString]) -> (i32, String) {
     (code, printed)
 }
 
-/// One whole run over the simulated rig with what the tools' program made of it: the state directory that holds the workload file and the two samples files, the run, and the judge's exit code and output for each file, by the words the case sends it.
+/// One whole run over the simulated rig with what the tools' program made of it: the directory that holds the workload file and the three samples files, the run, and the judge's exit code and output for each file, by the words the case sends it, in the order of the run's files.
 pub(super) struct Judging {
     dir: Dir,
     pub(super) ran: Measured,
-    pub(super) judged: [(i32, String); 2],
+    pub(super) judged: [(i32, String); 3],
+}
+
+/// The names that the cases write a run's three samples files under, in the order of the run's files: the load's, the span "journal"'s and the span "journal-capture"'s.
+const NAMES: [&str; 3] = ["load", "journal", "capture"];
+
+/// The texts of the three samples files of `ran`, in that order.
+fn texts(ran: &Measured) -> [&str; 3] {
+    [ran.load.text(), ran.journal.text(), ran.capture.text()]
 }
 
 impl Judging {
@@ -137,60 +146,62 @@ impl Judging {
     }
 }
 
-/// Plays [`WORKLOAD`] over the simulated rig: the tape is the one `measure-tape` prints for the workload file and its seed, the run is the journal tenure's over that tape, the two samples files are the run's writer's, and each is judged by `measure-judge` with the words of [`judge_words`] for what the file holds.
-pub(super) fn judging() -> Judging {
-    let dir = Dir::new();
+/// Writes [`WORKLOAD`] into `dir` and returns the tape that `measure-tape` prints for that file and its seed.
+fn taped(dir: &Dir) -> String {
     let workload = dir.path().join("workload.json");
     std::fs::write(&workload, WORKLOAD).unwrap();
     let taped = ["measure-tape", "tape", "--workload"].map(OsString::from);
     let seeded = ["--seed", "6"].map(OsString::from);
-    let words = [
-        &taped[..],
-        &[workload.clone().into_os_string()],
-        &seeded[..],
-    ]
-    .concat();
+    let words = [&taped[..], &[workload.into_os_string()], &seeded[..]].concat();
     let (code, tape) = program(&words);
     assert_eq!(code, 0, "measure-tape");
+    tape
+}
+
+/// Plays [`WORKLOAD`] over the simulated rig: the tape is the one `measure-tape` prints for the workload file and its seed, the run is the journal tenure's over that tape, the three samples files are the run's writer's, and each is judged apart by `measure-judge` with the words of [`judge_words`] for what the file holds.
+pub(super) fn judging() -> Judging {
+    let dir = Dir::new();
+    let tape = taped(&dir);
     let (ran, _) = played(&wide_plan(), &tape);
     assert_eq!((&ran.cut, &ran.pass_cut), (&None, &None));
-    std::fs::write(dir.path().join("journal"), ran.journal.text()).unwrap();
-    std::fs::write(dir.path().join("capture"), ran.capture.text()).unwrap();
+    for (name, text) in NAMES.iter().zip(texts(&ran)) {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
     let mut judging = Judging {
         dir,
         ran,
-        judged: [(0, String::new()), (0, String::new())],
+        judged: [0, 1, 2].map(|_| (0, String::new())),
     };
-    let [first, second] = filed(judging.ran.misses);
-    judging.judged = [
-        judging.judge("journal", first),
-        judging.judge("capture", second),
-    ];
+    let held = filed(judging.ran.misses);
+    judging.judged = [0, 1, 2].map(|file| judging.judge(NAMES[file], held[file]));
     judging
 }
 
-/// What `measure-judge` printed for the two samples files of one whole run, which the cases that need a judge's lines share.
-fn printed_by_the_judge() -> &'static [String; 2] {
-    static PRINTED: OnceLock<[String; 2]> = OnceLock::new();
+/// What `measure-judge` printed for the three samples files of one whole run, which the cases that need a judge's lines share, and the reading at which that run's span "journal" began.
+fn printed_by_the_judge() -> &'static ([String; 3], u64) {
+    static PRINTED: OnceLock<([String; 3], u64)> = OnceLock::new();
     PRINTED.get_or_init(|| {
-        let Judging { judged, .. } = judging();
-        let [(first, journal), (second, capture)] = judged;
-        assert_eq!((first, second), (0, 0), "measure-judge");
-        [journal, capture]
+        let Judging { judged, ran, .. } = judging();
+        let codes = judged.each_ref().map(|(code, _)| *code);
+        assert_eq!(codes, [0; 3], "measure-judge");
+        let span = ran.journal.spanned("steady").expect("the span closed");
+        (judged.map(|(_, printed)| printed), span.begin_us)
     })
 }
 
-/// The lines that the case takes of the judge's run over a whole run's samples file, the first file's for the suffix of the span "journal" and the second's for the capture span's: those of `measures`, each under its row's id, in the judge's order.
-pub(super) fn judged(measures: &[&str], suffix: &str) -> Judged {
-    let [journal, capture] = printed_by_the_judge();
-    let printed = if suffix == CAPTURE { capture } else { journal };
-    Some(taken((0, printed), KIND, (measures, suffix)))
+/// The lines that the case takes of the judge's run over the samples file `file` of a whole run, by its place among the run's files: those of `measures`, each under its row's id with `suffix`, in the judge's order.
+pub(super) fn judged(file: usize, measures: &[&str], suffix: &str) -> Judged {
+    let (printed, _) = printed_by_the_judge();
+    Some(taken((0, &printed[file]), KIND, (measures, suffix)))
 }
 
-/// The two judge runs of a run whose files both judged, as the case takes them: the judge prints its lines in another order than the run prints them in.
-pub(super) fn both() -> (Judged, Judged) {
-    let first = judged(&[TIMES[0], TIMES[1], RATE[0]], JOURNAL);
-    (first, judged(&TIMES, CAPTURE))
+/// The three judge runs of a run whose files each judged, as the case takes them, in the order of the run's files.
+pub(super) fn all() -> [Judged; 3] {
+    [
+        judged(0, &RATE, JOURNAL),
+        judged(1, &TIMES, JOURNAL),
+        judged(2, &TIMES, CAPTURE),
+    ]
 }
 
 /// The ids of the lines of `groups`, in the groups' order.
@@ -233,25 +244,23 @@ pub(super) fn based() -> Ended {
     }
 }
 
-/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`: the digests are those of the run's two samples texts, and the cell's own member of the first file's digest states the same.
-pub(super) fn stated(ran: Option<&Measured>, judges: &(Judged, Judged)) -> Ended {
-    let groups = lines(ran, KIND, true, (&judges.0, &judges.1));
-    let digests =
-        ran.map(|ran| [&ran.journal, &ran.capture].map(|file| sha256_of(file.text().as_bytes())));
-    let digests = digests
-        .as_ref()
-        .map(|digests| digests.each_ref().map(String::as_str));
+/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`, in the order of the run's files: the digests are those of the texts of the run's samples files whose stretch began, and the cell's own member of the digest of the file at its name states the same as the span "journal"'s.
+pub(super) fn stated(ran: Option<&Measured>, judges: &[Judged; 3]) -> Ended {
+    let groups = lines(ran, KIND, true, judges.each_ref());
+    let begun = |text: &str| text.lines().nth(1).map(|_| sha256_of(text.as_bytes()));
+    let digests = ran.map_or([None, None, None], |ran| texts(ran).map(begun));
+    let digests = digests.each_ref().map(Option::as_deref);
     let cut = ran.and_then(|ran| ran.cut.as_ref().map(|cut| cut.what.clone()));
     let mut base = based();
-    base.record["samples_sha256"] = json!(digests.map(|digests| digests[0]));
+    base.record["samples_sha256"] = json!(digests[1]);
     recorded(
         base,
         Stated {
             ran,
             cut: cut.as_deref(),
             groups: &groups,
-            digests: digests.map_or([None, None], |digests| digests.map(Some)),
-            judged: (&judges.0, &judges.1),
+            digests,
+            judged: judges.each_ref(),
             rate: 3,
             steady_s: 2,
             population: 8,
@@ -260,23 +269,23 @@ pub(super) fn stated(ran: Option<&Measured>, judges: &(Judged, Judged)) -> Ended
     )
 }
 
-/// The tools' judge takes both samples files of a whole run, and the run prints its five rows from the judge's own lines. The run is one over the simulated rig, its tape the one `measure-tape` prints, its two files the run's writer's, and the judge the tools' program, run with the words the case sends it: the first file as one that holds the load and the steady rows with the tape's keys, the second as one that holds the steady rows with each miss key raised by the first span's count of misses. Both runs exit 0, and the case takes a line of each of its five rows from them and prints the five in its order.
+/// The tools' judge takes each samples file of a whole run apart, and the run prints its five rows from the judge's own lines. The run is one over the simulated rig, its tape the one `measure-tape` prints, its three files the run's writer's, and the judge the tools' program, run with the words the case sends it: the first file as one that holds the load rows, the second as one that holds the steady rows with the tape's keys, the third as one that holds the steady rows with each miss key raised by the first span's count of misses. The three runs exit 0, each prints the lines of its own phase alone, and the case takes a line of each of its five rows from them and prints the five in its order.
 ///
-/// The form of the judge's word with no roles refuses both files, as it did: the first lacks the restart's and the refill's rows, and the second the load's and the tape's own miss keys. Under the roles the judge refuses each file that departs from the tape: the first file with the key of one hit turned to another loaded key, the first file read as one that holds the steady rows alone, the second file read as one that holds the load as well, and the second file under a shift one above and one below its own and under none. Each of those runs exits 1 and prints no line. A case that sent the judge the words with no roles would take no line of either file.
+/// The form of the judge's word with no roles refuses each file, as it did: each lacks the rows of the phases that it holds none of. Under the roles the judge refuses each file that departs from the tape: the second file with the key of one hit turned to another loaded key, each of the first two files read as the other's, the second file read as one that holds the load as well, and the third file under a shift one above and one below its own and under none, and the second under the third's. Each of those runs exits 1 and prints no line. A case that sent the judge the words with no roles would take no line of any file.
 #[test]
-fn the_tools_judge_takes_both_files_of_a_whole_run_and_refuses_each_that_departs_from_the_tape() {
+fn the_tools_judge_takes_each_file_of_a_whole_run_and_refuses_each_that_departs_from_the_tape() {
     let judging = judging();
-    let [(first, journal), (second, capture)] = &judging.judged;
-    assert_eq!((*first, *second), (0, 0), "both files judge");
+    let codes = judging.judged.each_ref().map(|(code, _)| *code);
+    assert_eq!(codes, [0; 3], "each file judges");
+    let [(_, load), (_, journal), (_, capture)] = &judging.judged;
     let misses = judging.ran.misses;
     assert!(misses >= 368, "{misses} misses give no 99th percentile");
-    let first = Some(taken(
-        (0, journal),
-        KIND,
-        (&[TIMES[0], TIMES[1], RATE[0]], JOURNAL),
-    ));
-    let second = Some(taken((0, capture), KIND, (&TIMES, CAPTURE)));
-    let groups = lines(Some(&judging.ran), KIND, true, (&first, &second));
+    let judges = [
+        Some(taken((0, load), KIND, (&RATE, JOURNAL))),
+        Some(taken((0, journal), KIND, (&TIMES, JOURNAL))),
+        Some(taken((0, capture), KIND, (&TIMES, CAPTURE))),
+    ];
+    let groups = lines(Some(&judging.ran), KIND, true, judges.each_ref());
     let rows = [
         "fill-latency-p99-journal",
         "hit-latency-p99-journal",
@@ -286,8 +295,8 @@ fn the_tools_judge_takes_both_files_of_a_whole_run_and_refuses_each_that_departs
     ];
     assert_eq!(printed(&groups), ids(&rows));
     assert_eq!(withheld(&groups), [None; 3]);
-    // The judge printed the lines of the named phases alone: no line of the saturation, the restart or the refill.
-    for printed in [journal, capture] {
+    // The judge printed the lines of each file's own phase alone: no line of the saturation, the restart or the refill, the rate from the load's file alone and no time from it.
+    for printed in [load, journal, capture] {
         let other = [
             "hit-throughput",
             "first-recovered-hit",
@@ -299,20 +308,27 @@ fn the_tools_judge_takes_both_files_of_a_whole_run_and_refuses_each_that_departs
             "{printed}"
         );
     }
+    assert!(!journal.contains("fill-throughput"), "{journal}");
     assert!(!capture.contains("fill-throughput"), "{capture}");
+    let rate = format!("MEASURE {{\"target\": \"{KIND}.fill-throughput\", ");
+    assert!(
+        load.lines().count() == 1 && load.starts_with(&rate),
+        "{load}"
+    );
 
-    let [held_first, held_second] = filed(misses);
+    let held = filed(misses);
     let refused = |name: &str, filed: Option<Filed>| {
         let samples = judging.dir.path().join(name);
-        let words = judge_words(&judging.workload(), &samples, filed.unwrap_or(held_first));
+        let words = judge_words(&judging.workload(), &samples, filed.unwrap_or(held[0]));
         let words = match filed {
             Some(_) => &words[..],
             None => &words[..6],
         };
         assert_eq!(program(words), (1, String::new()), "{name} as {filed:?}");
     };
-    refused("journal", None);
-    refused("capture", None);
+    for name in NAMES {
+        refused(name, None);
+    }
 
     let steady = journal_steady(judging.ran.journal.text());
     let hit = steady.iter().find(|line| line.ends_with(",\"hit\"]"));
@@ -330,23 +346,18 @@ fn the_tools_judge_takes_both_files_of_a_whole_run_and_refuses_each_that_departs
         .replacen(hit, &fields.join(","), 1);
     assert_ne!(text, judging.ran.journal.text(), "premise: a key is turned");
     std::fs::write(judging.dir.path().join("turned"), text).unwrap();
-    refused("turned", Some(held_first));
+    refused("turned", Some(held[1]));
 
-    let steady_alone = Filed {
-        roles: "steady",
-        shift: 0,
-    };
-    refused("journal", Some(steady_alone));
+    refused("load", Some(held[1]));
+    refused("journal", Some(held[0]));
     let with_load = Filed {
         roles: "load,steady",
-        shift: misses,
+        shift: 0,
     };
-    refused("capture", Some(with_load));
+    refused("journal", Some(with_load));
+    refused("journal", Some(held[2]));
     for shift in [misses + 1, misses - 1, 0] {
-        let shifted = Filed {
-            shift,
-            ..held_second
-        };
+        let shifted = Filed { shift, ..held[2] };
         refused("capture", Some(shifted));
     }
 }
@@ -371,12 +382,12 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
         "hit-latency-p99-journal-capture",
         "fill-throughput-journal",
     ];
-    let mut wide = both();
-    if let Some(Ok(lines)) = &mut wide.0 {
-        let other = judged(&["hit-latency-p50", "first-recovered-hit"], JOURNAL);
+    let mut wide = all();
+    if let Some(Ok(lines)) = &mut wide[1] {
+        let other = judged(1, &["hit-latency-p50", "first-recovered-hit"], JOURNAL);
         lines.extend(other.and_then(Result::ok).unwrap_or_default());
     }
-    let groups = lines(Some(&ran), KIND, true, (&wide.0, &wide.1));
+    let groups = lines(Some(&ran), KIND, true, wide.each_ref());
     assert_eq!(printed(&groups), ids(&rows));
     assert_eq!(withheld(&groups), [None; 3]);
     let (mut named, mut ceilings) = (rows.to_vec(), Vec::new());
@@ -443,10 +454,16 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
             .is_some_and(|text| text.contains("attach"))
     );
     let held = json!({
-        "journal": {"roles": "load,steady", "shift": 0},
+        "load": {"roles": "load", "shift": 0},
+        "journal": {"roles": "steady", "shift": 0},
         "capture": {"roles": "steady", "shift": 2},
     });
     assert_eq!(run["samples_held"], held);
+    let digests = texts(&ran).map(|text| sha256_of(text.as_bytes()));
+    let [load, journal, capture] = &digests;
+    let named = json!({"load": load, "journal": journal, "capture": capture});
+    assert_eq!(run["samples_sha256"], named);
+    assert_eq!(record["samples_sha256"], json!(journal), "the cell's name");
     // The record leaves out what the cell states of its own five phases, which this run makes none of.
     for unobserved in [
         "opens",
@@ -473,9 +490,9 @@ fn a_condition_that_fails_withholds_its_own_group_and_the_run_prints_the_others(
     let plan = plan();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let (whole, _) = played(&plan, TAPE);
-    let judges = both();
+    let judges = all();
     let ended = |ran: &Measured| {
-        let groups = lines(Some(ran), KIND, true, (&judges.0, &judges.1));
+        let groups = lines(Some(ran), KIND, true, judges.each_ref());
         let exit = stated(Some(ran), &judges).exit;
         (withheld(&groups), printed(&groups), exit)
     };
@@ -520,70 +537,87 @@ fn a_condition_that_fails_withholds_its_own_group_and_the_run_prints_the_others(
     assert_eq!(ended(&whole).1.len(), 5, "premise: a whole run prints five");
 }
 
-/// A log that closes inside a span refuses the span's next fill, and the run withholds that span's lines and those of the span behind it, and nothing else. The capture mutex is poisoned a tenth of a second into a span, which closes the log; the span's first new key is then refused at its fill, and the cut names the span, the key and the outcome. In the span "journal" the run prints the load's rate alone, from the first samples file, which closes behind the cut span; in the span "journal-capture" it prints the first span's two lines and the rate. The run exits 0 both times, and its record states the cut, the stretch it fell in and each group's word.
+/// A run whose first span is cut at an early fill prints the load's row from that run's own files, and exits 0. The run is one over the simulated rig, its tape the one `measure-tape` prints for the wide workload: the capture mutex is poisoned a tenth of a second into the span "journal", which closes the log, and the span's next new key is refused at its fill, so the run is cut in that span. The case publishes the run's files under an owner lock as the run does: the load's file whole with a sealed copy, the cut span's file as the cut found it, its phase open behind the refused fill, with no copy, and no file of the span that did not begin. The load's file holds no row of the cut span. The tools' program judges the load's sealed copy by its own role and prints the rate's line, and refuses the cut span's file; the run prints that one row, withholds the cut span as `cut` and the span behind it as `unrun`, and its record states exit 0, the cut, the stretch it fell in and the digests of the two files it published. A run that wrote the load and the first span into one file would hand the judge a file with a part of the span, which the judge refuses whole, and would print no row.
 #[test]
-fn a_log_that_closes_inside_a_span_refuses_its_next_fill_and_withholds_that_span_alone() {
-    let plan = plan();
+fn a_first_span_cut_at_an_early_fill_leaves_the_load_s_row_to_the_run_s_own_files() {
+    let dir = Dir::new();
+    let tape = taped(&dir);
+    let plan = wide_plan();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    let (whole, _) = played(&plan, TAPE);
-    let judges = both();
-    let journal = ids(&["fill-latency-p99-journal", "hit-latency-p99-journal"]);
-    let rate = ids(&["fill-throughput-journal"]);
-    for (name, key) in [("journal", 8), ("journal-capture", 10)] {
-        let under = name == "journal-capture";
-        let file = if under {
-            &whole.capture
-        } else {
-            &whole.journal
-        };
-        let span = file.spanned("steady").expect("the span closed");
-        let now = Cell::new(FIRST_US);
-        let mut rig = Hooked {
-            sim: Sim::shaped(&arena, &plan.shape),
-            now: &now,
-            at_us: span.begin_us + 100_000,
-            window_us: 0,
-            hook: Some(|storage, _| {
-                tenure_form::membership(storage.pool()).unwrap().poison();
-            }),
-        };
-        let ran = clocked(&mut rig, &plan, TAPE, &now);
-        assert!(rig.hook.is_none(), "premise: the hook ran");
-        let cut = ran.cut.as_ref().map(|cut| cut.what.clone());
-        let refused = format!("{name}: fill of key {key} refused");
-        assert_eq!((cut, ran.cut_in), (Some(refused.clone()), Some(name)));
-        let groups = lines(Some(&ran), KIND, true, (&judges.0, &judges.1));
-        let (words, stood) = match under {
-            true => (
-                [None, Some("cut"), None],
-                [journal.clone(), rate.clone()].concat(),
-            ),
-            false => ([Some("cut"), Some("unrun"), None], rate.clone()),
-        };
-        assert_eq!(
-            (withheld(&groups), printed(&groups)),
-            (words, stood),
-            "{name}"
-        );
-        let ended = stated(Some(&ran), &judges);
-        let run = &ended.record["journal_run"];
-        assert_eq!((ended.exit, &ended.record["cut"]), (0, &json!(refused)));
-        assert_eq!(
-            (&run["cut_in"], &run["log_open"]),
-            (&json!(name), &json!(true))
-        );
-        let word = if under { "capture" } else { "journal" };
-        assert_eq!(run["rows"][word]["withheld"], json!("cut"), "{name}");
-    }
+    let (_, began_us) = printed_by_the_judge();
+    let now = Cell::new(FIRST_US);
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: began_us + 100_000,
+        window_us: 0,
+        hook: Some(|storage, _| {
+            tenure_form::membership(storage.pool()).unwrap().poison();
+        }),
+    };
+    let ran = clocked(&mut rig, &plan, &tape, &now);
+    assert!(rig.hook.is_none(), "premise: the hook ran");
+    let cut = ran.cut.as_ref().map_or("", |cut| cut.what.as_str());
+    let early = cut.starts_with("journal: fill of key ") && cut.ends_with(" refused");
+    assert!(early && ran.cut_in == Some("journal"), "{cut}");
+    let sampled = journal_steady(ran.journal.text()).len();
+    assert!((3..100).contains(&sampled), "an early fill: {sampled} rows");
+
+    let state = Dir::new();
+    let lock = OwnerLock::acquire(state.path()).expect("the owner lock");
+    let named = [LOAD_SAMPLES, SAMPLES, CAPTURE_SAMPLES];
+    let files = [&ran.load, &ran.journal, &ran.capture];
+    let [load, journal, capture] = [0, 1, 2].map(|file| published(&lock, named[file], files[file]));
+    let (load_digest, load_copy) = load.expect("the load's file");
+    let load_copy = load_copy.expect("a sealed copy of a whole file");
+    let (cut_digest, cut_copy) = journal.expect("the cut span's file");
+    assert!(cut_copy.is_none(), "no judge reads a cut file");
+    assert!(capture.is_none(), "a span that did not begin");
+    let at = |name: &str| std::fs::read_to_string(state.path().join(name)).ok();
+    assert_eq!(at(LOAD_SAMPLES).as_deref(), Some(ran.load.text()));
+    assert_eq!(at(SAMPLES).as_deref(), Some(ran.journal.text()), "as cut");
+    assert_eq!(at(CAPTURE_SAMPLES), None);
+    let digests = [ran.load.text(), ran.journal.text()].map(|text| sha256_of(text.as_bytes()));
+    assert_eq!([load_digest, cut_digest], digests);
+    let last = ran.journal.text().lines().last().expect("a row");
+    let refused_fill = last.contains(",\"fill\",") && last.ends_with(",\"refused\"]");
+    assert!(refused_fill && !ran.journal.whole(), "{last}");
+    assert!(ran.load.whole() && journal_steady(ran.load.text()).is_empty());
+
+    let held = filed(ran.misses);
+    let workload = dir.path().join("workload.json");
+    let (code, rate) = program(&judge_words(&workload, &load_copy.path(), held[0]));
+    assert_eq!(code, 0, "the load's file judges by its own role");
+    let cut_file = state.path().join(SAMPLES);
+    let refused = program(&judge_words(&workload, &cut_file, held[1]));
+    assert_eq!(refused, (1, String::new()), "the cut span's file");
+    let judges = [Some(taken((0, &rate), KIND, (&RATE, JOURNAL))), None, None];
+    let groups = lines(Some(&ran), KIND, true, judges.each_ref());
+    assert_eq!(withheld(&groups), [Some("cut"), Some("unrun"), None]);
+    assert_eq!(printed(&groups), ids(&["fill-throughput-journal"]));
+
+    let ended = stated(Some(&ran), &judges);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 1));
+    let (record, run) = (&ended.record, &ended.record["journal_run"]);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(0), &json!(cut)));
+    assert_eq!(
+        (&run["cut_in"], &run["log_open"]),
+        (&json!("journal"), &json!(true))
+    );
+    assert_eq!(run["rows"]["journal"]["withheld"], json!("cut"));
+    assert_eq!(run["rows"]["rate"]["printed"], json!(true));
+    let [load, journal] = &digests;
+    let named = json!({"load": load, "journal": journal, "capture": null});
+    assert_eq!(run["samples_sha256"], named);
 }
 
-/// An end that is not clean withholds every line, and a judge run withholds what it touches. With the run's end not clean every group reads `end` and the run exits 1. A judge that refused the first samples file withholds the span "journal" and the rate as `judge` and leaves the capture span's lines; a judge that printed no line of the fill's time withholds the span "journal" as `lines` and leaves the rate; a file that no judge ran over reads `unjudged`; and a run that was refused ahead of its tenure reads `unrun` throughout, exits 1 and states its refusal as its cut.
+/// An end that is not clean withholds every line, and a judge run withholds what it touches. With the run's end not clean every group reads `end` and the run exits 1. A judge that refused a samples file withholds the group of that file's stretch as `judge` and leaves the other two groups' lines; a judge that printed no line of the fill's time withholds the span "journal" as `lines` and leaves the rate; a file that no judge ran over reads `unjudged`; and a run that was refused ahead of its tenure reads `unrun` throughout, exits 1 and states its refusal as its cut.
 #[test]
 fn an_end_that_is_not_clean_and_a_judge_that_refuses_withhold_what_they_touch() {
     let (ran, _) = played(&plan(), TAPE);
-    let (first, second) = both();
+    let [load, first, second] = all();
     let over = |ran: Option<&Measured>, clean: bool, first: &Judged, second: &Judged| {
-        let groups = lines(ran, KIND, clean, (first, second));
+        let groups = lines(ran, KIND, clean, [&load, first, second]);
         (withheld(&groups), printed(&groups).len())
     };
     assert_eq!(over(Some(&ran), true, &first, &second), ([None; 3], 5));
@@ -592,22 +626,24 @@ fn an_end_that_is_not_clean_and_a_judge_that_refuses_withhold_what_they_touch() 
         ([Some("end"); 3], 0)
     );
     let refused: Judged = Some(Err("the judge refused the samples".to_owned()));
-    let judge = [Some("judge"), None, Some("judge")];
-    assert_eq!(over(Some(&ran), true, &refused, &second), (judge, 2));
-    let short = judged(&[TIMES[1], RATE[0]], JOURNAL);
+    let judge = [Some("judge"), None, None];
+    assert_eq!(over(Some(&ran), true, &refused, &second), (judge, 3));
+    let unrated = lines(Some(&ran), KIND, true, [&refused, &first, &second]);
+    assert_eq!(withheld(&unrated), [None, None, Some("judge")]);
+    let short = judged(1, &[TIMES[1]], JOURNAL);
     let lined = [Some("lines"), None, None];
     assert_eq!(over(Some(&ran), true, &short, &second), (lined, 3));
     let unjudged = [None, Some("unjudged"), None];
     assert_eq!(over(Some(&ran), true, &first, &None), (unjudged, 3));
     assert_eq!(over(None, true, &first, &second), ([Some("unrun"); 3], 0));
 
-    let groups = lines(None, KIND, true, (&None, &None));
+    let groups = lines(None, KIND, true, [&None; 3]);
     let unbound = Stated {
         ran: None,
         cut: Some("the limit passed ahead of the bind"),
         groups: &groups,
-        digests: [None, None],
-        judged: (&refused, &None),
+        digests: [None; 3],
+        judged: [&None, &refused, &None],
         rate: 3,
         steady_s: 2,
         population: 8,
@@ -628,7 +664,7 @@ fn an_end_that_is_not_clean_and_a_judge_that_refuses_withhold_what_they_touch() 
     assert_eq!(run["rows"]["rate"]["withheld"], json!("unrun"));
 
     // A run that no step cut and that printed no line states what withheld each group as its cut.
-    let unjudged = stated(Some(&ran), &(refused.clone(), refused));
+    let unjudged = stated(Some(&ran), &[refused.clone(), refused.clone(), refused]);
     let by_what = json!("no line: journal judge, capture judge, rate judge");
     assert_eq!((unjudged.exit, &unjudged.record["cut"]), (1, &by_what));
 }
@@ -652,7 +688,7 @@ fn a_seal_that_fails_turns_the_record_s_groups_ahead_of_the_print() {
     let inputs = Inputs::read(&|name| given.get(name).cloned().map(Into::into)).unwrap();
     let ended_by = |locked: bool| {
         let (mut out, held) = (Vec::new(), Cell::new(false));
-        let ended = stated(Some(&ran), &both());
+        let ended = stated(Some(&ran), &all());
         let exit = finished(&inputs, ended, locked, &mut out, || held.set(true));
         assert!(held.get(), "the hold runs behind the print");
         (exit, String::from_utf8(out).expect("text"))
@@ -688,13 +724,13 @@ fn a_seal_that_fails_turns_the_record_s_groups_ahead_of_the_print() {
     assert_eq!(read["reason_code"], json!("judged:cut"));
 
     // The groups as the run selected them, beside the amended exit, are what the checker refuses.
-    let mut kept = stated(Some(&ran), &both()).record;
+    let mut kept = stated(Some(&ran), &all()).record;
     (kept["exit"], kept["measures"]) = (json!(1), json!(0));
     kept["unsynced"] = json!("WouldBlock");
     assert!(resulted(&kept.to_string(), ("made-run-1", 1), KIND).is_err());
     assert!(unsealed(&mut kept), "premise: a record whose seal failed");
     assert_eq!(kept["cut"], cut);
-    let mut sealed = stated(Some(&ran), &both()).record;
+    let mut sealed = stated(Some(&ran), &all()).record;
     let stood = sealed.clone();
     assert!(!unsealed(&mut sealed) && sealed == stood, "a sealed record");
 }
@@ -973,16 +1009,22 @@ fn a_limit_below_what_the_run_needs_by_its_plan_is_refused_ahead_of_the_device()
     assert!(refused.starts_with(opens), "{refused}");
 }
 
-/// An entry that stands at the staging name of one of the run's three published files refuses the run ahead of its admission, by that name, and stays: the first samples file's, the second's and the record's, whether the entry is a file with bytes, an empty file, a directory or a link. A directory with none of them, and entries at the files' own names, which the run retires or replaces, refuse nothing. The cell's publication refuses a staging name that links another file than the one it wrote, so a run that began beside such an entry would work through both spans and publish no second samples file.
+/// An entry that stands at the staging name of one of the run's four published files refuses the run ahead of its admission, by that name, and stays: the load's samples file's, the first span's, the second span's and the record's, whether the entry is a file with bytes, an empty file, a directory or a link. A directory with none of them, and entries at the files' own names, which the run retires or replaces, refuse nothing. The cell's publication refuses a staging name that links another file than the one it wrote, so a run that began beside such an entry would work through both spans and publish no file at that name.
 #[test]
 fn an_entry_at_a_staging_name_of_the_run_s_files_refuses_the_run_and_stays() {
     let state = Dir::new();
     assert_eq!(staged_at(state.path()), None);
-    for name in ["cell-samples", "cell-samples-capture", "cell-record"] {
+    for name in [
+        "cell-samples-load",
+        "cell-samples",
+        "cell-samples-capture",
+        "cell-record",
+    ] {
         std::fs::write(state.path().join(name), b"an earlier run's").unwrap();
     }
     assert_eq!(staged_at(state.path()), None, "the files' own names");
     for name in [
+        "cell-samples-load.tmp",
         "cell-samples.tmp",
         "cell-samples-capture.tmp",
         "cell-record.tmp",
@@ -1032,9 +1074,9 @@ fn the_run_s_lifecycle_lock_holds_out_the_cell_s_commands_until_it_is_dropped() 
     assert_eq!(cycle_held(&guard).map(drop), Ok(()));
 }
 
-/// An input that stands at or below the name the run publishes its second samples file under, in the state directory, is refused by its variable: the name itself, the name with `.tmp` behind it, a path below it, and a link elsewhere that leads to it. The first samples file's name, a longer name that opens with the second's, and the second's name in another directory are no refusal, and a variable with no path is passed over. A run that took such an input would judge a file that its own publication replaces.
+/// An input that stands at or below a name the run publishes a samples file of its own under, in the state directory, is refused by its variable: the capture span's name and the load's, each name itself, the name with `.tmp` behind it, a path below it, and a link elsewhere that leads to it. The name of the first span's file, which the cell's own check reserves, a longer name that opens with one of the two, and one of the two in another directory are no refusal, and a variable with no path is passed over. A run that took such an input would judge a file that its own publication replaces.
 #[test]
-fn an_input_at_the_second_samples_file_s_name_is_refused_by_its_variable() {
+fn an_input_at_a_samples_file_s_name_of_the_run_s_own_is_refused_by_its_variable() {
     let (state, elsewhere) = (Dir::new(), Dir::new());
     let at = |name: &str| state.path().join(name);
     let given = |path: PathBuf| {
@@ -1048,31 +1090,43 @@ fn an_input_at_the_second_samples_file_s_name_is_refused_by_its_variable() {
     assert_eq!(given(at(CAPTURE_SAMPLES)), workload);
     assert_eq!(given(at("cell-samples-capture.tmp")), workload);
     assert_eq!(given(at(CAPTURE_SAMPLES).join("below")), workload);
+    assert_eq!(given(at(LOAD_SAMPLES)), workload);
+    assert_eq!(given(at("cell-samples-load.tmp")), workload);
+    assert_eq!(given(at(LOAD_SAMPLES).join("below")), workload);
     assert_eq!(given(at("cell-samples")), None);
     assert_eq!(given(at("cell-samples-captured")), None);
+    assert_eq!(given(at("cell-samples-loaded")), None);
     assert_eq!(given(elsewhere.path().join(CAPTURE_SAMPLES)), None);
+    assert_eq!(given(elsewhere.path().join(LOAD_SAMPLES)), None);
 
-    std::fs::write(at(CAPTURE_SAMPLES), b"a run's samples").unwrap();
-    let link = elsewhere.path().join("a-link");
-    std::os::unix::fs::symlink(at(CAPTURE_SAMPLES), &link).unwrap();
-    assert_eq!(given(link.clone()), workload, "through a link");
-    std::fs::remove_file(&link).unwrap();
-    std::fs::remove_file(at(CAPTURE_SAMPLES)).unwrap();
+    for name in [CAPTURE_SAMPLES, LOAD_SAMPLES] {
+        std::fs::write(at(name), b"a run's samples").unwrap();
+        let link = elsewhere.path().join("a-link");
+        std::os::unix::fs::symlink(at(name), &link).unwrap();
+        assert_eq!(given(link.clone()), workload, "through a link");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(at(name)).unwrap();
+    }
 }
 
-/// The second samples file that an earlier run left in the state directory is removed ahead of the run, so a run that publishes none leaves none of another run's to be read as its own. No entry at the name is no refusal. An entry there that is no regular file, a directory here, is another writer's: it refuses the run and stays.
+/// The load's and the second span's samples file that an earlier run left in the state directory are removed ahead of the run, so a run that publishes none leaves none of another run's to be read as its own. No entry at either name is no refusal. An entry there that is no regular file, a directory here, is another writer's: it refuses the run and stays, and the earlier run's file at the other name stays with it.
 #[test]
-fn an_earlier_run_s_second_samples_file_is_removed_and_another_entry_refuses_the_run() {
+fn an_earlier_run_s_own_samples_files_are_removed_and_another_entry_refuses_the_run() {
     let state = Dir::new();
-    let name = state.path().join(CAPTURE_SAMPLES);
     assert_eq!(stale(state.path()), Ok(()), "no entry");
-    state::publish(state.path(), CAPTURE_SAMPLES, b"an earlier run's samples").unwrap();
+    for name in [LOAD_SAMPLES, CAPTURE_SAMPLES] {
+        state::publish(state.path(), name, b"an earlier run's samples").unwrap();
+    }
     assert_eq!(stale(state.path()), Ok(()));
-    assert!(!name.exists(), "the file is removed");
+    let stands = |name: &str| state.path().join(name).exists();
+    assert!(!stands(LOAD_SAMPLES) && !stands(CAPTURE_SAMPLES), "removed");
+    let name = state.path().join(CAPTURE_SAMPLES);
+    state::publish(state.path(), LOAD_SAMPLES, b"an earlier run's samples").unwrap();
     std::fs::create_dir(&name).unwrap();
     let refused = format!("{CAPTURE_SAMPLES}: no regular file");
     assert_eq!(stale(state.path()), Err(refused));
     assert!(name.is_dir(), "another writer's entry stays");
+    assert!(stands(LOAD_SAMPLES), "nothing is removed beside it");
     std::fs::remove_dir(&name).unwrap();
 }
 

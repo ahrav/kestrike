@@ -292,7 +292,7 @@ fn keys(rows: &[(String, u64, String)], op: &str, outcome: &str) -> Vec<u64> {
     kept.map(|row| row.1).collect()
 }
 
-/// One run over the golden tape: the load fills the population, the span "journal" plays the six steady rows with no pass in flight, and the span "journal-capture" plays them again under the pass. The second span's hits read the first span's keys and its two misses read the first span's miss keys raised by two, so its fills take keys above every key filled before and inside the tenure's key range. The log's count of records rises over each stretch by the fills it acknowledged, the volume wrote every block the log sealed but the last at the most, and the log's open block is sealed once, between the close of the span "journal" and the capture span's opening reading, where the pass starts: the nanoseconds that the steps of the paced rig add to the tenure's clock through a span seal no block by its age. The pass stood in flight and unreleased for the whole capture span, paced to outlast it, and ran intact to its end, which follows the span's close by less than a sixteenth of one pace. Each samples file holds the tape's header and the judge's five phases in their order, with a command time on the last two alone, and the lines of every stretch stand. The run keeps what the wait of its tenure's opening took.
+/// One run over the golden tape: the load fills the population, the span "journal" plays the six steady rows with no pass in flight, and the span "journal-capture" plays them again under the pass. The second span's hits read the first span's keys and its two misses read the first span's miss keys raised by two, so its fills take keys above every key filled before and inside the tenure's key range. The log's count of records rises over each stretch by the fills it acknowledged, the volume wrote every block the log sealed but the last at the most, and the log's open block is sealed once, between the close of the span "journal" and the capture span's opening reading, where the pass starts: the nanoseconds that the steps of the paced rig add to the tenure's clock through a span seal no block by its age. The pass stood in flight and unreleased for the whole capture span, paced to outlast it, and ran intact to its end, which follows the span's close by less than a sixteenth of one pace. Each samples file holds the tape's header and the judge's five phases in their order, with a command time on the last two alone, the rows of its own stretch and no row of another's, and the lines of every stretch stand. The run keeps what the wait of its tenure's opening took.
 #[test]
 fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans() {
     let plan = plan();
@@ -309,10 +309,13 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
     assert_eq!(keys(&journal, "fill", "acked"), [8, 9]);
     assert_eq!(keys(&capture, "fill", "acked"), [10, 11]);
     assert_eq!((journal.len(), capture.len()), (8, 8));
-    let load = rows(ran.journal.text(), "load");
+    let load = rows(ran.load.text(), "load");
     let mut loaded = keys(&load, "fill", "acked");
     loaded.sort_unstable();
     assert_eq!(loaded, (0..8).collect::<Vec<u64>>());
+    // Each file holds the rows of its own stretch and no row of another's.
+    assert!(rows(ran.load.text(), "steady").is_empty());
+    assert!(rows(ran.journal.text(), "load").is_empty());
     assert!(rows(ran.capture.text(), "load").is_empty());
     let golden = Tape::parse(TAPE).unwrap();
     let golden = golden.header();
@@ -324,7 +327,7 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
     let phases: Vec<_> = (phases.iter().zip(0..))
         .map(|(phase, at)| ((*phase).to_owned(), at >= 3))
         .collect();
-    for samples in [&ran.journal, &ran.capture] {
+    for samples in [&ran.load, &ran.journal, &ran.capture] {
         assert!(samples.whole(), "{}", samples.text());
         assert_eq!(opened(samples.text()), (stated.clone(), phases.clone()));
     }
@@ -466,7 +469,7 @@ fn the_tenure_s_clock_stands_through_the_load_and_moves_in_both_spans() {
         assert!(ran.cut.is_none() && rig.hook.is_none(), "{:?}", ran.cut);
         (READINGS.take(), ran.polls)
     };
-    let (load, _) = read(&whole.journal, "load");
+    let (load, _) = read(&whole.load, "load");
     assert!(load.len() > 8, "premise: the load's steps: {}", load.len());
     let stood = |at: &Option<u64>| at.is_none_or(|at| at == FIRST_NS);
     assert!(
@@ -521,7 +524,7 @@ fn a_pass_released_inside_the_capture_span_stands_that_span_s_lines_down_alone()
     assert_eq!(held(&ran), [None, None, Some("released")]);
 }
 
-/// A fill that is not acknowledged cuts its span, and the lines of that span and of the span behind it do not stand: the device fails each write of the span's first fill, the fill ends with an error, and the run is cut with the span, the key and the outcome, behind the stretches ahead of that span alone, and shut. The lines of the stretches ahead of the cut span stand, and the run keeps the span's name as the one its own step cut. The cut span's samples file keeps the rows staged ahead of the cut, the failed fill's among them, and the first file is whole behind a cut of either span; the second file holds an open phase behind a cut of its span, and its header alone behind a cut of the first. A span "journal-capture" cut so leaves what its pass read at the cut: its units and no end. A run cut in either span states the polls that its paced rig took up to the cut: more than none, and fewer than the whole run's.
+/// A fill that is not acknowledged cuts its span, and the lines of that span and of the span behind it do not stand: the device fails each write of the span's first fill, the fill ends with an error, and the run is cut with the span, the key and the outcome, behind the stretches ahead of that span alone, and shut. The lines of the stretches ahead of the cut span stand, and the run keeps the span's name as the one its own step cut. The cut span's samples file keeps the rows staged ahead of the cut, the failed fill's among them, and stays as the cut found it, with its phase open: the load's file is whole behind a cut of either span and holds no row of a span, the first span's file is whole behind a cut of the second, and the second span's file holds its header alone behind a cut of the first. A span "journal-capture" cut so leaves what its pass read at the cut: its units and no end. A run cut in either span states the polls that its paced rig took up to the cut: more than none, and fewer than the whole run's.
 #[test]
 fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
     let plan = plan();
@@ -566,8 +569,13 @@ fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
             false => [None, Some("cut"), Some("unrun")],
         };
         assert_eq!((held(&ran), ran.cut_in), (stood, Some(name)));
-        let files = [ran.journal.whole(), ran.capture.whole()];
-        assert_eq!((ran.logged, files), (true, [true, !under]), "{name}");
+        let files = [ran.load.whole(), ran.journal.whole(), ran.capture.whole()];
+        assert_eq!((ran.logged, files), (true, [true, under, !under]), "{name}");
+        // The load's file holds no row of the cut span, and closed ahead of it.
+        assert!(rows(ran.load.text(), "steady").is_empty(), "{name}");
+        let began =
+            [&ran.load, &ran.journal, &ran.capture].map(|file| file.text().lines().count() > 1);
+        assert_eq!(began, [true, true, under], "{name}");
         let pass = (ran.units >= 2, ran.encode_us.is_some(), ran.intact);
         assert_eq!(pass, (under, under, false), "{name}");
         assert!(
@@ -688,7 +696,7 @@ fn a_pass_whose_last_step_ends_past_the_gap_cuts_the_run() {
     assert_eq!((ran.intact, held(&ran)), (true, [None, None, Some("cut")]));
 }
 
-/// A span whose rows end as another mix than its tape states is cut at its close. The device fails the read of the span's first get, of a loaded key, and the get ends with no hit. The span plays its other rows to their ends, and the run is then cut with the span's name, the counts it sampled, one get failed and three hits, and the counts its rows state, four hits and none failed. Behind the load alone a stretch closed, and the lines of the cut span and of the span behind it do not stand. A span whose rows are counted and held to no mix closes with a hit short, and its lines stand.
+/// A span whose rows end as another mix than its tape states is cut at its close. The device fails the read of the span's first get, of a loaded key, and the get ends with no hit. The span plays its other rows to their ends, and the run is then cut with the span's name, the counts it sampled, one get failed and three hits, and the counts its rows state, four hits and none failed. Behind the load alone a stretch closed, the load's file is whole and the cut span's own file stays as the cut found it, and the lines of the cut span and of the span behind it do not stand. A span whose rows are counted and held to no mix closes with a hit short, and its lines stand.
 #[test]
 fn a_span_whose_rows_end_as_another_mix_than_its_tape_states_is_cut() {
     let plan = plan();
@@ -731,12 +739,12 @@ fn a_span_whose_rows_end_as_another_mix_than_its_tape_states_is_cut() {
     assert_eq!((names.as_slice(), rig.sim.stops), (&["load"][..], 2));
     assert_eq!(held(&ran), [None, Some("cut"), Some("unrun")]);
     assert!(
-        ran.journal.whole(),
-        "the first file closes behind the cut span"
+        ran.load.whole() && !ran.journal.whole(),
+        "the load's file closed ahead of the cut span, whose own file stays as the cut found it"
     );
 }
 
-/// Each condition of a run's lines withholds the lines of its own stretch and no other, with a word of its own. The span "journal-capture": a pass in flight for exactly 95 percent of the span holds it, a pass a microsecond of the span below that is withheld as `share`, a microsecond of released time as `released` whatever the share, another rise of the log's records than the span's acknowledged fills as `records`, and a pass that did not run intact as `pass`. The span "journal": a microsecond in which a poll read a pass in flight, or released, is withheld as `flight`, and another rise of the records than its fills as `records`. The load's line stands on its stretch alone: another count of records than its fills withholds nothing. A cut outside the stretches withholds every group as `cut`, and a cut in a stretch that group alone. A stretch that did not close is `unrun`, and a samples file with a phase left open withholds the lines it carries as `samples`: the capture span's for the second file, the load's and the first span's for the first.
+/// Each condition of a run's lines withholds the lines of its own stretch and no other, with a word of its own. The span "journal-capture": a pass in flight for exactly 95 percent of the span holds it, a pass a microsecond of the span below that is withheld as `share`, a microsecond of released time as `released` whatever the share, another rise of the log's records than the span's acknowledged fills as `records`, and a pass that did not run intact as `pass`. The span "journal": a microsecond in which a poll read a pass in flight, or released, is withheld as `flight`, and another rise of the records than its fills as `records`. The load's line stands on its stretch alone: another count of records than its fills withholds nothing. A cut outside the stretches withholds every group as `cut`, and a cut in a stretch that group alone. A stretch that did not close is `unrun`, and a samples file with a phase left open withholds the lines of its own stretch as `samples`, and no other's.
 #[test]
 fn each_condition_withholds_the_lines_of_its_own_stretch_and_no_other() {
     assert_eq!(SHARE_PERCENT, 95);
@@ -846,8 +854,11 @@ fn each_condition_withholds_the_lines_of_its_own_stretch_and_no_other() {
     let kept = std::mem::replace(&mut whole.capture, unclosed());
     assert_eq!(held(&whole), capture("samples"));
     whole.capture = kept;
-    whole.journal = unclosed();
-    assert_eq!(held(&whole), [Some("samples"), Some("samples"), None]);
+    let kept = std::mem::replace(&mut whole.journal, unclosed());
+    assert_eq!(held(&whole), [None, Some("samples"), None]);
+    whole.journal = kept;
+    whole.load = unclosed();
+    assert_eq!(held(&whole), [Some("samples"), None, None]);
 }
 
 /// A tape the run cannot play cuts it ahead of the zeroing, with no driver attached and the tape's header alone in each samples file: a tape of another rate, a plan of another population than the tape's load, a plan whose steady rows the open section does not hold, a steady row that reads a key an earlier steady row filled, a shape that lacks a row's class, a steady row that reads a loaded key under another class of the shape than the key's fill, a volume whose payload does not hold the load and both spans' new keys, and a volume past its first 64 GiB. A volume of exactly 64 GiB is planned, and the zeroing refuses it for the rig's capacity. An open row behind the steady rows is not played and counts as no miss. A limit that passed ahead of the zeroing cuts the run there, with no log open.
@@ -860,8 +871,9 @@ fn a_tape_the_run_cannot_play_cuts_it_ahead_of_the_zeroing() {
         let ran = clocked(&mut sim, given, tape, &Cell::new(FIRST_US));
         let untouched = !ran.logged && ran.closed.is_empty() && sim.stops == 0;
         assert!(untouched && !sim.attached(), "{:?}", ran.cut);
-        let headed = [&ran.journal, &ran.capture].map(|samples| samples.text().lines().count());
-        assert_eq!(headed, [1, 1], "{:?}", ran.cut);
+        let headed = [&ran.load, &ran.journal, &ran.capture];
+        let headed = headed.map(|samples| samples.text().lines().count());
+        assert_eq!(headed, [1, 1, 1], "{:?}", ran.cut);
         ran.cut.map(|cut| cut.what).unwrap_or_default()
     };
     assert_eq!(

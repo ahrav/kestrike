@@ -1,9 +1,9 @@
 //! The ignored case `measure` of the journal tenure: one run on a bound Multi-Attach io2 volume, with the rows of its load and of its two spans and a `RECORD` that states what each row stands on. The run is `run::measured` over the bound volume's stand: a zeroing of the plan's prefix, the cold open with its log, the closed-loop load, the span "journal" with no pass in flight, the span "journal-capture" under one paced pass, the pass's end and the shut.
 //!
 //! - WORDS-AHEAD-OF-THE-DEVICE: the case reads the io2 case's variables by that case's readers. It refuses a step gate, a targets file under another class than `candidate`, each variable of the cell that its run gives no meaning and an admitted serial of another form, each by its variable's name ([`words`]), ahead of the cell's input check and so ahead of every read of the state directory and of the device. Under the class `candidate` the cell's input check asks for a targets file: the case hands it on, and `RECORD` states the digest of its sealed copy as the io2 case's does. No row of this run is a target of the kind, so no judge of the case reads that file: the campaign's seal judges the five rows against it.
-//! - REFUSED-AHEAD-OF-THE-BIND: what the case can refuse ahead of its bind it refuses there, by name: a limit below what the run needs by its own plan ([`budgeted`]), an input at the name it reserves in the state directory ([`reserved`]), and an entry at the staging name of one of the three files it publishes ([`staged_at`]), which it does not remove.
+//! - REFUSED-AHEAD-OF-THE-BIND: what the case can refuse ahead of its bind it refuses there, by name: a limit below what the run needs by its own plan ([`budgeted`]), an input at a name it reserves in the state directory ([`reserved`]), and an entry at the staging name of one of the four files it publishes ([`staged_at`]), which it does not remove.
 //! - CONDITIONS-AHEAD-OF-THE-PRINT: a row is printed only where its stretch's own conditions hold ([`Measured::withheld`]), the run's end is clean, and the judge printed each line of the row's group ([`lines`]). A group that is withheld states one word of why in `RECORD`, and the other groups are printed all the same.
-//! - THE-JUDGE-BY-ROLES: the run writes a samples file a span, and neither is the file of a run of all five phases, which the ordinary form of `measure-judge samples` holds a file to. The case sends the judge the form that names what a file holds ([`judge_words`]): the load and the steady rows with the tape's keys for the first file, and the steady rows with each miss key raised by the first span's count of misses for the second.
+//! - THE-JUDGE-BY-ROLES: the run writes a samples file a stretch, and none is the file of a run of all five phases, which the ordinary form of `measure-judge samples` holds a file to. The case sends the judge the form that names what a file holds ([`judge_words`]): the load rows for the first file, the steady rows with the tape's keys for the second, and the steady rows with each miss key raised by the first span's count of misses for the third. Each file is judged apart, by its own role and shift, so a stretch that is cut touches no other stretch's judge, and its file is published as the cut found it ([`published`]).
 //! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines, its verdict, its judge's refusal and the member `journal_run` ([`recorded`]), and leaves out the members that state what the cell's own five phases observed ([`UNOBSERVED`]). A seal that fails turns the record's groups ahead of the print ([`finished`]).
 //!
 //! The case takes the cell's admission under the io2 case's guard of the state directory, with the checks its own items state. It does not pin the identity claim or its output names under the admission's lock, compare an input with the reserved entries by device and inode, ask a busy release again or repair a record whose lines were not delivered: the io2 case's items for those are private to that module. It holds the cell's lifecycle lock as the io2 case does, from ahead of its admission until its release or its hand-back has returned ([`cycle_held`]). The io2 case takes that lock at its guard by `AdmittedDir::alone` and frees it by `AdmittedDir::cycle_freed` (lines 979 and 992 of `io2/measure.rs`), and both are private to that module, so this case takes the lock by the cell's own `lifecycle`, the call that `alone` makes, and frees it by dropping what that call returned. So a start, fill, check or measure of the cell in this run's state directory ends as busy, and a stop waits up to its own limit, while the run can still release its binding.
@@ -59,11 +59,12 @@ pub(super) const CAPTURE: &str = "-journal-capture";
 pub(super) const TIMES: [&str; 2] = ["fill-latency-p99", "hit-latency-p99"];
 pub(super) const RATE: [&str; 1] = ["fill-throughput"];
 
-/// The measures the case takes of the first samples file's judge run: the span "journal" under `steady` and the load under `load`.
-const FIRST: [&str; 3] = [TIMES[0], TIMES[1], RATE[0]];
-
-/// The name of the second samples file in the state directory, the capture span's: the name the io2 case publishes its capture samples under.
+/// The name of the load's samples file in the state directory, and of the capture span's: the second is the name the io2 case publishes its capture samples under. The samples file of the span "journal" stands at the cell's own name of a run's samples.
+pub(super) const LOAD_SAMPLES: &str = "cell-samples-load";
 pub(super) const CAPTURE_SAMPLES: &str = "cell-samples-capture";
+
+/// The names of the run's three samples files in the state directory, in the order of their stretches: the load's, the span "journal"'s and the span "journal-capture"'s.
+pub(super) const FILES: [&str; 3] = [LOAD_SAMPLES, SAMPLES, CAPTURE_SAMPLES];
 
 /// The refusal of a run that names a targets file under another class than `candidate`.
 pub(super) const TARGETED: &str = "KESTRIKE_CELL_TARGETS: this entry takes a targets file beside the class candidate alone, where the cell's input check asks for one, and judges no row of its run against it";
@@ -172,7 +173,7 @@ pub(super) struct Entered {
     pub(super) bytes: Vec<u8>,
 }
 
-/// The entry's steps ahead of its first read of a device and its first change of the state directory, over `var`: the words it refuses ([`words`]), the cell's input check, which seals a candidate's targets file, the class ([`class_admitted`]), the limit against the plan ([`budgeted`]), the inputs against the name the run reserves in the state directory ([`reserved`]), and the workload file read again ([`reread`]). What refuses the run names its variable.
+/// The entry's steps ahead of its first read of a device and its first change of the state directory, over `var`: the words it refuses ([`words`]), the cell's input check, which seals a candidate's targets file, the class ([`class_admitted`]), the limit against the plan ([`budgeted`]), the inputs against the names the run reserves in the state directory ([`reserved`]), and the workload file read again ([`reread`]). What refuses the run names its variable.
 pub(super) fn entered(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Entered, String> {
     let serial = words(var)?;
     let (checked, targets_sha256, bytes) = {
@@ -236,20 +237,33 @@ pub(super) struct Filed {
     pub(super) shift: u64,
 }
 
-/// The first samples file, which holds the load and the span "journal" with the tape's own keys, and the second, which holds the span "journal-capture" with each miss key raised by `misses`, the first span's count of misses.
-pub(super) fn filed(misses: u64) -> [Filed; 2] {
-    let first = Filed {
-        roles: "load,steady",
+/// The load's samples file, which holds the load rows, the file of the span "journal", which holds the steady rows with the tape's own keys, and the file of the span "journal-capture", which holds them with each miss key raised by `misses`, the first span's count of misses: in the order of [`FILES`].
+pub(super) fn filed(misses: u64) -> [Filed; 3] {
+    let load = Filed {
+        roles: "load",
         shift: 0,
     };
-    let second = Filed {
+    let journal = Filed {
+        roles: "steady",
+        shift: 0,
+    };
+    let capture = Filed {
         roles: "steady",
         shift: misses,
     };
-    [first, second]
+    [load, journal, capture]
 }
 
-/// The words of the judge's run over `samples`, one samples file of this measure, behind the tools' program and its checkout: the form of `measure-judge samples` that names the file's roles and the shift of its miss keys. The ordinary form of that word holds a file to every phase of the tape and refuses both files of a whole run: the first for its restart and its refill, which hold no row, and the second for its load and its raised miss keys.
+/// The place in [`FILES`] of the samples file of the stretch that carries the lines of `rows`.
+pub(super) fn file_of(rows: Rows) -> usize {
+    match rows {
+        Rows::Rate => 0,
+        Rows::Journal => 1,
+        Rows::Capture => 2,
+    }
+}
+
+/// The words of the judge's run over `samples`, one samples file of this measure, behind the tools' program and its checkout: the form of `measure-judge samples` that names the file's roles and the shift of its miss keys. The ordinary form of that word holds a file to every phase of the tape and refuses each file of a whole run: the load's and the first span's for the phases that hold no row, and the second span's for its raised miss keys as well.
 pub(super) fn judge_words(workload: &Path, samples: &Path, filed: Filed) -> [OsString; 10] {
     let shift = filed.shift.to_string();
     let words: [&OsStr; 10] = [
@@ -316,21 +330,18 @@ pub(super) fn named(rows: Rows) -> (&'static [&'static str], &'static str) {
     }
 }
 
-/// The groups of a run's rows in the order the run prints them, the span "journal", the span "journal-capture" and the load's rate, each with its lines or the word that withholds them. `ran` is what the run left, `None` for a run that was refused ahead of its tenure; `clean` says that the run's end lets lines stand, as the cell's own end holds it: the device was released, no teardown step failed, no driver's stop is unproven and the limit has not passed; `first` and `second` are the judge runs over the two samples files.
+/// The groups of a run's rows in the order the run prints them, the span "journal", the span "journal-capture" and the load's rate, each with its lines or the word that withholds them. `ran` is what the run left, `None` for a run that was refused ahead of its tenure; `clean` says that the run's end lets lines stand, as the cell's own end holds it: the device was released, no teardown step failed, no driver's stop is unproven and the limit has not passed; `judged` holds the judge runs over the three samples files, in the order of [`FILES`].
 ///
-/// A group's lines are printed where the run's own conditions let them stand ([`Measured::withheld`]), the end is clean and the judge of the group's file printed one line of each of the group's measures. The words beside the run's own: `end` for an end that is not clean, `unrun` for a run with no tenure, `unjudged` for a file no judge ran over, `judge` for a judge that refused its file, and `lines` for a judge that printed another count of the group's lines than its measures.
+/// A group's lines are printed where the run's own conditions let them stand ([`Measured::withheld`]), the end is clean and the judge of the group's own file printed one line of each of the group's measures. The words beside the run's own: `end` for an end that is not clean, `unrun` for a run with no tenure, `unjudged` for a file no judge ran over, `judge` for a judge that refused its file, and `lines` for a judge that printed another count of the group's lines than its measures.
 pub(super) fn lines(
     ran: Option<&Measured>,
     kind: &str,
     clean: bool,
-    (first, second): (&Judged, &Judged),
+    judged: [&Judged; 3],
 ) -> [Group; 3] {
     [Rows::Journal, Rows::Capture, Rows::Rate].map(|rows| {
         let (measures, suffix) = named(rows);
-        let judged = match rows {
-            Rows::Capture => second,
-            Rows::Journal | Rows::Rate => first,
-        };
+        let judged = judged[file_of(rows)];
         let head =
             |measure: &&str| format!("MEASURE {{\"target\": \"{}\", ", id(kind, measure, suffix));
         // The group's lines stand in the order of its measures, whatever order the judge printed them in.
@@ -414,9 +425,10 @@ pub(super) struct Stated<'s> {
     /// The step that ended the run early, or what refused it.
     pub(super) cut: Option<&'s str>,
     pub(super) groups: &'s [Group; 3],
-    /// The digests of the sealed copies of the two samples files, the first file's and the capture span's, `None` for a file that was not published.
-    pub(super) digests: [Option<&'s str>; 2],
-    pub(super) judged: (&'s Judged, &'s Judged),
+    /// The digests of the three samples files as the run published them, in the order of [`FILES`], `None` for a file that was not published.
+    pub(super) digests: [Option<&'s str>; 3],
+    /// The judge runs over the three files, in the same order.
+    pub(super) judged: [&'s Judged; 3],
     /// The workload's open-loop rate, its steady seconds and its population, which fix the rows of each stretch.
     pub(super) rate: u64,
     pub(super) steady_s: u64,
@@ -425,9 +437,9 @@ pub(super) struct Stated<'s> {
     pub(super) install_run: usize,
 }
 
-/// The run's end: `ended`, the cell's end of a run that its five phases did not make, which states the cell's members of the build, the inputs and the workload, with the case's own members set over it and the members of the cell's own phases left out ([`UNOBSERVED`]). The run exits 0 where it prints a line; its lines are the groups' lines in their order, each with the io2 case's member. `cut` is the step that ended the run early or what refused it, and for a run that no step cut and that printed no line the word that withheld each group, so a record whose exit is not 0 states by what; it is null for a run that printed a line and that no step cut. `judge` is the refusal of a judge run, the first file's ahead of the second's, null where there was none. `verdict` is null: a run that prints no line exits 1.
+/// The run's end: `ended`, the cell's end of a run that its five phases did not make, which states the cell's members of the build, the inputs and the workload, with the case's own members set over it and the members of the cell's own phases left out ([`UNOBSERVED`]). The run exits 0 where it prints a line; its lines are the groups' lines in their order, each with the io2 case's member. `cut` is the step that ended the run early or what refused it, and for a run that no step cut and that printed no line the word that withheld each group, so a record whose exit is not 0 states by what; it is null for a run that printed a line and that no step cut. `judge` is the refusal of a judge run, the first in the order of the files, null where there was none. `verdict` is null: a run that prints no line exits 1.
 ///
-/// `journal_run` states: under `rows`, for each group, whether its lines were printed, the word that withheld them and the ids of the lines printed; the digests of the two samples files, and under `samples_held` what each file holds of the tape as its judge was told it, the roles and the shift of its miss keys; the session of the run's open and whether its log read open; `opening`, the turns and the microseconds of the machine's clock that the wait of the tenure's opening took, whose bound is the working value `opening_bound_s`, with what the two leave out: the attach ahead of the wait, and the wait's last turn, which read the volume live; each stretch that closed ([`stretch`]); the pass's units, pace, encode time, whether it ran intact to its end and what ended it early; `polls`, the polls counted in the tenure's clock, apart for the two spans, for the pass's unpaced end, for the drain behind the run and for the read of the check behind that drain, with their sum, beside `polls_a_ns`, the polls that move that clock by one nanosecond, and `clock_polls_most`, the poll that sets the clock's last reading; where the unwritten blocks were read; `cut_in`, the stretch whose own step cut the run; each judge's refusal; and the working values, with the workload's rate, steady seconds and population, which fix the rows of each stretch.
+/// `journal_run` states: under `rows`, for each group, whether its lines were printed, the word that withheld them and the ids of the lines printed; the digests of the three samples files as the run published them, a cut stretch's file among them, and under `samples_held` what each file holds of the tape as its judge was told it, the roles and the shift of its miss keys; the session of the run's open and whether its log read open; `opening`, the turns and the microseconds of the machine's clock that the wait of the tenure's opening took, whose bound is the working value `opening_bound_s`, with what the two leave out: the attach ahead of the wait, and the wait's last turn, which read the volume live; each stretch that closed ([`stretch`]); the pass's units, pace, encode time, whether it ran intact to its end and what ended it early; `polls`, the polls counted in the tenure's clock, apart for the two spans, for the pass's unpaced end, for the drain behind the run and for the read of the check behind that drain, with their sum, beside `polls_a_ns`, the polls that move that clock by one nanosecond, and `clock_polls_most`, the poll that sets the clock's last reading; where the unwritten blocks were read; `cut_in`, the stretch whose own step cut the run; each judge's refusal; and the working values, with the workload's rate, steady seconds and population, which fix the rows of each stretch.
 pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     let Stated {
         ran,
@@ -492,14 +504,17 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     record["cut"] = cut.into();
     record["measures"] = ended.measures.len().into();
     record["verdict"] = Value::Null;
-    record["judge"] = match refusal(judged.0) {
-        Value::Null => refusal(judged.1),
-        first => first,
+    record["judge"] = (judged.iter())
+        .map(|judged| refusal(*judged))
+        .find(|refusal| !refusal.is_null())
+        .unwrap_or(Value::Null);
+    // The three files' members stand under the names of their stretches, in the order of the files.
+    let by_file = |stated: [Value; 3]| {
+        let [load, journal, capture] = stated;
+        json!({"load": load, "journal": journal, "capture": capture})
     };
     let held = ran.map(|ran| {
-        let [journal, capture] = filed(ran.misses);
-        let stated = |filed: Filed| json!({"roles": filed.roles, "shift": filed.shift});
-        json!({"journal": stated(journal), "capture": stated(capture)})
+        by_file(filed(ran.misses).map(|filed| json!({"roles": filed.roles, "shift": filed.shift})))
     });
     let polls = ran.map(|ran| {
         let spans: u64 = ran.closed.iter().map(|closed| closed.polls).sum();
@@ -514,7 +529,7 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     });
     record["journal_run"] = json!({
         "rows": rows,
-        "samples_sha256": {"journal": digests[0], "capture": digests[1]},
+        "samples_sha256": by_file(digests.map(Value::from)),
         "samples_held": held,
         "session": ran.and_then(|ran| ran.session),
         "log_open": ran.is_some_and(|ran| ran.logged),
@@ -530,7 +545,7 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
         "clock_polls_most": super::layout::CLOCK_POLLS,
         "unwritten_read_at": "the two ends of each stretch and each settle of it that ended published fills",
         "cut_in": ran.and_then(|ran| ran.cut_in),
-        "judge": {"journal": refusal(judged.0), "capture": refusal(judged.1)},
+        "judge": by_file(judged.map(refusal)),
         "working": {
             "in_flight_share_percent": SHARE_PERCENT,
             "pace_gap_s": GAP_S,
@@ -626,12 +641,12 @@ KESTRIKE_CELL_FILLS_IN_FLIGHT, KESTRIKE_CELL_GETS_IN_FLIGHT, KESTRIKE_CELL_JOURN
 KESTRIKE_CELL_ARRIVAL_US where one is set, whatever its value, since the run's tenure is this module's own:
 it turns its own owner on its own clock with its log open, draws and compares whole bodies, holds the
 shape's concurrency in flight and ends behind its second span; and an admitted serial of another form than
-1 to 20 printable ASCII characters with no space and no =. An input at or below cell-samples-capture in the
-state directory is refused as well,
+1 to 20 printable ASCII characters with no space and no =. An input at or below cell-samples-load or
+cell-samples-capture in the state directory is refused as well,
 and so, ahead of the bind, are a KESTRIKE_CELL_LIMIT_S below what the run needs by its plan, which is 180
 seconds for the opening's wait, the last due row of each of the two spans and 30 seconds for the pass's end,
-and an entry at cell-samples.tmp, cell-samples-capture.tmp or cell-record.tmp in the state directory, the
-staging names of the files the run publishes: the entry is named and stays.
+and an entry at cell-samples-load.tmp, cell-samples.tmp, cell-samples-capture.tmp or cell-record.tmp in the
+state directory, the staging names of the files the run publishes: the entry is named and stays.
 One run is one tenure: a zeroing of the prefix of the tenure's plan, a cold open, the opening of the suffix
 log behind a first capture pass and Publish over a store of the run's own, a closed-loop load of the tape's
 load rows, the span journal, which plays the tape's steady rows at their intended times with no pass in
@@ -640,10 +655,12 @@ raised by the first span's count of misses, the pass's unpaced end and the stop.
 The run prints five lines, each under the kind's word and with the member warm_install_run:
 fill-latency-p99-journal and hit-latency-p99-journal of the span journal, fill-latency-p99-journal-capture and
 hit-latency-p99-journal-capture of the span journal-capture, and fill-throughput-journal of the load. The
-judge runs on a sealed copy of a samples file a span: cell-samples holds the load and the span journal, and
-cell-samples-capture the span journal-capture. Each is judged by measure-judge samples with --roles and
---shift, the form that names the rows a file holds: load,steady and 0 for the first, and steady and the first
-span's count of misses for the second. RECORD states both under samples_held.
+judge runs on a sealed copy of a samples file a stretch: cell-samples-load holds the load, cell-samples the
+span journal and cell-samples-capture the span journal-capture. Each is judged apart by measure-judge samples
+with --roles and --shift, the form that names the rows a file holds: load and 0 for the first, steady and 0
+for the second, and steady and the first span's count of misses for the third. RECORD states the three under
+samples_held. A stretch that is cut leaves its file as the cut found it, with its phase open behind the rows
+it wrote: the file is published so and judged by nobody, and no other stretch's file holds a row of it.
 A group of lines is printed only where its own stretch stands. The load's line: the load ran whole with the
 log open and no fill refused. The lines of the span journal: no poll of the span read a pass in flight or
 released, whatever time its reads sum, each poll read the storage's word, the log read open at the span's
@@ -664,7 +681,7 @@ its state directory ends as busy until then, and a stop waits up to its own limi
 RECORD states the cell's members of the build, the inputs and the workload, exit, cut, measures and
 judge, and leaves out what the cell states of its own five phases. Under journal_run it states: rows, for
 each group whether it was printed, the word that withheld it and the ids printed; samples_sha256 and
-samples_held of both files; session and log_open; stretches, for the load and each span that closed its
+samples_held of the three files; session and log_open; stretches, for the load and each span that closed its
 length, its rows by outcome, its acknowledged fills, the journal records appended and the blocks sealed and
 written with the log's reading at both ends, boundary_sealed, the blocks that the pass's start sealed at the
 capture span's boundary, ahead of that span's opening reading, the microseconds under a poll that read a pass
@@ -678,14 +695,14 @@ time, whether it ran intact and what ended it early; polls, the tenure's count a
 pass's end, the drain behind the run and the read of the check behind it, with their sum, polls_a_ns and
 clock_polls_most; cut_in, the stretch whose own step cut the run; each judge's refusal; and the working
 values, the workload's rate, steady seconds and population among them. The case judged of this module reads
-that record and the two samples files.";
+that record and the three samples files.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
     2
 }
 
-/// The variable of the first path of `given`, a run's input paths with their variables, that stands at or below the name the run publishes its second samples file under in the state directory `state`, or that name with `.tmp` behind it: each path as given and as it resolves is held against that name under the state directory as it resolves. The cell's own check of the inputs reserves the names its run writes, and this name is none of them. The io2 case's check of the same name walks each level of a path and of the links it leads through; this one reads the two spellings of each path and no more.
+/// The variable of the first path of `given`, a run's input paths with their variables, that stands at or below a name the run publishes a samples file of its own under in the state directory `state`, the load's or the capture span's, or that name with `.tmp` behind it: each path as given and as it resolves is held against those names under the state directory as it resolves. The cell's own check of the inputs reserves the names its run writes, the name of the span "journal"'s file among them, and these two are none of them. The io2 case's check of the same name walks each level of a path and of the links it leads through; this one reads the two spellings of each path and no more.
 pub(super) fn reserved(
     state: &Path,
     given: &[(&'static str, Option<&PathBuf>)],
@@ -696,8 +713,10 @@ pub(super) fn reserved(
             .strip_prefix(&state)
             .ok()
             .and_then(|below| below.components().next());
-        (first.and_then(|first| first.as_os_str().to_str()))
-            .is_some_and(|name| name.strip_suffix(".tmp").unwrap_or(name) == CAPTURE_SAMPLES)
+        (first.and_then(|first| first.as_os_str().to_str())).is_some_and(|name| {
+            let name = name.strip_suffix(".tmp").unwrap_or(name);
+            name == LOAD_SAMPLES || name == CAPTURE_SAMPLES
+        })
     };
     let taken = |path: &PathBuf| {
         own(path) || std::fs::canonicalize(path).is_ok_and(|resolved| own(&resolved))
@@ -705,10 +724,10 @@ pub(super) fn reserved(
     (given.iter()).find_map(|(name, path)| path.is_some_and(taken).then_some(*name))
 }
 
-/// The staging name of the first of the three files that the run publishes, the two samples files and the record, at which an entry stands in the held state directory `held`: the file's name with `.tmp` behind it. The cell's publication writes a file at that name and renames it, and refuses where the name links another file than the one it wrote: an entry that stands there ahead of the run would refuse the file's publication behind both spans. The run removes no such entry, which it did not write.
+/// The staging name of the first of the four files that the run publishes, the three samples files and the record, at which an entry stands in the held state directory `held`: the file's name with `.tmp` behind it. The cell's publication writes a file at that name and renames it, and refuses where the name links another file than the one it wrote: an entry that stands there ahead of the run would refuse the file's publication behind both spans. The run removes no such entry, which it did not write.
 pub(super) fn staged_at(held: &Path) -> Option<String> {
-    let names = [SAMPLES, CAPTURE_SAMPLES, RECORD];
-    let staged = names.into_iter().find(|name| state::staged(held, name));
+    let mut names = FILES.into_iter().chain([RECORD]);
+    let staged = names.find(|name| state::staged(held, name));
     staged.map(|name| format!("{name}.tmp"))
 }
 
@@ -721,24 +740,38 @@ pub(super) fn cycle_held(guard: &AdmittedDir) -> Result<std::fs::File, String> {
     })
 }
 
-/// Removes the second samples file that an earlier run left in the held state directory `held`, where a regular file stands at its name; an entry there that is no regular file is another writer's and refuses the run. The io2 case's removal of that file is private to that module, so this module holds its own.
+/// Removes the load's and the capture span's samples file that an earlier run left in the held state directory `held`, where a regular file stands at its name; an entry there that is no regular file is another writer's and refuses the run, ahead of either removal. The cell's own retirement takes the file of the span "journal", which stands at the cell's name. The io2 case's removal of its capture file is private to that module, so this module holds its own.
 pub(super) fn stale(held: &Path) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("{CAPTURE_SAMPLES}: {:?}", error.kind());
-    match std::fs::symlink_metadata(held.join(CAPTURE_SAMPLES)) {
-        Ok(entry) if entry.is_file() => state::remove(held, CAPTURE_SAMPLES).map_err(failed),
-        Ok(_) => Err(format!("{CAPTURE_SAMPLES}: no regular file")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(failed(error)),
+    let mut left = Vec::new();
+    for name in [LOAD_SAMPLES, CAPTURE_SAMPLES] {
+        match std::fs::symlink_metadata(held.join(name)) {
+            Ok(entry) if entry.is_file() => left.push(name),
+            Ok(_) => return Err(format!("{name}: no regular file")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
     }
+    let removed = |name: &str| {
+        state::remove(held, name).map_err(|error| format!("{name}: {:?}", error.kind()))
+    };
+    left.into_iter().try_for_each(removed)
 }
 
-/// Seals a copy of a whole samples file and publishes the file as `name` in the directory the owner lock `lock` holds: the sealed copy, which the file's judge reads and whose digest `RECORD` states, where both succeeded and the copy's digest is the text's. A file with a phase open is neither sealed nor published.
-fn published(lock: &OwnerLock, name: &str, samples: &Samples) -> Option<Pinned> {
-    let text = samples.whole().then(|| samples.text())?;
-    let copy = Pinned::of(text.as_bytes()).ok()?;
+/// Publishes a samples file of the run as `name` in the directory the owner lock `lock` holds, and seals a copy of a whole one: the digest of the bytes it published, which `RECORD` states, and the sealed copy, which the file's judge reads, where the file is whole, the copy was sealed and its digest is the text's. A file whose stretch did not begin holds its header alone and is not published. A file whose stretch was cut is published as the cut found it, with its phase open behind the rows it wrote, and no copy of it is sealed: no judge reads it.
+pub(super) fn published(
+    lock: &OwnerLock,
+    name: &str,
+    samples: &Samples,
+) -> Option<(String, Option<Pinned>)> {
+    let text = samples.text();
+    text.lines().nth(1)?;
     let held = binding::held_state(lock);
     state::publish(&held, name, text.as_bytes()).ok()?;
-    (copy.sha256() == sha256_of(text.as_bytes())).then_some(copy)
+    let digest = sha256_of(text.as_bytes());
+    let sealed = || Pinned::of(text.as_bytes()).ok();
+    let copy = samples.whole().then(sealed).flatten();
+    let copy = copy.filter(|copy| copy.sha256() == digest);
+    Some((digest, copy))
 }
 
 /// What a run's tenure and the release behind it left: the run's value or what refused it, the release, a failed teardown step, and whether a driver's stop is unproven.
@@ -983,20 +1016,23 @@ fn measured(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
     };
     let sealing = custody.or_else(again);
     let left = ran.as_ref().ok();
-    // Each samples file that is whole is published with a sealed copy of its bytes, which its judge reads.
-    let copies = match (left, sealing.as_ref()) {
+    // Each samples file whose stretch began is published, a cut stretch's as the cut found it, and a sealed copy of each whole one is kept for its judge.
+    let files = match (left, sealing.as_ref()) {
         (Some(left), Some(lock)) => [
+            published(lock, LOAD_SAMPLES, &left.load),
             published(lock, SAMPLES, &left.journal),
             published(lock, CAPTURE_SAMPLES, &left.capture),
         ],
-        _ => [None, None],
+        _ => [None, None, None],
     };
     provenance.load_end = load();
     let ended_clean = released.is_ok() && provenance.teardown.is_none() && !unstopped;
-    let judge = |file: usize, rows: &[Rows], named: (&[&str], &str)| -> Judged {
-        let (left, copy) = (left?, copies[file].as_ref()?);
+    let judge = |rows: Rows| -> Judged {
+        let file = file_of(rows);
+        let (_, copy) = files[file].as_ref()?;
+        let (left, copy) = (left?, copy.as_ref()?);
         let filed = filed(left.misses)[file];
-        let stands = rows.iter().any(|rows| left.withheld(*rows).is_none());
+        let stands = left.withheld(rows).is_none();
         if !(ended_clean && stands && inside(clock_us(), limit_us)) {
             return None;
         }
@@ -1009,19 +1045,21 @@ fn measured(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
             let copied = (copy.path(), filed);
             let over = (copied.0.as_path(), copied.1);
-            let lines = relayed_as((&held, tools), &workload.kind, over, clock, named)?;
+            let lines = relayed_as((&held, tools), &workload.kind, over, clock, named(rows))?;
             binding::state_held(sealing.as_ref(), &inputs.state)?;
             tools.unchanged((&mut now, limit_us))?;
             Ok(lines)
         };
         Some(judged())
     };
-    let first = judge(0, &[Rows::Rate, Rows::Journal], (&FIRST, JOURNAL));
-    let second = judge(1, &[Rows::Capture], (&TIMES, CAPTURE));
+    // Each file is judged apart, by its own role and shift, in the order of the files.
+    let judged = [Rows::Rate, Rows::Journal, Rows::Capture].map(judge);
+    let judged = judged.each_ref();
     provenance.limit_reached = !inside(clock_us(), limit_us);
-    provenance.samples_sha256 = copies[0].as_ref().map(|copy| copy.sha256().to_owned());
+    let digest = |file: usize| files[file].as_ref().map(|(digest, _)| digest.as_str());
+    provenance.samples_sha256 = digest(file_of(Rows::Journal)).map(str::to_owned);
     let clean = ended_clean && !provenance.limit_reached;
-    let groups = lines(left, &workload.kind, clean, (&first, &second));
+    let groups = lines(left, &workload.kind, clean, judged);
     let cut = match &ran {
         Ok(left) => left.cut.as_ref().map(|cut| cut.what.clone()),
         Err(why) => Some(why.clone()),
@@ -1036,7 +1074,7 @@ fn measured(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
         unjudged,
         provenance,
     );
-    let digests = [0, 1].map(|file| copies[file].as_ref().map(Pinned::sha256));
+    let digests = [0, 1, 2].map(digest);
     let ended = recorded(
         base,
         Stated {
@@ -1044,7 +1082,7 @@ fn measured(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
             cut: cut.as_deref(),
             groups: &groups,
             digests,
-            judged: (&first, &second),
+            judged,
             rate: plan.rate,
             steady_s: plan.steady_s,
             population: plan.population,
