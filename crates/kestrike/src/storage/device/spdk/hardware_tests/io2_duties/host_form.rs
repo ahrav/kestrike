@@ -712,6 +712,50 @@ mod deployed_tests {
         assert_eq!(terms.marks.unwrap().low_units, 17_394);
     }
 
+    /// The host's plan is made from the members of the shape, each read where it stands. The case changes one member at a time
+    /// and reads the storage of that plan: the volume's bytes, the count of its slots, which holds each key, and the largest
+    /// body that it admits, with one byte more refused. So a form that states one of the three itself fails here, also one
+    /// that states the workload's largest body, which each other case of this form has as its own.
+    #[test]
+    fn the_host_s_plan_is_made_from_each_member_of_the_shape() {
+        let base = small(24, &[(48, 241_011)], RECORD).unwrap();
+        for (bytes, keys, body) in [
+            (64 << 20, 24, 241_011),
+            (128 << 20, 24, 241_011),
+            (64 << 20, 1_500, 241_011),
+            (64 << 20, 24, 8_192),
+        ] {
+            let shape = Shape {
+                bytes,
+                keys,
+                classes: small(keys, &[(48, body)], RECORD).unwrap().classes,
+                ..base.clone()
+            };
+            let host = planned(&shape, &asked());
+            let storage = host.storage(TestPlatform::heap(4096)).unwrap();
+            let layout = host.layout();
+            // The ceiling counts the empty payload in whole charges of the largest object, each under 64 units.
+            let payload = bytes / 4096 - layout.units;
+            let ceiling = storage.floor_terms().unwrap().ceiling;
+            let counted = (payload - 64..=payload).contains(&ceiling);
+            assert!(counted, "{ceiling} units of {bytes} bytes");
+            let slots = storage.pool().records().len() as u64;
+            assert!(
+                (keys + 64..2 * keys + 1_024).contains(&slots),
+                "{slots} slots of {keys} keys"
+            );
+            let admits = |body| {
+                let decision = storage.decide_admission(Some(48), Some(body));
+                matches!(decision, Decision::Admit(_))
+            };
+            assert_eq!(
+                (admits(body), admits(body + 1)),
+                (true, false),
+                "{body} bytes"
+            );
+        }
+    }
+
     /// A serving tenure's owner checks bodies on as many threads beside its own as its plan states, in each call of the
     /// watch. A bring-up that is handed no CPU for them starts none. On a host whose thread may use fewer than three CPUs the
     /// plan states none either.
@@ -752,10 +796,11 @@ mod deployed_tests {
         assert_eq!(why, named);
     }
 
-    /// The endpoint that a tenure starts is the host's own, member by member, and so is each value that its plan states: at
-    /// the small rig's sizes at two pairs of rates, whose tables and places differ, and at the sizes of the kind's workload,
-    /// which alone has small places. The case takes each value from the host's plan and states none, so a form that states
-    /// one of them itself fails here.
+    /// The endpoint's configuration that a tenure starts is the host's own, member by member, and so is each value that its
+    /// plan states: at the small rig's sizes at two pairs of rates, whose tables and places differ, and at the sizes of the
+    /// kind's workload, which alone has small places. The case takes each value from the host's plan and states none, so a
+    /// form that states one of them itself fails here. Who may send to the endpoint is no part of it: the tenure hands it the
+    /// keys of a fixture, and the host's plan names no client with the right to fill.
     #[test]
     fn a_plan_s_endpoint_is_the_host_s_own_at_the_small_rig_and_at_the_workload_s_sizes() {
         let (small, few) = mixed(24);
@@ -879,7 +924,7 @@ mod lent_tests {
     use std::collections::BTreeMap;
     use std::rc::Rc;
 
-    use super::super::super::cell::ops::{Op, Outcome, Request};
+    use super::super::super::cell::ops::{Op, Outcome, Request, key_bytes};
     use super::super::super::cell::owner::{CellRig, Shape};
     use super::super::client::Objects;
     use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched, watched_on};
@@ -892,12 +937,15 @@ mod lent_tests {
     /// A fill leaves from its packets where its record is longer than half the join that the plan states, and from a copy
     /// where it is not. A record is the object behind its header, in whole units: that of an object of half the join's bytes
     /// is one unit longer than the half, and that of an object a unit shorter is the half itself. Three fills of each length
-    /// follow one another, and each is read from its start to its acknowledgment. The driver is given no write of a shorter
-    /// one from the packet pool and some from the receive-write pool, and some of a longer one from the packet pool. A write
-    /// is known by the place of its first byte in the rig's arena. Over an arena apart the command table takes no range of a
-    /// packet, and no fill leaves from there.
+    /// follow one another, and each is read from the start of the attempt that the owner acknowledged to that acknowledgment.
+    /// Each payload command of a shorter one starts in the receive-write pool, and each one of a longer one in the packet
+    /// pool, beside no other. A command is known by the place of its first byte in the rig's arena, and one of the journal
+    /// starts in neither pool. Over an arena apart the command table takes no range of a packet, and no fill leaves from
+    /// there.
     ///
-    /// One fill stands at a time, so the case shows no write that joins two.
+    /// A command can join several ranges of memory, and the simulated driver records the place of the first one alone. So the
+    /// case shows where each command begins, and not that each range behind the first lies in the same pool. One fill stands
+    /// at a time, so the case shows no write that joins two.
     #[test]
     fn a_fill_leaves_from_its_packets_where_its_record_is_longer_than_half_the_join() {
         let join = |(shape, residents): &(Shape, Vec<u64>)| {
@@ -978,12 +1026,14 @@ mod lent_tests {
         );
         let (shorter, longer) = acked.split_at(3);
         assert_eq!(shorter, [(false, true); 3], "packets and copies");
-        assert!(longer.iter().all(|&(packets, _)| packets), "{longer:?}");
+        assert_eq!(longer, [(true, false); 3], "packets and copies");
     }
 
     /// The READY of a fill of the largest class names a first fragment that is shorter than a full one and not empty, which
     /// the owner does where it writes the fill from its packets and where its receive pool holds the packets for each PUT
-    /// that it admits. The frame states by how much the fragment is short.
+    /// that it admits. The frame states by how much the fragment is short. It is the answer to the fill that the case started,
+    /// by the request of the BEGIN that the client sent for that key, and the client takes it: the first fragment that
+    /// it then sends has the length that the READY leaves, and the second one a full fragment's.
     #[test]
     fn a_large_fill_s_ready_names_a_short_first_fragment_where_the_pool_meets_the_lending() {
         let sized = mixed(4);
@@ -991,13 +1041,15 @@ mod lent_tests {
             seed: SEED,
             classes: &sized.0.classes,
         };
+        let (mut asked, mut first) = (None, None);
         watched(&sized, &mut |turn| {
             let mut client = turn.client.borrow_mut();
             let mut arrived = frames(&client.net, 0).into_iter();
             if let Some(ready) = arrived.find(|frame| frame.kind == Kind::PutReady) {
                 let short = 1..u64::from(FRAGMENT_LEN);
                 assert!(short.contains(&ready.offset), "the first one: {ready:?}");
-                return true;
+                assert_eq!(Some(ready.request), asked, "another fill's: {ready:?}");
+                first.get_or_insert(FRAGMENT_LEN - ready.offset as u32);
             }
             let now = now_us();
             if client.ready() && client.in_flight() == 0 {
@@ -1006,7 +1058,20 @@ mod lent_tests {
             }
             let end = &mut |_, outcome, _| panic!("no READY: {outcome:?}");
             client.turn(&mut || Some(now), end).unwrap();
-            false
+            let sent = frames(&client.net, 1);
+            if let Some(begin) = sent.iter().find(|frame| frame.kind == Kind::PutBegin) {
+                assert_eq!(begin.key, key_bytes(2), "the BEGIN of another key");
+                asked.get_or_insert(begin.request);
+            }
+            let data = sent.iter().filter(|frame| frame.kind == Kind::PutData);
+            let lengths: Vec<_> = data
+                .map(|frame| (frame.index, frame.datagram_len))
+                .collect();
+            let Some(first) = first.filter(|_| !lengths.is_empty()) else {
+                return false;
+            };
+            assert_eq!(lengths[..2], [(0, first), (1, FRAGMENT_LEN)]);
+            true
         });
     }
 
@@ -1014,8 +1079,8 @@ mod lent_tests {
     /// body, the host's bound of each, are 253,952 bytes. These are 31 fragments of 8,192 bytes, and 32 where the first one
     /// is short. The case gathers the fragments by their index, over each fill that it starts until the owner acknowledges
     /// one. They have the indexes 0 to 31, each starts where the one of the index below it ends, and the last one ends at the
-    /// object's last byte. The claim is that cut, and neither the order in which the fragments left nor that one fill sent
-    /// all of them.
+    /// object's last byte. An index that is sent again, by the same fill or by a later one, has the same range. The claim is
+    /// that cut, and neither the order in which the fragments left nor that one fill sent all of them.
     #[test]
     fn a_fill_of_a_whole_extent_is_cut_into_32_fragments_that_end_at_its_last_byte() {
         let sized = (small(4, &[(64, 253_888)], RECORD).unwrap(), vec![4]);
@@ -1040,7 +1105,9 @@ mod lent_tests {
             for frame in data.filter(|frame| frame.kind == Kind::PutData) {
                 // The offset field holds the fragment's place in its low 48 bits.
                 let place = frame.offset & ((1 << 48) - 1);
-                sent.insert(frame.index, (place, u64::from(frame.datagram_len)));
+                let range = (place, u64::from(frame.datagram_len));
+                let again = sent.insert(frame.index, range);
+                assert_eq!(again.unwrap_or(range), range, "index {} twice", frame.index);
             }
             acked || sent.len() > 32
         });
@@ -1076,13 +1143,15 @@ mod literal_tests {
         assert_eq!(endpoint.body_check_cpus, [11, 5]);
     }
 
-    /// The rest is read from the bounds that are handed over. The case gives that member a figure of its own, so a form that
-    /// answers with another member, or with a constant, fails.
+    /// The rest is read from the bounds that are handed over. The case gives that member two figures of its own, one after the
+    /// other, so a form that answers with another member, or with a constant, fails.
     #[test]
     fn the_rest_of_an_open_block_is_the_handed_bounds_own() {
         let mut bounds = BOUNDS;
-        bounds.limits.rest_ns = 23;
-        assert_eq!(super::rest(&bounds), Some(23));
+        for rest_ns in [23, 29] {
+            bounds.limits.rest_ns = rest_ns;
+            assert_eq!(super::rest(&bounds), Some(u64::from(rest_ns)));
+        }
     }
 
     /// This tree's cell names the outcome, and the judge of the samples refuses a file that holds one. The module's other
