@@ -1325,16 +1325,49 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
                 (entry.load_refusal, entry.load_cause) = (own.load_refusal, own.load_cause);
             })
         };
-        let again = judged(&[
-            ("open", 3, &again),
-            ("gated", 3, &unpublished),
-            ("status", 3, &refusal),
-        ]);
+        let beside = |ordinal: u64, change: &dyn Fn(&str) -> Option<String>| {
+            judged(&[
+                ("open", 3, &again),
+                ("gated", 3, &unpublished),
+                ("status", ordinal, change),
+            ])
+        };
         assert_eq!(
-            again,
+            beside(3, &refusal),
             failed("open"),
             "{word:?}: a refused second start whose entry states the refusal, beside the bare status"
         );
+        let bare = |_: &str| {
+            behind.status(3, |status, ended| {
+                (status.phase, *ended) = (Phase::Starting, true);
+                (status.entry, status.tenure) = (None, None);
+                (status.target, status.ended) = (None, None);
+            })
+        };
+        assert_eq!(
+            beside(3, &bare),
+            failed("open"),
+            "{word:?}: a refused second start behind a drop of its own"
+        );
+        let undecoded = refused(|status| status["status"] = "00".into());
+        for ordinal in [2, 3] {
+            let foreign = |_: &str| {
+                behind.status(ordinal, |status, _| {
+                    status.volume = VolumeId::new("vol-0fedcba9876543210").unwrap();
+                })
+            };
+            for (what, change) in [
+                ("absent", &(|_: &str| None) as &dyn Fn(&str) -> _),
+                ("undecodable", &undecoded),
+                ("another volume's", &foreign),
+            ] {
+                assert_eq!(
+                    beside(ordinal, change),
+                    (2, None),
+                    "{word:?}: a refused second start, where the status of start {ordinal} is {what}"
+                );
+            }
+        }
 
         let status = |ordinal: u64, edit: fn(&mut Status, &mut bool)| {
             let changed = |_: &str| behind.status(ordinal, edit);

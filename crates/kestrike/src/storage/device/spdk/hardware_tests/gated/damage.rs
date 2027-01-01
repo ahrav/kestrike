@@ -1859,6 +1859,17 @@ impl Account {
         self.entry.as_ref().map(drop).map_err(Clone::clone)
     }
 
+    /// # Errors
+    ///
+    /// The reason why the start's status is no account of its owner at all: it holds no entry and is not the bare one
+    /// that a committed drop leaves.
+    fn stands(&self) -> Result<(), String> {
+        match self.bare {
+            true => Ok(()),
+            false => self.entered(),
+        }
+    }
+
     fn load(&self) -> Option<Load> {
         self.entry.as_ref().ok().map(Load::of)
     }
@@ -2415,7 +2426,9 @@ pub(super) fn checking<C: Call>(
 /// finished.
 ///
 /// A hit with other bytes fails the cycle ahead of every other rule and ahead of a missing account. The standing
-/// check's own failure stands ahead of the word's rule, but for its rule 3 behind damage. Behind a clean stop that rule
+/// check's own failure stands ahead of the word's rule, but for its rule 3 behind damage. Its failure of a last start
+/// that opened nothing is a verdict on that start's open, so it takes each judged start's status, as the word's rule
+/// does ([`Account::stands`]). Behind a clean stop rule 3
 /// asks for a warm start that answers every fill of the ledger but one that a cut act excuses. Behind a kill it asks for
 /// a warm start at the most, where the shard record named a checkpoint or nothing tells, and admits a cold one over a
 /// record that named none. Damage rules such a start out, and the word's rule takes its place. It is the last rule that
@@ -2424,7 +2437,8 @@ pub(super) fn checking<C: Call>(
 /// # Errors
 ///
 /// The reason why the cycle gets no verdict: a report or lines of the standing check that do not read, a ledger whose
-/// rows ahead of the step do not hold the pattern whole or are not those of the starts ahead of it, and the refusal of
+/// rows ahead of the step do not hold the pattern whole or are not those of the starts ahead of it, a last start that
+/// opened nothing beside a status of a judged start that is no account of its owner, and the refusal of
 /// [`Judging::ruled`].
 fn judged(
     exercise: &Exercise,
@@ -2470,7 +2484,12 @@ fn judged(
     let mut account = None;
     let failing = match judging.wrong() {
         Some((rule, why)) => Some((rule.to_owned(), why)),
-        None if !stands => Some((code, "the standing check's rule".to_owned())),
+        None if !stands => {
+            if code == "check:open" {
+                judging.starts.iter().try_for_each(Account::stands)?;
+            }
+            Some((code, "the standing check's rule".to_owned()))
+        }
         None => {
             let (failing, road) = judging.ruled()?;
             account = road;

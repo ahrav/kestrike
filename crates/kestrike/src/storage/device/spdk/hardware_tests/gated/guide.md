@@ -3900,10 +3900,12 @@ starts it judges:
   out would pass for a fill of the last start's own;
 - a judged warm start states a clock reading by which the cache holds no entry of an earlier process.
 
-Wrong bytes, and a failure of the standing check, fail the cycle also where a judged start holds no entry. The
-owner publishes a status each second, so start the check once `cell-status.<ordinal>` of the last start reads
-`"entry":true`. The check exits 1 where the standing check does and where the report or a line cannot be written.
-A cycle that `gated::commands::check` or `gated::crash::check` judged is no result of this exercise.
+Wrong bytes fail the cycle also where a judged start holds no entry, and so does a failure of the standing check,
+but for `check:open`, which is a verdict on the last start's open: it takes a status of each judged start that
+holds the start's own entry or is bare, and beside any other one the cycle gets no verdict. The owner publishes a
+status each second, so start the check once `cell-status.<ordinal>` of the last start reads `"entry":true`. The
+check exits 1 where the standing check does and where the report or a line cannot be written. A cycle that
+`gated::commands::check` or `gated::crash::check` judged is no result of this exercise.
 
 ### A cycle of each word
 
