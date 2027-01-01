@@ -137,8 +137,32 @@ fn successor(world: &World) -> Result<(u32, u32), (Obligation, &'static str)> {
     Ok((successor.members, successor.served))
 }
 
+/// What the rows of the object's history state of C's INVALIDATE, read from the rows themselves: the cover of each
+/// invalidation row as the oracle prints it, `None` where the row names the whole key, and for each eviction row
+/// whether the row carries information, which a removal's row does only where its record is durable.
+fn stated(world: &World) -> (Vec<String>, Vec<bool>) {
+    use crate::oracle::{ActionKind, OpId};
+    let history = world.history(Some(&[MEMBER]));
+    let (mut covers, mut evictions) = (Vec::new(), Vec::new());
+    let mut seen: Vec<OpId> = Vec::new();
+    for row in history.rows() {
+        if seen.contains(&row.op) {
+            continue;
+        }
+        match row.kind {
+            ActionKind::Invalidate => covers.push(format!("{:?}", row.covers)),
+            ActionKind::Evict => evictions.push(row.records_event()),
+            _ => continue,
+        }
+        seen.push(row.op);
+    }
+    (covers, evictions)
+}
+
 /// At version 0 the event writes the rows of the INVALIDATE by key, whatever its interval and whatever the case
-/// states of the removal's record: the object is no member of D's set.
+/// states of the removal's record: the object is no member of D's set. The rows are held to the rows of the event by
+/// key and, apart from that event's own writer, to what they must state: one invalidation of the whole key and no
+/// eviction.
 #[test]
 fn an_invalidate_by_interval_of_an_entry_at_version_0_gives_the_rows_of_one_by_key() {
     let by_key = Event::Invalidate {
@@ -151,6 +175,9 @@ fn an_invalidate_by_interval_of_an_entry_at_version_0_gives_the_rows_of_one_by_k
             let row = || invalidated(0, interval, durable);
             let history = recovered(row(), false).history(None);
             assert_eq!(history.rows(), expected.rows(), "{interval:?}, {durable}");
+            let whole_key = (vec!["None".to_owned()], Vec::new());
+            let written = stated(&recovered(row(), false));
+            assert_eq!(written, whole_key, "{interval:?}, {durable}");
             assert_eq!(judged(row(), false), Ok((0, 0)), "{interval:?}, {durable}");
         }
     }
@@ -170,24 +197,32 @@ fn control_a_restore_of_a_version_that_an_interval_names_fails_as_a_covered_one(
 /// An interval that leaves the version out covers nothing of the entry. Above the version the removal's record
 /// decides: durable, the object is no member and D's miss passes; not durable, D owes the object, and serves it and
 /// passes or misses it and fails as a loss. Below the version nothing was removed, so D owes the object whatever the
-/// case states of a removal's record.
+/// case states of a removal's record. Each row of the table also holds what the rows state: the interval as the
+/// invalidation's cover, and one eviction row above the version, which carries information only where the removal's
+/// record is durable, and none below it.
 #[test]
 fn an_interval_that_leaves_the_version_out_leaves_the_entry_to_its_removal() {
     let rule = "a retained entry outside every damage set was lost on host loss";
     let lost = Err((Obligation::Restart, rule));
+    let (above, below) = (
+        "Some(Range { lo: 21, hi: 21 })",
+        "Some(Range { lo: 3, hi: 19 })",
+    );
     let rows = [
-        ((21, 21), true, false, Ok((0, 0))),
-        ((21, 21), false, true, Ok((1, 1))),
-        ((21, 21), false, false, lost),
-        ((3, 19), true, true, Ok((1, 1))),
-        ((3, 19), true, false, lost),
+        ((21, 21), true, false, Ok((0, 0)), (above, vec![true])),
+        ((21, 21), false, true, Ok((1, 1)), (above, vec![false])),
+        ((21, 21), false, false, lost, (above, vec![false])),
+        ((3, 19), true, true, Ok((1, 1)), (below, vec![])),
+        ((3, 19), true, false, lost, (below, vec![])),
+        ((3, 19), false, true, Ok((1, 1)), (below, vec![])),
+        ((3, 19), false, false, lost, (below, vec![])),
     ];
-    for (interval, durable, restored, expected) in rows {
-        assert_eq!(
-            judged(invalidated(20, interval, durable), restored),
-            expected,
-            "{interval:?}, durable {durable}, restored {restored}"
-        );
+    for (interval, durable, restored, expected, (cover, evictions)) in rows {
+        let name = format!("{interval:?}, durable {durable}, restored {restored}");
+        let row = || invalidated(20, interval, durable);
+        assert_eq!(judged(row(), restored), expected, "{name}");
+        let written = stated(&recovered(row(), restored));
+        assert_eq!(written, (vec![cover.to_owned()], evictions), "{name}");
     }
 }
 

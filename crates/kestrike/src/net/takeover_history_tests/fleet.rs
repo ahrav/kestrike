@@ -1640,7 +1640,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v128-a-fill-that-a-crash-left-on-the-journal-joins-the-cut-its-shard-s-record-names-and-each-shard-s-history-is-judged";
+    b"fleet-v129-a-checkpoint-s-capture-counts-the-rows-that-the-capture-wrote-and-leaves-a-joined-fill-out";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3801,9 +3801,12 @@ impl Cell {
         }
     }
 
-    /// Each checkpoint whose capture the World recorded, with the count of `Captured` rows under its cut, one row an
-    /// entry of the checkpoint, and the landing the World recorded with the cut (`World::landings`): the store
-    /// version the shard record stood at when the units of the checkpoint's slot last took new bytes.
+    /// Each checkpoint whose capture the World recorded, with the count of the `Captured` rows that the capture wrote
+    /// under its cut, one row an entry of the checkpoint, and the landing the World recorded with the cut
+    /// (`World::landings`): the store version the shard record stood at when the units of the checkpoint's slot last
+    /// took new bytes. A row that a join wrote under the cut is no entry of the checkpoint and is not counted: a join
+    /// of a journaled fill, at a boundary, a teardown or a crash, stands on its payload unit alone
+    /// (`World::join_label`), where a capture's row names the entry's row unit and its payload unit.
     fn captures(
         &self,
     ) -> Vec<(
@@ -3813,8 +3816,7 @@ impl Cell {
     )> {
         use super::Event;
         let rows = |cut| {
-            let captured =
-                |event: &&Event| matches!(event, Event::Captured { cut: of, .. } if *of == cut);
+            let captured = |event: &&Event| matches!(event, Event::Captured { cut: of, units, .. } if *of == cut && units.0 != units.1);
             self.world.events.iter().filter(captured).count()
         };
         let landed = |cut| {

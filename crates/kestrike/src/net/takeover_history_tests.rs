@@ -2240,6 +2240,8 @@ impl World {
                 answer: Answer::Unanswered(_),
                 ..
             } => None,
+            // The row of a tenure's acknowledgment names no object, so no tenure owes a read of it.
+            Event::Invalidate { n: NO_OBJECT, .. } => None,
             event => event.object(),
         };
         reads.iter().find_map(|&(tenure, _)| {
@@ -2556,6 +2558,19 @@ fn missed(n: u8, tenure: Tenure) -> Event {
 fn a_tenure_that_read_every_object_before_a_damage_row_passes_the_premise() {
     let mut world = World::new(4, false);
     let tenure = Tenure { g: 3, a: 10 };
+    (world.events).extend((1..=4).map(|n| missed(n, tenure)));
+    world.events.push(Event::Damaged { unit: 7 });
+    world.damage_outside_reads();
+}
+
+/// The row of a tenure's acknowledgment ([`NO_OBJECT`]) is evidence that the tenure served and no member of a sweep:
+/// a tenure that acknowledged an INVALIDATE and read every object passes the premise at a later damage row. A premise
+/// that takes the row's number for an object refuses this history, since the tenure never read object 0.
+#[test]
+fn the_row_of_an_acknowledgment_is_no_object_that_a_tenure_must_read_before_a_damage_row() {
+    let mut world = World::new(4, false);
+    let tenure = Tenure { g: 3, a: 10 };
+    world.note_acknowledged(tenure, &[([0xEE; 32], interval())]);
     (world.events).extend((1..=4).map(|n| missed(n, tenure)));
     world.events.push(Event::Damaged { unit: 7 });
     world.damage_outside_reads();

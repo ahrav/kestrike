@@ -1661,6 +1661,12 @@ fn control_a_fill_dropped_behind_its_replay_from_the_journal_fails_the_retained_
         assert_eq!(whole.verdicts.retained, Verdict::Pass, "{name}");
         let both = vec![Some((8, 8)); 2];
         assert_eq!(recovered(&whole), (both, Judged::Passed), "{name}");
+        // The seeded checkpoint holds the eight seeded objects. The FILL that the crash joined under its cut is no
+        // entry of it, so the capture's count stays at the checkpoint's own.
+        let seeded = whole.evidence.captures[at].first();
+        let entries = seeded.map(|&(_, entries, _)| entries);
+        let objects = usize::from(config.shape.objects);
+        assert_eq!(entries, Some(objects), "{name}");
 
         let fill = config.shape.objects + 1;
         let index = super::restored_miss_index(at, fill);
@@ -1670,8 +1676,19 @@ fn control_a_fill_dropped_behind_its_replay_from_the_journal_fails_the_retained_
         let failed = Verdict::Fail(unserved, format!("shard {} served 7 of 8", at + 1));
         assert_eq!(short.verdicts.retained, failed, "{name}");
         assert_eq!(short.credit(), failed, "{name}");
-        let (sweeps, _) = recovered(&short);
+        let (sweeps, judged) = recovered(&short);
         assert_eq!(sweeps, [Some((8, 8)), Some((8, 7))], "{name}");
+        // The member that the short sweep did not receive is the FILL, at the second recovery's tenure, and the
+        // history oracle fails the shard by its own rule on a retained entry that no read served: the sweep's count
+        // alone shows a short sweep and not which member was short.
+        let shard = &short.shards[at];
+        let recovery = shard.recoveries.last().expect("the second recovery");
+        assert_eq!(shard.unserved, [(recovery.tenure, fill)], "{name}");
+        assert_eq!(
+            judged,
+            Judged::Unserved(crate::oracle::NEVER_SERVED),
+            "{name}"
+        );
     }
 }
 
