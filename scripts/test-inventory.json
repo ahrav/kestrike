@@ -11234,6 +11234,7 @@
     "kestrike-c": {
       "targets": [
         "abi",
+        "c_abi",
         "c_client",
         "header",
         "load"
@@ -11261,6 +11262,24 @@
             "table::the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call",
             "table::control_a_planted_row_reads_red_in_each_reader"
           ]
+        },
+        "c_abi": {
+          "modules": [
+            "exports",
+            "records"
+          ],
+          "tests": [
+            "exports::compiled_records_and_shipped_exports_match_the_pins",
+            "exports::a_lost_definition_is_reported_as_missing",
+            "exports::one_more_export_is_an_extra_definition",
+            "records::a_wider_lifetime_changes_the_member_row",
+            "records::exchanging_presence_members_changes_the_offset"
+          ],
+          "unbuilt": {
+            "x86_64": [
+              "records"
+            ]
+          }
         },
         "c_client": {
           "modules": [
