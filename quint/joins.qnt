@@ -5,7 +5,8 @@
 /// between them. `turn` counts joint steps up to `BOUND`; each source model counts its own actions against the same
 /// `BOUND`, which therefore never binds before the joint count does.
 /// `coverageReplacement` has steps beyond these: they write a disk's image by the module's own text, and the module's
-/// comment names them. `passPublication` has two that change its ghosts alone.
+/// comment names them. `passPublication` has two that change its ghosts alone. `olderCut` imports one model and writes
+/// that model's pass by its own text, and its `turn` ends no history.
 
 /// Capture cut and durable suffix (P3, P5). One tenure of `suffix` runs one multi-step capture pass of `capture`:
 /// - `bind` is the capture's allocation of a slot and unit; `publish` is the capture's publication together with the
@@ -799,4 +800,207 @@ module passPublication {
     and C::st.side.exists(e => S::excludedIds.contains(sid(e)))
   /// The store committed the pass's Publish behind the host's loss.
   val witnessAppliedBehindLoss = loads and passNamed and late
+}
+
+/// Passes that name an older cut (P3, P5). One tenure of `suffix`, whose ring turns, runs passes one behind another. A
+/// pass names the head, or a block from the record's cut on that the journal still holds and that opens a record. The
+/// tenure keeps the count of insertions ahead of each block, and a pass writes the live members that the count of its
+/// cut takes in:
+/// - `fill`, `evict`, `seal`, `land`, `blockDone`, `certify`, `extend`, `lose` and `recover` are the suffix's. A record
+///   is sealed at once in a block of its own, and one INSERT of a history in two blocks, of which the second opens with
+///   the rest of it. A fill takes the lowest free unit, and the certified and the reserved end rise where the head
+///   meets them;
+/// - `startPass` takes the cut and its count. `visit` reads the keys in order and takes each member as it stands then.
+///   A member that left ahead of its visit has its REMOVE in the journal from the cut on;
+/// - `publish` is the suffix's `publishPass`, the store's commit with its answer;
+/// - `leave` is a removal that no record holds, once a history. The unit stays out of the pool. From then on a pass
+///   names the head of that moment or a later cut, and a pass under way publishes nothing.
+/// The pass's cut and image stand in the suffix's `passCut` and `passBase`, which `startPass` and `visit` write by this
+/// module's own text, as `leave` writes `live`, `held` and `removedIds`. The slot, its units and a Publish with no
+/// answer stay with `passPublication`. `turn` counts the first `ROOT` steps and then stands still, and the suffix's
+/// copy counts none, so a search holds every history of `BLOCKS` blocks and `PASSES` passes.
+module olderCut {
+  const BOUND: int
+  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S from "./suffix"
+  pure val BLOCKS = 6
+  pure val PASSES = 2
+  pure val ROOT = 7
+  /// The start of a pass: the insertions ahead of it, and whether it could name the head alone.
+  type Start = {now: int, sole: bool}
+  /// A pass under way: the insertions ahead of its cut, its start, the keys that it visited, and whether a member left
+  /// unrecorded since then.
+  type Walk = {count: int, start: Start, visited: Set[int], released: bool}
+  /// `counts` holds the insertions ahead of each block, by its LSN, `rest` the block that opens with the rest of a
+  /// record, -1 for none, and `clean` the head at the last removal that no record holds. `passes` counts the passes
+  /// that started. Behind `ends` the tenure takes no further step and its blocks land unseen. The witnesses alone read
+  /// `last`, the start of the last pass that published.
+  type Own = {counts: int -> int, rest: int, walk: Walk, passes: int, clean: int, ends: bool, last: Start}
+  pure val NO_START: Start = {now: 0, sole: false}
+  pure val NO_WALK: Walk = {count: 0, start: NO_START, visited: Set(), released: false}
+  var turn: int
+  var act: str
+  var own: Own
+
+  /// Every variable of the suffix but the ones that this module's own steps write.
+  action keepLog = all {
+    S::session' = S::session, S::ever' = S::ever, S::nextId' = S::nextId, S::lsnHead' = S::lsnHead,
+    S::open' = S::open, S::reserved' = S::reserved, S::capacity' = S::capacity, S::start' = S::start,
+    S::region' = S::region, S::pending' = S::pending, S::replaced' = S::replaced, S::durable' = S::durable,
+    S::certified' = S::certified, S::chain' = S::chain, S::owed' = S::owed, S::applied' = S::applied,
+    S::departed' = S::departed, S::damagedRead' = S::damagedRead, S::cut' = S::cut, S::base' = S::base,
+    S::payload' = S::payload, S::liveAt' = S::liveAt, S::durableLive' = S::durableLive, S::before' = S::before,
+    S::tombAt' = S::tombAt, S::insAt' = S::insAt, S::damagedLsns' = S::damagedLsns, S::prior' = S::prior,
+    S::missed' = S::missed, S::gone' = S::gone,
+    S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
+    S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
+    S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss,
+    S::named' = S::named, S::origin' = S::origin, S::ring' = S::ring, S::seenFloor' = S::seenFloor,
+    S::stray' = S::stray, S::hidden' = S::hidden, S::askedCut' = S::askedCut, S::askedBase' = S::askedBase,
+    S::askedRaises' = S::askedRaises, S::askedLanded' = S::askedLanded,
+  }
+  /// The pass stands at `cut` with `image`, and the suffix stays as it is.
+  action imaged(cut: int, image: Set[S::Mutation]): bool = all {
+    S::passCut' = cut, S::passBase' = image, S::live' = S::live, S::held' = S::held, S::removedIds' = S::removedIds,
+    keepLog,
+  }
+  /// The properties read the label of two steps, and each other step takes one label, so equal successors merge.
+  action joint(a: str): bool = all {
+    turn' = if (turn < ROOT) turn + 1 else turn, act' = if (Set("publish", "recover").contains(a)) a else "step",
+  }
+  action keepOwn = own' = own
+  /// The tenure serves with no record in its open block.
+  def serves: bool = S::session == 2 and S::phase == "serving" and S::open.length() == 0
+  def running: bool = S::passCut >= 0
+  /// Whether the log takes a record of `n` blocks.
+  def room(n: int): bool =
+    S::lsnHead + n <= BLOCKS and S::lsnHead + n <= S::reserved and S::lsnHead + n <= S::certified + 4
+
+  action init = all {
+    S::init, turn' = 0, act' = "init",
+    own' = {counts: Map(), rest: -1, walk: NO_WALK, passes: 0, clean: 0, ends: false, last: NO_START},
+  }
+  action turnOn = all { joint("turnOn"), S::turnOn, keepOwn }
+  action fill(k: int, split: bool): bool = {
+    val free = S::UNITS.exclude(S::owned)
+    all {
+      serves, room(if (split) 2 else 1), split implies own.rest < 0, free != Set(), joint("fill"),
+      S::fill(k, if (free.contains(1)) 1 else 2, split), keepOwn,
+    }
+  }
+  action evict(k: int): bool = {
+    nondet r = S::live.filter(r => r.key == k).oneOf()
+    all { serves, room(1), joint("evict"), S::evict(r), keepOwn }
+  }
+  action seal = {
+    val now = S::nextId - 1
+    val first = own.counts.put(S::lsnHead, if (S::open[0].kind == "ins") now - 1 else now)
+    all {
+      joint("seal"), S::seal,
+      own' = if (S::open[0].split) {...own, counts: first.put(S::lsnHead + 1, now), rest: S::lsnHead + 1}
+        else {...own, counts: first},
+    }
+  }
+  action leave(k: int): bool = {
+    nondet r = S::live.filter(r => r.key == k).oneOf()
+    all {
+      serves, own.clean == 0, joint("leave"), S::live' = S::live.exclude(Set(r)), S::held' = S::held.union(Set(r.unit)),
+      S::removedIds' = S::removedIds.union(Set(r.id)), S::passCut' = S::passCut, S::passBase' = S::passBase, keepLog,
+      own' = {...own, clean: S::lsnHead, walk: {...own.walk, released: running}},
+    }
+  }
+  /// A landing that the tenure learns of is `blockDone`, and one that it never learns of shows at a start alone.
+  action land = { nondet b = S::pending.oneOf() all { serves, joint("land"), S::land(b), own' = {...own, ends: true} } }
+  action blockDone = { nondet b = S::pending.oneOf() all { serves, joint("blockDone"), S::complete(b), keepOwn } }
+  /// Both ends rise as soon as a record of two blocks would not fit ahead of them.
+  def certifies: bool = S::lsnHead >= S::certified + 3 and S::certified < S::durable
+  def extends: bool = S::lsnHead >= S::reserved - 1 and S::reserved < S::capacity
+  action certify = all { serves, joint("certify"), S::certify, keepOwn }
+  action extend = all { serves, joint("extend"), S::extend, keepOwn }
+
+  /// The journal keeps each block from the record's cut on.
+  def held(l: int): bool = S::cut <= l
+  /// The journal took every change from block `l` on.
+  def recorded(l: int): bool = own.clean <= l
+  /// Block `l` opens a record. A replay that begins at the rest of one is refused.
+  def opens(l: int): bool = l != own.rest
+  def named(l: int): bool = held(l) and recorded(l) and opens(l)
+  action startPass(l: int): bool = {
+    val now = S::nextId - 1
+    val ahead = if (l == S::lsnHead) now else own.counts.get(l)
+    val sole = 0.to(S::lsnHead - 1).forall(o => not(named(o)))
+    all {
+      serves, not(running), own.passes < PASSES, l <= S::lsnHead, named(l), joint("startPass"), imaged(l, Set()),
+      own' = {...own, walk: {...NO_WALK, count: ahead, start: {now: now, sole: sole}}, passes: own.passes + 1},
+    }
+  }
+  action visit = {
+    val k = own.walk.visited.size() + 1
+    val members = S::live.filter(r => r.key == k and r.id <= own.walk.count)
+    all {
+      serves, running, own.walk.visited != S::KEYS, joint("visit"), imaged(S::passCut, S::passBase.union(members)),
+      own' = {...own, walk: {...own.walk, visited: own.walk.visited.union(Set(k))}},
+    }
+  }
+  action publish = all {
+    serves, running, own.walk.visited == S::KEYS, not(own.walk.released), joint("publish"), S::publishPass,
+    own' = {...own, walk: NO_WALK, last: own.walk.start},
+  }
+  action lose = all { serves, joint("lose"), S::lose, keepOwn }
+  action recover = all { S::session == 2, S::phase == "lost", joint("recover"), S::recover, keepOwn }
+  action step =
+    if (S::open.length() > 0) seal
+    else if (S::phase == "lost") recover
+    else if (own.ends) any { land, lose }
+    else if (certifies) certify
+    else if (extends) extend
+    else any {
+      nondet k = S::KEYS.oneOf()
+      nondet split = Set(true, false).oneOf()
+      any { fill(k, split), evict(k), leave(k) },
+      nondet l = 0.to(BLOCKS).oneOf()
+      startPass(l),
+      visit, publish, land, blockDone, lose,
+    }
+
+  /// A load of the record reads block `l`: the block lies in the suffix that the record names, from the cut on, and it
+  /// stands on its unit or its write is on its way.
+  def read(l: int): bool = S::cut <= l and S::start <= l and l < S::lsnHead
+    and (S::intact(l) or S::pending.exists(b => b.lsn == l))
+  /// Every block of the INSERT of `r` satisfies `on`.
+  def inserts(r: S::Mutation, on: int => bool): bool = S::insAt.keys().contains(r.id)
+    and on(S::insAt.get(r.id)) and (not(r.split) or on(S::insAt.get(r.id) + 1))
+  def inserted(r: S::Mutation): bool = inserts(r, l => read(l))
+  def removed(r: S::Mutation): bool = S::tombAt.keys().contains(r.id) and read(S::tombAt.get(r.id)._1)
+  /// The members of the named image and of each whole INSERT ahead of the first hole, less the ones that a whole REMOVE
+  /// excludes. A member gives way to a later one of its key, and one of the image to each of the journal on its key or
+  /// its unit.
+  def due: Set[S::Mutation] = {
+    def stands(r: S::Mutation): bool = not(S::tombstoned(r.id)) or S::cutBehind(r.id, false)
+    val later = S::ever.filter(r =>
+      inserts(r, l => S::cut <= l and S::intact(l)) and not(S::behindHole(r)) and stands(r))
+    val newest = later.filter(r => later.forall(j => j.key != r.key or j.id <= r.id))
+    newest.union(S::base.filter(r => stands(r) and later.forall(j => j.key != r.key and j.unit != r.unit)))
+  }
+  /// At each commit the named image and the replay of every block from the named cut on give the members that the
+  /// tenure serves. A start behind it serves the members of that image and of the journal that stands.
+  val NamedCutGivesOneMembership = and {
+    act == "publish" implies
+      S::ever.filter(r => (S::base.contains(r) or inserted(r)) and not(removed(r))) == S::live,
+    act == "recover" implies S::live == due,
+  }
+  /// The image holds no member that the replay brings as well.
+  val ImageIsOlderThanItsCut = act == "publish" implies S::base.forall(r => not(inserted(r)))
+  val safety = S::safety and NamedCutGivesOneMembership and ImageIsOlderThanItsCut
+
+  /// A start serves the members that the tenure served at its end, each of them inserted ahead of the start of the last
+  /// pass that published, whose cut lies above 0.
+  def loads: bool = act == "recover" and S::cut > 0 and S::live == S::prior._1 and S::live != Set()
+    and S::live.forall(r => r.id <= own.last.now)
+  /// The image was empty, and the journal held a member of each key.
+  val witnessEmptyImageServesEveryKey = loads and S::base == Set() and S::live.size() == 2
+  /// The image held the member that is older than the cut, and the journal one of the other key.
+  val witnessSurvivorInTheImage = loads and S::base.size() == 1 and S::live.size() == 2
+  /// No block below the head could be named, and the pass took the head.
+  val witnessHeadWhereNoBlockServes = loads and own.last.sole
 }

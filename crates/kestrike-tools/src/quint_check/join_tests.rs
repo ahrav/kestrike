@@ -45,7 +45,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 50);
+    assert_eq!(cases.len(), 61);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -413,6 +413,92 @@ fn the_publication_cases_hold_the_recorded_searches_of_capture_suffix_over_their
     }
 }
 
+/// The cases of `older-cut` as their name, their property and the SHA-256 of their `case.qnt`.
+const OLDER: [(&str, &str, &str); 11] = [
+    (
+        "safety",
+        "safety",
+        "2bc208fe29888f9db1f7700a4f3eb1da5988313e3e54c36c77ac57a6c1c81ee3",
+    ),
+    (
+        "reach-witnessEmptyImageServesEveryKey",
+        "unreached",
+        "71872b6ba708ddc00ad2931693ca3ecbfeb8d64b898b3539507cda20b6f42ca7",
+    ),
+    (
+        "reach-witnessSurvivorInTheImage",
+        "unreached",
+        "dc8fc1ceec51bb1dcaa3ced2b0ac6b5e97f1078b5930d6343a93056a58108915",
+    ),
+    (
+        "reach-witnessHeadWhereNoBlockServes",
+        "unreached",
+        "60d7f2b276e87d9059ac7be3e72b59728c02bc99308a8663870334c4eadb9c00",
+    ),
+    (
+        "mutant-unrecorded-removal-ahead-of-the-start",
+        "NamedCutGivesOneMembership",
+        "22dfb445f85f23d11ac3d517c38770feb44378c40d5abb348ebbf7ee3d2015e7",
+    ),
+    (
+        "mutant-unrecorded-removal-judged-by-the-count",
+        "NamedCutGivesOneMembership",
+        "e4ea3ed873de450d6fffc42349c066b6bf10af90683d221c7beaafec7175cf88",
+    ),
+    (
+        "mutant-cut-inside-a-record",
+        "NamedCutGivesOneMembership",
+        "907bba9f20c2eec423bb6017c54f56b98b0e406b14d0780ee4a0e601e4b2b60b",
+    ),
+    (
+        "mutant-count-of-the-start",
+        "ImageIsOlderThanItsCut",
+        "6707d69f677b0047ec0b203f6518a54979a3f63c43f13d8f14a8901f064be74e",
+    ),
+    (
+        "mutant-count-of-the-block-ahead",
+        "NamedCutGivesOneMembership",
+        "03a0f4c0206cffcd5dc12c5601a3b3b7e488db8ec2868d5e95fcaee9148f585b",
+    ),
+    (
+        "mutant-cut-of-a-block-given-back",
+        "NamedCutGivesOneMembership",
+        "572c96bc15d1b75c8fd236c629c0547e7c7e9fc941528d84bffa6bbdcaafa602",
+    ),
+    (
+        "mutant-cut-below-the-record-s",
+        "NamedCutGivesOneMembership",
+        "e170683bba48a10d2b5837b414b01b535b6bfbce502fdce0253357c557a77c49",
+    ),
+];
+
+/// The suffix's copy differs from the model on the six lines that its seven reductions edit, and the search of the whole graph
+/// states no depth.
+#[test]
+fn the_older_cut_cases_take_one_copy_of_the_suffix_and_end_at_no_stated_depth() {
+    let prefix = "join-older-cut-";
+    let cases = listed(prefix);
+    assert_eq!(cases.len(), OLDER.len());
+    let model = first_module("suffix.qnt");
+    for (case, (name, property, digest)) in cases.iter().zip(OLDER) {
+        let fields = case.fields();
+        assert_eq!(fields.name, format!("{prefix}{name}"));
+        assert_eq!(fields.invariant.as_deref(), Some(property), "{name}");
+        assert_eq!(fields.depth, None, "{name}");
+        let deadline = (name == "safety").then(|| 5400_u64.into());
+        assert_eq!(fields.deadline, deadline, "{name}");
+        let texts = DISPATCH.inputs(case, &source()).unwrap();
+        let [(copied, suffix), (own, body)] = &texts[..] else {
+            panic!("{name} takes two files")
+        };
+        assert_eq!((copied.as_str(), own.as_str()), ("suffix.qnt", "case.qnt"));
+        let lines = model.lines().zip(suffix.lines());
+        assert_eq!(lines.filter(|(was, is)| was != is).count(), 6, "{name}");
+        assert_eq!(model.lines().count(), suffix.lines().count(), "{name}");
+        assert_eq!(hex(body.as_bytes()), digest, "{name}");
+    }
+}
+
 fn join_probes() -> Vec<CaseFields> {
     let mut probes = probes("join");
     probes.push(CaseFields {
@@ -645,10 +731,9 @@ fn every_declared_projection_runs_its_scheduler_after_its_prefix() {
                 );
             }
             if name.ends_with("-safety") {
-                assert_eq!(
-                    f.depth,
-                    Some(Depth::from(crate::json::Integer::from(bound + 1)))
-                );
+                let depth = (!WHOLE.contains(&row.name)).then_some(bound + 1);
+                let depth = depth.map(|depth| Depth::from(crate::json::Integer::from(depth)));
+                assert_eq!(f.depth, depth, "{name}");
                 assert_eq!(f.after, None);
             } else {
                 assert_eq!(f.depth, None);
@@ -791,10 +876,11 @@ fn a_case_takes_the_first_row_its_name_opens_and_mutates_the_cut_module_ahead_of
 }
 
 #[test]
-fn every_row_names_two_or_more_distinct_sources_apart_from_the_joins_file_and_the_case_file() {
+fn every_row_names_distinct_sources_apart_from_the_joins_file_and_the_case_file_and_one_row_names_one_source()
+ {
     for row in PROJECTIONS {
         let distinct: HashSet<_> = row.sources.iter().collect();
-        assert!(row.sources.len() >= 2, "{}", row.name);
+        assert_eq!(row.sources.len() == 1, row.name == "older-cut");
         assert_eq!(distinct.len(), row.sources.len(), "{}", row.name);
         for source in row.sources {
             assert!(!["joins.qnt", "case.qnt"].contains(source), "{}", row.name);
@@ -824,7 +910,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 18);
+    assert_eq!(mutated(&join), 25);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join

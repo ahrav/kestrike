@@ -211,9 +211,9 @@ cases of `witnessReboot` and `witnessRekey`. A
 reach case's credit therefore rests on the log being the checker's own for
 the case's inputs, which the judge holds by their digests.
 
-The runner stops a case at 1100 seconds. Eleven cases declare a deadline of their
-own, 5400 seconds: `join-pass-publication-safety` and
-`join-coverage-replacement-safety`
+The runner stops a case at 1100 seconds. Twelve cases declare a deadline of their
+own, 5400 seconds: `join-pass-publication-safety`,
+`join-coverage-replacement-safety` and `join-older-cut-safety`
 ([Cross-model joins](#cross-model-joins)), `displaced-cleared-no-end`
 ([Displaced writer model](#displaced-writer-model)), `payload-safety`, which took
 1,008 seconds beside other runs on a 32-vCPU Graviton4 host and passed the 1,100
@@ -6849,7 +6849,8 @@ What the saturation model does not say:
 cross-model-invariants asks for the cross-model safety obligations that the single-model
 cases leave as assumptions, at three interfaces. A fourth interface is an
 acknowledged invalidation through the replacement of a single-reach disk. A
-fifth is one capture pass from its start to the settlement of its Publish.
+fifth is one capture pass from its start to the settlement of its Publish. A
+sixth is a pass that names an older cut than the head of its start.
 [joins.qnt](joins.qnt)
 checks each with one composed projection, and the coverage map below names,
 for every part of each interface, the exact existing case that checks it at
@@ -6866,11 +6867,13 @@ alone, so an editor still reads whether two mutants or two conditions mean the
 same.
 
 A projection module imports two source models as instances (`import
-capture(BOUND = BOUND) as C from "./capture"`), and `passPublication` three.
+capture(BOUND = BOUND) as C from "./capture"`), `passPublication` three, and
+`olderCut` the suffix model alone, whose pass it writes by its own text.
 Each joint step is one
 source action with every variable of the other models unchanged, or one
 action of each of two models taken together, but for the steps of
-`coverageReplacement` that its reduction map marks as the module's own and two
+`coverageReplacement` and `olderCut` that their reduction maps mark as the
+module's own and two
 steps of `passPublication` that change its ghosts alone; the
 projection adds a ghost map from one model's state to another's and its
 joint invariants, and its `safety`
@@ -6879,7 +6882,10 @@ steps to `BOUND`, and each source model counts its own actions against the
 same `BOUND`, which never binds first. A violation of a join case is a
 violation of the composed system; a pass covers every joint schedule from
 the projection's prefix root up to its bound and says nothing about
-schedules the joint scheduler leaves out.
+schedules the joint scheduler leaves out. `turn` of `olderCut` stands still
+behind its root, so a search of it ends with the whole graph of its blocks and
+passes, at no stated depth, and its `BOUND` limits the length of a violation's
+trace alone.
 
 [The join family](../crates/kestrike-tools/src/quint_check/join.rs) declares each projection's source models,
 reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
@@ -6887,7 +6893,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
 
 - `join-<name>-safety` checks `safety` in every state of every joint
   schedule from the prefix up to `BOUND` and passes only at depth
-  `BOUND + 1` with an empty queue.
+  `BOUND + 1` with an empty queue, and that of `older-cut` at any depth.
 - `join-<name>-reach-<witness>` must reach the witness, checked as the
   inverted invariant, in a state after the prefix. Every witness holds at a
   recovery, a refusal, a FILL, a learned success or an append past a settled
@@ -6896,7 +6902,7 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the five modules beside the six source models. A
+`join-typecheck` typechecks the six modules beside the six source models. A
 case takes the first module alone of each source file.
 
 ### Coverage map
@@ -6921,6 +6927,7 @@ case takes the first module alone of each source file.
 | 4. No tenure of the new generation serves from the old disk | `join-coverage-replacement-safety` (`OldDiskStaysClosed`); reach `witnessReturnThenServes`, `witnessReturnBehindLabel`; mutants `generation-write-keeps-the-label`, `label-compare-admits-any-disk` | new: the same projection, which checks the label compare as the model states it; the label's two roots and its pending state stay with `tla/Device.tla`, and the code's compare with the tests of `single-reach-label-decides-every-open` |
 | 4. The rest of I2: a tenure displaced ahead of the acknowledgment answers no GET with the covered version behind it | open in this record | the wait of a new generation carries it for a disk that one host reaches; `overlap-W-H3` and `overlap-W-H4` check the order of that tenure's last hit and its successor's first acknowledgment, under the premises of `W` on the two hosts' clocks, and neither they nor the wait's record claim I2 |
 | 5. In every state of one pass, the walk in steps, the saved removals, the placement, each unit's write and read-back, the submission and the Publish's settlement among them, the record has the named capture's cut and INSERT ids, from the Publish's commit on the named slot is the placed one with every unit read back, the store does not name the slot that the pass still writes, and a recovery behind the host's loss is warm and loads exactly the named capture's members and the whole INSERTs from its cut up to the first hole, less entries that a whole REMOVE before that tail excludes | `join-pass-publication-safety` (`NamedCutGivesOneMembership`); reach `witnessLostBeforeCommit`, `witnessUnknownPublishRecovered`, `witnessLostAfterCommit`, `witnessAppliedBehindLoss`; mutants `publish-before-read-back`, `replay-from-earlier-cut` | new: capture with suffix and prefix, one pass a trace. Several captures of a tenure stay with `prefix-safety` and `join-prefix-saturation-safety`; a slot's late landing and its second use, for a pass whose snapshot is one step, with [the displaced writer model](#displaced-writer-model) |
+| 6. Where a pass names a block that the journal still holds, that opens a record and behind which the journal took every change, and writes the live members inserted ahead of that block, the named image and the replay from the named cut give the members that the tenure serves, each from one of the two, and a start behind it serves the members of that image and of the journal that stands | `join-older-cut-safety` (`NamedCutGivesOneMembership`, `ImageIsOlderThanItsCut`); reach `witnessEmptyImageServesEveryKey`, `witnessSurvivorInTheImage`, `witnessHeadWhereNoBlockServes`; mutants `unrecorded-removal-ahead-of-the-start`, `unrecorded-removal-judged-by-the-count`, `cut-inside-a-record`, `count-of-the-start`, `count-of-the-block-ahead`, `cut-of-a-block-given-back`, `cut-below-the-record-s` | new: the suffix model with a pass of the module's own, two passes a trace. The walk's saved removals, the slot and the store's late answers stay with interface 5 |
 
 Records: `join-capture-cut-durable-suffix-model`,
 `join-coverage-ack-recovered-membership-model`,
@@ -7091,6 +7098,34 @@ writer nothing. A stale unit attempt needs a second capture and has no step.
 Split records, damage and the capture model's own crash and load stay with
 the source models' cases.
 
+`olderCut` (suffix.qnt as `S`, whose ring turns). A step marked "own" writes
+the suffix's variables by the module's text:
+
+| Joint step | Source actions | Own text |
+|---|---|---|
+| `fill`, `evict`, `seal`, `land`, `blockDone`, `lose`, `recover` | `S::fill`, `S::evict`, `S::seal`, `S::land(b)`, `S::complete(b)`, `S::lose`, `S::recover` | `seal` counts the insertions ahead of each of its blocks in `own.counts`, and behind `land` the tenure takes no step but its end |
+| `certify`, `extend` | `S::certify`, `S::extend`, as soon as a record of two blocks would not fit ahead of the end that they raise | |
+| `startPass(l)` | none | own: `S::passCut` takes the block `l`, and the pass the count ahead of it. `named(l)` asks that `l` lies at or above the record's cut and the head at the last unrecorded removal, and that it opens a record. The head meets all three |
+| `visit` | none | own: `S::passBase` takes the live member of the next key where the count of the cut takes it in |
+| `publish` | `S::publishPass`, once both keys are visited and no member left unrecorded since the start | |
+| `leave(k)` | none | own: a live member leaves with no record, and its unit stays held |
+
+Seven reductions edit six lines of the suffix's copy. Its actions count no
+turn, and its label and the state ahead of an action stand for a load alone.
+Behind a Publish a start owes no member older than the cut that the image left
+out, since that member had left ahead of its visit: `liveAt` and `durableLive`
+lose it. A load lets an entry of the journal take the place of a member of the
+checkpoint on its key, as `Patch::fate` of
+`crates/kestrike/src/storage/recovery/delta_replay.rs` does, where the model
+compares the two by their numbers. A replay that begins at the second block of
+a record finds a hole there, and the hole is damage, as the code's replay has
+it. Reductions of the schedule: a record is sealed at once in a block of its
+own, a fill takes the lowest free unit, a block that lands unseen does so at the
+tenure's end, the next step behind a loss is the load, and a history has at most
+six blocks, two passes, one INSERT over two blocks, one unrecorded removal and
+one start. A record that replaces an entry, an insertion that no record holds,
+damage and a Publish with no answer have no step.
+
 ### Bounds, states and seconds
 
 | Case | Root | `BOUND` | After the root | Distinct states | Depth | Seconds |
@@ -7100,6 +7135,7 @@ the source models' cases.
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,040,938 | 12 | 90.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
 | `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,208,898 | 28 | 672.5 |
+| `join-older-cut-safety` | one entry of each key, their INSERT blocks durable (7 steps) | 40 | the whole graph | 865,175 | 39 | 1,429.6 |
 
 The seconds of the row of `join-coverage-replacement-safety` are one run at
 eight TLC workers on a 32-vCPU Graviton4
@@ -7113,7 +7149,8 @@ that run.
 
 The row of `join-pass-publication-safety` is one run at eight TLC workers on a
 32-vCPU Graviton4 (Neoverse V2) host beside another search of 16 workers,
-under the same versions.
+under the same versions. That of `join-older-cut-safety` is one at eight workers on
+such a host beside another search of 22, under the same versions.
 
 The first row is from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
@@ -7130,8 +7167,8 @@ one run at eight TLC workers at revision 0a296d414; a parallel search need
 not return the shortest trace, and trace lengths vary between runs. The row
 of coverage-preserve is from the run that its bounds row names, one run of this
 text, with `cover-at-submission` from a later run of it, and the rows of
-coverage-replacement and of pass-publication are from the runs that their bounds
-rows name:
+coverage-replacement, of pass-publication and of older-cut are from the runs that
+their bounds rows name:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
@@ -7140,6 +7177,7 @@ rows name:
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 | coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
 | pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 16), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 20) |
+| older-cut | `witnessEmptyImageServesEveryKey` (22), `witnessSurvivorInTheImage` (14), `witnessHeadWhereNoBlockServes` (15) | `unrecorded-removal-ahead-of-the-start` (`NamedCutGivesOneMembership`, 13), `unrecorded-removal-judged-by-the-count` (`NamedCutGivesOneMembership`, 16), `cut-inside-a-record` (`NamedCutGivesOneMembership`, 30), `count-of-the-start` (`ImageIsOlderThanItsCut`, 12), `count-of-the-block-ahead` (`NamedCutGivesOneMembership`, 12), `cut-of-a-block-given-back` (`NamedCutGivesOneMembership`, 27), `cut-below-the-record-s` (`NamedCutGivesOneMembership`, 16) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
@@ -7308,6 +7346,66 @@ acknowledgment, under the premises on the two hosts' clocks. `overlap-W-H3` and
 `a-new-generation-waits-out-the-displaced-owner` check the wait. That record
 states that no claim of I2 rests on the wait, and this guide states that no
 claim of the product's safety rests on `W`, so neither closes this part.
+
+The older-cut projection states what a pass owes where its cut is a block that
+the journal still holds. The tenure keeps the count of insertions ahead of each
+block, and the pass writes the live members that the count of its cut takes in.
+Every other member has its INSERT at the cut or above, and a member that left
+since has its REMOVE there. So the image can be empty while the tenure serves
+every key (`witnessEmptyImageServesEveryKey`), and the pass then has no row to
+write. No code runs such a pass.
+
+Three rules say which block a pass can name, and the head meets each of them, so
+a pass can take it where no older block serves (`witnessHeadWhereNoBlockServes`).
+
+- **The block opens a record.** The code's packer goes on with a record in the
+  next block where it filled one, and a replay that begins at such a block finds
+  the rest of a record it did not see: `Assembler::admit` of
+  `crates/kestrike/src/storage/recovery/delta.rs` refuses it. The block passed
+  its identity and its checksum, so the hole is damage, and every start behind
+  the pass is refused (`cut-inside-a-record`). A journal of two blocks suffices by a
+  directed run: one INSERT over both, and a pass that names the second.
+- **The journal took every change from the block on.** `Capture::left` of
+  `crates/kestrike/src/storage/recovery/capture.rs` marks a pass for a removal
+  that no record holds while the pass runs, and for a member of its snapshot
+  alone. An older cut needs the head at the last such change kept ahead of any
+  pass and for every member: one that was inserted behind the cut has its INSERT
+  in the replay and no REMOVE, and it comes back
+  (`unrecorded-removal-ahead-of-the-start`,
+  `unrecorded-removal-judged-by-the-count`). A member older than the cut that
+  left so ahead of the start costs nothing, since neither the image nor the
+  replay holds it.
+- **The record's cut lies at the block or below it**, the comparison that
+  `WriteRefused::Chain` of `crates/kestrike/src/storage/checkpoint.rs` names. A
+  turning tenure's record moves the start of its suffix to the cut, so a Publish
+  below that cut names blocks that no load reads, whether their units were given
+  to later blocks (`cut-of-a-block-given-back`) or not (`cut-below-the-record-s`).
+
+The count of the block is the one ahead of its first record. A count below that
+leaves out a member whose INSERT lies below the cut, and no start brings it back
+(`count-of-the-block-ahead`). The count of the pass's start, over an older cut,
+puts into the image what the replay brings as well. It breaks
+`ImageIsOlderThanItsCut` alone, since a load lets the journal's entry take the
+place of the image's, and it costs the rows that the pass writes.
+
+Three other edits were searched by hand over the whole graph. The count of the
+pass's start over an older cut keeps the suffix's `safety` and
+`NamedCutGivesOneMembership` (919,637 states). A rule that refuses an older cut
+only where the member of the unrecorded removal was inserted at or behind it
+keeps `safety` (933,657 states). The count ahead of a block's first byte, in
+place of its first record, keeps `safety` as well (865,175 states): the two
+numbers differ for a block that goes on with an INSERT, and no pass names one.
+
+What a start then rests on is the journal from the older cut on. A hole below
+the certified end of its suffix is damage, and the load installs nothing
+(`suffix-damage` of `crates/kestrike/src/storage/recovery/mod.rs`). Behind a cut
+at the head the start reads the blocks since the last pass, and behind the oldest
+block that the journal holds it reads the whole region, so one lost block
+anywhere in it refuses the load. Three directed runs by hand, over the root with
+blocks 0 and 1 certified and block 1 then damaged, show it: behind a pass that
+named block 1, and with no pass at all, the start is refused, and behind a pass
+that named the head it serves both keys. The time that a start takes to fold the
+longer journal is outside the model.
 
 ## Key-operation model
 

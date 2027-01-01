@@ -11,7 +11,7 @@ use super::forms::setting;
 #[cfg(target_os = "linux")]
 use super::stepped::Stepped;
 use super::{
-    Case, CaseFields, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
+    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
     projection_cases,
 };
 use crate::classes;
@@ -27,7 +27,12 @@ const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 const LARGER: &[(&str, u64)] = &[
     ("join-pass-publication-safety", 5400),
     ("join-coverage-replacement-safety", 5400),
+    ("join-older-cut-safety", 5400),
 ];
+
+/// The projections whose `turn` stands still behind the root, so that a search ends with the whole graph at no stated
+/// depth. Their bound lies above their longest history and limits the length of a violation's trace alone.
+const WHOLE: &[&str] = &["older-cut"];
 
 type Changes = &'static [(&'static str, &'static str)];
 
@@ -56,6 +61,68 @@ const TWO_PUBLISHED: &[&str] = &[
     "blockDone",
 ];
 const CAP_ONE: &[(&str, &str, &str)] = &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")];
+
+/// What `older-cut` changes of the suffix model:
+/// - its actions count no turn, and the label and the state ahead of an action stand for a load alone, so equal
+///   successors merge;
+/// - behind a pass's Publish a start owes no member older than the cut that the image left out, since that member left
+///   ahead of its visit;
+/// - a load lets each entry of the journal take the place of one of the checkpoint on its key, as `Patch::fate` of
+///   `storage/recovery/delta_replay.rs` does, where the model compares the two by their numbers;
+/// - a replay that begins at the second block of a record finds a hole there, and that hole is damage, as
+///   `Assembler::admit` of `storage/recovery/delta.rs` and `Fold::apply` of `delta_replay.rs` have it.
+const OLDER_CUT: &[(&str, &str, &str)] = &[
+    (
+        "suffix.qnt",
+        "turn < BOUND, phase != \"refused\", turn' = turn + 1,",
+        "phase != \"refused\", turn' = turn,",
+    ),
+    (
+        "suffix.qnt",
+        "ev' = act, prior' = (live, held, open, lsnHead, reserved),",
+        concat!(
+            "ev' = if (act == \"recover\") act else \"\", prior' = if (act == \"recover\") ",
+            "(live, held, open, lsnHead, reserved) else (Set(), Set(), [], 0, 0),"
+        ),
+    ),
+    (
+        "suffix.qnt",
+        "liveAt' = liveAt.keys().filter(l => l >= passCut).mapBy(l => liveAt.get(l)),",
+        concat!(
+            "liveAt' = liveAt.keys().filter(l => l >= passCut).mapBy(l => ",
+            "liveAt.get(l).filter(r => passBase.contains(r) or insAt.get(r.id) >= passCut)),"
+        ),
+    ),
+    (
+        "suffix.qnt",
+        "durableLive' = if (durable > passCut) durableLive else passBase,",
+        concat!(
+            "durableLive' = if (durable > passCut) ",
+            "durableLive.filter(r => passBase.contains(r) or insAt.get(r.id) >= passCut) else passBase,"
+        ),
+    ),
+    (
+        "suffix.qnt",
+        "q._2.key != p._2.key or q._2.id <= p._2.id",
+        "q._2.key != p._2.key or q._1 < p._1 or (q._1 == p._1 and q._2.id <= p._2.id)",
+    ),
+    (
+        "suffix.qnt",
+        "blockAt(l).session == sfx.session and not(blockAt(l).damaged)",
+        concat!(
+            "blockAt(l).session == sfx.session and not(blockAt(l).damaged) ",
+            "and (blockAt(l).recs.length() > 0 or (l > sfx.start and l > cut))"
+        ),
+    ),
+    (
+        "suffix.qnt",
+        "hole < sfx.certified or lsns(sfx)",
+        concat!(
+            "hole < sfx.certified or (lsns(sfx).contains(hole) and blockAt(hole).lsn == hole ",
+            "and blockAt(hole).session == sfx.session and not(blockAt(hole).damaged)) or lsns(sfx)"
+        ),
+    ),
+];
 
 const PROJECTIONS: &[Row] = &[
     Row {
@@ -372,6 +439,90 @@ const PROJECTIONS: &[Row] = &[
             ),
         ],
     },
+    Row {
+        name: "older-cut",
+        module: "olderCut",
+        sources: &["suffix.qnt"],
+        reductions: OLDER_CUT,
+        prefix: &[
+            "turnOn",
+            "fill(1, false)",
+            "seal",
+            "blockDone",
+            "fill(2, false)",
+            "seal",
+            "blockDone",
+        ],
+        step: "step",
+        bound: "40",
+        witnesses: &[
+            "witnessEmptyImageServesEveryKey",
+            "witnessSurvivorInTheImage",
+            "witnessHeadWhereNoBlockServes",
+        ],
+        mutants: &[
+            (
+                "unrecorded-removal-ahead-of-the-start",
+                "NamedCutGivesOneMembership",
+                "witnessSurvivorInTheImage",
+                &[("own.clean <= l", "true")],
+            ),
+            (
+                "unrecorded-removal-judged-by-the-count",
+                "NamedCutGivesOneMembership",
+                "witnessSurvivorInTheImage",
+                &[(
+                    "released: running}}",
+                    "released: running and r.id <= own.walk.count}}",
+                )],
+            ),
+            (
+                "cut-inside-a-record",
+                "NamedCutGivesOneMembership",
+                "witnessHeadWhereNoBlockServes",
+                &[(
+                    "def opens(l: int): bool = l != own.rest",
+                    "def opens(l: int): bool = true",
+                )],
+            ),
+            (
+                "count-of-the-start",
+                "ImageIsOlderThanItsCut",
+                "witnessEmptyImageServesEveryKey",
+                &[("if (l == S::lsnHead) now else own.counts.get(l)", "now")],
+            ),
+            (
+                "count-of-the-block-ahead",
+                "NamedCutGivesOneMembership",
+                "witnessSurvivorInTheImage",
+                &[(
+                    "else own.counts.get(l)",
+                    "else own.counts.get(if (l > 0) l - 1 else l)",
+                )],
+            ),
+            (
+                "cut-of-a-block-given-back",
+                "NamedCutGivesOneMembership",
+                "witnessEmptyImageServesEveryKey",
+                &[(
+                    "def held(l: int): bool = S::cut <= l",
+                    "def held(l: int): bool = S::cut <= l or S::region.get(l % S::J).lsn > l",
+                )],
+            ),
+            (
+                "cut-below-the-record-s",
+                "NamedCutGivesOneMembership",
+                "witnessSurvivorInTheImage",
+                &[(
+                    "def held(l: int): bool = S::cut <= l",
+                    concat!(
+                        "def held(l: int): bool = S::intact(l) or S::pending.exists(b => b.lsn == l) ",
+                        "or l == S::lsnHead"
+                    ),
+                )],
+            ),
+        ],
+    },
 ];
 
 fn projection(row: &Row) -> Projection {
@@ -404,18 +555,18 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-/// The cases of `row`'s projection, each search of [`LARGER`] under its own deadline.
+/// The cases of `row`'s projection, each search of [`LARGER`] under its own deadline and each of [`WHOLE`] with no
+/// depth.
 fn generated(row: &Row) -> Result<Vec<Case>, Refusal> {
     let cases = projection_cases("join", row.name, &projection(row))?;
     let cases = cases.into_iter().map(|case| {
-        let name = &case.fields().name;
-        let Some(&(_, seconds)) = LARGER.iter().find(|search| search.0 == name) else {
-            return Ok(case);
-        };
-        Case::try_from(CaseFields {
-            deadline: Some(seconds.into()),
-            ..case.fields().clone()
-        })
+        let mut fields = case.fields().clone();
+        let larger = LARGER.iter().find(|search| search.0 == fields.name);
+        fields.deadline = larger.map(|&(_, seconds)| seconds.into());
+        if WHOLE.contains(&row.name) {
+            fields.depth = None;
+        }
+        Case::try_from(fields)
     });
     cases.collect()
 }

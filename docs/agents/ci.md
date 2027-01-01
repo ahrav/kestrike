@@ -2895,6 +2895,9 @@ when the step's test selection or the nightly pin changes.
   the 22 cases of `quint/unread.qnt`, which took 570 case-seconds at eight workers,
   one case at a time, on that host, `unread-safety` 352 seconds for 3,678,806 distinct
   states,
+  the eleven join cases of the projection `older-cut`, which took 1,701 case-seconds at
+  eight workers, one case at a time beside another search, on that host,
+  `join-older-cut-safety` 1,430 seconds for 865,175 distinct states,
   the 58 coverage cases beside their replay, which took 1,535 case-seconds at eight
   workers, two cases at a time beside builds, on that host, each of the seven
   safety searches 152 to 185 seconds for 11,093,232 distinct states,
