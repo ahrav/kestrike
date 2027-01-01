@@ -11,7 +11,6 @@ pub mod command;
 mod configuration;
 mod definitions;
 mod device;
-#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
 pub(crate) mod digest;
 pub(crate) mod documents;
 mod error;
@@ -21,7 +20,6 @@ mod lifecycle;
 mod log;
 mod loss_fence;
 mod properties;
-#[cfg_attr(not(target_os = "linux"), expect(dead_code))]
 pub(crate) mod reading;
 mod recovery;
 mod reopen;
