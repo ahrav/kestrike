@@ -1309,12 +1309,15 @@ fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
 }
 
 /// A takeover whose attach refuses for a recorded size or sector size other than the volume's, behind its
-/// acknowledged compare-and-swap, asks the same-host restart, and its report alone names the cause: the attempt's
-/// recovery part, sealed in an entry and decoded, reads kind `takeover`, the check `geometry-mismatch` and the
-/// next step `restart`. The attempt ends in a rerun and not held, no counted row of the catalog fires on its
-/// entry, `hold-device` among them, and the next role read is the restart. Controls: a kernel binding reads
-/// `driver` and a connect that the transport fails reads `ready`, each with the same next step and no firing. A
-/// sequence that reads the size error as no driver condition reports it as `ready`.
+/// acknowledged compare-and-swap, asks the same-host restart: the wait ends in a rerun and not held, its end names
+/// the cause, and the next role read is the restart. The case shows that the refusal's label can be encoded and
+/// read back: it takes the attempt's recovery part from the volume's recovery status as the run left it, puts it
+/// on the alarm cases' base entry of a serving owner, seals that entry as a report and reads the accepted report
+/// back, and the part reads kind `takeover`, the check `geometry-mismatch` and the next step `restart`. No
+/// counted row of the catalog fires on that entry, `hold-device` among them. The case shows no report that a
+/// host publishes with that part: the wait hands over no final status for an end that reruns. Controls: a kernel
+/// binding reads `driver` and a connect that the transport fails reads `ready`, each with the same next step and
+/// no firing. A sequence that reads the size error as no driver condition reports it as `ready`.
 #[test]
 fn a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_names_the_mismatch() {
     use crate::failover::report::alarm_tests::{

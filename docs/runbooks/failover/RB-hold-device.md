@@ -138,11 +138,16 @@ the device acceptance record, so no hold stands on that record's refusal.
   route below); `ready` the controller's
   ready wait; `geometry-mismatch` an attach that refused for the recorded size: it read from the volume a size or a
   sector size other than the one the bind recorded, or it refused the record's own size lines ahead of its
-  connect (`restart::Driver::GeometryMismatch`, the attach's `SpdkAttachError::Geometry`). The report
-  tells that cause from `driver`, the label of the driver check's other values, and from `ready`, in a restart, in
-  a takeover and in a single-reach sequence alike (`driver_check` in `failover/report/recovery.rs`). A takeover
-  that refuses at it reads `next` `restart` and fires no row; the restart behind it holds. The entry carries
-  neither size. An install on a withheld attachment, which a lab build of `kestrike-owner` alone calls
+  connect (`restart::Driver::GeometryMismatch`, the attach's `SpdkAttachError::Geometry`). The label
+  tells that cause from `driver`, the label of the driver check's other values, and from `ready`, and a restart,
+  a takeover and a single-reach sequence each give their refusal that label (`driver_check` in
+  `failover/report/recovery.rs`). A report carries the label in the entry of a sequence that holds at it, and
+  that entry is the held sequence's own. A takeover that refuses at it hands its host no final status and fires
+  no row: it refuses behind its acknowledged write of the shard record, so its next step is the same-host
+  restart, and its cause is read in the owner's open line of that incarnation, which names
+  `takeover::Check::Driver driver=GeometryMismatch`. The restart behind it holds, and the entry that a report
+  then carries is that restart's own: its `entries.recovery.kind` reads `restart` and its `.next` `hold`. The
+  entry carries neither size. An install on a withheld attachment, which a lab build of `kestrike-owner` alone calls
   (`Pending::install_restart`), hands the fencer its attach error, and the fencer reads from it a host ID that
   did not confirm and nothing else, so a size that changed between that attach and the install still reads
   `ready`. Beside a
