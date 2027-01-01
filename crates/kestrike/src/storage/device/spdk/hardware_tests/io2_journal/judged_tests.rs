@@ -144,18 +144,21 @@ fn a_record_whose_counts_were_changed_by_one_is_refused() {
     changes.push((stretch(1, "hits"), -1, sums));
     changes.push((stretch(1, "in_flight_us"), 1, reads));
     changes.push((stretch(1, "released_us"), 1, reads));
-    changes.push((stretch(2, "in_flight_us"), 1, sums));
-    changes.push((stretch(2, "released_us"), 1, sums));
+    changes.push((stretch(2, "released_us"), 1, reads));
     for (pointer, by, words) in &changes {
         let refusal = read(&moved(&whole, pointer, *by)).expect_err(pointer);
         assert!(refusal.contains(words), "{pointer} by {by}: {refusal}");
     }
-    assert_eq!(changes.len(), 2 + 3 * 19 + 5);
+    assert_eq!(changes.len(), 2 + 3 * 19 + 4);
 
     let length_us = whole
         .pointer(&stretch(2, "length_us"))
         .and_then(Value::as_u64);
-    let least = (length_us.expect("the capture span's length") * 95).div_ceil(100);
+    let length_us = length_us.expect("the capture span's length");
+    let past = set(&whole, &stretch(2, "in_flight_us"), json!(length_us + 1));
+    let past = read(&past).expect_err("a microsecond past the span");
+    assert!(past.contains(sums), "{past}");
+    let least = (length_us * 95).div_ceil(100);
     let edge = set(&whole, &stretch(2, "in_flight_us"), json!(least));
     assert_eq!(read(&edge), result(None), "95 percent of the span holds it");
     let under = read(&moved(&edge, &stretch(2, "in_flight_us"), -1)).expect_err("a microsecond");

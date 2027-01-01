@@ -20,6 +20,7 @@ use super::super::cell::tape::Tape;
 use super::super::io2::pass::{Flight, GAP_S, pace_us};
 use super::super::io2::tenure::{Counted, SHARE_PERCENT, Spanned, Stretch};
 use super::layout::FIRST_NS;
+use super::pass::Polled;
 use super::run::{Arm, Closed, Measured, Rows, Stand, measured};
 use super::tenure::Logged;
 use super::tenure_tests::Dir;
@@ -368,11 +369,29 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
     assert_eq!(starts, (sealed(0).1, sealed(1).1 + 1), "the pass's start");
 
     let span = ran.closed[2].span;
+    // The pass reads in flight from the reading behind its start, one reading of the cases' clock behind the span's begin.
     let whole = Flight {
-        in_flight_us: span.length_us,
+        in_flight_us: span.length_us - STEP_US,
         released_us: 0,
     };
     assert_eq!(span.flight, whole);
+    let seen: Vec<Polled> = ran.closed.iter().map(|closed| closed.seen).collect();
+    let under = Polled {
+        in_flight: ran.closed[2].polls + 1,
+        ..Polled::default()
+    };
+    assert_eq!(seen, [Polled::default(), Polled::default(), under]);
+    let boundary: Vec<Option<u64>> = (ran.closed.iter())
+        .map(|closed| closed.boundary_sealed)
+        .collect();
+    assert_eq!(boundary, [None, None, Some(1)], "the start's seal");
+    let spans = polls[1] + polls[2];
+    assert!(ran.checked.read > 0, "the check's read: {:?}", ran.checked);
+    assert!(
+        spans < ran.polls,
+        "the pass's end: {spans} of {}",
+        ran.polls
+    );
     assert!(span.held() && span.length_us > 1_600_000);
     assert!(ran.intact && ran.units >= 2 && ran.encode_us.is_some());
     assert_eq!(ran.pace_us, pace_us(2_000_000, ran.units));
@@ -392,6 +411,36 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
 thread_local! {
     /// The last sample of the tenure's clock at each step that the hook of the case below ran ahead of, in the steps' order.
     static READINGS: RefCell<Vec<Option<u64>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A pause between the capture span's begin and its pass's start counts as not in flight. The span's share is the time in flight over the whole span, from its begin to its end, and the pass is read in flight from a reading behind its start alone: the cases' clock stands still for a pause at that reading, between the span's begin and the first reading behind the start. A pause of a twenty-fifth of the span leaves the pass in flight for more than 95 percent of it, and the span's lines stand; a pause of a tenth leaves it under 95 percent, and the lines are withheld as `share`, while the load's and the first span's stand. The span's time in flight is its length less the pause and the one reading that the start takes. A span that counted the pass in flight from its begin would read both spans as held for their whole length.
+#[test]
+fn a_pause_between_the_capture_span_s_begin_and_its_pass_s_start_counts_as_not_in_flight() {
+    let plan = plan();
+    let (whole, _) = played(&plan, TAPE);
+    assert_eq!(held(&whole), [None; 3], "premise: a whole run");
+    let span = whole.capture.spanned("steady").expect("the span closed");
+    let (begin_us, length_us) = (span.begin_us, span.end_us - span.begin_us);
+    let paused = |pause_us: u64| {
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let (now, dir) = (Cell::new(FIRST_US), Dir::new());
+        let tape = Tape::parse(TAPE).unwrap();
+        let ran = measured(&mut sim, dir.path(), &plan, &tape, || {
+            // The reading that follows the span's begin is the one behind the pass's start.
+            let pause = if now.get() == begin_us { pause_us } else { 0 };
+            now.set(now.get() + STEP_US + pause);
+            Some(now.get())
+        });
+        assert_eq!((&ran.cut, &ran.pass_cut), (&None, &None));
+        let closed = ran.closed[2];
+        let flown = closed.span.length_us - pause_us - STEP_US;
+        assert_eq!(closed.span.flight.in_flight_us, flown, "{pause_us}");
+        assert_eq!(closed.seen.in_flight, closed.polls + 1, "{pause_us}");
+        held(&ran)
+    };
+    assert_eq!(paused(length_us / 25), [None; 3]);
+    assert_eq!(paused(length_us / 10), [None, None, Some("share")]);
 }
 
 /// The tenure's clock stands still through the load and moves in both spans. A hook reads the clock's last sample ahead of each step of one stretch, in a run of its own for each: through the load every reading is the one the storage was built at, or none ahead of the clock's first sample, and through the span "journal", which no pass is in flight in, and through the span "journal-capture" the readings rise and never fall, and none lies above the first reading by more nanoseconds than the run counted polls of its paced rig. A span that ran over the rig itself, and not over the paced rig, would read the first reading at its every step.
@@ -711,6 +760,8 @@ fn each_condition_withholds_the_lines_of_its_own_stretch_and_no_other() {
         opened: logged(opened),
         closed: logged(closed),
         polls: 0,
+        seen: Polled::default(),
+        boundary_sealed: None,
         unwritten: 0,
     };
     let flown = |in_flight_us, released_us| Flight {
@@ -741,6 +792,27 @@ fn each_condition_withholds_the_lines_of_its_own_stretch_and_no_other() {
     assert_eq!(left((2, flown(0, 1)), (2, all)), journal("flight"));
     assert_eq!(left((3, none), (2, all)), journal("records"));
     assert_eq!(left((2, none), (2, all)), [None; 3]);
+    // A read that saw a pass, or that could not read the word, withholds the first span's lines with no microsecond under either sum.
+    let polled = |in_flight, released, unread| Polled {
+        in_flight,
+        released,
+        unread,
+    };
+    let latched = [
+        (polled(1, 0, 0), "flight"),
+        (polled(0, 1, 0), "flight"),
+        (polled(0, 0, 1), "unread"),
+        (polled(1, 0, 1), "flight"),
+    ];
+    for (seen, word) in latched {
+        whole.closed[1].seen = seen;
+        assert_eq!(held(&whole), journal(word), "{seen:?}");
+    }
+    whole.closed[1].seen = Polled::default();
+    whole.closed[2].seen = polled(0, 1, 0);
+    assert_eq!(held(&whole), capture("released"), "a released read");
+    whole.closed[2].seen = polled(7, 0, 3);
+    assert_eq!(held(&whole), [None; 3], "unread counts through the share");
     whole.closed[0].closed.records = 7;
     assert_eq!(
         held(&whole),

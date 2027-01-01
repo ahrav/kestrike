@@ -11,7 +11,7 @@ use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use super::layout::{AGED_NS, FIRST_NS, POLLS_A_NS, Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{SEED, fill, framed, get, get_at, over, sent};
-use super::pass::{Paced, Pass};
+use super::pass::{Paced, Pass, Polled, Seen};
 use super::tenure::{AGED, Logged, SPENT, tenured};
 use super::tenure_tests::{Dir, shape};
 use crate::storage::checkpoint::PossiblyNamed;
@@ -673,6 +673,60 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
             Some(3 * STEP_US),
             "from the encode's step to the step behind it"
         );
+    });
+}
+
+/// A span counts each of its reads under the word the read gave, beside the time between them, so that a span which states no microsecond under a word still says whether a read saw a pass. A pass that has not started reads the storage's word for whatever pass the storage holds: out, and unread while another holder keeps the capture mutex, which the io2 case's word reads as out as well. Two polls under that holder count as unread and add their time to neither sum, and the closing read behind the holder's release reads out. The started pass is then polled twice with no reading of the clock between the span's opening and its close: the span states no microsecond in flight and three reads that saw the pass in flight, the two polls and the close. A poll under a holder of the mutex counts as unread there as well, and the time up to it counts as not in flight. A span that summed the time alone would state the same for these spans as for one that no pass and no holder touched.
+#[test]
+fn a_span_counts_the_reads_that_saw_a_pass_and_those_that_could_not_read_the_word() {
+    let plan = planned(8);
+    over(&plan, |rig, tenure| {
+        let now = Cell::new(FIRST_US);
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+        let storage = volume.storage();
+        let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
+        let mut paced = Paced {
+            rig,
+            pass: &pass,
+            read_us: &now,
+        };
+        let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
+        let words = |pass: &RefCell<Pass<'_, '_>>| (pass.borrow().seen(), pass.borrow().word());
+        let polled = |in_flight, released, unread| Polled {
+            in_flight,
+            released,
+            unread,
+        };
+
+        assert_eq!(words(&pass), (Seen::Out, Word::Out), "no pass");
+        pass.borrow_mut().open(now.get());
+        let holder = super::tenure_form::membership(storage.pool()).unwrap();
+        assert_eq!(words(&pass), (Seen::Unread, Word::Out), "a busy mutex");
+        ticked(&mut ops, &now, asked(2));
+        drop(holder);
+        let closed = pass.borrow_mut().closed(now.get());
+        assert_eq!(closed, (Flight::default(), polled(0, 0, 2)));
+
+        pass.borrow_mut().start(now.get()).unwrap();
+        pass.borrow_mut().open(now.get());
+        ops.step(&mut Vec::new());
+        ops.step(&mut Vec::new());
+        let closed = pass.borrow_mut().closed(now.get());
+        assert_eq!(closed, (Flight::default(), polled(3, 0, 0)), "one tick");
+
+        pass.borrow_mut().open(now.get());
+        ticked(&mut ops, &now, asked(4));
+        let holder = super::tenure_form::membership(storage.pool()).unwrap();
+        assert_eq!(words(&pass), (Seen::Unread, Word::Out), "a busy mutex");
+        ticked(&mut ops, &now, asked(3));
+        drop(holder);
+        ticked(&mut ops, &now, asked(2));
+        let flown = Flight {
+            in_flight_us: 6 * STEP_US,
+            released_us: 0,
+        };
+        let closed = pass.borrow_mut().closed(now.get());
+        assert_eq!(closed, (flown, polled(7, 0, 3)), "nine polls and the close");
     });
 }
 

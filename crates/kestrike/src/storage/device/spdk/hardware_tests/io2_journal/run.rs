@@ -26,8 +26,8 @@ use super::super::io2::pass::{Flight, GAP_S};
 use super::super::io2::tenure::{Counted, Spanned, Stretch, after, reading, thread_cpu_us};
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
-use super::pass::{Paced, Pass};
-use super::tenure::{Logged, Opening, Tenure, logged, tenured, zero};
+use super::pass::{Paced, Pass, Polled};
+use super::tenure::{CheckPolls, Logged, Opening, Tenure, logged, tenured, zero};
 use crate::storage::warm_cycle::{Rig, RigVolume};
 
 /// The bytes of the kind's volume that the run's tenure may lie in: its first 64 GiB.
@@ -57,7 +57,11 @@ pub(crate) struct Closed {
     pub(crate) closed: Logged,
     /// The polls of the paced rig inside the stretch, each counted in the tenure's clock: none in the load, which runs over the rig itself.
     pub(crate) polls: u64,
-    /// The most blocks the log read sealed and not yet written at the stretch's two ends and at each settle of the stretch that ended published fills.
+    /// The reads of the storage's word inside the stretch by the word each gave: one for each poll of a span and one at its close. The load reads no word.
+    pub(crate) seen: Polled,
+    /// The blocks that the log sealed between a reading ahead of the pass's start and the stretch's opening reading, which the stretch's own two readings do not count: the open block that the start seals where it holds a record. `None` for a stretch with no pass's start at its boundary, the load and the span "journal", and where the log did not read open ahead of that start.
+    pub(crate) boundary_sealed: Option<u64>,
+    /// The most blocks the log read sealed and not yet written at the stretch's two ends and at each settle of the stretch that ended published fills: a sample of the sealed blocks at those readings. A record in the log's open block, which no reading counts as sealed, is none of them.
     pub(crate) unwritten: u64,
 }
 
@@ -108,12 +112,16 @@ pub(crate) struct Measured {
     pub(crate) pass_cut: Option<Cut>,
     /// The polls counted in the tenure's clock at the end of the run's own steps, ahead of the frame's check behind it: each step of the two spans and of the pass's unpaced end, also where one of them cut the run. 0 for a run that made no pass.
     pub(crate) polls: u64,
+    /// The polls that the frame's check behind the run counted in the tenure's clock, behind the run's own: those of its drain and those of its one read.
+    pub(crate) checked: CheckPolls,
     /// What the wait of the tenure's opening took, from the attach to the volume's reading live: `None` for a run whose tenure did not open with its log.
     pub(crate) opening: Option<Opening>,
     /// The stretch whose own step cut the run: the load, a span, or the capture span with its pass's start and unpaced end. `None` for a run that no step cut and for one cut outside its stretches.
     pub(crate) cut_in: Option<&'static str>,
     /// The step that ended the run early.
     pub(crate) cut: Option<Cut>,
+    /// The first span's count of misses, by which the key of each miss of the second span stands above the tape's: the shift that the second samples file's judge is told. 0 for a run whose tape was refused.
+    pub(crate) misses: u64,
 }
 
 impl Measured {
@@ -126,8 +134,9 @@ impl Measured {
     /// - `cut`: the tenure was cut outside its stretches, or the stretch of `rows` was the one a step cut.
     /// - `unrun`: the stretch did not close, behind a cut of an earlier one.
     /// - `samples`: the samples file that holds the stretch has a phase open.
-    /// - `flight`, of the span "journal": a poll of the span read a pass in flight or released.
-    /// - `released` and `share`, of the span "journal-capture": a poll read the pass released, and the pass stood in flight for less than 95 percent of the span, which a span of no length does.
+    /// - `flight`, of the span "journal": a poll of the span read a pass in flight or released, whatever time the span's reads sum under either word: two reads at one reading of the clock sum none.
+    /// - `unread`, of the span "journal": a poll of the span could not read the storage's word, so the span holds a poll that shows no pass absent.
+    /// - `released` and `share`, of the span "journal-capture": a poll read the pass released, and the pass stood in flight for less than 95 percent of the span, which a span of no length does. The share is the time in flight over the whole span: the stretch from the span's begin to a reading behind the pass's start counts as not in flight, and so does the time up to a poll that could not read the word.
     /// - `records`, of either span: the log's count of records rose by another number than the span's acknowledged fills.
     /// - `pass`, of the span "journal-capture": the pass did not run intact to its end.
     pub(crate) fn withheld(&self, rows: Rows) -> Option<&'static str> {
@@ -146,11 +155,19 @@ impl Measured {
             in_flight_us,
             released_us,
         } = closed.span.flight;
+        let Polled {
+            in_flight,
+            released,
+            unread,
+        } = closed.seen;
+        let flown = in_flight_us > 0 || in_flight > 0;
+        let freed = released_us > 0 || released > 0;
         match rows {
             _ if !file.whole() => Some("samples"),
             Rows::Rate => None,
-            Rows::Journal if in_flight_us > 0 || released_us > 0 => Some("flight"),
-            Rows::Capture if released_us > 0 => Some("released"),
+            Rows::Journal if flown || freed => Some("flight"),
+            Rows::Journal if unread > 0 => Some("unread"),
+            Rows::Capture if freed => Some("released"),
             Rows::Capture if !closed.span.held() => Some("share"),
             _ if !closed.recorded() => Some("records"),
             Rows::Capture if !self.intact => Some("pass"),
@@ -306,6 +323,7 @@ impl Arm<'_> {
                 };
                 let ended = tenured(rig, None, &dir, &tenure, &mut admit, served);
                 self.left.session = ended.session;
+                self.left.checked = ended.checked;
                 ended.cut.map_or(Ok(()), Err)
             }
         }
@@ -390,6 +408,8 @@ impl Arm<'_> {
             opened,
             closed,
             polls: 0,
+            seen: Polled::default(),
+            boundary_sealed: None,
             unwritten: settled.max(behind(opened)).max(behind(closed)),
         };
         Ok((closed, end_us))
@@ -471,7 +491,7 @@ impl Arm<'_> {
         let journal = ("journal", begin_us);
         let looped = self.timed(paced, volume, (steady, replay), journal);
         let closed_us = looped.as_ref().map_or(begin_us, |(_, end_us)| *end_us);
-        let flight = pass.borrow_mut().close(closed_us);
+        let (flight, seen) = pass.borrow_mut().closed(closed_us);
         let (mut journal, end_us) = match self.within("journal", looped) {
             Ok(looped) => looped,
             Err(cut) => {
@@ -483,6 +503,7 @@ impl Arm<'_> {
             }
         };
         journal.span.flight = flight;
+        journal.seen = seen;
         journal.polls = pass.borrow().polls() - polled;
         self.filed(journal, end_us)?;
         Self::rest(&mut self.left.journal, end_us)?;
@@ -505,8 +526,16 @@ impl Arm<'_> {
         self.left.capture.end(begin_us)?;
         self.left.capture.begin("steady", begin_us, None)?;
         let polled = pass.borrow().polls();
-        pass.borrow_mut().start(begin_us)?;
+        // The pass's start seals the log's open block where that block holds a record, behind the span's begin and ahead of the span's opening reading of the log: the log is read on both sides of the start, so that seal is stated as the boundary's.
+        let ahead = logged(volume.storage());
         pass.borrow_mut().open(begin_us);
+        pass.borrow_mut().start(begin_us)?;
+        // The span's share counts the pass in flight from a reading behind its start: what stood between the span's begin and that reading counts as not in flight.
+        let started_us = self.now()?;
+        pass.borrow_mut().resume(started_us);
+        let behind = logged(volume.storage());
+        let boundary = ahead.zip(behind);
+        let boundary = boundary.map(|(ahead, behind)| behind.sealed.saturating_sub(ahead.sealed));
         let replay = Mode::Open {
             begin_us,
             until_us: None,
@@ -514,7 +543,8 @@ impl Arm<'_> {
         let name = ("journal-capture", begin_us);
         let (mut closed, end_us) = self.timed(paced, volume, (&raised, replay), name)?;
         // The log, the flight and the end of the span are taken ahead of the pass's end, and the span's rows are written behind it: their formatting takes time, which would count against the bound of the pass's end.
-        closed.span.flight = pass.borrow_mut().close(end_us);
+        (closed.span.flight, closed.seen) = pass.borrow_mut().closed(end_us);
+        closed.boundary_sealed = boundary;
         closed.polls = pass.borrow().polls() - polled;
         let ended = self.finished(paced, volume, pass, end_us);
         let filed = self.filed(closed, end_us);
@@ -585,9 +615,11 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         intact: false,
         pass_cut: None,
         polls: 0,
+        checked: CheckPolls::default(),
         opening: None,
         cut_in: None,
         cut: None,
+        misses: 0,
     };
     let headed = |left: &mut Measured| -> Result<_, Cut> {
         left.journal.header(tape.header(), &plan.run)?;
@@ -603,6 +635,7 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
             return left;
         }
     };
+    left.misses = misses;
     let mut arm = Arm {
         dir: dir.to_owned(),
         plan,

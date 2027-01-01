@@ -149,7 +149,8 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
         .sum();
     assert!(polls > 16 && json!(polls) != run["polls"] && run["polls"] == json!(ran.polls));
     assert_eq!(stretches[2]["released_us"], json!(0));
-    assert_eq!(stretches[2]["in_flight_us"], stretches[2]["length_us"]);
+    let (flown, length) = (&stretches[2]["in_flight_us"], &stretches[2]["length_us"]);
+    assert_eq!(flown.as_u64().map(|us| us + 250), length.as_u64());
     assert_eq!(
         (&run["cut_in"], &run["log_open"]),
         (&Value::Null, &json!(true))

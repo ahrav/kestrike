@@ -38,6 +38,24 @@ enum Stage {
 struct Span {
     read_us: u64,
     flight: Flight,
+    polled: Polled,
+}
+
+/// What one read of the storage says of a pass, as a span of this module counts it: the io2 case's three words, and `Unread` for a read that could not take the word, where the capture mutex was busy or poisoned at the read's one try or the storage was no longer live. The io2 case's [`Word`] reads such a read as `Out`, and so as one that saw no pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen {
+    InFlight,
+    Released,
+    Out,
+    Unread,
+}
+
+/// The reads of one span by the word each gave: those that read a pass in flight, those that read one released, and those that could not read the storage's word. A span's microseconds under a word are the sum of the time between its reads, and two reads at one reading of the clock add none, so a span that states no microsecond in flight can hold a read that saw a pass: these counts say whether one did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Polled {
+    pub(crate) in_flight: u64,
+    pub(crate) released: u64,
+    pub(crate) unread: u64,
 }
 
 /// One capture pass over a journal tenure's storage, through the tenure's one possibly-named set: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished. It speaks the io2 case's words: its [`Turn`], its [`Word`] for the storage's reading, a span's [`Flight`] and the pace of [`pace_us`].
@@ -201,59 +219,90 @@ impl<'s, 'p> Pass<'s, 'p> {
         self.paced = false;
     }
 
-    /// One read of the storage's word for the pass: a probe unit that submits nothing passes only while the pass is in flight, and a released pass refuses it as released. Every other refusal reads [`Word::Out`], a busy capture mutex among them. A pass that has not started has no word of its own and reads the storage's word for whatever pass the storage holds ([`standing`](Self::standing)), so a span that is open ahead of the pass's start sums the time in which any pass stood in flight or released.
+    /// One read of the storage's word for the pass, in the io2 case's words: [`seen`](Self::seen) with a read that could not take the word read as [`Word::Out`].
     pub(crate) fn word(&self) -> Word {
+        match self.seen() {
+            Seen::InFlight => Word::InFlight,
+            Seen::Released => Word::Released,
+            Seen::Out | Seen::Unread => Word::Out,
+        }
+    }
+
+    /// One read of the storage's word for the pass: a probe unit that submits nothing passes only while the pass is in flight, and a released pass refuses it as released. A capture mutex that the probe's one try does not take reads [`Seen::Unread`], and every other refusal [`Seen::Out`]. A pass that has not started has no word of its own and reads the storage's word for whatever pass the storage holds ([`standing`](Self::standing)), so a span that is open ahead of the pass's start counts the reads at which any pass stood in flight or released.
+    pub(crate) fn seen(&self) -> Seen {
         if matches!(self.reached, Stage::Idle) {
             return self.standing();
         }
         match self.storage.submit_capture_unit(self.counter, || ()) {
-            Ok(()) => Word::InFlight,
-            Err(CaptureError::Released) => Word::Released,
-            Err(_) => Word::Out,
+            Ok(()) => Seen::InFlight,
+            Err(CaptureError::Released) => Seen::Released,
+            Err(CaptureError::Unavailable) => Seen::Unread,
+            Err(_) => Seen::Out,
         }
     }
 
-    /// The storage's word for the pass it started last, by one try of the capture mutex, as the probe unit of a started pass takes one: in flight where that pass is running and no unrecorded membership change released it, released where one did, and out where no pass is running, where the storage is no longer live and where the try does not take the mutex. The tenure's own flow leaves no pass running between its log's opening and this pass's start; this reading is what holds that.
-    fn standing(&self) -> Word {
+    /// The storage's word for the pass it started last, by one try of the capture mutex, as the probe unit of a started pass takes one: in flight where that pass is running and no unrecorded membership change released it, released where one did, and out where no pass is running. Where the storage is no longer live, or the try does not take the mutex, the word is unread. The tenure's own flow leaves no pass running between its log's opening and this pass's start; this reading is what holds that.
+    fn standing(&self) -> Seen {
         let pool = self.storage.live_pool();
         let Some(capture) = pool.and_then(|pool| pool.capture_lock().ok()) else {
-            return Word::Out;
+            return Seen::Unread;
         };
         let running = capture.check_counter(capture.counter());
         match running.and_then(|()| capture.submission_allowed()) {
-            Ok(()) => Word::InFlight,
-            Err(CaptureError::Released) => Word::Released,
-            Err(_) => Word::Out,
+            Ok(()) => Seen::InFlight,
+            Err(CaptureError::Released) => Seen::Released,
+            Err(_) => Seen::Out,
         }
     }
 
-    /// Opens a span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads. A step reads ahead of its own transition, so the time up to a step counts under the word the pass held until that step.
+    /// Opens a span at `begin_us`: each later step, and the span's close, adds the time since the read before it to the word it reads, and counts itself under that word. A step reads ahead of its own transition, so the time up to a step counts under the word the pass held until that step.
     pub(crate) fn open(&mut self, begin_us: u64) {
         self.span = Some(Span {
             read_us: begin_us,
             flight: Flight::default(),
+            polled: Polled::default(),
         });
+    }
+
+    /// Moves the open span's last read to `now_us` with no word read: the time up to `now_us` counts under neither sum. A span that opens ahead of its pass's start is resumed at a reading behind that start, so the stretch between the span's begin and the start counts as not in flight, whatever it took.
+    pub(crate) fn resume(&mut self, now_us: u64) {
+        if let Some(span) = self.span.as_mut() {
+            span.read_us = span.read_us.max(now_us);
+        }
     }
 
     /// Closes the open span at `end_us` with one more read and returns its sums.
     pub(crate) fn close(&mut self, end_us: u64) -> Flight {
+        self.closed(end_us).0
+    }
+
+    /// Closes the open span at `end_us` with one more read and returns its sums with the count of its reads by their word, the closing read among them.
+    pub(crate) fn closed(&mut self, end_us: u64) -> (Flight, Polled) {
         self.read(end_us);
-        self.span
-            .take()
-            .map_or(Flight::default(), |span| span.flight)
+        let span = self.span.take();
+        span.map_or((Flight::default(), Polled::default()), |span| {
+            (span.flight, span.polled)
+        })
     }
 
     fn read(&mut self, now_us: u64) {
-        let word = self.word();
+        let seen = self.seen();
         let Some(span) = self.span.as_mut() else {
             return;
         };
         let elapsed = now_us.saturating_sub(span.read_us);
         span.read_us = span.read_us.max(now_us);
-        match word {
-            Word::InFlight => span.flight.in_flight_us += elapsed,
-            Word::Released => span.flight.released_us += elapsed,
-            Word::Out => {}
+        match seen {
+            Seen::InFlight => {
+                span.flight.in_flight_us += elapsed;
+                span.polled.in_flight += 1;
+            }
+            Seen::Released => {
+                span.flight.released_us += elapsed;
+                span.polled.released += 1;
+            }
+            Seen::Unread => span.polled.unread += 1,
+            Seen::Out => {}
         }
     }
 

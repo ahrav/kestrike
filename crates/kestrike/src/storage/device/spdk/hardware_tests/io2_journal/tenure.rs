@@ -850,12 +850,20 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     }
 }
 
-/// What a tenure left: the session its open drew, the value of its run where the frame kept it, and the step that ended it early. `ran` holds the value of a run that returned `Ok` over a volume the frame's check read whole, also where the shut behind it failed and `cut` holds that shut's cut. It is `None` where the run was not called, where the run returned a cut, and where the frame's check behind the run cut the tenure: the frame drops the value of such a run.
+/// The polls that the frame's check behind a run counted in the tenure's clock: those of its drain, which steps the tenure until each block the log sealed reads written, and those of its one read of the volume behind that drain. Both are 0 for a tenure whose run was not called or returned a cut, which the frame does not check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct CheckPolls {
+    pub(crate) drain: u64,
+    pub(crate) read: u64,
+}
+
+/// What a tenure left: the session its open drew, the value of its run where the frame kept it, the step that ended it early, and the polls that the check behind the run counted in the tenure's clock. `ran` holds the value of a run that returned `Ok` over a volume the frame's check read whole, also where the shut behind it failed and `cut` holds that shut's cut. It is `None` where the run was not called, where the run returned a cut, and where the frame's check behind the run cut the tenure: the frame drops the value of such a run.
 #[derive(Debug)]
 pub(crate) struct Ended<T> {
     pub(crate) session: Option<u64>,
     pub(crate) ran: Option<T>,
     pub(crate) cut: Option<Cut>,
+    pub(crate) checked: CheckPolls,
 }
 
 impl<T> Ended<T> {
@@ -1043,6 +1051,14 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     ///
     /// The cut of [`drained`], or the cut of [`read_back`].
     pub(crate) fn whole<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
+        self.whole_counted(rig).1
+    }
+
+    /// [`whole`](Self::whole) with the polls that the check counted in the tenure's clock: those of its drain, and those of its read behind the drain, which is none where the drain cut the tenure.
+    pub(crate) fn whole_counted<R: CellRig<'a, Disk = D>>(
+        &mut self,
+        rig: &mut R,
+    ) -> (CheckPolls, Result<(), Cut>) {
         let (storage, blocks) = (self.volume.storage(), self.bounds.limits.queue_blocks);
         let Self {
             volume,
@@ -1051,16 +1067,23 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
             clock,
             ..
         } = self;
+        let began = clock.polls();
         let mut counting = Counting {
             rig,
             clock,
             storage,
         };
-        drained(&mut counting, volume, blocks)?;
-        match (set.as_ref(), first.as_mut()) {
+        let drained = drained(&mut counting, volume, blocks);
+        let behind = counting.clock.polls();
+        let read = drained.and_then(|()| match (set.as_ref(), first.as_mut()) {
             (Some(set), Some(kept)) => read_back(&mut counting, volume, set, kept),
             _ => Ok(()),
-        }
+        });
+        let polls = CheckPolls {
+            drain: behind - began,
+            read: counting.clock.polls() - behind,
+        };
+        (polls, read)
     }
 }
 
@@ -1077,6 +1100,7 @@ pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
         session,
         ran: None,
         cut: Some(cut),
+        checked: CheckPolls::default(),
     };
     let holder = Holder::default();
     let (session, opened) = open(rig, lock, dir, plan, &holder, admit);
@@ -1090,7 +1114,10 @@ pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
         Ok(()) => run(rig, &mut tenure),
         Err(cut) => Err(cut),
     };
-    let unsound = ran.as_ref().ok().and_then(|_| tenure.whole(rig).err());
+    let checked = ran.as_ref().ok().map(|_| tenure.whole_counted(rig));
+    let (checked, unsound) = checked.map_or((CheckPolls::default(), None), |(polls, read)| {
+        (polls, read.err())
+    });
     let stopped = shut(rig, tenure.volume);
     let (ran, cut) = match (ran, unsound) {
         (Ok(ran), None) => (Some(ran), stopped.err()),
@@ -1101,5 +1128,10 @@ pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
         }
         (Err(cut), _) => (None, Some(cut.behind(stopped))),
     };
-    Ended { session, ran, cut }
+    Ended {
+        session,
+        ran,
+        cut,
+        checked,
+    }
 }
