@@ -4053,12 +4053,13 @@ fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_e
 /// mappings name only where it decodes. An entry that stays there can be the record of a device the host still
 /// holds bound, so the wipe refuses beside any entry at that name: a file that decodes as no record, a link,
 /// which is judged as it stands at the name, and a directory. There it tells a sentence of its own, whole, and
-/// no word of the cell's refusal, which tells its reader to move the entry and to run the command again. A
-/// parked record that decodes is planted behind the creation of the lock files, so the wipe's own taking of
-/// the owner lock is the one that returns it to the mappings name, and the wipe refuses beside it there.
+/// no word of the cell's refusal, which tells its reader to move the entry and to run the command again. Each
+/// entry is planted at the literal name behind the creation of the lock files, so the wipe's own taking of the
+/// owner lock is the first behind it: that taking leaves an entry which decodes as no record as it stood,
+/// bytes and all, and returns a parked record that decodes to the mappings name, where the wipe refuses
+/// beside it.
 #[test]
 fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
-    use super::super::cell::binding::DISCARD;
     let sentence = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed \
                     back: the entry is evidence of that cycle's binding and is kept; the cell's stop confirms \
                     nothing beside it, since it refuses at that name ahead of its read of the volume's block \
@@ -4072,14 +4073,14 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
         Standing::Directory,
     ];
     for stands in rows {
-        let wipe = Wipe::beside(&[(DISCARD, stands)]);
+        let wipe = Wipe::over(&[], &[("cell-discard", stands)]);
         wipe.kept(sentence, &wipe.before);
         let told = format!("wipe removed nothing: {sentence}");
         assert_eq!(wipe.told, Err(told), "the wipe's sentence, whole");
     }
     let record = std::fs::read(custody::Cycle::new().state.join("mappings")).unwrap();
-    let parked = (DISCARD.to_owned(), Standing::File(record.clone()));
-    let wipe = Wipe::over(&[], &[(DISCARD, parked.1.clone())]);
+    let parked = ("cell-discard".to_owned(), Standing::File(record.clone()));
+    let wipe = Wipe::over(&[], &[("cell-discard", parked.1.clone())]);
     assert!(
         wipe.before.contains(&parked) && !wipe.before.iter().any(|(name, _)| name == "mappings"),
         "premise: the record stood parked ahead of the wipe: {:?}",
@@ -4099,7 +4100,9 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
 /// the lock files, so the wipe's taking is the first behind them: an empty file, which the sweep takes, and a
 /// directory, which it keeps. Beside a mark that refuses the wipe, the swept file is the one entry that left the
 /// directory, and no line counts it. Beside a stale mark the wipe passes, and its count holds the swept file
-/// once and the kept directory once, with the other entries its own removal took.
+/// once and the kept directory once, with the other entries its own removal took. The last wipe stages the
+/// swept file alone: the sweep's report then holds no line of a kept entry, so a count of the kept lines reads
+/// one short there.
 #[test]
 fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_the_file() {
     let (aside, staging) = ("cell-unstopped.41.aside", "mappings.tmp");
@@ -4120,6 +4123,7 @@ fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_t
         &left,
     );
     Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], &staged).removed();
+    Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], &staged[..1]).removed();
 }
 
 /// The wipe's refusal beside an entry at the mark's own name is the one an owner's admission gives, which opens
