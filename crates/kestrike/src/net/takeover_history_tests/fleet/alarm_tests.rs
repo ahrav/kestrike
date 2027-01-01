@@ -884,10 +884,11 @@ fn fires_its_set_with(config: Config, row: &str) {
 }
 
 /// On root 1 the host loss that ends the lost host's registrations fires its stated set, `hold-no-holder` among it.
-/// Its settle verdict is the one verdict that fails, by [`oracles::UNSETTLED`], which is the credit it states: with
-/// that verdict passed, and with a second verdict failed beside it, [`credited`] refuses the report. A failed credit
-/// reads no witness, so [`member`] holds the three refused takeovers and the three parks. Control: with the parks'
-/// publication taken out (`Case::silent`) the same configuration reads `hold-no-holder` missing.
+/// Its settle verdict is the one verdict that fails, by [`oracles::UNSETTLED`], which is the credit it states. With
+/// that verdict passed the report's credit passes, so no other verdict that the scenario judges is open behind the
+/// failure, and [`credited`] refuses the report. It also refuses one with a second verdict failed beside the settle.
+/// A failed credit reads no witness, so [`member`] holds the three refused takeovers and the three parks. Control:
+/// with the parks' publication taken out (`Case::silent`) the same configuration reads `hold-no-holder` missing.
 #[test]
 fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_missing() {
     use super::ended_tests::{armed, case_of};
@@ -903,6 +904,7 @@ fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_miss
     assert!(credited(&report), "{}", report.summary());
     let mut settled = report.clone();
     settled.verdicts.settles = Verdict::Pass;
+    assert_eq!(settled.credit(), Verdict::Pass, "{}", settled.summary());
     let mut shared = report;
     shared.verdicts.within_share = Verdict::Fail(oracles::ROLES, "host 1004".into());
     assert_eq!(shared.credit().rule(), Some(oracles::UNSETTLED));
