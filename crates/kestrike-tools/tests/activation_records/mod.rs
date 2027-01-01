@@ -19,6 +19,7 @@ use kestrike_tools::json::{self, Integer, Value};
 use kestrike_tools::text::{Text, newlines};
 use kestrike_tools::tools::activation_records::{MARK, NAME, PATH, read_runbook};
 
+use crate::no_python::readers::{REPLACING_GIT, stood};
 use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input, top};
 use crate::scan_research_artifacts::Repo;
 
@@ -1193,4 +1194,44 @@ fn a_changed_runbook_over_the_size_bound_is_unread_and_one_at_the_bound_is_compa
     );
     let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
     assert_eq!(ended, (Some(2), "", line.as_str()));
+}
+
+/// A launcher of Git that drops `GIT_NO_REPLACE_OBJECTS` leaves the repository's setting to
+/// decide, and each read gives the stored object all the same. The head's stored runbook reads the
+/// base's number and its replacement a higher one, and the commit apart from the base is replaced
+/// by one that reaches it.
+#[test]
+fn a_git_that_follows_replace_refs_under_the_repository_s_setting_compares_the_stored_objects() {
+    let repo = Repo::new("activation-records-replaced-revisions");
+    let base = repo.commit(&[(PATH, revised("42"))]);
+    let title = ("a fixture runbook of nine steps", "a fixture of nine steps");
+    let head = repo.commit(&[(PATH, swapped(&revised("42"), &[title]))]);
+    let stored = repo.git(&["rev-parse", &format!("{head}:{PATH}")]);
+    let raised = repo.blob(revised("43").as_bytes());
+    repo.git(&["checkout", "-q", "-B", "other", &repo.base]);
+    let apart = repo.commit(&[(PATH, revised("44"))]);
+    for (from, to) in [(&stored, &raised), (&apart, &head)] {
+        repo.git(&["update-ref", &format!("refs/replace/{from}"), to]);
+    }
+    repo.git(&["config", "core.useReplaceRefs", "true"]);
+    assert_eq!(repo.git(&["merge-base", &base, &apart]), base);
+    let compared = |head: &str| {
+        let mut command = repo.command(BINARY);
+        let args = [NAME, "revisions", "--base", &base, "--commit", head];
+        command.arg(&repo.temp).args(args);
+        stood(&mut command, &repo, REPLACING_GIT);
+        finished(spawn_with_input(&mut command, ""))
+    };
+    let run = compared(&apart);
+    let line = format!(
+        "activation-records: the revisions are unread: the commit {apart} does not reach the base \
+         {base}, so it is no result of a join onto it\n"
+    );
+    let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
+    assert_eq!(ended, (Some(2), "", line.as_str()));
+    let refusal = format!(
+        "activation-records: {PATH}: at the head `Revision` reads 42, and at the base {base} \
+         `Revision` reads 42; a changed runbook reads a number above its base's\n"
+    );
+    assert_eq!(refused(compared(&head)), refusal);
 }

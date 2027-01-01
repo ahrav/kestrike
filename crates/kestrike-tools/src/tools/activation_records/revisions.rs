@@ -15,14 +15,27 @@ use super::command::{Entry, commit, launched, revision, stored_bytes};
 use super::form::REVISION;
 use super::runbook::header_revision;
 use crate::environ::Environ;
-use crate::git::merge_base;
+use crate::git::{failed, output};
 use crate::process::refuse_ignored_sigchld;
 use crate::readiness::RUNBOOKS;
+use crate::tools::no_python::STORED;
 
 /// `reading` is the revision that the header table of a runbook's bytes states.
 fn reading(bytes: &[u8]) -> Result<u64, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the runbook is no UTF-8 text".to_owned())?;
     header_revision(text)
+}
+
+/// `reaches` is whether the stored history of the commit `head` holds the commit `base`.
+fn reaches(environ: &Environ, base: &str, head: &str) -> Result<bool, String> {
+    let [option, setting] = STORED;
+    let args = [option, setting, "merge-base", "--is-ancestor", base, head];
+    let ended = output(environ, &args).map_err(|error| error.to_string())?;
+    match ended.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(failed(&args, &ended.stderr).to_string()),
+    }
 }
 
 /// `runbooks` holds each entry `RB-*.md` of the runbooks' directory in the listing `listed`, by
@@ -73,8 +86,7 @@ pub(super) fn raised(
     let environ = launch.environ();
     let base = commit(environ, "--base", base)?;
     let head = commit(environ, "--commit", head)?;
-    let shared = merge_base(environ, &base, &head).map_err(|error| error.to_string())?;
-    if shared.as_ref() != Some(&base) {
+    if !reaches(environ, &base, &head)? {
         return Err(format!(
             "the commit {head} does not reach the base {base}, so it is no result of a join onto it"
         ));

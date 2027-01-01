@@ -273,7 +273,7 @@ fn limited(repo: &Repo, kilobytes: &str) -> Command {
     command
 }
 
-fn stood(command: &mut Command, repo: &Repo, script: &str) {
+pub fn stood(command: &mut Command, repo: &Repo, script: &str) {
     let stand = fresh(&repo.temp, "stand-in-");
     executable(&stand.join("git"), script);
     let path = std::env::var_os("PATH").expect("PATH is set");
@@ -703,7 +703,7 @@ fn a_start_with_sigchld_ignored_is_refused_in_one_line() {
     assert_eq!(read(run), (Some(2), String::new(), sentence.to_owned()));
 }
 
-const REPLACING_GIT: &str = r#"#!/bin/sh
+pub const REPLACING_GIT: &str = r#"#!/bin/sh
 unset GIT_NO_REPLACE_OBJECTS
 PATH=$STAND_PATH
 export PATH
