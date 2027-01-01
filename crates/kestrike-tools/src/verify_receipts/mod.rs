@@ -196,7 +196,7 @@ pub use shared::{
     Crash, Link, PINS_BYTES, PINS_LINES, QUOTED, READ_DEPTH, READ_LIMIT, Unread, bounded_read, cut,
     cut_note, dict_of, nonblank, open_nowait, pin_lines, positive, read_json, same_json,
 };
-pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
+pub use source::{Source, bounded_text, crate_source};
 #[cfg(target_os = "linux")]
 pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
 pub use unheld::{
