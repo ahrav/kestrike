@@ -571,22 +571,23 @@ impl Closed {
             Some(_) => None,
         };
         if let Some(seq) = volume.live(host) {
-            return match volume.enrolled(host) {
+            return match volume.pinned(host, seq) {
                 Some(_) => None,
                 None if volume.pairs.len() >= bounds.pair_cap() => Some(Self::PairCap),
                 None => key(seq),
             };
         }
-        let awaiting = volume
-            .live_hosts()
-            .filter(|&live| volume.enrolled(live).is_none())
-            .count();
         if own_entry_closed(volume, host) {
-            Some(Self::OwnEntry)
-        } else if volume.live_hosts().count() >= MAX_ATTACHED {
-            Some(Self::LiveCap)
-        } else if volume.events.len() >= MAX_EVENTS && volume.removable_gone(host).next().is_none()
-        {
+            return Some(Self::OwnEntry);
+        }
+        let mut awaiting = 0;
+        for (index, (seq, live)) in volume.live_attaches().enumerate() {
+            if index + 1 == MAX_ATTACHED {
+                return Some(Self::LiveCap);
+            }
+            awaiting += usize::from(volume.pinned(live, seq).is_none());
+        }
+        if volume.events.len() >= MAX_EVENTS && volume.removable_gone(host).next().is_none() {
             Some(Self::EntryCap)
         } else if let Some(bound) = key(volume.next) {
             Some(bound)
