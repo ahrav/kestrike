@@ -90,19 +90,32 @@ const PASSED: [&str; 10] = [
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 
+/// A caller's witness that no `fill` could run ahead of the open the check judges: it is handed the exercise, with
+/// the state directory the check holds, and the judged start, and reads true where the caller's own records of
+/// that directory show that the cycle's first tenure was held ahead of its open and left no open record, and
+/// that no start between it and the judged one entered a tenure. The judged start's
+/// open is then the cycle's first, and a `fill` connects only behind an open record.
+pub(crate) type Unfilled<'p> = &'p dyn Fn(&Exercise, u64) -> bool;
+
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
-/// `Some(publisher)` the ledger's lock is let go as `checked` returns.
+/// `Some(publisher)` the ledger's lock is let go as `checked` returns. A caller whose records can show a
+/// cycle that no `fill` could run in hands its witness of that ([`Seam::unfilled`]); every other seam holds none.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
+    unfilled: Option<Unfilled<'p>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let kept = None;
-        Self { publisher, kept }
+        let (kept, unfilled) = (None, None);
+        Self {
+            publisher,
+            kept,
+            unfilled,
+        }
     }
 }
 
@@ -115,7 +128,21 @@ impl<'p> Seam<'p> {
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
         let (publisher, kept) = (Some(publisher), Some(kept));
-        Self { publisher, kept }
+        Self {
+            publisher,
+            kept,
+            unfilled: None,
+        }
+    }
+
+    /// The seam of a caller that hands no publisher and keeps no hold, with `held`, its witness of a cycle that
+    /// no `fill` could run in: `checked` asks it only behind a warm or cold open with no pattern record, under
+    /// no event and beside no takeover boundary that inherits a former owner's ledger ([`unsent`]).
+    pub(crate) fn unfilled(held: Unfilled<'p>) -> Self {
+        Self {
+            unfilled: Some(held),
+            ..Self::from(None)
+        }
     }
 }
 
@@ -3718,6 +3745,38 @@ pub(crate) fn formless(dir: &Path) -> Result<(), String> {
 
 const CHECK_FORM: u64 = 1;
 
+/// `unsent` is the pattern by which a check judges the warm or cold open of the start `last` where no pattern
+/// record stands and no takeover boundary inherits a former owner's ledger: `pattern` with no act
+/// ([`Pattern::unsent`]), for a cycle that sent none. Three things show such a cycle. The check runs under no
+/// event, whose rules would read a generation from a ledger's rows. `held`, the caller's witness, reads that no
+/// `fill` could run ahead of that open ([`Unfilled`]). And the ledger holds no row, or none stands, so no `fill`
+/// has acted behind it. A `fill` publishes the pattern record ahead of its first act, so no act of the pattern
+/// was sent in such a cycle, and under the pattern with no act rule 1 fails a hit of any key.
+///
+/// # Errors
+///
+/// The refusal of a cycle whose `fill` never ran or whose pattern record is lost, for every other cycle: one
+/// under an event, one with no witness or whose witness reads false, and one whose ledger holds a row. It
+/// returns as well the refusal of a ledger that does not open.
+fn unsent(
+    exercise: &Exercise,
+    last: u64,
+    pattern: Pattern,
+    held: Option<Unfilled<'_>>,
+) -> Result<Pattern, String> {
+    let held = exercise.event == Event::Plain && held.is_some_and(|held| held(exercise, last));
+    let rowless = |dir: &Path| {
+        let ledger = Book::open(dir, &exercise.header())?;
+        Ok::<_, String>(ledger.is_none_or(|(ledger, _)| ledger.lines.is_empty()))
+    };
+    match held && rowless(&exercise.base.state)? {
+        true => Ok(pattern.unsent()),
+        false => Err(format!(
+            "the owner of start {last} opened and no pattern record stands"
+        )),
+    }
+}
+
 const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
                           replacement; the crate's case over the loss decision is the evidence that a host loss \
                           starts none";
@@ -3758,6 +3817,10 @@ pub(crate) fn check_report(
 /// connection and the report: this check knows no rule of a takeover, and its report would take the place of the
 /// crash exercise's.
 ///
+/// Behind a warm or cold open with no pattern record it exits 2, but for two cycles: one whose takeover boundary
+/// inherits a former owner's ledger, and one that sent no act, which it judges by the pattern with no act
+/// ([`unsent`]).
+///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
@@ -3773,7 +3836,11 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let Seam { publisher, kept } = publisher.into();
+    let Seam {
+        publisher,
+        kept,
+        unfilled,
+    } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
@@ -3791,11 +3858,10 @@ pub(crate) fn checked<'p, C: Call>(
         let marked = super::boundary::read(exercise)?;
         // With a takeover boundary, `check` judges a successor by the peer's ledger before the successor's own fill writes a pattern record.
         let inherits = marked.as_ref().is_some_and(|record| record.taken_over());
-        if !stands && opening.open != Opened::Refused && !inherits {
-            return Err(format!(
-                "the owner of start {last} opened and no pattern record stands"
-            ));
-        }
+        let pattern = match stands || opening.open == Opened::Refused || inherits {
+            true => pattern,
+            false => unsent(exercise, last, pattern, unfilled)?,
+        };
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
         let returned = super::returned::recorded(exercise, last, &opening, changed.as_ref());

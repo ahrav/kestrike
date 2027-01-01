@@ -636,7 +636,9 @@ fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
 }
 
 /// The gated check's command runs one body for the host's own caller and output, and that body hands the cell's
-/// seams, the step's own connection, the clock and the buffer of the cell's lines to the composition, once.
+/// seams, its witness of a cycle held ahead of its first open, the step's own connection, the clock and the
+/// buffer of the cell's lines to the composition, once. The composition hands that witness to the cell's own
+/// check, in the seam of every check but the step's, which judges a cycle that was filled.
 #[test]
 fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
     let source = include_str!("check.rs");
@@ -649,9 +651,18 @@ fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
     assert_eq!(body("check_command"), runs);
     let command = body("checked_for");
     let call = "super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)";
-    assert_eq!(command.matches("let seams = (answers, calls);").count(), 1);
+    let seams = "let seams = (answers, calls, &held as Unfilled<'_>);";
+    assert_eq!(command.matches("let held = held_ahead(seen);").count(), 1);
+    assert_eq!(command.matches(seams).count(), 1, "{command}");
     assert_eq!(command.matches(call).count(), 1, "{command}");
     assert_eq!(command.matches("check_as(").count(), 0, "{command}");
+    let composed = include_str!("covered.rs");
+    let composed = &composed[composed.find("\npub(crate) fn checked<").unwrap()..];
+    let composed = &composed[..composed.find("\n}\n").unwrap()];
+    let own = "((listening, connect_cell), (Seam::unfilled(unfilled), None));\n            return check_with(var, caller, seams, clock, printed, handed);";
+    assert_eq!(composed.matches(own).count(), 1, "{composed}");
+    assert_eq!(composed.matches("unfilled").count(), 3, "{composed}");
+    assert_eq!(composed.matches("check_with(").count(), 2, "{composed}");
 }
 
 const KEYS: u64 = 12;
@@ -878,7 +889,12 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 SCANNED.set(Some(Box::new(|| {})));
                 Ok(call)
             };
-            let seams = (commands::answering, connected);
+            let unheld = |_: &Exercise, _: u64| false;
+            let seams = (
+                commands::answering,
+                connected,
+                &unheld as commands::Unfilled<'_>,
+            );
             let stepped = standing(unstated.then_some(Replied::Refused));
             let step = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
                 if !unlinked {

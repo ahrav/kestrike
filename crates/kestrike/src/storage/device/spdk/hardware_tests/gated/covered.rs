@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{Put, Seam, Var, check_as, check_with, last_open, pinned, told};
+use super::super::cell::commands::{Put, Seam, Unfilled, Var, check_with, last_open, pinned, told};
 use super::super::cell::exercise::Exercise;
 use super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::cell::ops::{Op, Request};
@@ -215,12 +215,18 @@ fn rechecked(exercise: &Exercise, open: &Opening) -> Result<bool, String> {
     Ok(ledger.lines.iter().any(judged))
 }
 
+/// `checked` is the cell's check as the gated check's command runs it: the cell's own check under its two seams
+/// and, for a `replace` in the event arm, the step of [`covered_as`] behind it, over the connection `connect`
+/// gives. Every other check goes to the cell's own with `unfilled`, the command's witness of a cycle that no
+/// `fill` could run in, which the cell's check asks behind an open with no pattern record ([`Seam::unfilled`]).
+/// The step's check hands the cell its own seam and no witness: a `replace` judges a cycle that was filled.
 pub(crate) fn checked<C: Call, D: Call>(
     var: Var<'_>,
     caller: (u32, (u32, &Host)),
-    (listening, connect_cell): (
+    (listening, connect_cell, unfilled): (
         impl FnOnce(&Path) -> Result<bool, String>,
         impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+        Unfilled<'_>,
     ),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<D, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
@@ -229,7 +235,10 @@ pub(crate) fn checked<C: Call, D: Call>(
     let _said = Deferred::begin();
     let exercise = match Exercise::read(var) {
         Ok(exercise) if (exercise.event, exercise.arm) == (Event::Replace, Arm::Event) => exercise,
-        _ => return check_as(var, caller, (listening, connect_cell), clock, printed),
+        _ => {
+            let (seams, handed) = ((listening, connect_cell), (Seam::unfilled(unfilled), None));
+            return check_with(var, caller, seams, clock, printed, handed);
+        }
     };
     let (mut report, mut kept, mut held) = (None, None, None);
     let mut hold = |_: &Path, name: &str, bytes: &[u8], _: Put| {

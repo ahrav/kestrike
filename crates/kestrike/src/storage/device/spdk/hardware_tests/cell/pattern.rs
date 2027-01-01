@@ -1,4 +1,4 @@
-//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `steps` schedules every fill at `base` before processing fates, and `acts` collects that schedule. `steps` invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates.
+//! `class`, `fate` and `content` derive each key's class, fate and bytes from the seed and key. `steps` schedules every fill at `base` before processing fates, and `acts` collects that schedule. `steps` invalidates `Twice` and `Invalidated` keys at `base` and refills `Twice` keys at `base + 1`. Because `fate` draws separately for each key, a small pattern may represent only a subset of fates. The pattern of a cycle that sent no act ([`Pattern::unsent`]) schedules none in its round.
 
 #[cfg(test)]
 use super::ops::content;
@@ -25,13 +25,14 @@ pub(crate) struct Act {
     pub(crate) version: u64,
 }
 
-/// The current round uses versions `base` through `base + 1`. `former` records the previous round's base and the number of its acts in the cycle's ledger. `steps` yields that prefix before the current round.
+/// The current round uses versions `base` through `base + 1`. `former` records the previous round's base and the number of its acts in the cycle's ledger. `steps` yields that prefix before the current round. `unsent` is true for the pattern of a cycle that sent no act: `steps` then yields no act of the current round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pattern {
     pub(crate) seed: u64,
     pub(crate) keys: u64,
     base: u64,
     former: Option<(u64, usize)>,
+    unsent: bool,
     classes: Vec<Class>,
     weights: Vec<u64>,
     total: u64,
@@ -68,6 +69,7 @@ impl Pattern {
             keys,
             base: 1,
             former: None,
+            unsent: false,
             classes,
             weights: weights.to_vec(),
             total,
@@ -118,6 +120,16 @@ impl Pattern {
             former,
             ..self.starting_at(base)?
         })
+    }
+
+    /// `unsent` is the pattern of a cycle in which no act was sent: the same seed, keys and classes, with no act
+    /// of the current round scheduled. `check` judges by it a cycle that no `fill` could run in. No ledger row is
+    /// then the pattern's, and no act stands unwritten, so rule 1 credits no hit as the act of a row that was lost.
+    pub(crate) fn unsent(self) -> Self {
+        Self {
+            unsent: true,
+            ..self
+        }
     }
 
     fn draw(&self, key: u64, which: u64) -> u64 {
@@ -175,7 +187,8 @@ impl Pattern {
         let former = self
             .former
             .map(|(base, written)| self.round(base).take(written));
-        former.into_iter().flatten().chain(self.round(self.base))
+        let round = (!self.unsent).then(|| self.round(self.base));
+        (former.into_iter().flatten()).chain(round.into_iter().flatten())
     }
 
     /// `round` yields all fills at `first` before any invalidation or fill at `first + 1`. Both passes visit keys in ascending order. The second pass computes each key's acts together when it reaches that key.

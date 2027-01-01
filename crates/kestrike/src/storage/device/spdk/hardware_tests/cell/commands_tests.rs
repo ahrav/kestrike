@@ -25015,6 +25015,7 @@ fn a_stop_request_in_an_exercise_open_s_warm_wait_refuses_the_open_and_keeps_the
 mod refused;
 mod replaced;
 mod takeover;
+mod unfilled;
 
 /// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
 #[test]

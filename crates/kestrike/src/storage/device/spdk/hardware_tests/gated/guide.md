@@ -1280,8 +1280,10 @@ RetainedRefusal at the head of `crates/kestrike/src/failover/fresh.rs`). A tenur
 activation write has refused nothing, so the next start takes the cache's restart sequence and opens cold.
 The definition of the exercise `power-interruption` at its version 2 states a cycle of `activation-write` as
 one whose second `start` is refused with `local` and `Retained`. That refusal does not occur at this tree:
-such a cycle runs through its `check` as every other cycle does, with the held unit's reading judged as in
-every other cycle.
+the second `start` of such a cycle opens. No `fill` runs in a cycle of either of the two states, so its
+`check` finds no pattern record, and judges the cycle as
+[The check of a cycle held in its first start](#the-check-of-a-cycle-held-in-its-first-start) states, with
+the held unit's reading judged as in every other cycle.
 
 ### What the device must hold ahead of a cycle
 
@@ -1893,6 +1895,60 @@ report's unit is not of the trip record that stands or states other classes than
 cell's `ok` is false, the cell's `reason_code` stands, and the `READING` line still states the held unit.
 Under `control`, and with no instant,
 the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.
+
+### The check of a cycle held in its first start
+
+A cycle of `activation-write` or of `root-slot-write` holds its write in the first `start`, ahead of that
+start's open. The held start leaves its tenure record and no open record. `fill` connects only behind the
+open record of the last start, and writes the pattern record `cell-pattern` behind that connection, so no
+`fill` runs in such a cycle: its `check`, behind the second `start`, finds no pattern record and no ledger.
+Behind a warm or cold open with no pattern record the cell's check exits 2 and says
+`the owner of start <ordinal> opened and no pattern record stands`: in any other cycle a missing pattern
+record means a `fill` that never ran or a record that was lost. The case hands the cell's check its witness
+of the hold, and the cell's check judges the cycle where each of these holds:
+
+- the case judges under `event` with the instant's word `activation-write` or `root-slot-write`, and
+  `KESTRIKE_CELL_EVENT` is unset;
+- `cell-writes` replays for the judged start as the case admits it for the reading: it is of the run, the
+  cycle and that instant, its header states the start that wrote it by the digest of that start's record,
+  that start is the cycle's first tenure, and no start between it and the judged one entered a tenure;
+- `cell-trip` stands as the case takes it: beside no mark of a pending publish, of the tenure the header of
+  `cell-writes` states, and with the hold that the last line of `cell-writes` states;
+- the held start left no open record;
+- the ledger holds no row, or no ledger stands.
+
+The judged start's open is then the cycle's first, and no `fill` has acted ahead of it or behind it. The
+cell's check sends no fill and writes no pattern record. It creates the ledger with no row, as it does in
+any cycle that has none, prints `RESULT` and `CLOCK` and exits 0. It judges the cycle by its own rules over
+that ledger:
+
+- no act of the pattern was sent, so rule 1 credits none, and a hit of any key reads `check:1`. In every
+  other cycle rule 1 credits a hit of the pattern's first act that the ledger lacks, whose row a cut `fill`
+  may have lost;
+- the second open is rule 3's, with no clean stop on record. A cold open passes where
+  `cell-gated.<ordinal>` states that the store named no checkpoint as the start began, and reads `check:3`
+  where it names one. A warm open passes, and one whose record names the clock segment with an untrusted
+  reading passes only where its load states 0 installed entries and no refusal class, as rule 3 asks of an
+  emptied cache.
+
+Behind the cell's status of 0 the case judges the reading and the held unit by the table above, as in every
+cycle under an instant. So the result passes only where the second open, the answer to each key and the
+held unit's reading pass.
+
+Every other cycle with no pattern record behind a warm or cold open keeps the refusal, with status 2 and
+no line: a check under `control` or with no instant's word; a check with an event; a cycle whose first
+start reached no hold, as where its arming ended or the start was refused ahead of the state's write; a
+trip record whose publish is not confirmed; a held start that left an open record; a start between the held
+one and the judged one that entered a tenure; and a ledger that holds a row. The cell's own case
+`cell::commands::check`, and the `check` of the measure binary, read no instant's word behind a gated
+owner's open record and no record of a hold, and refuse each of these cycles.
+
+A `fill` between the second `start` and the `check` would write the pattern record, and with it new entries
+ahead of the judgment: the check would then judge those entries, and no longer what the interruption left.
+The cycle's steps hold no such `fill`.
+
+No run on a device stands behind this section. Over the simulated disk the second start opens cold behind
+each of the two states; whether a device's second start opens cold there is not shown.
 
 ## The returned owner's cases
 
