@@ -263,7 +263,7 @@
   },
   {
    "path": "crates/kestrike/benches/end_to_end/program.rs",
-   "sha256": "9c8b9b4773898a1ff6ed521aaad4c137a6cdf74d8a7174283c1bd2661ba1c780"
+   "sha256": "f5182b4b0e0c8573dab5b6be6b6c83416536a20d42343eede777a1eb3e822c7d"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/settings.rs",
