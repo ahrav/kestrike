@@ -246,11 +246,22 @@ fn recorded_install(tool: &Value) -> Result<&Value, Error> {
 
 pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
     let registry = read_json(top, Path::new(REGISTRY))?.0;
-    let declared = |tool: &str| match registry.get(tool).map(|row| lookup(row, "version")) {
+    Ok([
+        version_of(&registry, "quint")?,
+        version_of(&registry, "java")?,
+    ])
+}
+
+/// The version of the one tool `tool` as [`REGISTRY`] declares it.
+pub fn declared_version(top: &Path, tool: &str) -> Result<Text, Error> {
+    version_of(&read_json(top, Path::new(REGISTRY))?.0, tool)
+}
+
+fn version_of(registry: &Object, tool: &str) -> Result<Text, Error> {
+    match registry.get(tool).map(|row| lookup(row, "version")) {
         Some(Ok(Some(Value::String(version)))) => Ok(version.clone()),
         _ => Err(tool_failure(format!(
             "{REGISTRY} declares no version of {tool} as a string"
         ))),
-    };
-    Ok([declared("quint")?, declared("java")?])
+    }
 }

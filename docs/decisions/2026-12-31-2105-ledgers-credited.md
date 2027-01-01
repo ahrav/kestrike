@@ -49,7 +49,8 @@ check by a build which the file does not pin is no verdict, and no host at
 hand had the former build. Both name themselves `formal 0.1.0` for
 `aarch64-unknown-linux-gnu`. The new one is built by `rustc 1.99.0` and states
 no release of the plugin whose crate it comes from. What else parts the two
-builds was not established.
+builds was not established. What is known since stands in
+[the entry on the two properties' verdicts](2027-01-01-0500-suffix-properties-judged-by-tlc.md).
 
 This replaces the pinned commit and build in the entry of 2026-12-23 on that
 page that says "The pinned commit is
@@ -66,7 +67,9 @@ model ahead of any search, since a string that it is handed is longer than the
 20,000,000 characters it reads. The other model was not run with the new build.
 `formal/ledger.json` held no property when that build validated it. Its two
 properties have returned to it since and both read `unchecked`: no verdict of
-any build stands for either, and the contract stays open.
+any build stands for either, and the contract stays open. That ended with
+[the verdicts of 2027-01-01](2027-01-01-0500-suffix-properties-judged-by-tlc.md),
+which stand at another pinned commit than the freeze commit.
 
 **The agreed sentence of a property is wider than what some credited rows
 read.** A credit covers the part that the row's bounds name and no more. The

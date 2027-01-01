@@ -1,0 +1,25 @@
+{
+  "property": "d-closed-release-takes-no-claim",
+  "status": "held-bounded",
+  "check": "r20270101T014244Z/search-d-closed-release-model",
+  "bounds": "class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps from the initial state; Quint 0.33.0 made the text tla/suffixClosed/suffixClosed.tla from that module of quint/suffix.qnt, TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
+  "label": "held under bounded checking: class bounded check; suffixClosed binds BOUND = 12 and UNCERTIFIED = 4 over two keys, two payload units and a delta region of four blocks, within 12 steps from the initial state; Quint 0.33.0 made the text tla/suffixClosed/suffixClosed.tla from that module of quint/suffix.qnt, TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
+  "commit": "5609402b7b1f6c68b35af680116290840ae4dc2a",
+  "detail": "no invariant violated on a completed breadth-first search; witness \"neverClosedReleaseRecovered\" reached; 136698989 states generated, 42207833 distinct states found, 0 states left on queue.",
+  "tool_version_verified": false,
+  "witnesses": [
+    {
+      "name": "neverClosedReleaseRecovered",
+      "reached": true
+    }
+  ],
+  "independence": "agents",
+  "model_task": null,
+  "history": [
+    {
+      "commit": "5609402b7b1f6c68b35af680116290840ae4dc2a",
+      "status": "held-bounded",
+      "check": "r20270101T014244Z/search-d-closed-release-model"
+    }
+  ]
+}

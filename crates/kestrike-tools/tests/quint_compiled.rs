@@ -215,20 +215,26 @@ fn each_configuration_searches_the_whole_machine_for_its_one_invariant() {
     }
 }
 
-/// Quint and `jar` start in a directory of the tool's, where a relative `QUINT_HOME` names another place.
+/// Quint and `jar` start in a directory of the tool's, where a relative `QUINT_HOME` names another place, and a
+/// relative `--quint` another program.
 #[test]
-fn a_relative_quint_home_is_refused_ahead_of_each_start() {
-    let scratch = Scratch::new("quint-compiled-home");
-    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
-        .arg(top())
-        .args(["quint-check", "compiled", "--quint", "/absent", "--output"])
-        .arg(scratch.0.join("made"))
-        .env("QUINT_HOME", "home")
-        .output()
-        .expect("the tool starts");
-    let said = String::from_utf8_lossy(&output.stderr);
-    let refusal = format!("{TOOL}: QUINT_HOME is no absolute path\n");
-    assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+fn a_relative_quint_home_or_program_is_refused_ahead_of_each_start() {
+    for (home, quint, reason) in [
+        ("home", "/absent", "QUINT_HOME is no absolute path"),
+        ("/absent", "bin/quint", "--quint is a relative path"),
+    ] {
+        let scratch = Scratch::new("quint-compiled-relative");
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+            .arg(top())
+            .args(["quint-check", "compiled", "--quint", quint, "--output"])
+            .arg(scratch.0.join("made"))
+            .env("QUINT_HOME", home)
+            .output()
+            .expect("the tool starts");
+        let said = String::from_utf8_lossy(&output.stderr);
+        let refusal = format!("{TOOL}: {reason}\n");
+        assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+    }
 }
 
 /// The committed copy differs from the jar's module in one line that the tool expects. A module with no such
