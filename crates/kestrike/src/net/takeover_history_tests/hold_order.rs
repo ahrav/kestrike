@@ -616,7 +616,8 @@ fn a_later_load_that_serves_a_lost_member_gives_the_earlier_load_no_credit() {
 
 /// The world's list holds a commit and a drop of one load, which no load makes. A miss of the tenure is a use of the
 /// cut, which leaves the drop a row without information elsewhere; beside the commit it keeps its information, and
-/// admission refuses the history. The members would count as omitted otherwise.
+/// admission refuses the history at the drop's row. The commit row stands in the history though its load has no
+/// credit, since no note bears it out.
 #[test]
 fn a_world_that_records_a_commit_beside_a_used_drop_is_refused() {
     let mut world = World::new(2, false);
@@ -636,10 +637,17 @@ fn a_world_that_records_a_commit_beside_a_used_drop_is_refused() {
     let cause = LoadCause::Saved;
     world.events.push(Event::Dropped { tenure, cut, cause });
     world.events.push(missed(1, tenure));
+    assert_eq!(world.credited(), BTreeSet::new());
+    let [group] = &world.key_groups()[..] else {
+        panic!("one group of two objects");
+    };
+    let history = world.history(Some(group));
+    let dropped = |row: &&crate::oracle::Row| row.kind == crate::oracle::ActionKind::Dropped;
+    let drop = history.rows().iter().find(dropped).expect("the drop's row");
     let judged = world.judged_history();
     let refused = matches!(
         judged,
-        Err(Verdict::Inconclusive(Inconclusive::Malformed { .. }))
+        Err(Verdict::Inconclusive(Inconclusive::Malformed { op, .. })) if op == drop.op
     );
     assert!(
         refused && format!("{judged:?}").contains("field: Cut"),

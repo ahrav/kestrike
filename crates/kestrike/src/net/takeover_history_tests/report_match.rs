@@ -3489,3 +3489,31 @@ fn a_commit_row_of_a_load_whose_account_is_undecided_has_no_credit() {
     assert_eq!(world.credited(), BTreeSet::new());
     assert_eq!(violated(world.judged()), (Obligation::Restart, COMMITTED));
 }
+
+/// A report counts a tail member that found no place among its omitted entries, so one that counts more such members
+/// than omitted entries contradicts itself. It states no count of the entries that its load left out and bears no
+/// commit row out, one of zero included. With two such members among two omitted entries the row of zero is borne out.
+#[test]
+fn a_report_of_more_placeless_members_than_omitted_entries_bears_no_commit_row_out() {
+    for (omitted, borne) in [(2, true), (1, false)] {
+        let mut world = World::new(2, false);
+        let (tenure, cut, left_out) = (Tenure { g: 3, a: 10 }, CUT, 0);
+        let mut load = note(tenure, world.events.len());
+        (load.report.warm.omitted, load.report.warm.omitted_places) = (omitted, 2);
+        assert_eq!(load.left_out(), borne.then_some(left_out), "{omitted}");
+        world.loads.push(load);
+        let named = Some(cut);
+        world.events.push(Event::Activate { tenure, cut: named });
+        world.events.push(Event::Loaded {
+            tenure,
+            cut,
+            left_out,
+        });
+        let tie = judge_committed(&world.events, &world.loads);
+        assert_eq!(world.credited().len(), usize::from(borne), "{omitted}");
+        match borne {
+            true => assert_eq!(tie, Ok(()), "{omitted}"),
+            false => assert_eq!(violated(tie), (Obligation::Restart, COMMITTED)),
+        }
+    }
+}
