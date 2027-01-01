@@ -7744,8 +7744,9 @@ fn a_settle_record_and_an_armed_record_of_the_judged_start_that_do_not_read_stan
             "{record} does not read: the miss that the rules counted still fails the cycle: {report}"
         );
         assert!(
-            named.contains(record),
-            "{record}: the report names the record that did not read under `refused`: {report}"
+            named.contains(record) && !named.contains("no settle stated"),
+            "{record}: the report names the record that did not read under `refused`, and says of no \
+             settle record that none was stated: {report}"
         );
         let ((exit, result), report) = whole;
         let told = report["no_result"].as_str().unwrap_or_default();
@@ -7763,17 +7764,23 @@ fn a_settle_record_and_an_armed_record_of_the_judged_start_that_do_not_read_stan
 /// behind `late` and killed, and the pass of start 2 reads each key. A check whose scan finishes fails the
 /// cycle on the miss that the record of start 1 names. A check whose scan ends at a bare error in answer to a
 /// read prints no standing verdict: the miss that the records carry still fails the cycle, with
-/// `check:missed-fill`, in a report whose scan reads unfinished.
+/// `check:missed-fill`, in a report whose scan reads unfinished. Where the reuse record of start 2 is gone
+/// and its reservation stands, that report names the reservation under `refused` beside the failure.
 #[test]
 fn a_scan_behind_late_that_does_not_finish_keeps_a_miss_that_a_reuse_record_of_the_cycle_carries() {
-    let (finished, cut) =
+    let (finished, cut, unrecorded) =
         behind_a_settled_late_cycle([true, false], |dir, exercise, (_, later)| {
             let finished = (check_changed(exercise, (None, None)), check_report(dir, 2));
-            let cut = check_through(exercise, |exercise, acts, opening| {
-                let call = commands::remote(exercise, acts, opening)?;
-                Ok(cut_short(call, opening, (None, later)))
-            });
-            (finished, (cut, check_report(dir, 2)))
+            let unfinished = || {
+                let cut = check_through(exercise, |exercise, acts, opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    Ok(cut_short(call, opening, (None, later)))
+                });
+                (cut, check_report(dir, 2))
+            };
+            let cut = unfinished();
+            std::fs::remove_file(dir.join(record_name("reuse", 2))).unwrap();
+            (finished, cut, unfinished())
         });
     let ((exit, result), report) = finished;
     assert_eq!(
@@ -7805,6 +7812,18 @@ fn a_scan_behind_late_that_does_not_finish_keeps_a_miss_that_a_reuse_record_of_t
             &json!(false)
         ),
         "a scan that ended at a read with no answer keeps the carried miss: {report}"
+    );
+    assert_eq!(report.get("refused"), None, "{report}");
+    let ((exit, result), report) = unrecorded;
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, result["reason_code"].as_str(), &report["scan"]),
+        (0, Some("check:missed-fill"), &json!("unfinished")),
+        "the carried miss stands beside a reservation that no reuse record follows: {report}"
+    );
+    assert!(
+        named.contains("start 2 holds the reservation of a reuse and no reuse record"),
+        "the report names the reservation beside the failure: {report}"
     );
 }
 

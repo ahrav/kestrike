@@ -71,8 +71,9 @@ lodges, with
 one more kind. It is a record that a crash exercise alone writes, so
 the reading exercise's check, which refuses a crash exercise's cycle by
 the kinds of its records, lists it as a fifth kind beside the four that
-the decision of 18:00 on the gated checks names. A pass that a signal
-cut leaves its reservation and no
+the decision of 18:00 on the gated checks names. A pass that ended
+between its reservation and its record, as one that a signal cut does,
+leaves its reservation and no
 record, and the check says so: at whichever start up to the judged one
 the pass ran, the cycle is no result unless a failure stands. Reason: a
 pass at an earlier start can have read a miss, or other bytes, of a key
@@ -137,14 +138,37 @@ failed, the miss is unread. Reason: a lookup that failed showed no
 such start, and the cycle passed by a miss that no rule had read. An
 answer that counts
 fewer owed acts
-than its fill waited for lowers no debt: the cycle is no result where
+than its session holds rows of the pattern lowers no debt: the cycle is no result where
 no miss fails under the answer's own count. Reason: the check sees no
 record of the fill's exit, so it cannot tell a fill that ended once
 each act was owed from one that was cut inside its wait, and a verdict
 is not to rest on the order in which the commands were meant to run.
 
+**What a refusal's words say.** The words of a refusal state what the
+check read and no history that it only suggests. An answer that lowers
+no debt is named by its count and the rows of its session, and not by
+what its fill waited for. A settle record that does not read is named
+by its own refusal, and not as a settle record that was never stated.
+A reservation beside no reuse record is named as a missing record, and
+not as a pass that was cut. A check whose scan did not finish tells
+such a reservation as well and names it under `refused` beside a
+failure. Reason: a reservation shows that a pass may have sent, and
+not that a signal ended it; a low count shows no wait; and bytes that
+do not read are a record that stands.
+
 **What this does not give.**
 
+- A tenure behind a clean stop binds in full at a later interruption.
+  A cycle that stops clean, opens again with less than the stop
+  settled, as a warm open under an untrusted clock may, and is then
+  killed fails on a key that the load rightly left out. No form of the
+  series runs a clean stop ahead of its kill.
+- A second reason is not named in two places: beside a judged start
+  that was given an instant and stands behind no interrupted start, a
+  reservation with no reuse record; and beside a standing failure of
+  rule 2 with a listing of the reuse records that does not read, an
+  acknowledged invalidation that left no row.
+- The reservation is read by its name alone, and not by its text.
 - The span of `pass` is held to its own order and to nothing else of
   the ledger. A record that states a wider span than its pass counts
   the rows of its session inside that span.

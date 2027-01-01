@@ -55,8 +55,9 @@
 //!   it dials no owner, reserves nothing and publishes no record. A pass whose connection says that it wrote
 //!   no request whole takes
 //!   its reservation away under the ledger's lock and publishes no record. An ending behind a written request, and one that the
-//!   connection does not tell from it, keeps the reservation and publishes the record. A pass that a signal
-//!   cut leaves its reservation and no reuse record, and `check`
+//!   connection does not tell from it, keeps the reservation and publishes the record. A pass that ended
+//!   between its reservation and its record, as one that a signal cut does, leaves its reservation and no
+//!   reuse record, and `check`
 //!   says so ([`cut_short`]): at whichever start up to the judged one the pass ran, the cycle is no result
 //!   unless a failure stands, which then reads with those words under `refused`. Only an absent entry at the
 //!   reuse record's name reads as no record: a lookup of that name that fails otherwise is the refusal of
@@ -143,7 +144,7 @@
 //!   fault, absence or disagreement takes that failure away. `check` prints the failing `RESULT`, and the
 //!   report states beside it, under `refused`, what else could not be read: a reuse record that does not read
 //!   or is refused, a coverage that no row backs, an instant that was not reached, an interrupted session
-//!   that left no record, an answer that counts fewer owed acts than its fill waited for ([`lowered`]), behind `late` the rules on the owner's record and the settle record, a settle record or an armed
+//!   that left no record, an answer that counts fewer owed acts than its session holds rows ([`lowered`]), behind `late` the rules on the owner's record and the settle record, a settle record or an armed
 //!   record of the judged start that does not read, and on the
 //!   carried road a later record that was not read. One rule, [`beside`], holds this on each road that
 //!   counts misses: [`ruled`], [`unserved`], [`changed`] and [`judged`]. The count shows a miss only where
@@ -1648,7 +1649,8 @@ fn once(name: &str, last: u64) -> String {
 /// its [`Book`] holds from its read of the ledger and under which the pass appends its first row, behind its
 /// dial and its second look at the last start and right ahead of its first request: only a pass that sends
 /// spends the attempt. A `reuse` that finds the reservation or a reuse record at its head is refused there
-/// ([`spent`]), and a pass that a signal cut has left its reservation, which `check` reads ([`cut_short`]).
+/// ([`spent`]), and a pass that ended ahead of its record has left its reservation, which `check` reads
+/// ([`cut_short`]).
 ///
 /// # Errors
 ///
@@ -1694,8 +1696,8 @@ pub(super) fn cut_short(dir: &Path, last: u64) -> Result<Option<String>, String>
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Some(format!(
-                    "start {start} holds the reservation of a reuse and no reuse record: the pass was cut, \
-                     and no record holds what it read"
+                    "start {start} holds the reservation of a reuse and no reuse record: no record holds \
+                     what its pass read"
                 )));
             }
             Err(error) => {
@@ -1880,7 +1882,7 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// behind its dial and its second look at the last start and right ahead of its first request. A pass that
 /// ends ahead of that reservation, at a refusal, at a dial that fails or at a later start that stands, sent
 /// nothing: it publishes no reuse record and exits as stated below, so the same start can be asked again. A
-/// pass that a signal cut between the reservation and its record leaves the reservation, and `check` reads it
+/// pass that ended between the reservation and its record leaves the reservation, and `check` reads it
 /// ([`cut_short`]). `check` places a session's ledger rows against its
 /// owner's count of acknowledged acts by position, so the rows of a second `reuse` behind a row that a kill cost
 /// the first could be bound to the wrong keys, and the rule on a refill's rows reads one pass behind one start.
@@ -3101,7 +3103,8 @@ fn misserved(
 /// start history: a record of it that [`Interrupted::read`] refuses, for its session or for what it claims of
 /// a hold or a range, and a start, tenure, ready or took record that the cell's reading of a clean stop
 /// refuses, hide no hit that the tap read. A reuse record still names a hit only as [`changed`] admits it
-/// against those records.
+/// against those records. A reservation beside no reuse record at a start up to `start` ([`cut_short`]) is
+/// told, and the report of a failure names it under `refused`: it proves nothing here.
 ///
 /// `start` is the last start that [`checking`] sampled ahead of the standing check, the one the tap's reads
 /// are of. `unfinished` judges that start alone: where the cycle's last start, read again, is another one, or
@@ -3173,6 +3176,12 @@ fn unfinished(
             (false, 0)
         }
     };
+    // A reservation beside no reuse record, at a start up to this one, is a second reason beside what the
+    // scan proves: it is told, and the report of a failure names it under `refused`. It proves nothing here.
+    let cut = cut_short(dir, last).unwrap_or_else(Some);
+    if let Some(cut) = &cut {
+        told(format_args!("{cut}"));
+    }
     let (other, removed) = misserved(tapped, &pattern, &ledger, exercise.peer.is_none());
     let failed_bytes = !other.is_empty() || recorded;
     if !failed_bytes && removed.is_empty() && carried == 0 {
@@ -3205,6 +3214,9 @@ fn unfinished(
     // The count is stated beside the verdict that it gave and beside no other, as `judged` states it.
     if rule == "check:missed-fill" {
         report["missed_carried"] = carried.into();
+    }
+    if let Some(cut) = &cut {
+        report["refused"] = cut.as_str().into();
     }
     report["no_result"] = Value::Null;
     let published = state::publish(dir, &name, format!("{report}\n").as_bytes());
@@ -4073,7 +4085,8 @@ fn unserved(
         false => withheld((&interrupted, opens), Some(reused), read),
     };
     let missed: BTreeSet<u64> = reused.missed.iter().copied().collect();
-    // An answer below what its fill waited for lowers no debt, at a recovery as at the judged start.
+    // An answer that counts fewer owed acts than its session's rows lowers no debt, at a recovery as at the
+    // judged start.
     let cut = cut.or_else(|| lowered(&interrupted, read, &missed));
     let unjudged = |why: String| {
         format!(
@@ -4369,7 +4382,7 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 ///
 /// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
 ///
-/// A pass of `reuse` that a signal cut, a reservation beside no reuse record at a start up to the judged one,
+/// A pass of `reuse` that left a reservation beside no reuse record at a start up to the judged one
 /// is read by [`cut_short`]: it withholds the result as a reuse record that does not read does, behind an
 /// interrupted start and behind none, and a failure that stands without it stands beside it. Behind an
 /// interruption a settle record of the start that the judged start stands behind, and an armed record of
@@ -4450,7 +4463,7 @@ pub(super) fn judged(
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, (last, true));
-    // A pass of `reuse` that a signal cut, a reservation beside no reuse record, withholds the result at
+    // A pass of `reuse` that left a reservation beside no reuse record withholds the result at
     // whichever start up to the judged one it ran. A listing of the reservations that fails is a refusal as
     // well.
     let cut = cut_short(dir, last).unwrap_or_else(Some);
@@ -4622,7 +4635,20 @@ pub(super) fn judged(
         };
         match beside(shown, illegible) {
             (Some(why), _) => return Err(why),
-            (None, Some(named)) => refused_too(&mut report, &named),
+            (None, Some(named)) => {
+                // A settle record that does not read is named by its own refusal. The words of the late
+                // rules on a start that no settle record stands for say more than this check read of it:
+                // where they are what `ruled` named beside the miss, they leave.
+                let absent = interrupted.last().and_then(unrecorded);
+                if unsettled.is_some()
+                    && absent.is_some()
+                    && absent.as_deref() == report["refused"].as_str()
+                    && let Some(members) = report.as_object_mut()
+                {
+                    members.remove("refused");
+                }
+                refused_too(&mut report, &named);
+            }
             (None, None) => {}
         }
         // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
@@ -5000,8 +5026,8 @@ fn lowered(
             .collect();
         Some(format!(
             "the record of start {} is an answer that counts {} owed acts, and its session holds {rows} rows \
-             of the pattern: a fill that served no instant ends only once each act that it sent is owed, so \
-             the answer is below what that fill waited for and lowers no debt; of the keys that missed, \
+             of the pattern: the count is below those rows, and no record shows how that fill ended, so \
+             the answer lowers no debt; of the keys that missed, \
              {above:?} were filled above the record's count",
             start.ordinal, answer.owed
         ))
@@ -5112,7 +5138,7 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// longer withheld: it reads `check:missed-fill` where the standing verdict held and the standing failure
 /// where it did not, `no_result` is null, and the report states the refusal that would have stood under
 /// `refused`: a reuse record that [`admitted`] refuses, what [`unreached`] or [`unfilled`] names, an
-/// interrupted session that left no record, an answer below what its fill waited for ([`lowered`]), and behind `late` what [`unrecorded`] names. Where
+/// interrupted session that left no record, an answer that counts fewer owed acts than its session's rows ([`lowered`]), and behind `late` what [`unrecorded`] names. Where
 /// [`misplaced`] names a reason or the two counts differ, the count read rows that no rule attributes: the
 /// cycle is no result, its words count the filled keys that missed at the standing check's first read, as
 /// [`unattributed`] writes them, and the report lists those keys under `missed_unattributed`.

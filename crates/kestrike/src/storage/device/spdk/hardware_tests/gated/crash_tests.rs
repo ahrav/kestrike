@@ -4575,12 +4575,13 @@ fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_st
     assert_eq!(
         (exit, &result, result_of(&report)),
         (1, &Value::Null, &Value::Null),
-        "a reservation at the judged start beside no reuse record: the pass was cut, and the cycle is no \
-         result: {report}"
+        "a reservation at the judged start beside no reuse record: no record holds what its pass read, \
+         and the cycle is no result: {report}"
     );
     assert!(
-        told.contains("start 3 holds the reservation of a reuse and no reuse record"),
-        "{report}"
+        told.contains("start 3 holds the reservation of a reuse and no reuse record")
+            && !told.contains("was cut"),
+        "the words say which record is missing, and nothing of how its pass ended: {report}"
     );
     let (exit, result, report) = lost;
     let named = report["refused"].as_str().unwrap_or_default();
@@ -12209,7 +12210,8 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
     // whose fill stands above the answer's count, is excused by no record.
     let apart = [answered(1, SESSION, (3, 0)), answered(2, later, (1, 1))];
     let (verdict, failing) = rule(&apart, &rows(later), "opened warm", None);
-    let refusal = verdict.expect_err("an answer below what its fill waited for");
+    let refusal =
+        verdict.expect_err("an answer that counts fewer owed acts than its session's rows");
     assert!(
         refusal.contains("the record of start 1 is an answer that counts 0 owed acts")
             && refusal.contains("its session holds 3 rows of the pattern")
@@ -12217,6 +12219,10 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
             && refusal.contains("of the keys that missed, {0} were filled above"),
         "the words name the record's count, the session's rows and the key that missed above the count: \
          {refusal}"
+    );
+    assert!(
+        !refusal.contains("waited for"),
+        "the words state the low count and nothing of what the fill did: {refusal}"
     );
     assert_eq!(
         failing,
