@@ -4709,8 +4709,8 @@ stands in DIR, which the judge names by its last component and opens following n
                              `witness.jsonl`, `origin.jsonl`, `provider.jsonl` and `blockers.jsonl` present: the span its
                              collector covered (`from` <= `to`, on the package's clock) and its line count, which equals
                              the file's, and its `to` at or before the seal's `time`. A span that does not cover the
-                             window a rule reads leaves the rule unobserved: the run window up to the end of
-                             observation, the baseline window too for
+                             window a rule reads leaves the rule unobserved unless a contradiction that the collections
+                             support stands: the run window up to the end of observation, the baseline window too for
                              origin-load and for the versions and activations one-owner-per-tenure reads, which
                              both read from the earlier of the two windows' starts, for `witness.jsonl` and
                              `origin.jsonl` as the two witness rules and origin-load read them, and for
@@ -4723,21 +4723,39 @@ stands in DIR, which the judge names by its last component and opens following n
                              follow the reference, so a shard's `records/` file, and `activations.jsonl` for
                              one-owner-per-tenure, are needed from the clock error before that stamp when that
                              precedes the span above. A rule that reads a collection ending before the end of
-                             observation is judged as if observation ended at the earliest such end: a contradiction
-                             the collected rows show still stands, a row of a longer collection after that end
-                             included, and a rule that needs a row past that end (a first hit, an enrollment, a
-                             takeover's end state, the version an activation is made under) reads unobserved.
-                             standby-again is contradicted by the absence of an enrollment and a blocker alone, so
-                             over a collection of its that starts after the span above it reads unobserved where
-                             the collected rows would contradict it. So do witness-first-hit and
-                             no-origin-before-hit over a `witness.jsonl` that starts after it: they take a key's
-                             first collected hit as its first, and the log may lack an earlier one. A hit or a miss
-                             that the stopped target gives a GET sent at or after its stop reads one collected row,
-                             so over such a log it still contradicts witness-first-hit, with those answers alone as
-                             the rule's detail. Under a met reach and over an `origin.jsonl` whose span does not
-                             cover the baseline window whole, origin-load reads unobserved where an interval passes the
-                             bound: a request the log lacks would raise the baseline's rate, so the detail names the
-                             part of that window the span covers and says that the excess is unverified.
+                             observation is judged as if observation ended at the earliest such end, and a rule that
+                             needs a row past that end (a first hit, an enrollment, a takeover's end state, the version
+                             an activation is made under) reads unobserved. A contradiction is written, and its
+                             guardrail named, only where it stays true whatever rows the collections lack. One that
+                             rests on collected rows does, a row of a longer collection past that end included: a
+                             created volume, a replacement receipt, another generation or owner behind the reference, a
+                             tenure activated more than once. One that says that a row is absent needs each collection
+                             that would hold the row. So an activation that no version names its host owner for is not
+                             shown to lack one where its shard's `records/` file starts after the span above.
+                             standby-again is contradicted only where the shard's `records/` file (from the roles read
+                             on for an owned shard, from `clock_error_seconds` before the stop for another) and
+                             `blockers.jsonl` (from `clock_error_seconds` before the drain's start) hold each stamp
+                             that can lie in the drain; a gap elsewhere undoes nothing. witness-first-hit and
+                             no-origin-before-hit take a key's first collected hit as its first, so they read
+                             unobserved over a `witness.jsonl` that starts after the span above, or that ends where an
+                             earlier hit could still follow; so does a hit ahead of its shard's takeover write over a
+                             `records/` file that ends where an earlier write could still follow. A hit or a miss that
+                             the stopped target gives a GET sent at or after its stop reads one collected row, so over
+                             a log that starts late it still contradicts witness-first-hit, with those answers alone as
+                             the rule's detail. origin-load holds an interval's excess against each count of the
+                             requests that the baseline window may lack. Outside the span of `origin.jsonl` nothing
+                             caps that count. Inside it, `from` and `to` included, the log holds each request, so only
+                             a stamp at or after the end of observation may lack one, and all such stamps together lack
+                             at most as many as the log's line count less its rows ahead of that end. The excess stands
+                             where it stays strictly above the bound with each such count at each stamp the layout
+                             admits; a missing request raises the interval's rate as well only where its stamp lies in
+                             the interval, surely behind the stop where one is reported. Where an interval passes the
+                             bound on the counted requests and no interval's excess stands, the rule reads unobserved
+                             and names no guardrail, and its detail names that interval, the part of the baseline
+                             window left out, a stamp at which requests would undo the excess, and the cap on their
+                             count. A contradiction over a baseline window that may lack requests calls its counts
+                             observed. A detail that writes an interval's edge rounded to its nearest double says so
+                             and gives the interval's index, counted from 0 at the run window's start.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the five optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
@@ -4857,9 +4875,10 @@ file lacks, so what holds at each place the file gives need not hold at every pl
 the guardrail of others-keep-owner at no place, and it is not refused for a missing witness key. The same holds for
 a shard whose late read names no version of its file where the file's span starts after `clock_error_seconds`
 before the stop, or where the file may lack the named version behind its end: the version the read names may
-follow the stop. Each rule that
-reads such a shard's versions reads unobserved unless a row contradicts it. A read
-that names no version of a file whose last version before it precedes the file's span is not refused: it may name a
+follow the stop. Each rule that reads such a shard's versions reads unobserved unless a row contradicts it, and behind
+a late read a shard whose state at the stop is not read, or whose file may lack the version the read names, gives no
+such row for a finding that depends on that state. A read that names no version of a file whose last version before it
+precedes the file's span is not refused: it may name a
 version the span lacks, and of the versions behind that last one those stamped at or after `from`, or surely after
 the read, follow it. The same holds behind a version the read names: a version behind it that precedes the file's
 span follows the read only where its stamp surely does.
@@ -4917,8 +4936,9 @@ one.
                          follows it. An activation within the clock error of the reference is
                          undecided: one that breaks the epoch or owner rule, or repeats a tenure activated only
                          before the reference, leaves the rule unobserved. An activation that no version read names
-                         its host owner for contradicts the rule where its shard's versions are read to the run
-                         window's end and the activation precedes the end of each collection the rule reads; under a
+                         its host owner for contradicts the rule where its shard's versions are read from the start
+                         that `coverage.json` above asks of its `records/` file to the run window's end and the
+                         activation precedes the end of each collection the rule reads; under a
                          restoration that ends observation, or where that shard's `records/` collection ends early,
                          the owning version may stand unread and the rule reads unobserved. An activation by the
                          stopped target stamped at or after its stop contradicts the rule, also where a version
@@ -4928,8 +4948,8 @@ one.
                          names the target's instance. With nothing
                          contradicted, a package host with no activation line leaves it unobserved. The rule
                          compares the versions and activations of both windows, so a `records/` file or the
-                         activations collected from after the earlier of the two windows' starts leave it
-                         unobserved; an owner
+                         activations collected from after the earlier of the two windows' starts leave it unobserved
+                         unless collected rows contradict it; an owner
                          named or a tenure activated only before the collections start is outside what it compares.
   standby-again          clause 4: each shard the target owned or stood by for has, within the drain and before the run
                          window's end, a version naming a standby other than the target and the version's owner, or a
@@ -4988,13 +5008,10 @@ byte-equal:
   run_status, verdict     by the first row that applies, in this order. Reach unmet: FAILED_TO_INJECT, INCONCLUSIVE, and
                           HALTED, DISPROVEN when a safety rule of RULES is disproven; the other rules then read
                           unobserved, since the phase grades none of its clauses. The guardrails of others-keep-owner
-                          and origin-load are still read, that of origin-load only on an excess that no count of
-                          requests in an uncounted part of the baseline window undoes, and that of standby-again when
-                          the stop is shown; a met one adds the observations behind it to the rule's detail. The
-                          baseline window is uncounted outside the span of `origin.jsonl` and from the end of
-                          observation on. With no uncounted part an interval's excess stands as it is counted.
-                          Otherwise it stands only where each uncounted part lies in that interval, surely behind the
-                          stop where one is reported, and the interval is no longer than the baseline window.
+                          and origin-load are still read, and that of standby-again when the stop is shown, each only
+                          on a contradiction that stays true whatever rows the collections lack (`coverage.json`
+                          above); a met one adds the observations behind it to the rule's detail. Where a gap leaves
+                          one open, the detail holds the gap, and that rule's guardrail is null.
                           `abort.json` with the
                           reach met, before or after the stop request (`abort.before_stop` tells which): HALTED,
                           DISPROVEN with a rule disproven, else INCONCLUSIVE. A rule disproven: COMPLETED, DISPROVEN.
@@ -5006,7 +5023,7 @@ byte-equal:
   rules                   {rule: {result, text, guardrail, past_stop_condition, detail}}: `text` the hypothesis clause,
                           the guardrail or the witness sentence that names the rule (the rule table above names each
                           further clause of `oracle.expected` that the rule judges), `guardrail` the guardrail text
-                          whose condition the evidence meets or null,
+                          whose condition the evidence is shown to meet or null,
                           `past_stop_condition` true when that guardrail is met and `abort.json` names another cause or
                           stands absent, `detail` a list of the observations behind the result.
   reach                   {met, detail}; `abort` {cause, guardrail, before_stop} of `abort.json`, `before_stop` true
