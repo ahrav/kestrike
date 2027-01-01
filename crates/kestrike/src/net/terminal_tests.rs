@@ -1,11 +1,12 @@
 //! The terminal identity catalog: for every counter that issues an identity
 //! (the retirement era, the fill serial, the index sequence, the slot
 //! incarnation, the command generation, the request and wire generations,
-//! the buffer incarnation and the session counters) the probes that plant
-//! its bound and check its last issuance, its exact refusal or quarantine,
-//! that no identity repeats, that a stale token changes nothing and that
-//! the old rights drain and clean up lawfully, plus the probes that show a
-//! clock jump advances time and no counter.
+//! the release board's attachment number, the buffer incarnation and the
+//! session counters) the probes that plant its bound and check its last
+//! issuance, its exact refusal or quarantine, that no identity repeats,
+//! that a stale token changes nothing and that the old rights drain and
+//! clean up lawfully, plus the probes that show a clock jump advances time
+//! and no counter.
 //!
 //! Each probe carries a width label. An `Actual` probe plants the
 //! production bound at its real width; an `Accelerated` probe runs a
@@ -190,7 +191,7 @@ enum Width {
 }
 
 /// Every counter family the catalog must cover with an actual-width probe.
-const FAMILIES: [&str; 10] = [
+const FAMILIES: [&str; 11] = [
     "retirement era at ERA_TERMINAL",
     "fill serial at SERIAL_MAX",
     "index sequence at TERMINAL",
@@ -201,10 +202,11 @@ const FAMILIES: [&str; 10] = [
     "buffer incarnation at u64::MAX",
     "session counters at u64::MAX",
     "clock jump advances no counter",
+    "release board attachment number at u64::MAX",
 ];
 
 /// The probes: family, width label and the test that runs it.
-const CATALOG: [(&str, Width, &str); 22] = [
+const CATALOG: [(&str, Width, &str); 23] = [
     (
         FAMILIES[0],
         Width::Actual,
@@ -284,6 +286,11 @@ const CATALOG: [(&str, Width, &str); 22] = [
         FAMILIES[6],
         Width::Accelerated,
         "net::client_namespace_tests::refused_admissions_keep_the_generation_counter",
+    ),
+    (
+        FAMILIES[10],
+        Width::Actual,
+        "net::fetch_tests::a_board_at_its_last_number_attaches_no_further_namespace",
     ),
     (
         FAMILIES[7],

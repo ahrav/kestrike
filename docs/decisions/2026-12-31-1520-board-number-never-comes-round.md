@@ -77,11 +77,17 @@ and wraps in a release build. The test-only `Releases::start_board_at`
 sets the number, beside `start_wire_at`.
 
 The terminal identity catalog of
-`crates/kestrike/src/net/terminal_tests.rs` holds a family for the
-board's wire generation and none for its attachment number, before
-this change and behind it. A family there is a change of the
-obligation record that cites the catalog's probes and of the test
-inventory, and is left to a change of its own.
+`crates/kestrike/src/net/terminal_tests.rs` held a family for the
+board's wire generation and none for its attachment number. It now
+holds one, the release board's attachment number at `u64::MAX`, with
+this case as its probe at the actual width. The obligation record
+`terminal-identities-issue-last-and-never-repeat` of
+`verification/obligations.json` cites the case, and
+`scripts/test-inventory.json` lists it for the `net_unit` target, so
+the ordinary selection requires it. Before, the record was credited
+with or without the case: a tree that dropped it passed the catalog's
+check. The record's invariant speaks of each counter and keeps its
+words.
 
 The row of `verification/models/links.json` that anchors
 `Releases::attach` for the action `CAttach` of `tla/Identity.tla`
