@@ -50,12 +50,15 @@ fn absent(state: &Path, record: &Path) -> String {
     }
 }
 
-/// The verdict of the health record in `state` at `now`. Where the record
+/// The verdict of the health record in `state` at the second that `clock`
+/// gives, which is read behind the record: the runner can replace the
+/// record between the two reads, and a clock read first would rate that
+/// one as written in the future. Where the record
 /// does not read, the report's `error` names its path: the path stands
 /// ahead of an error of the operating system, which carries none, and
 /// ahead of the record reader's refusal, which states what the record is
 /// not; an error that `file::read` makes itself names the path it read.
-pub fn status(state: &Path, now: u64) -> Verdict {
+pub fn status(state: &Path, clock: impl FnOnce() -> u64) -> Verdict {
     let record = crate::health::path(state);
     let health = match crate::file::read(&record, crate::health::BOUND) {
         Ok(Some(bytes)) => {
@@ -68,7 +71,7 @@ pub fn status(state: &Path, now: u64) -> Verdict {
         Err(error) => Err(error.to_string()),
     };
     match health {
-        Ok(health) => judge(&health, now),
+        Ok(health) => judge(&health, clock()),
         Err(error) => Verdict {
             code: 2,
             report: json!({"error": error, "verdict": "unknown"}),
@@ -477,12 +480,37 @@ mod tests {
             crate::health::positional(&healthy()),
         )
         .expect("an array record");
-        let verdict = status(&dir, 1_000);
+        let verdict = status(&dir, || 1_000);
         assert_eq!(verdict.code, 2);
         assert_eq!(verdict.report["verdict"], "unknown");
         assert_eq!(
             verdict.report["error"],
             format!("{} is not a JSON object", dir.join("health.json").display())
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// A runner can replace the record between the two reads of `status`, its clock and its record. The
+    /// clock here stands at second 1000, at which the record was written, and the runner's next record,
+    /// of second 1001, lands as the clock is read. A reader that takes the clock ahead of the record
+    /// reads that one and rates a healthy runner by a record from the future.
+    #[test]
+    fn a_record_that_the_runner_replaces_during_the_read_is_no_record_from_the_future() {
+        let dir = crate::file::scratch("status-replaced");
+        let save = |written: u64| {
+            let mut health = healthy();
+            health.written = Some(written);
+            crate::health::save(&dir, &health).expect("the record is saved");
+        };
+        save(1_000);
+        let verdict = status(&dir, || {
+            save(1_001);
+            1_000
+        });
+        assert_eq!(verdict.code, 0, "{:#}", verdict.report);
+        assert_eq!(
+            (&verdict.report["age"], &verdict.report["stale"]),
+            (&json!(0), &json!(false))
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

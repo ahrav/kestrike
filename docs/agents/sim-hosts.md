@@ -2342,7 +2342,7 @@ below 0.9 while the host sweeps at its partition's limit.
 `sim-host status --state DIR` prints the record with `share`,
 `root_share`, `stale`, `age`, `verdict` and `reasons` added. `age` is the
 whole seconds from the record's `written` to the second `status` read
-its clock at, so a stale record states for how long the runner has
+its clock at, behind its read of the record, so a stale record states for how long the runner has
 written none; it prints `unknown` for a record with no `written` or one
 written ahead of that clock. A reason whose
 cause the record holds as a text ends with `: ` and that text: `phase`

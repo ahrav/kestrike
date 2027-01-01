@@ -58,7 +58,7 @@ fn main() -> ExitCode {
         Command::Report { bucket, build } => sim_host::report::run(&bucket, build.as_deref()),
         Command::Watch(options) => sim_host::watch::run(&options),
         Command::Status { state } => {
-            let verdict = sim_host::status::status(&state, sim_host::host::now_s());
+            let verdict = sim_host::status::status(&state, sim_host::host::now_s);
             match printed(format_args!("{:#}\n", verdict.report)) {
                 Ok(()) => verdict.code,
                 Err(error) => {
