@@ -202,11 +202,13 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // one with no publication on record leaves it standing.
         ("A1 0<A 1<B x1? bA T<0 m", unserved(2)),
         ("A1 0<A 1<B x1? T<0 m", unknown(2)),
-        // An acknowledged cover had taken A out, so the later one that B's end shows covers
-        // nothing new, and the binding stands beside it. Alone it contradicts the binding. A
-        // tenure that dropped its cut is asked no membership.
+        // An acknowledged cover had taken A out, so no order keeps it, whatever the range that
+        // B's end shows did. That one covers nothing new, and the binding stands beside it.
+        // With the range alone A landed under it, which contradicts the binding, also where
+        // A's publication got no answer. A tenure that dropped its cut is asked no membership.
         ("B1<5 A2 0<A x2 x1-2? nxB bA T<0 m", members(0)),
         ("B1<5 A2 0<A x1-2? nxB bA T<0 m", unknown(3)),
+        ("B1<5 A2? 0<A x1-2? nxB bA T<0 m", unknown(3)),
         ("B1<5 A2 0<A x1-2? nxB bA T<0 D0", members(0)),
         // A was superseded where B at version 9 landed, and is owed where B at 8 did.
         ("B8? A1? B9? 0<A 0<B T<0 rB hB", unknown(4)),
