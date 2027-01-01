@@ -5959,6 +5959,7 @@ pub(crate) struct Warm {
     path: std::ffi::OsString,
     rows: Option<String>,
     locale: Option<&'static str>,
+    mask: u32,
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -6271,6 +6272,7 @@ impl Warm {
             path: std::env::var_os("PATH").unwrap(),
             rows: None,
             locale: None,
+            mask: 0o022,
         }
     }
 
@@ -6278,7 +6280,7 @@ impl Warm {
     /// build scripts write under the case's `target` whatever build directory the caller
     /// configures, and Cargo treats the case's path as literal text. `digest` is the value of
     /// `SPDK_SYS_ARCHIVES`, and `None` starts Cargo with the variable unset. Cargo and each process
-    /// below it run under a umask of 022, whatever the caller's.
+    /// below it run under the umask `mask`, 022 where a case sets no other, whatever the caller's.
     fn cargo<'d>(
         &self,
         words: &[&str],
@@ -6348,7 +6350,7 @@ impl Warm {
                 .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
                 .env_remove("RUSTFLAGS");
         }
-        let output = under_umask(&mut command, 0o022).output().unwrap();
+        let output = under_umask(&mut command, self.mask).output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let scripts: Vec<&str> = stdout
             .lines()
@@ -7810,21 +7812,22 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// whatever write bits the install's archives have. Over a copy of the host's install whose
 /// metadata names one more system library, the case's own, and whose record states one patch set
 /// and no row, `libspdk_nvme.a` has mode 0620, `libspdk_env_dpdk.a` mode 1757 and the library's
-/// own archive mode 0662. A build with no measure stated hands on the record's
-/// digest and publishes the directory that holds the bare name's copy; a build under a measure
-/// that the record does not state withholds it and publishes the other one. Behind each the
-/// published directory has mode 0700 and each copy that the link takes has the mode of its archive
-/// without the sticky bit and the write bits of the group and of others, 0600, 0755 and 0640: the
-/// library's line
-/// names the one copy beside the plan's in the first build and no copy in the second. A build that
-/// gives a copy its archive's bits whole or one mode for every archive fails. So does one that
-/// makes either directory under the mask of the run alone: the build's umask is 022, under which a
-/// plain directory beside the published one is not closed to others.
+/// own archive mode 0662. A build with no measure stated hands on the record's digest and
+/// publishes the directory that holds the bare name's copy; a build under a measure that the
+/// record does not state withholds it and publishes the other one. Both run under a umask of 022
+/// and again under one of 077, which takes bits from a copy's creation that a later step has to
+/// give back. Behind each the published directory has the access bits 0700 and each copy that the
+/// link takes has the mode of its archive without the sticky bit and the write bits of the group
+/// and of others, 0600, 0755 and 0640: the library's line names the one copy beside the plan's in
+/// a build that hands the digest on and no copy in the other. A build that gives a copy its
+/// archive's bits whole or one mode for every archive fails, and so does one that leaves a copy
+/// the mode of its creation. So does one that makes either directory under the mask of the run
+/// alone: under 022 a plain directory beside the published one is not closed to others.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_has() {
     const APPLIED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let warm = Warm::new("writable-archives");
+    let mut warm = Warm::new("writable-archives");
     let own = warm.lib.join("libkestrike_open_row.a");
     archive_of(&warm.tree.0, &own, "kestrike_open_row", "rcs");
     warm.links("-lkestrike_open_row");
@@ -7836,9 +7839,15 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
     for (archive, mode) in [(&nvme, 0o620), (&env, 0o1757), (&own, 0o662)] {
         set_mode(archive, mode);
     }
-    for (measure, digest) in [(None, APPLIED), (Some("measured"), "")] {
+    for (mask, measure, digest) in [
+        (0o022, None, APPLIED),
+        (0o022, Some("measured"), ""),
+        (0o077, None, APPLIED),
+        (0o077, Some("measured"), ""),
+    ] {
+        warm.mask = mask;
         let built = warm.cargo(&["build"], measure, None);
-        assert!(built.passed, "{measure:?}:\n{}", built.stderr);
+        assert!(built.passed, "{mask:o}, {measure:?}:\n{}", built.stderr);
         let script = built.script.expect("the script runs");
         let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
         let handed = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={digest}");
@@ -7854,9 +7863,11 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o755)];
         let planned = planned.map(|(archive, mode)| (script.copy(archive), mode));
         for (copy, mode) in planned.into_iter().chain(bare.map(|copy| (copy, 0o640))) {
-            assert_eq!(mode_of(&copy), mode, "{measure:?}: {}", copy.display());
+            let copied = mode_of(&copy);
+            assert_eq!(copied, mode, "{mask:o}, {measure:?}: {}", copy.display());
         }
-        assert_eq!(mode_of(&published) & 0o777, 0o700, "{measure:?}");
+        let closed = mode_of(&published) & 0o777;
+        assert_eq!(closed, 0o700, "{mask:o}, {measure:?}");
         let plain = script.out.join("plain");
         let made = under_umask(Command::new("mkdir").arg(&plain), 0o022).status();
         assert!(made.unwrap().success(), "{}", plain.display());
