@@ -3791,6 +3791,36 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let _ = core.take(&mut successor.requests, id);
 }
 
+/// `destined` refuses a successor on the kept core's own board. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. The header names the successor's live GET by its session's epoch, its wire ID and its key, and the successor's own core names a destination for it: a `destined` with no check, or with a check of the board alone, returns here and raises nothing.
+#[test]
+#[should_panic(expected = "a fetch core runs over the namespace it was built from")]
+fn a_kept_core_names_no_destination_in_a_successor() {
+    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
+    let Fetcher { core, requests } = client(&releases, 2, 2, 4);
+    drop(requests);
+    let mut successor = client(&releases, 2, 2, 4);
+    successor
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let mut ask = None;
+    successor.poll(0, 4, |sent| {
+        ask = Some(sent);
+        true
+    });
+    let named = Header {
+        epoch: SESSION.epoch,
+        ..hit_for(&ask.expect("the GET").header, 4 * 8192)
+    };
+    assert!(
+        successor
+            .core
+            .destined(&successor.requests, SESSION.peer, &named)
+            .is_some(),
+        "premise: the successor's own core names a destination for the header"
+    );
+    let _ = core.destined(&successor.requests, SESSION.peer, &named);
+}
+
 #[test]
 fn every_namespace_taking_method_refuses_another_namespace() {
     let pool = pool8();
