@@ -98,11 +98,12 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
+use crate::storage::owner_fixture::whole_suffix_records;
 use crate::storage::page_coverage::{Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
 use crate::storage::store_tests::{client as store_client, shard};
-use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, whole_block_records};
+use crate::storage::warm_sim::{block_unit, invalidation_of, object_key};
 use crate::storage::{MetadataOutcome, Operation};
 
 use super::fleet::degraded::covers;
@@ -367,28 +368,24 @@ enum Ahead {
     Nothing,
 }
 
-/// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
-/// `lost`'s suffix on the media holds one. This reads every block that the shard record names. The scan classifies no
-/// hole. A load drops the exclusions behind a tail hole; it keeps those behind a damage hole and refuses to install.
-/// So a history that hands on a removal asserts that its load met no hole ahead of the removal's block.
-///
-/// # Panics
-///
-/// When `lost`'s suffix is not the last one or starts below the cut: a load reads a suffix that another session's
-/// follows below its certified end alone, and none below the cut.
-fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
-    let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
-    let captured = captured.expect("an entry A captured");
-    let record = restart_tests::shard_now(&world.records);
-    let suffix = record.ancestry.as_slice().last();
-    let suffix = suffix.expect("the lost owner's recorded suffix");
-    assert_eq!(super::tenure_of(suffix.session), lost, "the last suffix");
-    assert!(record.cut <= suffix.start, "the suffix lies above the cut");
-    let removed = (suffix.start..suffix.end).any(|lsn| {
+/// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a warm load
+/// of `lost`'s suffix reads one: the suffix's blocks that the shard record names, from the record's cut and in order,
+/// up to the first block that does not read whole, as one that ends inside a record does not. A load applies each
+/// exclusion ahead of its suffix's first hole and drops those behind a tail hole. `None` where that run holds no such
+/// record, where A captured no entry of the object, and where the last suffix that the shard record names is not
+/// `lost`'s: a load reads a suffix that another session's follows below its certified end alone.
+pub(super) fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
+    let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n))?;
+    let record = world.stored_record();
+    let suffix = record.ancestry.as_slice().last()?;
+    if super::tenure_of(suffix.session) != lost {
+        return None;
+    }
+    let mut whole = (suffix.start.max(record.cut)..suffix.end).map_while(|lsn| {
         let block = world.unit(block_unit(lsn));
-        whole_block_records(&block, suffix.session, lsn)
-            .is_some_and(|records| records.contains(&invalidation_of(captured)))
+        whole_suffix_records(&block, (world.shard, suffix.session, lsn))
     });
+    let removed = whole.any(|records| records.contains(&invalidation_of(captured)));
     removed.then_some(captured.allocation)
 }
 

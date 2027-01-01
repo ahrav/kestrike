@@ -702,6 +702,29 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
     storage.platform.ticks(samples);
 }
 
+/// The records that `block`, the bytes of one unit, holds whole as delta block `lsn` of `session` in `shard`'s suffix:
+/// `None` when the bytes do not decode as that block, or the block opens or ends inside a record.
+pub(crate) fn whole_suffix_records(
+    block: &[u8],
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+) -> Option<Vec<super::warm_sim::SuffixRecord>> {
+    use super::recovery::delta::{Assembler, Block, decode};
+    let expected = Block {
+        shard,
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, block, Vec::new()).ok()?;
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    let mut assembler = Assembler::default();
+    assembler.admit(&parts).ok()?;
+    let mut records = Vec::new();
+    for part in parts {
+        records.extend(super::recovery::delta_tests::fed(&mut assembler, part).ok()?);
+    }
+    closed.then_some(records)
+}
+
 pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
 }
