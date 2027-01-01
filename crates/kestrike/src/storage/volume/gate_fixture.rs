@@ -5,6 +5,8 @@ use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use std::collections::VecDeque;
 #[cfg(test)]
+use std::marker::PhantomData;
+#[cfg(test)]
 use std::rc::Rc;
 
 use super::super::device::ReservationLimits;
@@ -87,41 +89,55 @@ thread_local! {
     static WINDOW_US: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
-/// Fixture authorities built on this thread while it lives take its Report period; its drop sets the period back.
+/// Fixture authorities built on this thread while it lives take its Report period. Its drop sets back the period that
+/// stood ahead of it.
 #[cfg(test)]
-pub(crate) struct ReportPeriod(());
+pub(crate) struct ReportPeriod {
+    prior_us: u64,
+    /// The period is this thread's, so the guard stays on it: a raw pointer is not `Send`.
+    _thread: PhantomData<*const ()>,
+}
 
 #[cfg(test)]
 impl ReportPeriod {
     pub(crate) fn of(period_us: u64) -> Self {
-        REPORT_PERIOD_US.set(period_us);
-        Self(())
+        Self {
+            prior_us: REPORT_PERIOD_US.replace(period_us),
+            _thread: PhantomData,
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for ReportPeriod {
     fn drop(&mut self) {
-        REPORT_PERIOD_US.set(100);
+        REPORT_PERIOD_US.set(self.prior_us);
     }
 }
 
-/// Fixture bounds built on this thread while it lives have at most its window; its drop lifts the limit.
+/// Fixture bounds built on this thread while it lives have at most its window. Its drop sets back the limit that stood
+/// ahead of it.
 #[cfg(test)]
-pub(crate) struct Windowed(());
+pub(crate) struct Windowed {
+    prior_us: u64,
+    /// As the field of [`ReportPeriod`].
+    _thread: PhantomData<*const ()>,
+}
 
 #[cfg(test)]
 impl Windowed {
     pub(crate) fn of(window_us: u64) -> Self {
-        WINDOW_US.set(window_us);
-        Self(())
+        Self {
+            prior_us: WINDOW_US.replace(window_us),
+            _thread: PhantomData,
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for Windowed {
     fn drop(&mut self) {
-        WINDOW_US.set(u64::MAX);
+        WINDOW_US.set(self.prior_us);
     }
 }
 
