@@ -22,8 +22,10 @@ the turn that takes what the look found it makes the record of that turn and
 hands over its line; the worker publishes the line unchanged. An ask is
 answered once: the count of answered asks rises as the piece goes out. An
 order of the pass has its effect on the turn that takes the worker's word on
-the published answer, one turn later than before. With no watch installed no
-worker starts, and the hook stays one read of a thread-local.
+the published answer: the next turn at the earliest, and as many turns later
+as the write lasts. A turn that saw the tenure ending or stopped gives an
+order no effect. With no watch installed no worker starts, and the hook stays
+one read of a thread-local.
 
 **The hold of a write stays on the owner's thread.** The owner parks behind
 its attempt to publish the record of its turn, and no serving turn follows a
@@ -62,8 +64,13 @@ volume is released inside the scope ahead of that, by the incarnation's
 release. An ask that the end overtook has no answer, or the answer that the
 worker held, which states a turn ahead of the end.
 
-**Limits.** An answer is written one turn or more behind the turn that it
-states, and it states that turn, not the turn of its write. A look that a
+**Limits.** An answer states the turn that sampled it, not the turn of its
+write: the worker may write it while that turn still runs, or any number of
+turns behind it, and the turn that takes the worker's word on it can come
+later still. A record of an ask states the owner at the turn that sampled it.
+A fill that the owner acknowledges behind that turn and ahead of the signal is
+no owed fill of the record: on `main` from the record on, and here from the
+sample on. A look that a
 stalled directory holds delays every later ask of the tenure, and a stalled
 write of an answer delays a write's hold until the write returns: the hold
 then comes at a later write, or not at all where none follows. The worker

@@ -633,7 +633,8 @@ thread_local! {
     /// `LISTED` runs in a reader of the open records between its listing of them and its read of the first, with
     /// the reader's name: `earlier` in [`earlier`], and `interruptions` in the crash commands' list of a cycle's
     /// interrupted starts. The armed check of a takeover runs it between its listing of the records of one kind and its
-    /// read of the first, with the kind's name. It holds nothing unless a case installed a hook on the reading thread.
+    /// read of the first, with the kind's name, and [`crashless`] between its listing of a crash exercise's kinds and
+    /// its look at each start, as `crashless`. It holds nothing unless a case installed a hook on the reading thread.
     pub(super) static LISTED: RefCell<Option<Listed>> = const { RefCell::new(None) };
 
     /// `BETWEEN` runs in [`earlier`] between its listings of the records it counts and its listing of the open
@@ -1126,6 +1127,10 @@ const CRASH_KINDS: [&str; 7] = [
 /// none of these kinds, and a start that left neither record, its armed record gone, is no plain start. The
 /// first look of that check, which holds no base yet, lists the kinds alone.
 ///
+/// The listing and the look at each start are two looks, and a record can come to stand between them: an
+/// armed record that the second look reads at a start is refused with its name, as the listing refuses it.
+/// Between the two it runs the thread's [`LISTED`] hook, with the reader's name `crashless`.
+///
 /// # Errors
 ///
 /// `crashless` names the record of the first kind that stands, by its lowest ordinal, with
@@ -1133,27 +1138,32 @@ const CRASH_KINDS: [&str; 7] = [
 /// error: the listing's failure, an entry at such a name that is no regular file, and a name under the
 /// prefix with no ordinal, an ordinal of 0 among them. With a base it returns the refusal of the start
 /// history, of an open record and of [`given_to`], which names an accepted gated start that left neither
-/// record or both.
+/// record or both, and it names the armed record of the first start of which [`given_to`] reads one.
 pub(crate) fn crashless(dir: &Path, cycle: Option<&Base>) -> Result<(), String> {
+    let stands = |name: String| {
+        format!(
+            "{name} stands: {CRASH_CHECK} judges a crash exercise's cycle, and this check gives it no \
+             verdict"
+        )
+    };
     for kind in CRASH_KINDS {
         let starts = ordinals(dir, kind);
         let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
         if let Some(start) = starts.into_iter().min() {
-            return Err(format!(
-                "{} stands: {CRASH_CHECK} judges a crash exercise's cycle, and this check gives it no \
-                 verdict",
-                record_name(kind, start)
-            ));
+            return Err(stands(record_name(kind, start)));
         }
     }
     let Some(base) = cycle else {
         return Ok(());
     };
+    listed("crashless");
     let last = last_start(dir).map_err(|error| format!("the starts: {:?}", error.kind()))?;
     for ordinal in 1..=last {
-        // No armed record stands, so the answer of a start that reads is that it was given no instant.
-        if let Some((opening, _)) = opening(dir, ordinal, base)? {
-            given_to(dir, base, (ordinal, &opening))?;
+        // The listing read no armed record, so one that a start's look reads came to stand behind the listing.
+        if let Some((opening, _)) = opening(dir, ordinal, base)?
+            && given_to(dir, base, (ordinal, &opening))?.is_some()
+        {
+            return Err(stands(record_name("armed", ordinal)));
         }
     }
     Ok(())
@@ -1966,7 +1976,8 @@ impl Watch {
                     }
                 };
                 if let Some(pass) = &mut self.pass {
-                    pass.answered(published && !(turn.stopped)());
+                    // An end of the duties that the turn saw lets no order have its effect, as a stop does.
+                    pass.answered(published && !(turn.ending || (turn.stopped)()));
                 }
             }
             Done::Held(Ok((standing, published))) => {

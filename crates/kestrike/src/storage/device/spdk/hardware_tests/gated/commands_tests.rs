@@ -6309,7 +6309,9 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_with_no_open_st
 /// record where a row says that its owner did. A launch that failed is followed by no look. A launch whose
 /// owner lodged nothing ends the start with 1, and no armed record stands: a start that wrote the record
 /// behind its launch exited 0 there and left one, at whatever start stood last. A launch whose owner lodged
-/// the record ends the start with 0.
+/// the record ends the start with 0. A launch that failed beside the record that its owner lodged ends the
+/// start with the launch's 1 all the same: a start that looked behind every launch and answered by the record
+/// ended there with 0.
 #[test]
 fn a_gated_start_confirms_the_armed_record_of_its_own_launch_behind_a_launch_that_returned_0_and_writes_none()
  {
@@ -6386,6 +6388,12 @@ fn a_gated_start_confirms_the_armed_record_of_its_own_launch_behind_a_launch_tha
         Ok(None),
         "the start of the third launch wrote nothing at the start ahead of its own"
     );
+    assert_eq!(
+        started(4, 1, true),
+        1,
+        "a launch that failed beside the armed record of its own start: the start reads nothing of it"
+    );
+    assert_eq!(armed(4).map(|stands| stands.is_some()), Ok(true));
 }
 
 #[test]

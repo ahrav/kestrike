@@ -40,7 +40,13 @@ and the zone loop's bound of the tenure's log. Reason: each of them took an
 absent armed record for "no instant". A stream that ended whole and lost its
 record was handed the standing verdict, an interrupted start that lost it was
 judged as a plain restart's, and a cut pass of a tenure of `late` that lost it
-withheld nothing. A record that is required and a record that is read are two
+withheld nothing. The refusal takes away no failure that the records prove:
+behind an interrupted start, a recovery that lost its own word still fails on
+a miss that its history proves, with the refusal named beside the failure,
+and it is no result only without such a miss. The check of the reading
+exercise refuses an armed record that its look at a start reads, by that
+record's name, as its listing does: the record can come to stand between the
+two looks. A record that is required and a record that is read are two
 things: `fill` and `settle` hold no open and read the armed record where it
 stands, and conclude nothing from its absence but that they were given no
 instant to serve.
@@ -77,10 +83,9 @@ behind an accepted open of a gated owner that entered by another command than
   told from one that was given it, and the next gated start refuses the foreign
   digest.
 - Two `start` commands that overlap ahead of the lifecycle's lock are not
-  held apart here: the stream check reads the start history ahead of the
-  launch's lock, so a start that another start overtakes there can launch
-  behind a stream that it did not read. The commands of a cycle are sent one
-  behind the other, and each run's log is held to that.
-- `start` reads the last start of the directory ahead of its launch and takes
-  the start behind it for its own. That holds where no other start is made
-  between that read and the launch's lock, as above.
+  held apart here: the stream check reads the start history, and `start` reads
+  the directory's last start and takes the start behind it for its own, both
+  ahead of the launch's lock. So a start that another start overtakes there
+  can launch behind a stream that it did not read, or look for the record of a
+  start that is not its own. The commands of a cycle are sent one behind the
+  other, and each run's log is held to that.

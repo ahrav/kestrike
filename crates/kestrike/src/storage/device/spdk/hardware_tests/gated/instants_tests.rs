@@ -18,7 +18,8 @@ use super::commands_tests::{
 };
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
-    Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching, worked,
+    Reuse, Turn, Watch, ask, crashless, earlier, given_late, ordering, same_stream, turned,
+    watching, worked,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
@@ -217,10 +218,18 @@ fn a_lane_at_its_instant_unwinds_at_an_earlier_end_and_at_the_drop_of_the_pass_i
 }
 
 /// The watch of an armed tenure, turned by the case, with the seam's hook asked for the pass at `walk-done`. The
-/// word names what comes across the owner's answers.
+/// word names what comes across the owner's answers. In the row `an end` the duties' word of an end comes
+/// between the turn that sampled the answer to a release and the turn that takes the worker's word on that
+/// answer: the release ends no hold, as behind a stop. A receipt that looked at the stop alone ended it.
 #[test]
 fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_ending_turn() {
-    for across in ["nothing", "an earlier failure", "a failure", "a stop"] {
+    for across in [
+        "nothing",
+        "an earlier failure",
+        "a failure",
+        "a stop",
+        "an end",
+    ] {
         let setup = owner_setup();
         let (dir, base) = (setup.state.clone(), based(&setup.state));
         let storage = crate::storage::owner_fixture::storage(8);
@@ -239,19 +248,20 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
                 false => super::super::cell::state::publish(&dir, name, bytes),
             }
         };
+        let turn = || Turn {
+            now_us: now.get(),
+            ending: ending.get(),
+            stopped: &stopped,
+            publish: &publish,
+            ..still(&storage, Counts::default(), 0)
+        };
+        let read = || Record::read(&dir, &base, 1).unwrap().expect("a record");
         let look = || {
             now.set(now.get() + ASK_PERIOD_US);
-            let turn = || Turn {
-                now_us: now.get(),
-                ending: ending.get(),
-                stopped: &stopped,
-                publish: &publish,
-                ..still(&storage, Counts::default(), 0)
-            };
             turned(turn);
             // The worker's piece runs on this thread, and its answer is taken, until the worker owes none.
             while worked(turn) {}
-            Record::read(&dir, &base, 1).unwrap().expect("a record")
+            read()
         };
         let order = |order| ordering(&dir, &base, 1, Some(order)).unwrap();
         let held = || hook(Some(Point::WalkDone), named_first());
@@ -289,12 +299,23 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         ending.set(false);
         failing.set(across == "a failure");
         stops.set(across == "a stop");
-        let record = look();
+        let record = match across {
+            "an end" => {
+                now.set(now.get() + ASK_PERIOD_US);
+                turned(turn);
+                assert!(worked(turn), "the look's answer: the order is taken");
+                ending.set(true);
+                assert!(worked(turn), "the answer's publication");
+                ending.set(false);
+                read()
+            }
+            _ => look(),
+        };
         failing.set(false);
         look();
         let expected = match across {
             "a failure" => (Some(early), Some(PassStage::WalkDone), true),
-            _ => (Some(release), None, across == "a stop"),
+            _ => (Some(release), None, ["a stop", "an end"].contains(&across)),
         };
         let stage = record.pass.expect("an armed tenure's record").stage;
         assert_eq!((record.ask, stage, held()), expected, "{across}");
@@ -1172,6 +1193,56 @@ fn the_stream_check_of_the_next_start_is_refused_where_a_counted_record_stands_w
         assert_eq!(checked(), refused);
         std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
     }
+}
+
+/// The check of a plain cycle looks twice: it lists the kinds of a crash exercise's records, and then asks
+/// each accepted start for the record on its instant. Start 1 was given a payload's instant and its armed
+/// record is gone at the listing, which so names nothing. The record comes to stand between the two looks,
+/// and the look at start 1 reads it: the check refuses the cycle with that record's name, as its listing
+/// would have. A look that asked the start and dropped its answer passed the cycle as one of plain starts.
+/// The controls: with no record on the start's instant the cycle is refused for that start, and with the
+/// record of a start that was given no instant it passes.
+#[test]
+fn the_check_of_a_plain_cycle_refuses_an_armed_record_that_comes_to_stand_between_its_listing_and_its_look_at_the_start()
+ {
+    let (setup, _) = standing();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    started(&dir, &base, 1);
+    let payload = given(&[("INSTANT", Instant::PayloadWrite.word())]).unwrap();
+    let unworded = crashless(&dir, Some(&base)).unwrap_err();
+    assert!(
+        unworded.starts_with("start 1 left neither cell-armed.1 nor cell-given.1"),
+        "{unworded}"
+    );
+    let looks = Rc::new(Cell::new(0));
+    let (counted, held, cycle) = (Rc::clone(&looks), dir.clone(), base.clone());
+    let returning = move |reader: &str| {
+        if reader == "crashless" {
+            counted.set(counted.get() + 1);
+            assert_eq!(Armed::lodged(&held, &cycle, 1, &payload), Ok(()));
+        }
+    };
+    LISTED.with(|hook| *hook.borrow_mut() = Some(Box::new(returning)));
+    let between = crashless(&dir, Some(&base));
+    LISTED.with(|hook| hook.borrow_mut().take());
+    assert_eq!(looks.get(), 1, "the hook runs once, behind the listing");
+    let refused = between.unwrap_err();
+    assert!(
+        refused.starts_with("cell-armed.1 stands: "),
+        "the record that came to stand behind the listing: {refused}"
+    );
+    assert_eq!(
+        crashless(&dir, Some(&base)),
+        Err(refused),
+        "the listing of a later check names the same record in the same words"
+    );
+    std::fs::remove_file(dir.join("cell-armed.1")).unwrap();
+    assert_eq!(Armed::lodged(&dir, &base, 1, &Given::default()), Ok(()));
+    assert_eq!(
+        crashless(&dir, Some(&base)),
+        Ok(()),
+        "a start that was given no instant, by its record"
+    );
 }
 
 /// An owner's watch reads the start it stands behind through the lookup, so the lookup's refusal is the watch's.

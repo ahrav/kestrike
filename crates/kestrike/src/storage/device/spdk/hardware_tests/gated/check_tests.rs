@@ -641,6 +641,12 @@ fn armed(exercise: &Exercise, arm: Option<&str>) -> Exercise {
 /// it refills nothing. The crash exercise's check over the same cycle and the same miss fails it as
 /// `check:missed-fill`. A check with no such refusal runs the cell's check here, which refills the key and
 /// passes the cycle: it prints a passing `RESULT` over the owed miss and leaves a report.
+///
+/// The recovery that lost its own word: with the record on the instant of start 2 taken away, the crash
+/// exercise's check is no result where the owner answers every read, and over the owed key's miss it fails the
+/// cycle as `check:missed-fill` and names the lost word beside the failure. A check that refused the start
+/// ahead of its grading printed no `RESULT` over that miss, and one that dropped the refusal passed the cycle
+/// with no miss.
 #[test]
 fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exercise_s_check_fails()
 {
@@ -682,9 +688,19 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
             let command = (exit, String::from_utf8(out).unwrap());
             (what, command, (over, lines, runs), report)
         });
-        (rows, check_with(exercise, Some(key), 2))
+        let word = record_name("given", 2);
+        let plain = state::read(dir, &word)
+            .unwrap()
+            .expect("the word of start 2");
+        std::fs::remove_file(dir.join(&word)).unwrap();
+        let unworded = (
+            check_with(exercise, None, 2),
+            check_with(exercise, Some(key), 2),
+        );
+        state::publish(dir, &word, plain.as_bytes()).unwrap();
+        (rows, unworded, check_with(exercise, Some(key), 2))
     };
-    let (second, (rows, failing), _) =
+    let (second, (rows, unworded, failing), _) =
         tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
     assert_eq!(second.open, Opened::Warm, "{second:?}");
     for (what, command, missed, report) in rows {
@@ -695,6 +711,19 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
              runs of the cell's check; and the report"
         );
     }
+    let lost = "start 2 left neither cell-armed.2 nor cell-given.2";
+    let ((exit, result, report), proven) = unworded;
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!((exit, &result), (1, &Value::Null), "no miss: {report}");
+    assert!(why.starts_with(lost), "the lost word withholds: {report}");
+    let (exit, result, report) = proven;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "the owed key's miss beside the lost word of start 2: {report}"
+    );
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert!(named.starts_with(lost), "the refusal beside it: {report}");
     let (exit, result, report) = failing;
     assert_eq!(
         (exit, result["ok"].as_bool(), &result["reason_code"]),

@@ -30,7 +30,10 @@ parked: the record is that of a write's hold, behind which the owner served no
 further turn, so what it states of the act is what stood when the kill came. A
 hold at an instant of the capture pass parks nobody and its owner serves on
 behind its record; an interrupted start at such an instant keeps its cycle no
-result, by the rule that stood. Every other branch of
+result, by the rule that stood, where no failure stands ahead of that rule: a
+hit with other bytes, a standing `check:1` or `check:2` and a miss that an
+earlier recovery's record carries and that fails there fail the cycle first.
+Every other branch of
 `in_flight` stays: an answer to an ask, a record of another session and an
 absent record leave the invalidation in flight, a record that names another
 act in flight or counts that invalidation as acknowledged too is no result,

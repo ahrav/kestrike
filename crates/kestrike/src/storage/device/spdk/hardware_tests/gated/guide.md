@@ -541,7 +541,10 @@ the reservation of a cut pass, the look of a refused open behind `late`, the che
 for each accepted start of its cycle, and the zone loop's bound of the tenure's log. A
 start that left neither record, or both, is refused there
 (`start N left neither cell-armed.N nor cell-given.N`), so a start whose record is gone does not read as a
-start that was given no instant. Behind an open of the fixture owner, which lodges neither record, no record
+start that was given no instant. The crash exercise's `check` grades a recovery that lost its own record
+all the same: a miss that its history proves fails the cycle, with the refusal under `refused`, and with no
+such miss the cycle is no result. The check of the reading exercise refuses an armed record that its look at
+a start reads, by that record's name, as its listing does. Behind an open of the fixture owner, which lodges neither record, no record
 is required; the armed record's name is still read there, so an entry that a partial wipe left under another
 launch's digest is refused as another start's. The armed record of the form before this one stated no start;
 each reader refuses it as a record
@@ -2401,9 +2404,12 @@ fail the cycle first.
 `instant-record-worker`, and a tenure with no watch starts none. The owner's serving turn reads no file for the
 watch: at most every 10 ms it hands the worker a look for an ask, and on the turn that takes what the look found
 it makes the record of that turn and hands the worker its line, which the worker writes and syncs unchanged. So
-an answer states one turn, it is written one turn or more behind the look, and a state directory that stalls
-holds up no pick of a completion and no Report; it delays an answer. An order of the pass has its effect on the
-turn that takes the worker's word on the published answer. The record of a hold at an instant of the pass goes
+an answer states one turn, the turn that sampled it: the worker may write it while that turn still runs or any
+number of turns behind it, and a state directory that stalls holds up no pick of a completion and no Report; it
+delays an answer. A fill that the owner acknowledges behind the sampling turn is no owed fill of that answer.
+An order of the pass has its effect on the turn that takes the worker's word on the published answer, which can
+come many turns behind the answer's own, and on no turn that saw the tenure ending or stopped. The record of a
+hold at an instant of the pass goes
 the same way, in one piece with the read of the standing ask. The record of a write's hold is the one that the
 owner's thread writes itself, inside the turn of the hold: the owner parks behind that attempt, so no serving
 turn follows a record of a hold that a reader can see. The name `cell-instant.<ordinal>` has one writer at a
@@ -2420,7 +2426,8 @@ What a verdict of `check` rests on, beside the rules above:
   exits 0, whatever else it could not read. The report states `result`, a null `no_result` and, under
   `refused`, what would have withheld the result: a reuse record that does not read or is refused, a coverage
   that no row backs, an instant that was not reached, an interrupted session that left no record, behind
-  `late` the rules on the owner's record and the settle record, the reservation of a pass that was cut, an
+  `late` the rules on the owner's record and the settle record, the reservation of a pass that was cut, a
+  judged start behind an interrupted start that left no record on its instant, or both, an
   answer below what its fill waited for, and beside a miss that an earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
   ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before.
@@ -2431,8 +2438,9 @@ What a verdict of `check` rests on, beside the rules above:
   session has rows and states `offered` false excuses no miss of that key, as such a record with no act in
   flight excuses none, and the same record with `offered` true excuses the miss as before. The rule reads
   the record of a write's hold alone: a hold at an instant of the capture pass parks nobody, its owner serves
-  on behind its record, and an interrupted start at such an instant keeps its cycle no result, as the next
-  item states.
+  on behind its record, and an interrupted start at such an instant keeps its cycle no result where no failure
+  stands ahead of that rule, as the next item states: a hit with other bytes, a standing `check:1` or
+  `check:2` and a miss that an earlier recovery's record carries fail the cycle first.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant
   of the capture pass, rows that cannot be placed against a record's acknowledged acts, a clean start that
@@ -2712,9 +2720,11 @@ member. One `start` has its effect in a tenure, and one pass runs under it. The 
 journal holds nothing behind the current checkpoint, so an order stands until a fill or an invalidation landed.
 `release` ends the hold: the pass goes on to its end. It goes behind the hold's record, and one that stood as
 the owner began that record is answered and changes nothing. An order has its effect behind the owner's
-published answer, so a later record shows it and the answer does not. The answer to a release that the owner takes
+published answer, on the turn that takes the worker's word on that answer, which can come many turns later; so a
+later record shows it and the answer does not. The answer to a release that the owner takes
 states no stage. Where the answer fails, no pass starts and a hold stands to the tenure's end. An owner that is
-ending takes no order and leaves it unanswered. Behind the ordered pass's end, published or abandoned, no later
+ending takes no order and leaves it unanswered, and an order that it took ahead of its end has no effect where
+the turn that takes the word on its answer saw the end. Behind the ordered pass's end, published or abandoned, no later
 pass starts. No case of this guide sends an order.
 
 **The record.** On the turn of the hold the owner publishes `cell-instant.<ordinal>` with the instant's word and
