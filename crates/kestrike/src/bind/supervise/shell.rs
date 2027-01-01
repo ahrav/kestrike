@@ -225,11 +225,11 @@ const PAUSE: Duration = Duration::from_millis(1);
 /// reads again. Its status pipe waits at neither end and takes a frame whole or refuses it: a frame the
 /// child sends meanwhile stands in the pipe until the loop takes it, and a frame that a full pipe refuses
 /// is not offered again by the owner's relay (ONE-FRAME-A-WRITE of `frames`). A stop request that comes
-/// during the wait is read behind it, as much later, a fortieth of the 40 s behind which the supervisor's
-/// unit ends a supervisor that has not stopped. The wait stands inside the start bound of the policy
-/// ([`START_US`], 10 s up to the receipt of a start's first status), of which it takes a tenth at the most,
-/// and it is as long as the policy's first backoff, so a read that stays out lengthens a restart by no
-/// more than one such backoff.
+/// during the wait is read behind it, as much later. The unit kills a supervisor that still runs 150 s
+/// behind a stop request (`TimeoutStopSec`), and this wait takes at most 1 s of them. The wait stands
+/// inside the start bound of the policy ([`START_US`], 10 s up to the receipt of a start's first status),
+/// of which it takes a tenth at the most, and it is as long as the policy's first backoff, so a read that
+/// stays out lengthens a restart by no more than one such backoff.
 pub const IMAGE_WAIT: Duration = Duration::from_secs(1);
 /// The reads of a child's standard output, and of its status pipe, in one turn of the loop.
 const READS: usize = 4;
@@ -878,7 +878,10 @@ impl Shell<'_> {
                 let written = (self.record).status(running, at_us, told, shard);
                 self.noted(written, "status");
             }
-            let output = self.core.step(Event::status(&status));
+            let output = self.core.step(Event::Status {
+                incarnation: running,
+                served: status.served(),
+            });
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
             if output.is_some() {
@@ -923,7 +926,6 @@ impl Shell<'_> {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
                 let served = matches!(self.core.state(), State::Running { served: true, .. });
-                let served = served || self.volumes.served();
                 let keeps = (self.program.exited)(code, Some(Ended::Fault)).label;
                 let keeps = keeps == Some(Ended::Fault);
                 self.faulted = (self.faulted).behind((exited.label, exited.planned), served, keeps);

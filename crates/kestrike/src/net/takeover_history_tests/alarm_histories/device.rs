@@ -7,6 +7,7 @@
 //! that took an exit request and resumed it in place ahead of a stall; a block whose write, the first or the
 //! last that its retries hold, fails on the turn in which a failed Report closes the window; and a device whose
 //! queue turns each submission of a Report away.
+//! A read that is pending while the device answers nothing ends by the owner's refusal once the device answers again.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -730,6 +731,33 @@ fn a_read_sent_once_a_stalled_device_answers_again_is_served_under_the_same_tenu
         let complete = (Fetched::Complete, Decider::Owner, true);
         assert_eq!(read, complete, "{stall:?}: the read");
     }
+}
+
+/// A read asked behind a `report-timeout` status stays pending for a Report period of the stall. Once the device
+/// answers again, the owner ends it with `OwnerUnavailable` and none of its bytes, and the next read returns the
+/// same object's bytes.
+#[test]
+fn a_read_pending_through_a_stall_ends_by_the_owners_refusal_once_the_device_answers_again() {
+    tenure(4, |tenure| {
+        tenure.statuses(2);
+        tenure.set_stall(Some(Stall::Silent));
+        let stalled = tenure.statuses(WINDOW_US / STATUS_US);
+        let closed = stalled.last().expect("a status of the stall");
+        assert_eq!(closed.refusal, Some(Refusal::ReportTimeout));
+        let mut get = tenure.ask(WINDOW_US);
+        for _ in 0..PERIOD_US / ROUND_US {
+            tenure.serving.step();
+            let ended = tenure.serving.observe(tenure.world, &mut get);
+            assert!(ended.is_none(), "the read ended inside the stall");
+        }
+        tenure.set_stall(None);
+        let refused = Fetched::Failed(Status::OwnerUnavailable);
+        let held = (refused, Decider::Owner, false);
+        assert_eq!(tenure.answered(&mut get), held, "the pending read");
+        let mut next = tenure.ask(WINDOW_US);
+        let complete = (Fetched::Complete, Decider::Owner, true);
+        assert_eq!(tenure.answered(&mut next), complete, "the next read");
+    });
 }
 
 /// The status at the row's number is the last one of the shorter stall. Through it the page's row has not fired,

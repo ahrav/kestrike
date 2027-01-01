@@ -1089,6 +1089,7 @@ impl<'c> Fleet<'c> {
             // and the outgoing host may wait for it as the standby a designation names.
             let dies = self.config.scenario.handoff_fault()
                 == Some(super::handoff_faults::HandoffFault::TargetDies)
+                && super::handoff_faults::STORELESS.get().is_none()
                 && self.waves.fault.borrow().armed.is_some();
             if let Some(member) = self.member_of(crate::failover::sim::host(transfer.to))
                 && dies
