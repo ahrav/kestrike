@@ -5,6 +5,9 @@ use super::SlotState;
 use super::StorageCharges;
 use super::StorageConfig;
 use super::completed::Completed;
+pub(crate) use super::coverage_replay_tests::{
+    Names as CoverageNames, Replay as CoverageReplay, Step as CoverageStep,
+};
 use super::device::sim::{Capture, Captured, Event};
 use super::device::{BufferArena, CommandToken, DeviceRange, Operation};
 use super::layout::IO_UNIT;
