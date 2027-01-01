@@ -2608,11 +2608,13 @@ fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     // ten minutes, and the case ends the first two sweeps itself by their
     // release files, which the fake answers with its scripted exit. It
     // writes both files once the first sweep has started, so the second
-    // sweep returns before the case reads its start line. A runner that
-    // waits for the stint behind either exit, in whatever phase and with
-    // or without a word of it in its records, starts no further sweep
-    // within the harness's wait. That wait is the harness's own, a
-    // minute, and no ceiling on the runner's saves and reads.
+    // sweep returns as soon as it starts and need not be alive when the
+    // case reads its start line: the case signals no sweep and needs none
+    // alive. A runner that waits for the stint behind either exit, in
+    // whatever phase and with or without a word of it in its records,
+    // starts no further sweep within the harness's wait. Each of the two
+    // steps has that wait to itself, a minute, and it is no ceiling on
+    // the runner's saves and reads.
     let accepted = Case::new("exits-accepted");
     let build = accepted.build("one");
     accepted.assign(&build, &["a"], 600);
@@ -2625,7 +2627,10 @@ fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     });
     accepted.script("sweep.release.0", "");
     accepted.script("sweep.release.1", "");
-    accepted.wait_for("a sweep behind each accepted exit", |case| {
+    accepted.wait_for("a sweep behind the exit of 0", |case| {
+        case.events("sweep", "start").len() >= 2
+    });
+    accepted.wait_for("a sweep behind the exit of 1", |case| {
         case.events("sweep", "start").len() >= 3
     });
     stop(runner);
