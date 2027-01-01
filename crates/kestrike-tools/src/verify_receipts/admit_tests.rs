@@ -142,9 +142,11 @@ fn a_record_of_the_wrong_shape_gives_the_declaration_no_test_and_stays_for_the_a
 }
 
 /// The inventory that the strict read admitted names the lanes of the filter, of the declaration
-/// and of the judgments. A file written again behind that read, ahead of the selector's check,
-/// lends them no lane: where it holds another lane as a fuzz lane, or a fuzz lane as a test lane,
-/// the checkout reads as under the first file alone. Each bare record of a fuzz lane stays
+/// and of the judgments. Another inventory stands at the path for the preliminary read ahead of
+/// that read, and again behind it, ahead of the selector's check. It
+/// lends the checkout no lane: where it holds another lane as a fuzz lane, or a fuzz lane as a test
+/// lane, the checkout reads as under the strict read's file alone, so the value of either other
+/// read in the place of the strict one fails here. Each bare record of a fuzz lane stays
 /// admitted, and a bare record of a test lane gives the declaration no refusal and stays for the
 /// admission.
 #[test]
@@ -156,13 +158,17 @@ fn the_inventory_the_strict_read_admitted_alone_names_the_lanes() {
     let bare = r#"{"id": "bare", "property": "p", "transition": "t", "invariant": "i", "job": "campaigns", "tests": [], "controls": [], "reference": "r"}"#;
     let catalog = catalog_with(&[bare]);
     for (lane, target) in [("campaigns", None), ("fuzz-smoke", Some("kestrike"))] {
-        let scratch = planted(&text(INVENTORY), &catalog);
-        let again = inventory_with(lane, target);
+        let other = inventory_with(lane, target);
+        let scratch = planted(&other, &catalog);
+        let admitted = |file: &Path| {
+            fs::write(file, text(INVENTORY)).expect("the inventory is written ahead of the read");
+            bounded(file, READ_BYTES)
+        };
         let swapped = |document, inventory: &Path, registry: &Path, catalog: &Path| {
-            fs::write(inventory, &again).expect("the inventory is written again");
+            fs::write(inventory, &other).expect("the inventory is written again");
             read_committed(document, inventory, registry, catalog)
         };
-        let read = Checkout::read_through(&scratch.0, READ_BYTES, swapped);
+        let read = Checkout::read_through(&scratch.0, admitted, swapped);
         let read = read.unwrap_or_else(|fault| panic!("{lane}: {fault}"));
         assert_eq!(read.fuzz, committed.fuzz, "{lane}");
         assert_eq!(read.qualified, committed.qualified, "{lane}");
@@ -179,9 +185,11 @@ fn the_inventory_the_strict_read_admitted_alone_names_the_lanes() {
 /// reading the catalog of `other`.
 fn apart<'a>(strict: &'a Scratch, other: &Scratch) -> Checkout<'a> {
     let other = other.0.join(CATALOG);
-    let read = Checkout::read_through(&strict.0, READ_BYTES, |document, inventory, registry, _| {
-        read_committed(document, inventory, registry, &other)
-    });
+    let read = Checkout::read_through(
+        &strict.0,
+        |file| bounded(file, READ_BYTES),
+        |document, inventory, registry, _| read_committed(document, inventory, registry, &other),
+    );
     read.expect("the scratch top reads")
 }
 
@@ -250,10 +258,14 @@ fn an_inventory_the_selector_s_reader_refuses_ends_the_strict_read_with_the_read
     );
     let length = u64::try_from(twice.len()).expect("the text's length is a bound");
     let under = length - 1;
+    let within = |bound| {
+        let reader = |file: &Path| bounded(file, bound);
+        crash_of(Checkout::read_through(&regular.0, reader, read_committed))
+    };
     let crashes = [
         crash_of(Checkout::read(&regular.0)),
-        crash_of(Checkout::read_through(&regular.0, length, read_committed)),
-        crash_of(Checkout::read_through(&regular.0, under, read_committed)),
+        within(length),
+        within(under),
     ];
     let refused = format!(
         "Crash: unreadable {0}: unreadable input {0}: over {under} bytes",
