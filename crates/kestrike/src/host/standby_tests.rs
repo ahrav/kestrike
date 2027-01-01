@@ -6094,7 +6094,8 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
 /// The expected status takes its part from the report's own constant, so the entry taken from the cell is also read by
 /// itself: no tenure, and each field of its recovery part absent, the count of attempts among them.
 /// Where the write did not commit, the record still names the handoff's target, which raises its `E` here before the
-/// next wait. That wait's status carries the unknown write at the target the takeover aimed at, and not at the raised
+/// next wait. The recovery status that the first wait left keeps the whole target the takeover aimed at, its owner
+/// among it. The next wait's status carries the unknown write at the target the takeover aimed at, and not at the raised
 /// one, and the row fires once over its entry; the wait takes the shard over in the record at the fence's mark, with no
 /// nomination, and reruns on its own holder as the second attempt. Where the write committed, the record names the
 /// former owner, and its restart acquires the tenure as the second attempt; the row fires once over an entry of the
@@ -6225,6 +6226,14 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
             continue;
         }
 
+        // The recovery status keeps the whole target that the takeover aimed at, C at `E = 6`. The next wait's entry
+        // shows that target's `g` and `2E` alone, so its owner is read here, ahead of that wait.
+        let kept = waited.status.takeover(0).map(|(_, target)| target);
+        assert_eq!(
+            kept.map(|target| (target.generation, target.owner, target.attempts)),
+            Some((witness.target.generation, c_host(), 6)),
+            "{arm}: the target that the recovery status kept"
+        );
         target_raises(&store);
         let (next, published) =
             former_owner_waits(&store, &registry, waited.status, sampled, &|| None);
