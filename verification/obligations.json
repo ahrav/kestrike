@@ -18213,8 +18213,12 @@
         "native::registration_tests::one_container_mapping_covers_an_arena_of_one_backing_page",
         "native::registration_tests::one_container_mapping_covers_an_arena_of_three_backing_pages"
       ],
-      "controls": [],
-      "no_control": "A disposable source patch, not a compiled control: the registration maps only one backing page. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, native::registration_tests::one_container_mapping_covers_an_arena_of_three_backing_pages passed unpatched and failed with the patch at crates/kestrike/src/native/registration_tests.rs:2438: `the mapping's length is the arena's whole extent of 3 pages` read 2,097,152 bytes for 6,291,456.",
+      "controls": [
+        {
+          "test": "native::registration_tests::negative_control_a_container_mapping_of_only_the_first_page",
+          "violation": "the mapping's length is the arena's whole extent"
+        }
+      ],
       "reference": "the arena's base and extent read from its registration hold before registering, against the ranges the registration tests' DmaPort fake recorded"
     },
     {
