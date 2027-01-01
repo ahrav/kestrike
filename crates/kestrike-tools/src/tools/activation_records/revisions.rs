@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::command::{Entry, commit, launched, revision, stored_bytes};
+use super::command::{Entry, commit, launched, line, revision, stored_bytes};
 use super::form::REVISION;
 use super::runbook::header_revision;
 use crate::environ::Environ;
@@ -65,11 +65,39 @@ fn directory(environ: &Environ, commit: &str) -> Result<Vec<u8>, String> {
     stored_bytes(environ, &listing)
 }
 
+/// `refusal` is the line that refuses the runbook `path`, whose header table reads `before` at the
+/// commit `base` and `after` at the head, or `None` where the head's revision stands above the
+/// base's. [`line`] cuts it here, so a long content of a row is held for one runbook at a time.
+fn refusal(
+    path: &[u8],
+    base: &str,
+    before: Result<u64, String>,
+    after: Result<u64, String>,
+) -> Option<String> {
+    let above = match (&before, &after) {
+        (_, Err(_)) => false,
+        (Err(_), Ok(_)) => true,
+        (Ok(before), Ok(after)) => after > before,
+    };
+    if above {
+        return None;
+    }
+    let [before, after] = [before, after].map(|side| match side {
+        Ok(number) => format!("`{REVISION}` reads {number}"),
+        Err(reason) => reason,
+    });
+    let path = String::from_utf8_lossy(path);
+    Some(line(&format!(
+        "{path}: at the head {after}, and at the base {base} {before}; a changed runbook reads a \
+         number above its base's"
+    )))
+}
+
 /// `raised` holds each runbook that the commits of `base` and `head` both hold, with other bytes,
-/// to a revision at the head above the one at the base. It returns the pass's line, or one
-/// refusal for each runbook whose revision at the head is equal, lower or no number. A runbook
-/// that gives no number at the base admits every number at the head. It holds the bytes of one
-/// runbook at the two commits at a time, each within the bound of [`Entry::blob`].
+/// to a revision at the head above the one at the base. It returns the pass's sentence, or the
+/// [`refusal`] of each runbook whose revision at the head is equal, lower or no number, a line each.
+/// A runbook that gives no number at the base admits every number at the head. It holds the bytes of
+/// one runbook at the two commits at a time, each within the bound of [`Entry::blob`].
 ///
 /// # Errors
 ///
@@ -80,7 +108,7 @@ pub(super) fn raised(
     top: &Path,
     base: &OsStr,
     head: &OsStr,
-) -> Result<Result<String, Vec<String>>, String> {
+) -> Result<Result<String, String>, String> {
     refuse_ignored_sigchld()?;
     let (base, head) = (revision("--base", base)?, revision("--commit", head)?);
     let launch = launched(top)?;
@@ -94,7 +122,7 @@ pub(super) fn raised(
     }
     let (at_base, at_head) = (directory(environ, &base)?, directory(environ, &head)?);
     let (at_base, at_head) = (runbooks(&at_base)?, runbooks(&at_head)?);
-    let (mut changed, mut refusals) = (0_usize, Vec::new());
+    let (mut changed, mut refusals) = (0_usize, String::new());
     for (path, before) in at_base {
         // One object is one text: a change of the entry's mode alone leaves the bytes.
         let Some(after) = at_head.get(path).filter(|it| it.object != before.object) else {
@@ -103,23 +131,7 @@ pub(super) fn raised(
         changed += 1;
         let before = reading(&before.blob(environ, &base)?);
         let after = reading(&after.blob(environ, &head)?);
-        let above = match (&before, &after) {
-            (_, Err(_)) => false,
-            (Err(_), Ok(_)) => true,
-            (Ok(before), Ok(after)) => after > before,
-        };
-        if above {
-            continue;
-        }
-        let [before, after] = [before, after].map(|side| match side {
-            Ok(number) => format!("`{REVISION}` reads {number}"),
-            Err(reason) => reason,
-        });
-        let path = String::from_utf8_lossy(path);
-        refusals.push(format!(
-            "{path}: at the head {after}, and at the base {base} {before}; a changed runbook \
-             reads a number above its base's"
-        ));
+        refusals.extend(refusal(path, &base, before, after));
     }
     if refusals.is_empty() {
         Ok(Ok(format!(
@@ -129,3 +141,7 @@ pub(super) fn raised(
         Ok(Err(refusals))
     }
 }
+
+#[cfg(test)]
+#[path = "revisions_tests.rs"]
+mod tests;

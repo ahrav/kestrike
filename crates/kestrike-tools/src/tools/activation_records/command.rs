@@ -274,7 +274,7 @@ fn brief(sentence: &str) -> String {
 }
 
 /// `line` is the tool's line for `sentence`, cut by [`brief`].
-fn line(sentence: &str) -> String {
+pub(super) fn line(sentence: &str) -> String {
     format!("{NAME}: {}\n", escaped(&brief(sentence)))
 }
 
@@ -339,10 +339,7 @@ fn checked(
 fn compared(top: &Path, base: &OsStr, rev: &OsStr) -> (u8, String, String) {
     match raised(top, base, rev) {
         Ok(Ok(pass)) => (0, format!("{pass}\n"), String::new()),
-        Ok(Err(refusals)) => {
-            let refusals = refusals.iter().map(|refusal| line(refusal));
-            (1, String::new(), refusals.collect())
-        }
+        Ok(Err(refusals)) => (1, String::new(), refusals),
         Err(reason) => {
             let refusal = line(&format!("the revisions are unread: {reason}"));
             (2, String::new(), refusal)
