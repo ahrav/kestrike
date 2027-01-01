@@ -1188,8 +1188,8 @@ impl Custody {
 
     /// The reset a release owes the claimed function behind the claim's stop, by what the readings of the port showed. `registers` opens the device registers of the port at the claimed address.
     ///
-    /// - Control shown: [`Claimed::reset`] through those registers, read back. The control shown is the last reading the start made of the port; where no port answers at the address when `registers` looks it up, the lookup fails and the release holds.
-    /// - No control shown: no port of the start's environment holds the function, so nothing resets it. This writes nothing, does not call `registers` and fails, also over a function whose bus mastering reads off with no request pending: the claim stands on a function the environment was allowed, and a register that reads quiet does not show that the device writes no more. It reads no log: a log that lacks the line of a probe does not show that no driver called the function.
+    /// - Control shown: [`Claimed::reset`] through those registers, read back. The control shown is that of the last reading of the port that decided, since a reading that failed changes nothing; where no port answers at the address when `registers` looks it up, the lookup fails and the release holds.
+    /// - No control shown: no port of the start's environment is shown to hold the function, so nothing resets it. This writes nothing, does not call `registers` and fails, also over a function whose bus mastering reads off with no request pending: the claim stands on a function the environment was allowed, and a register that reads quiet does not show that the device writes no more. It reads no log: a log that lacks the line of a probe does not show that no driver called the function.
     ///
     /// # Errors
     ///

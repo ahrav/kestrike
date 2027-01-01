@@ -3,12 +3,13 @@
 A start whose caller claimed its network function, as a hosted start
 does, and that is refused behind a live environment with no port
 attached resets that function through the port of its environment that
-holds it, and reads the reset back. The reset stands at the stage
-`PortStop`, behind the claim's stop and ahead of the registration's
+holds it, and reads the reset back, where its release reaches the stage
+`PortStop`. The reset stands at that stage, behind the claim's stop and
+ahead of the registration's
 undo, the caller's detach, the environment's finish and the arena's
 release: `Start::stop_allowed` in `crates/kestrike/src/native/bringup.rs`
 asks `Stages::reset_function` behind `Stages::stop_function`. Four
-refusals reach that stage: the registration's, the caller's attach, the
+refusals can reach that stage: the registration's, the caller's attach, the
 port's attach, and an environment that a refused page hold left live
 and not ready.
 
@@ -26,7 +27,8 @@ The release judges two shapes (`Custody::reset`):
   shows of a probe: the release reads no log.
 
 So under a claim no release goes on from that stage without a reset
-read back. A held release undoes, finishes and unmaps nothing, arms no
+read back. A release held at `PortStop` undoes, finishes and unmaps
+nothing, arms no
 teardown watchdog and asks nothing of the supervisor. The start's
 caller reads the hold, as it reads a claim's stop that is not shown.
 
@@ -43,9 +45,11 @@ one that no driver called, and a log that lacks the line of a probe
 does not show that no driver called the function.
 
 What it costs: a start whose claimed function has no port and reads bus
-mastering off now ends held in every case, where it returned its
-refusal before. A start whose function has a port and shows no reset
-ends held as well. A hosted start that ends held is contained, and its
+mastering off now ends held in every case, where before it could return
+its refusal on a valid read of bus mastering off with no request
+pending. A start whose function has a port and shows no reset
+ends held as well. A hosted start whose release is held at `PortStop`
+is contained, and its
 thread parks for the life of the process; the words of its notice are
 unchanged and name the clear and the pending request, not the reset. A
 refused start that a port lets reset makes the reset's reads and its
@@ -75,5 +79,6 @@ Rejected:
   released with no reset.
 - The rule that the stop of a start which claimed nothing has for a
   host with an IOMMU, under which a probed function with no port is
-  read and not held. It gives memory back behind a card with no reset
-  shown.
+  read, and not held where the read is valid and shows bus mastering off
+  with no request pending. It gives memory back behind a card with no
+  reset shown.

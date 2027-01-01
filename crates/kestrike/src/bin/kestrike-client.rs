@@ -769,7 +769,7 @@
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
 //! killed. A start refused at its registration or its port's attach, or
-//! whose environment refused behind an initialization that returned, is
+//! whose environment a refused page hold left live and not ready, is
 //! asked for that stop inside its release, ahead of everything the
 //! release gives back, and behind it for the function's reset, read
 //! back through the port that holds it: a clear alone ends no such

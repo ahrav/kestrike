@@ -173,10 +173,11 @@ extern "C" {
  * enables and resets the function, and touched no function.
  * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
  * initialization, or the function's bus mastering read off with no
- * request of its own pending: by the library's own clear and the
- * function's reset, each read back, where
+ * request of its own pending: by the library's own clear read back where
  * that initialization returned and the start then refused its
- * environment, and otherwise by reads where the library made no write.
+ * environment, with the function's reset read back as well where that
+ * refusal is a page hold that left the environment live and not ready,
+ * and otherwise by reads where the library made no write.
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
@@ -198,10 +199,10 @@ extern "C" {
  * of the process, and returns its stage's number too: the number does not
  * show that such a release ended, and it does not show that native memory
  * was released. A release held at the port's stop behind a refused
- * registration, a refused port's attach or an environment that refused
- * behind its initialization is no such return: that start ends held and
- * returns KESTRIKE_START_CONTAINED, and the host then wants a reboot by
- * a platform reset. A function whose bus mastering reads off can still hold
+ * registration, a refused port's attach or a refused page hold that
+ * left the environment live and not ready is no such return: that start
+ * ends held and returns KESTRIKE_START_CONTAINED, and the host then wants
+ * a reboot by a platform reset. A function whose bus mastering reads off can still hold
  * what a probe programmed into it: a number shows what the function does
  * now, and nothing of what its next user finds programmed. A later start
  * in the process may return KESTRIKE_START_STARTED.
@@ -957,11 +958,14 @@ uint32_t kestrike_version(void);
  *                               initialization, or the network function's
  *                               bus mastering read off with no request of
  *                               its own pending: by the library's own
- *                               clear and the function's reset, each
- *                               read back, where that initialization
+ *                               clear read back where that initialization
  *                               returned and the start then refused its
- *                               environment, and otherwise by reads where
- *                               the library made no write. Where neither
+ *                               environment, with the function's reset
+ *                               read back as well where that refusal is
+ *                               a page hold that left the environment
+ *                               live and not ready, and otherwise by
+ *                               reads where the library made no write.
+ *                               Where neither
  *                               holds, the call returns
  *                               KESTRIKE_START_CONTAINED
  *     KESTRIKE_START_STAGE_REGISTRATION through
@@ -1050,7 +1054,7 @@ uint32_t kestrike_version(void);
  * once. Behind either it reads the function's Transactions Pending bit
  * until it reads clear, at most 100 times, 10 ms apart. Inside the
  * release of a start that its registration or its port's attach refuses,
- * or whose environment refused behind an initialization that returned,
+ * or whose environment a refused page hold left live and not ready,
  * it then resets the function through that port and reads the reset
  * back, ahead of everything the release gives back: a clear alone
  * returns no such start, and a function that is quiet and has no port

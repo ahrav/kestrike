@@ -61,7 +61,8 @@
 //! attach or its port's attach refuses, or whose environment a refused
 //! page hold left live and not ready, has the function shown stopped,
 //! and then reset through its port with the reset read back,
-//! inside its release, at the port's stop stage, ahead of everything the
+//! inside its release, at the port's stop stage, where the release
+//! reaches that stage, ahead of everything the
 //! release gives back, or its release is held there, as it is where no
 //! port of the environment holds the function. Where the start
 //! ends otherwise at or behind its environment's native
@@ -852,7 +853,8 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// Under that claim a start that its registration, its caller's attach or
 /// its port's attach refuses, or whose environment a refused page hold
 /// left live and not ready, is asked for the function's stop inside the
-/// bring-up's release, at the port's stop stage, and behind it for the
+/// bring-up's release, at the port's stop stage, where that release
+/// reaches the stage, and behind it for the
 /// function's reset, read back, ahead of everything that
 /// release gives back, and a stop or a reset that is not shown holds the
 /// release there, as does a function that no port of the environment

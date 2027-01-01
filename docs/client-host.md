@@ -399,7 +399,7 @@ A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt,
 quit end no park, and neither does SIGTERM, which its guard holds.
 
 A start that its registration or its port's attach refuses, or whose
-environment refuses behind an initialization that returned, has its network
+environment a refused page hold left live and not ready, has its network
 function shown stopped, and then reset through its port with the reset read
 back, ahead of everything its release gives back. A clear of bus mastering
 alone returns no such start. Where
