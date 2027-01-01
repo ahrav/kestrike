@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::bringup::{
@@ -55,7 +55,7 @@ use super::registration::{
 use super::registration_tests::{
     Call, Fake, PinScript, Recorder, new_arena, ready, register, watchdog,
 };
-use super::watchdog::{Supervisor, Watchdog};
+use super::watchdog::{self, Supervisor, Watchdog};
 use super::watchdog_tests::{self, scripted};
 use super::wire::{Station, Wire, WireError};
 use crate::bind::{Host, Mappings, NvmeBinding, OwnerLock, VFIO};
@@ -126,7 +126,7 @@ const DOWN: [(ReleaseStage, Stage); 12] = [
     (ReleaseStage::ArenaRelease, Stage::Arena),
 ];
 
-/// A stop the script is called for in a release. Each records, at its own call, whether a teardown watchdog was armed and running by then ([`Script::stops`]).
+/// A stop the script is called for in a release. Each records, at its own call, what it reads of the release's teardown watchdog by then ([`Script::stops`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StopCall {
     /// The burst's hand-back.
@@ -141,6 +141,19 @@ pub(super) enum StopCall {
     Driver,
     /// The claim's own stop of its network function.
     Claim,
+}
+
+/// What a scripted stop reads of the teardown watchdog at its own call, from the watchdog's own state and not from what its arm returned. A stop of a release whose watchdog's thread started reads `Running` or `Expired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Watched {
+    /// The start in hand holds no watchdog: it asked for none by then, or its arm was refused.
+    Absent,
+    /// The deadline runs: neither expired nor ended.
+    Running,
+    /// The deadline's expiry is decided, by the watchdog's worker or by a check of the release.
+    Expired,
+    /// The deadline ended with no expiry decided, at the final checkpoint or at the watchdog's drop. A watchdog whose state went with it at its drop, as one on the real clock, reads so whatever it decided. A stop that reads this stands behind its release's watch.
+    Ended,
 }
 
 /// One call a start made on its stages or on the caller's stage.
@@ -226,6 +239,8 @@ pub(super) enum Plant {
     UnprovenDrop,
     /// The port's driver does not return from its stop until the case lets it go ([`Script::in_stop`]), and the scripted clock passes the teardown watchdog's deadline inside that stop, where a watchdog stands by then.
     StalledStop,
+    /// The caller's stop refuses, and the port's driver, which the port's drop then stops, stays in that stop as under [`Plant::StalledStop`], with the scripted clock passed inside it where a watchdog's deadline runs by then.
+    StalledDrop,
     /// The script builds the header pool over the caller's device id.
     ForeignPool,
     /// The caller's stop returns a proof from another registration's device lease.
@@ -349,6 +364,9 @@ impl Steps {
 
 pub(super) type Watch = Box<dyn Fn(Step)>;
 
+/// A weak reference to a watchdog's locked state and its condvar ([`watchdog::Shared`]).
+type WatchdogState = std::sync::Weak<(Mutex<watchdog::State>, Condvar)>;
+
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
 pub(super) struct Script {
@@ -414,7 +432,7 @@ pub(super) struct Script {
     pub(super) kept: KeptLog,
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`] and [`Plant::StalledStop`].
+    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`], [`Plant::StalledStop`] and [`Plant::StalledDrop`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
@@ -423,12 +441,14 @@ pub(super) struct Script {
     allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
-    /// A case's hold of the scripted port's driver inside its stop under [`Plant::StalledStop`], on the thread that stops the port: the driver answers once the hold returns.
+    /// A case's hold of the scripted port's driver inside its stop under [`Plant::StalledStop`] and [`Plant::StalledDrop`], on the thread that stops the port: the driver answers once the hold returns.
     pub(super) in_stop: RefCell<Option<Box<dyn FnMut()>>>,
-    /// Whether the stages armed a teardown watchdog for the release, so that one is armed and running. An arm that failed leaves this unset.
-    watched: Cell<bool>,
-    /// The stops the script was called for, in order, each with what it read at its own call: whether a teardown watchdog was armed and running by then.
-    pub(super) stops: RefCell<Vec<(StopCall, bool)>>,
+    /// The state of the teardown watchdog the stages armed for the start in hand, which each scripted stop reads at its own call. A weak reference, so the script keeps no watchdog's state alive and counts as no holder of it. An arm that failed leaves none.
+    watchdog: RefCell<Option<WatchdogState>>,
+    /// The stops the script was called for, in order, each with what it read of the teardown watchdog at its own call.
+    pub(super) stops: RefCell<Vec<(StopCall, Watched)>>,
+    /// The platform log of the arena of the start in hand, for a case's hold inside a scripted stage to hand to the case's own thread.
+    pub(super) memory: RefCell<Option<Log>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -474,10 +494,27 @@ impl Script {
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
     }
 
-    /// Records `stop` with what it reads at this call: whether a teardown watchdog is armed and running.
+    /// Records `stop` with what it reads of the teardown watchdog at this call.
     fn stop(&self, stop: StopCall) {
-        let watched = self.watched.get();
+        let watched = self.watched();
         self.stops.borrow_mut().push((stop, watched));
+    }
+
+    /// The teardown watchdog of the start in hand as its own state reads now. The two reads take the state's lock one after the other, in this order: a deadline that ended with no expiry decided takes none later.
+    fn watched(&self) -> Watched {
+        let Some(state) = self
+            .watchdog
+            .borrow()
+            .as_ref()
+            .map(std::sync::Weak::upgrade)
+        else {
+            return Watched::Absent;
+        };
+        match state {
+            Some(state) if watchdog::running(&state) => Watched::Running,
+            Some(state) if watchdog::expired(&state) => Watched::Expired,
+            _ => Watched::Ended,
+        }
     }
 
     /// The scripted clock reaches the teardown watchdog's deadline here, inside the stage ahead of `stage`, where the script plants [`Plant::Expire`] or [`Plant::Cross`] of `stage`: with the expiry published under the first and with the worker left in its wait under the second.
@@ -953,7 +990,8 @@ impl Stages<TestPlatform> for Scripted {
             false => 0,
         };
         let mut at_refused = self.script.at_refused_stop.take();
-        let stalled = self.script.plants(Plant::StalledStop);
+        let stalled = [Plant::StalledStop, Plant::StalledDrop];
+        let stalled = stalled.into_iter().find(|plant| self.script.plants(*plant));
         let mut in_stop = self.script.in_stop.take();
         let script = Rc::clone(&self.script);
         let card = Rc::clone(&self.script.card);
@@ -970,10 +1008,14 @@ impl Stages<TestPlatform> for Scripted {
             .device(Rc::clone(&card))
             .driver_stop(move |_| {
                 script.stop(StopCall::Driver);
-                if stalled {
-                    // The deadline passes with the stop in its driver, where a watchdog stands by then, and the driver answers only once the case's hold returns.
+                if let Some(plant) = stalled {
+                    // The deadline passes with the stop in its driver, where a watchdog stands by then, and the driver answers only once the case's hold returns. Under the stalled drop the case's own wait for the asking shows whether a deadline ran by then.
                     if let Some(clock) = script.deadline.borrow().as_ref() {
-                        assert!(clock.pass(), "the deadline passed inside the port's stop");
+                        let passed = clock.pass();
+                        assert!(
+                            passed || plant == Plant::StalledDrop,
+                            "the deadline passed inside the port's stop"
+                        );
                     }
                     if let Some(hold) = in_stop.as_mut() {
                         hold();
@@ -1298,6 +1340,8 @@ impl Stages<TestPlatform> for Scripted {
         match stage {
             ReleaseStage::ReceivePool => self.script.passes_ahead_of(ReleaseStage::HeaderPool),
             ReleaseStage::HeaderPool => self.script.passes_ahead_of(ReleaseStage::PayloadPool),
+            // The deadline passes at the last pool's return, ahead of the undo's dispatch: the undo is then called and meets the expiry itself.
+            ReleaseStage::PayloadPool => self.expire_ahead_of(ReleaseStage::Undo),
             _ => {}
         }
         Ok(stopped)
@@ -1328,7 +1372,8 @@ impl Stages<TestPlatform> for Scripted {
                 | Plant::ExpireInFinish
                 | Plant::Cross(_)
                 | Plant::Late(_)
-                | Plant::StalledStop,
+                | Plant::StalledStop
+                | Plant::StalledDrop,
             ) => {
                 let (watchdog, clock) = scripted(supervisor);
                 *self.script.deadline.borrow_mut() = Some(clock);
@@ -1339,8 +1384,9 @@ impl Stages<TestPlatform> for Scripted {
                 Watchdog::arm(deadline, supervisor)
             }
         };
-        // The count above rises on a failed arm as well: what a stop reads at its call is whether one is armed.
-        self.script.watched.set(armed.is_ok());
+        // The count above rises on a failed arm as well: what a stop reads at its call is the state of the watchdog the arm returned, where it returned one.
+        let state = armed.as_ref().ok().map(Watchdog::shared);
+        *self.script.watchdog.borrow_mut() = state.as_ref().map(Arc::downgrade);
         armed
     }
 
@@ -1349,7 +1395,6 @@ impl Stages<TestPlatform> for Scripted {
         registration: ArenaRegistration<'a>,
         watchdog: &Watchdog,
     ) -> Result<Unregistered<'a>, Retained<'a>> {
-        self.expire_ahead_of(ReleaseStage::Undo);
         if self.script.down(ReleaseStage::Undo) {
             self.fake.fail(Call::SpdkUnregister, libc::EIO);
         }
@@ -1582,7 +1627,10 @@ impl CallerStage<TestPlatform> for Caller {
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Refused> {
         self.script.stop(StopCall::Caller);
-        if self.script.down(ReleaseStage::CallerStop) || self.script.plants(Plant::UnprovenDrop) {
+        if self.script.down(ReleaseStage::CallerStop)
+            || self.script.plants(Plant::UnprovenDrop)
+            || self.script.plants(Plant::StalledDrop)
+        {
             self.script.late_in(ReleaseStage::CallerStop);
             return Err(Refused);
         }
@@ -1756,12 +1804,13 @@ impl Process {
         }
     }
 
-    /// The stops the script was called for in the last start, in order. Each read at its own call whether a teardown watchdog was armed and running by then, and this fails at the first that read none.
+    /// The stops the script was called for in the last start, in order. Each read the teardown watchdog's state at its own call, and this fails at the first that read another state than a deadline that runs.
     fn watched_stops(&self) -> Vec<StopCall> {
-        let watched = |(stop, watched): &(StopCall, bool)| {
-            assert!(
-                watched,
-                "{stop:?} was called with no teardown watchdog armed"
+        let watched = |(stop, watched): &(StopCall, Watched)| {
+            assert_eq!(
+                *watched,
+                Watched::Running,
+                "{stop:?} was called with no teardown watchdog running"
             );
             *stop
         };
@@ -1821,10 +1870,11 @@ impl Process {
         self.script.log.borrow_mut().clear();
         self.script.reached.borrow_mut().clear();
         self.stages.armed = 0;
-        self.script.watched.set(false);
+        *self.script.watchdog.borrow_mut() = None;
         self.script.stops.borrow_mut().clear();
         let platform = TestPlatform::heap(4096);
         self.memory = Some(platform.log());
+        *self.script.memory.borrow_mut() = Some(platform.log());
         let mut budget = EngineBudget::new(self.limit);
         // The script keeps no mock over the start's arena behind the call, however the call ends.
         let stages = Uncached(&mut self.stages);
@@ -2278,7 +2328,7 @@ fn refused_start(
     assert_eq!(
         stops.iter().any(|stop| staged.contains(stop)),
         stopped,
-        "{stage:?}: the port's stop stage reads at its own call a watchdog armed: {stops:?}"
+        "{stage:?}: the port's stop stage reads at its own call a watchdog whose deadline runs: {stops:?}"
     );
     let mapped = usize::from(stage != Stage::Arena);
     assert_eq!(process.unmaps(), mapped, "{stage:?}: a mapped arena unmaps");
@@ -2634,7 +2684,7 @@ fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>,
         assert_eq!(
             process.watched_stops(),
             stops,
-            "{stage:?}: each stop reads at its own call a watchdog armed"
+            "{stage:?}: each stop reads at its own call a watchdog whose deadline runs"
         );
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
     }
@@ -2762,7 +2812,7 @@ fn stop_in_order(plant: Option<Plant>) {
     let order = order.map(|stop| stops.iter().position(|called| *called == stop));
     assert!(
         order.iter().all(Option::is_some) && order.is_sorted(),
-        "the hand-back, the caller's stop and the port's stop each read at its own call a watchdog armed: {stops:?}"
+        "the hand-back, the caller's stop and the port's stop each read at its own call a watchdog whose deadline runs: {stops:?}"
     );
     let total: usize = charges(PEERS.len()).iter().sum();
     assert_eq!(staged, total, "the stages charged the body's budget");
@@ -3978,18 +4028,30 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: the held arena stays mapped"
         );
         assert_eq!(process.stages.armed, 1, "{plant:?}: one watchdog");
-        // Each stop reads at its own call whether a watchdog is armed: one is, from the hand-back on, on every row but the one whose watchdog cannot start, whose stops run with no watch.
-        let watched = plant != Plant::NoWatchdog;
+        // Each stop reads the watchdog's own state at its own call. On the row whose watchdog cannot start every stop reads none. On every other row a deadline runs from the hand-back on, and a stop reads it expired in one place: where the coordinator's gate held the release ahead of the caller's stop or of the port's, the port is left running and stops as its drop stops it, behind the expiry and ahead of the release's final checkpoint.
         let stops = process.script.stops.borrow().clone();
+        let first = match plant {
+            Plant::NoWatchdog => Watched::Absent,
+            _ => Watched::Running,
+        };
         assert_eq!(
             stops.first(),
-            Some(&(StopCall::Back, watched)),
+            Some(&(StopCall::Back, first)),
             "{plant:?}: the hand-back, the first stage"
         );
+        let unstopped = [ReleaseStage::CallerStop, ReleaseStage::PortStop];
+        let unstopped = unstopped.map(|stage| [Plant::Expire(stage), Plant::Cross(stage)]);
+        let dropped = unstopped.as_flattened().contains(&plant);
+        let (last, ahead) = stops.split_last().expect("the hand-back");
+        let ahead = ahead.iter().chain((!dropped).then_some(last));
         assert!(
-            stops.iter().all(|(_, read)| *read == watched),
+            ahead.into_iter().all(|(_, read)| *read == first),
             "{plant:?}: {stops:?}"
         );
+        if dropped {
+            let expired = (StopCall::Driver, Watched::Expired);
+            assert_eq!(*last, expired, "{plant:?}: the drop's stop: {stops:?}");
+        }
         assert_eq!(process.supervisor.requests(), contained, "{plant:?}");
         assert_eq!(
             process.stages.pci.command() & BUS_MASTER,
@@ -4120,8 +4182,11 @@ fn a_watchdog_due_at_its_arm_holds_the_release_at_its_first_gated_stage_with_no_
     assert_eq!(downs(&log), [back], "the caller's stop is not called");
     assert_eq!(
         *script.stops.borrow(),
-        [(StopCall::Back, true), (StopCall::Driver, true)],
-        "the hand-back and the drop's stop each read a watchdog armed"
+        [
+            (StopCall::Back, Watched::Expired),
+            (StopCall::Driver, Watched::Expired)
+        ],
+        "the hand-back and the drop's stop each read the expiry"
     );
     assert_eq!(process.stages.armed, 1, "one teardown watchdog");
     assert_eq!(process.mapped(), 1, "the arena stays mapped");
@@ -4369,7 +4434,7 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     assert_eq!(process.stages.armed, 1, "the arm is tried once");
     assert_eq!(
         *process.script.stops.borrow(),
-        [(StopCall::Functions, false)],
+        [(StopCall::Functions, Watched::Absent)],
         "the stop of the functions is made with no watch"
     );
     assert_eq!(process.unmaps(), 0);
@@ -4447,7 +4512,7 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     assert_eq!(
         process.watched_stops(),
         [StopCall::Caller, StopCall::Port, StopCall::Driver],
-        "each stop reads at its own call a watchdog armed"
+        "each stop reads at its own call a watchdog whose deadline runs"
     );
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
@@ -4850,8 +4915,11 @@ fn a_caller_s_stop_that_returns_the_port_s_proof_holds_the_release_for_its_own_l
         // The body's own stop of the port stands ahead of the release, and no watchdog is armed by then.
         assert_eq!(
             *process.script.stops.borrow(),
-            [(StopCall::Driver, false), (StopCall::Caller, true)],
-            "{plant:?}: the caller's stop reads at its own call a watchdog armed"
+            [
+                (StopCall::Driver, Watched::Absent),
+                (StopCall::Caller, Watched::Running)
+            ],
+            "{plant:?}: the caller's stop reads at its own call a watchdog whose deadline runs"
         );
         assert_eq!(process.unmaps(), 0, "{plant:?}");
         assert_eq!(process.supervisor.requests(), 0, "{plant:?}");
@@ -4894,7 +4962,7 @@ fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_at_the_und
     assert_eq!(
         process.watched_stops(),
         [StopCall::Functions],
-        "the stop of the functions reads at its own call a watchdog armed"
+        "the stop of the functions reads at its own call a watchdog whose deadline runs"
     );
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.mapped(), 1, "the arena stays mapped");
@@ -4963,7 +5031,7 @@ fn a_caller_s_lease_without_a_stop_proof_holds_the_release_at_the_caller_s_stop(
         assert_eq!(
             process.watched_stops(),
             stops,
-            "{fail:?} {plant:?}: each stop reads at its own call a watchdog armed"
+            "{fail:?} {plant:?}: each stop, the drop's among them, reads at its own call a watchdog whose deadline runs"
         );
         assert_eq!(process.unmaps(), 0, "{fail:?}");
         assert_eq!(process.mapped(), 1, "{fail:?}: the arena stays mapped");
