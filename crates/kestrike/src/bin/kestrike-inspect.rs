@@ -138,8 +138,8 @@ mod clock_probe {
     //! The word takes one of two modes. `--wait-ms <n>` gives a bound, and `--no-wait-bound`, which takes no value
     //! and is refused beside `--wait-ms`, says that the change supplied none. With no bound the word takes one
     //! reading and prints reads 1 and 2 as that reading observed them. `--wait-ms 0` is a bound of zero, the numeric one-shot: one reading,
-    //! which stands. It is the first reading of the word's reader, which sets that reader's floor and is trusted on
-    //! neither target, so the run does not end 0.
+    //! which stands. It is the first reading of the word's reader, which is trusted on neither target, whether or not it
+    //! judges an ordered snapshot and so sets that reader's floor, so the run does not end 0.
     //!
     //! Where
     //! `--wait-ms` is above zero, a reading that ends past it is counted and is no verdict inside the wait, the first
