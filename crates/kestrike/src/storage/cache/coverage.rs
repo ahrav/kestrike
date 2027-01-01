@@ -44,8 +44,11 @@
 //! - ONE-PAGE: a coverage write carries entries of one page, and commits each under the page [`page_of`] gives
 //!   its key for the shard's page count. A [`Placed`] entry holds that page from the entry's hold on, with the
 //!   count it was asked under. [`Carried`] takes placed entries of one page and one count alone, and
-//!   [`Fencing::cover_begin_carried`] writes them under that page once the count is the shard's, so the write asks
-//!   no page again. [`Fencing::cover_begin`] places each of its entries and runs that body.
+//!   [`Fencing::cover_begin_carried`] writes them under that page once the count is the shard's: the one placement
+//!   of an entry, at its hold, routes the entry and each hull of it. [`Fencing::cover_begin`] places each of its
+//!   entries and runs that body. The rule governs placement. The coverage asks [`page_of`] besides wherever it
+//!   reads whether a key's page is saturated, which it does while a page of the shard is saturated: at a lookup
+//!   ([`Coverage::covers`]) and for each entry that its table moves as it grows or drains.
 //! - KEY-INDEX: the thread that issues a page's write or read builds a [`KeyIndex`] from every chunk of the value the
 //!   store returned, from each key to the positions of its chunks, before it records that value's version and chunk
 //!   count, and the reply carries the index to the fencing of that page. A write of keys the page holds takes their
@@ -360,7 +363,8 @@ impl Placed {
 
 /// The entries one page write carries: entries of one page, each placed under one page count.
 /// [`Carried::push`] is the one way in and compares each entry's page and page count with the first entry's, so
-/// a write that reads its page here writes every entry under the page of its key and asks no page again.
+/// a write that reads its page here writes every entry under the page of its key, by the placement the entry
+/// carries.
 #[derive(Debug)]
 pub struct Carried {
     /// The page of the entries and the page count they were placed under; `None` while no entry is held.
@@ -3042,10 +3046,12 @@ impl Fencing {
         self.cover_begin_carried(&carried)
     }
 
-    /// [`Fencing::cover_begin`] for entries that carry their pages, and the body of both: it asks no page.
+    /// [`Fencing::cover_begin`] for entries that carry their pages, and the body of both: the page the entries
+    /// carry routes each entry and each hull that the page's merge makes.
     /// `carried` holds entries of one page, each on the page of its key under the page count it was placed under
     /// ([`Carried::push`]), and the call writes them under that page once it has compared that count with the
-    /// shard's.
+    /// shard's. The table's upkeep asks [`page_of`] on its own account: while a page of the shard is saturated,
+    /// an insertion that grows or drains the coverage's table asks the page of each entry it moves.
     ///
     /// # Errors
     ///
@@ -3094,7 +3100,8 @@ impl Fencing {
         let merged = |entry: Entry, change| match change {
             Change::Entry => {}
             Change::Hull(hull) => {
-                // The hull is of a key of the write's page, so the coverage asks no page for it.
+                // The hull is of a key of the write's page, so it enters the coverage under the page its entry
+                // carries.
                 let hash = coverage.hash(&entry.0);
                 coverage.add_on(page, entry.0, hull, hash);
             }
@@ -3278,7 +3285,8 @@ impl Fencing {
         self.hold_placed(&Placed::new((key, interval), self.coverage.pages));
     }
 
-    /// [`Fencing::hold`] of an entry that carries its page, and the body of both: it asks no page.
+    /// [`Fencing::hold`] of an entry that carries its page, and the body of both: the entry enters the coverage
+    /// under the page it carries. The table's upkeep asks [`page_of`] as [`Fencing::cover_begin_carried`] states.
     ///
     /// # Panics
     ///

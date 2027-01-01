@@ -1,7 +1,7 @@
 //! A held entry carries the page of its key from its hold to its page write ([`Placed`]), and a page write
-//! carries entries of one page alone, each placed under the shard's page count ([`Carried`]). The write places no
-//! entry again, and no hull of one: it refuses an entry of another page, and an entry placed under another page
-//! count, by the words the entry carries, in every build.
+//! carries entries of one page alone, each placed under the shard's page count ([`Carried`]). The write routes
+//! each entry, and each hull of one, by the page the entry carries: it refuses an entry of another page, and an
+//! entry placed under another page count, by the words the entry carries, in every build.
 //!
 //! The keys and their pages are the stored reference vectors of the page function (`placement_tests::VECTORS`):
 //! the all-zero key lies on page 0 of 2 and on page 1 of 3, and the key `0, 1, ..., 31` on page 1 of 2 and on
@@ -134,12 +134,12 @@ fn a_hold_refuses_an_entry_placed_under_another_page_count() {
     fencing.hold_placed(&Placed::new(entry(0), pages(2)));
 }
 
-/// The start of a carried write places no hull either. The page holds [`BOUND`] intervals of the all-zero key
-/// apart, and the tenure holds, unwritten, one interval that contains them, so its coverage holds that one
-/// interval, and the interval the write carries makes no hull there: the page's merge alone makes it, and the hull
-/// enters the coverage under the write's page. The carried entry is placed before the count of page asks is read,
-/// and the start of its write asks none. A hull routed by a new ask of its key's page would enter the coverage on
-/// the same page, and refuse the same versions, at one ask more.
+/// The start of a carried write routes a hull by the write's page as well. The page holds [`BOUND`] intervals of
+/// the all-zero key apart, and the tenure holds, unwritten, one interval that contains them, so its coverage
+/// holds that one interval, and the interval the write carries stands apart from it there: the page's merge
+/// alone makes the hull, and the hull enters the coverage under the write's page. The carried entry is placed
+/// before the count of page asks is read, and the start of its write asks none. A hull routed by a new ask of
+/// its key's page would enter the coverage on the same page, and refuse the same versions, at one ask more.
 #[test]
 fn the_start_of_a_carried_write_asks_no_page_for_a_hull_that_only_the_page_makes() {
     let (mut client, mut fencing) = tenure(2);

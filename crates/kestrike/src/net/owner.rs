@@ -46,7 +46,7 @@ use crate::storage::checkpoint::{StagedCheckpoint, UnitTerms, Units};
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Placed, Withdraw,
 };
-// The cases of this module ask a key's page; the owner itself asks it through `Placed::new` alone.
+// The cases of this module ask a key's page; the owner itself places a key through `Placed::new` alone.
 #[cfg(test)]
 use crate::storage::page_coverage::page_of;
 use crate::storage::store::StoreError;
@@ -7177,7 +7177,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Pair| asker.is_some() && joins(held) && held.asker.is_some();
-        // The hold's one ask of the key's page: the placed entry carries it to the coverage, to the held list and to the page write.
+        // The hold's one placement of its key: the placed entry carries the page to the coverage, to the held list and to the page write. The lookup below asks the key's page once more while a page of the shard is saturated.
         let placed = Placed::new(entry, pages);
         let page = placed.page();
         // HELD-COVERED: The coverage must cover `entry.1.low()` for `entry.0` whenever `held.placed.entry() == entry`.

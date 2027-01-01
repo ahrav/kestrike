@@ -6,7 +6,8 @@ from its hold on. `Placed` of `crates/kestrike/src/storage/cache/coverage.rs`
 is an entry with the page of its key and the page count that page was
 asked under, and its one constructor asks `page_of`. `Carried` holds the
 entries of one page write and takes placed entries of one page and one
-count alone. `Fencing::cover_begin_carried` writes them and asks no page.
+count alone. `Fencing::cover_begin_carried` writes them under the page
+they carry: it places none of them again, and no hull of one.
 `Fencing::cover_begin` and `Fencing::hold` keep their signatures: each
 places its entries and runs the same body as the owner's path, so one
 mechanism stands under both entry points.
@@ -17,8 +18,24 @@ carries and twice for every hold. The safety rule is that a write commits
 an entry under the page of its key for the shard's page count. A page
 that only a hashing constructor can make keeps that rule without a
 second hash, and three assertions of every build compare the words the
-entries carry: one page for a write, and the shard's own page count at
-the write and at the hold.
+entries carry: one page and one page count for a write, and the shard's
+own page count at the write and at the hold.
+
+What this gives is a rule on placement, and no count of every ask of
+`page_of`. A new hold places its entry once. Nothing places that entry
+again to route it: into the coverage, into the held list, into its page
+write, or for a hull that the write's merge makes. Two things still ask
+a key's page behind that placement. Each asks it to read whether the
+key's page is saturated, and only while some page of the shard is:
+
+- A lookup of the coverage (`Coverage::covers`, `Coverage::excludes`).
+  The hold's own lookup of its entry is one, so a hold then asks its
+  key's page a second time, also where the key lies on a page that is
+  not saturated.
+- The upkeep of the coverage's table. An insertion that grows the table
+  or drains the table it replaced asks the page of each entry it moves
+  (`Coverage::advance`) and drops the entries of a saturated page. It
+  routes no entry of the hold or the write that caused it.
 
 What we set aside, and why:
 
@@ -47,12 +64,12 @@ What we set aside, and why:
   32-bit words and the page as two 16-bit words, and such a load waits
   for its stores. The hold hands the entry on by reference, and each
   callee reads it where the hold stored it.
-- The other asks that repeat one for the same key in a call: the
-  coverage's lookups under a saturated page, the repeat of an
-  acknowledged INVALIDATE, and the removal's question for a resident
-  above the invalidated interval. Each stands on a path of its own and
-  would need the page handed through further calls. They stay as they
-  are.
+- The other asks that repeat one for the same key in a call: the two
+  under a saturated page that stand above, the repeat of an acknowledged
+  INVALIDATE (`Fencing::acknowledged_blocks`), and the removal's question
+  for a resident above the invalidated interval (`Coverage::admits_with`).
+  Each stands on a path of its own and would need the page handed
+  through further calls. They stay as they are.
 
 `Coverage::add`, which asks a key's page, is compiled for the test build
 alone, since the hold and the write no longer call it.

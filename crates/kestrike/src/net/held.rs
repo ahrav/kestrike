@@ -268,7 +268,7 @@ impl HeldPairs {
     }
 
     /// The entries the write of `page` carries, and the count of the page's held pairs that write covers. Each
-    /// entry goes in with the page it was placed on at its hold, so the write asks no page.
+    /// entry goes in with the page it was placed on at its hold, and the write routes it by that page.
     pub(super) fn carry(&mut self, page: u16) -> (&Carried, usize) {
         let run = self.write_of(page);
         let count = run.len();
