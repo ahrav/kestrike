@@ -1647,14 +1647,16 @@ the cell's launch over their own units.
 runs the cell's fill beside a watcher of the state directory. Once the cycle's trip record stands, the
 watcher prints `INSTANT <name>`, once. The owner stands at its hold and answers no request, so the cell's
 fill ends at its own limit; behind the printed line the case does not end. A fill whose operations ended
-beside no trip record prints no line and ends with the cell fill's status, or 1 where that is 0: a state
+beside no trip record prints no `INSTANT` line and ends with the cell fill's status, or 1 where that is 0,
+and the cell fill's `FILLED` line can stand ahead of that 1: a state
 that is not reached is no pass. A trip record that stands when the case begins is another fill's: the case
 runs no fill and ends 1. With a state whose hold stands in the cycle's first start (`activation-write`,
 `root-slot-write`) the case runs no fill, since the owner is at its hold. Behind the cycle's trip record
 it publishes the pattern record `cell-pattern` as the cell's fill would, which the cell's check demands of
 an opened owner, and prints the line; it ends 1 beside no trip record, and beside a pattern record that
-stands, since the cycle's fill then ran. Under `control`, and with no instant, the case is the cell's fill
-and prints no line.
+stands, since the cycle's fill then ran. Under `control`, and with no instant, the case is the cell's fill:
+it prints that fill's `FILLED` line and no `INSTANT` line, and `INSTANT` alone is the line an interruption
+waits for.
 
 **What a fill must be for a state to be reached.** The two segment states hold the tenure's first payload
 write as a later segment of a fill's record. A `start` under one of them exits 2 where the metadata and
@@ -1665,7 +1667,7 @@ is more than one write command; every class that it passes is a fill of more tha
 workload file holds every class inside that bound, and the exercise gives
 the key count (`KESTRIKE_CELL_KEYS`). The two header states need a fill of more than one write command as
 well; with a fill of one command no write starts below the one before it, no hold stands, and the fill
-ends 1 ahead of any line.
+ends 1 with no `INSTANT` line.
 
 ## The reading
 

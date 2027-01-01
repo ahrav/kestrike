@@ -23,8 +23,9 @@
 //! - REACHED-AHEAD-OF-LAUNCH: A start that hands its unit a segment state launches nothing where its
 //!   workload cannot reach that state ([`reached`]): it ends 2 ahead of the cell's launch.
 //! - NO-TRIP-FAILS: A fill whose operations ended beside no trip record ends with the cell fill's status, or
-//!   1 for a 0, and a fill of a cycle held in its start that finds no trip record ends 1: each ahead of any
-//!   line. Behind its line the fill does not end by itself.
+//!   1 for a 0, behind the `FILLED` line the cell's fill printed with that 0, and a fill of a cycle held in
+//!   its start that finds no trip record ends 1: each with no `INSTANT` line. Behind its `INSTANT` line the
+//!   fill does not end by itself.
 
 use std::io::Write;
 use std::path::Path;
@@ -332,8 +333,8 @@ impl Drop for Ending<'_> {
 /// `fill_under` is the one composition the command and its cases run: the cycle's fill for the words of
 /// `var`, over the cell's fill `cell`, with `park` called behind a printed line. `stated` reads and rules the
 /// exercise of those words, as the cell's commands do for their caller. It observes the arm's word
-/// once, for the cell's reader and its own. Under `control`, and with no instant, it is the cell's fill and
-/// prints no line.
+/// once, for the cell's reader and its own. Under `control`, and with no instant, it is the cell's fill: it
+/// prints that fill's `FILLED` line and no `INSTANT` line.
 ///
 /// With a state of a fill it refuses, with 1, a cycle whose trip record stands already: the hold came to
 /// stand under no fill of this command's. It then runs `cell` on its own thread beside a watcher, which
