@@ -29,7 +29,8 @@
 //!   registrant file. Last, where the configuration names one owner, it records the session's empty
 //!   watermark, the log's first record, so a `run`
 //!   opens its store session behind a reset on a host that seeds nothing, as a standby's host is. It sends
-//!   the table nothing: the table's records of the volume are the cell's to empty. It keeps the
+//!   the table nothing, and no word of the program removes a record of the table: the next cycle takes a
+//!   table's name that no cycle used. It keeps the
 //!   host key, the assignment and the key file, and it seeds no record; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission: a reset keeps the
 //!   key file the `keys` path names when the reset holds its files and the one under the key file's name
@@ -67,9 +68,9 @@
 //!   done and the log recorded, and so does one that holds the volume's record and no record of the shard,
 //!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time.
 //!   That end shows a volume's record and no record of shard 1, and a volume's record that names another
-//!   shard ends the word so as well: the cell empties the table's records of the volume ahead of the next
-//!   seed only where that record, read first as step 8 of the activation runbook has it, names shard 1
-//!   and the cell is stopped. A `run`
+//!   shard ends the word so as well: no later seed completes such a table, and the cycle takes a table's
+//!   name that no cycle used. Nothing in the program shows a table's name as new: it is the act of whoever
+//!   starts the cycle. A `run`
 //!   over such a table passes its read of the layout and then reruns, since its role read finds no record
 //!   of the shard. No other word seeds: `init` and `reset` write no record of the table.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of

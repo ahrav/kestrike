@@ -300,8 +300,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// volume's create runs ahead of the shard's: a record of the shard that names another owner or volume is
 /// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
 /// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed; a volume's
-/// record that names another shard is refused so as well, so the table's records of the volume are emptied
-/// only where that record, read first, names shard 1 and the cell is stopped; and, with no write behind the create's, a volume's record that is absent or does not read, that
+/// record that names another shard is refused so as well: no later seed completes such a table, and the
+/// cycle takes a table's name that no cycle used; and, with no write behind the create's, a volume's record that is absent or does not read, that
 /// names another shard or layout, that does not hold the one attach of the seed's host alone
 /// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance or to none,
 /// each of which a seed over a standing shard record would otherwise pass; and last a shard's record above

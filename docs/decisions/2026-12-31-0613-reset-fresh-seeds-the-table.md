@@ -18,9 +18,10 @@ shard's record reads `E = 0`, and the host's live attach in it to its instance.
 
 The seed's shard record states the mapping's reach, and a mapping of a
 single reach is seeded only where the build's device acceptance serves
-its kind. The table's records of a volume are the cell's to empty: a
-reset sends the table nothing, and a seed cut between its two creates is
-completed by no later seed.
+its kind. No word of the program removes a record of the table: a
+reset sends the table nothing, a seed cut between its two creates is
+completed by no later seed, and the next cycle takes a table's name that
+no cycle used.
 
 The seed plans the configuration as a start with no record does
 (`Plan::starting`). That plan is one owner's over the whole device, so it

@@ -113,7 +113,7 @@ const USAGE: &str = concat!(
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
-    "behind any panic the process contained; the next start follows a reset\n",
+    "behind any panic the process contained; the next start follows a new cycle\n",
     "  10  the mark of the boot in the state directory ended the start, with no memory of the dataplane ",
     "taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set ",
     "it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed ",
@@ -2534,12 +2534,12 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
             "cycle: a store request failed as unavailable",
         ),
     ];
+    let next = "the next start follows a new cycle under a table's name that no cycle used";
     for (cycle, words) in cycles {
         // The turn that read the end ended the tenure on the fault the end gives.
         let fault = Exit::Fault(words.to_owned());
         assert_eq!(cycle.exit(), fault, "{cycle:?}");
-        let line =
-            format!("ended fault: Fault(\"{words}\"); {words}: the next start follows a reset");
+        let line = format!("ended fault: Fault(\"{words}\"); {words}: {next}");
         assert_eq!(
             told(ended(fault.clone(), None, Cycle::Ended(cycle), None)),
             (9, line)
@@ -2550,14 +2550,14 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
             "{cycle:?}"
         );
         // The client's tally named the end behind a tenure that a stop ended.
-        let line = format!("ended stopped: Stopped; {words}: the next start follows a reset");
+        let line = format!("ended stopped: Stopped; {words}: {next}");
         assert_eq!(
             told(ended(Exit::Stopped, None, Cycle::Ended(cycle), None)),
             (9, line)
         );
     }
     // A cycle whose end is not proven: an exit that unwound, and a retired role that lost its client.
-    let unproven = "cycle: the cycle's end is not proven: the next start follows a reset";
+    let unproven = format!("cycle: the cycle's end is not proven: {next}");
     let unwound = Exit::Rerun(Rerun::Unwound);
     let line = format!("ended rerun: Rerun(Unwound); {unproven}");
     assert_eq!(told(ended(unwound, None, Cycle::Unproven, None)), (9, line));
@@ -4206,7 +4206,7 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             End::Cycle,
         ),
     ];
-    let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
+    let reset = "a device is left in reach of memory; no start follows until an operator has started a new cycle; ";
     for (what, bring_up, end) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(true, || bring_up.unwrap_or_else(unwinds)) {

@@ -491,7 +491,7 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
     let reset = match end {
-        End::Cycle => "no start follows until an operator has made the reset; ",
+        End::Cycle => "no start follows until an operator has started a new cycle; ",
         _ => "",
     };
     match (reach, ends) {
@@ -1249,7 +1249,7 @@ impl<S: Store + Send> Start<'_, S> {
 }
 
 /// A failed clean-up keeps the end of an incarnation that ran. Where none ran, it keeps `End::Cycle`, whose
-/// status 9 requests a reset, and returns `End::Failed` for every other end.
+/// status 9 requests a new cycle, and returns `End::Failed` for every other end.
 pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
     match cleared {
         Err(_) if !ran && end != End::Cycle => End::Failed,
@@ -1293,7 +1293,9 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
                 Cycle::Ended(ended) => ended.to_string(),
                 Cycle::Unproven => "cycle: the cycle's end is not proven".to_owned(),
             };
-            line.push_str(&format!("; {ended}: the next start follows a reset"));
+            line.push_str(&format!(
+                "; {ended}: the next start follows a new cycle under a table's name that no cycle used"
+            ));
             (End::Cycle, line)
         }
     }

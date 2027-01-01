@@ -2089,7 +2089,7 @@ fn init_over_a_kept_file_no_start_accepts_fails_with_status_1_and_writes_nothing
 /// `reset` refuses with status 1 while an owner holds the state directory's lock and removes nothing. With the
 /// lock free it removes the store session's watermark log and the volume's local record, keeps the key file,
 /// the host key, the assignment and the mappings byte for byte, and seeds no record: it sends the table no
-/// request, so the records a seed left there stand, which are the cell's to empty, and the file store's
+/// request, so the records a seed left there stand, which no word of the program removes, and the file store's
 /// directory stands empty. Last it writes the watermark log's first record, which is loaded and held to the
 /// empty watermark under one link ([`looked`]) and is not the log the seed's session left, so the session
 /// of a host that seeds nothing opens behind its reset, with the table sent nothing; a first record that

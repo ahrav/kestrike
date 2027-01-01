@@ -1811,7 +1811,7 @@ impl LabProvision {
     /// no client of the store that borrows this lock lives across the reset: the lab door's documentation
     /// holds that to a compile error. A reset ends the store cycle. The store ties a value read through a
     /// client, and every witness built on such a value, to no cycle, and a record made behind a reset, and for
-    /// the table behind the cell's emptying of its records of the volume, which a reset does not do, starts
+    /// the table under the name that no cycle used, which the next cycle takes, starts
     /// again at its first version, so the caller discards every such value ahead of the reset and uses none
     /// behind it; no code holds a caller to that duty. Where the configuration names several owners the reset takes
     /// each owner's lock too and removes the local records of each `owner.<k>`. Returns the count of entries

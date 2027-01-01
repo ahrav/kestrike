@@ -532,8 +532,8 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
 /// printed a constant version would state version 1. A seed of
 /// host 7 under another instance, and one with another layout, are each refused over those records by the
 /// volume's record, ahead of that no, and a
-/// seed over a store that holds the shard's record and its page and no volume record, as a table whose
-/// volume record was emptied does, is refused as well. A seed that read no volume record behind its create
+/// seed over a store that holds the shard's record and its page and no volume record, as a table that
+/// holds no record of the volume beside them does, is refused as well. A seed that read no volume record behind its create
 /// would end with the used table's no in the first two and return its line in the third. The seed's host is held to its live attach alone: over a record
 /// that keeps an attach of host 7 under an earlier instance, the detach behind it and a live attach under
 /// the seed's, the seed passes the volume's record and ends with the used table's no, where a seed that held every retained attach would refuse it by its instance,
@@ -728,8 +728,8 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
 /// seed refuses. The first seed here is cut at its fourth request, the create of the shard's coverage page,
 /// which the store answers as unavailable: the volume's record stands at its first version and neither the
 /// page nor the shard's record does. A second seed is refused `VolumeRecorded`, and the three keys stand as
-/// the first seed left them; its act is the cell's, the emptying of the table's records of the volume and
-/// then the seed. A seed that adopted the standing volume record would go on to the page and the shard's
+/// the first seed left them; no later seed completes such a table, and the cycle takes a table's name that
+/// no cycle used. A seed that adopted the standing volume record would go on to the page and the shard's
 /// record over a volume record it did not write.
 #[test]
 fn a_seed_cut_behind_the_volume_s_record_leaves_a_table_that_a_later_seed_refuses() {

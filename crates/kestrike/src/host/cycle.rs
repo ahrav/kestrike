@@ -7,10 +7,11 @@
 //! behind either the owner can no longer say which values of the store this cycle's own acknowledged writes
 //! made. Such an owner ends
 //! its cycle there: its run ends, and the next cycle starts as the lab door states it (`host::lab`). For the
-//! owner of the table that is the wipe of the volume, the emptying of the table's records of the volume,
-//! which no reset does, and the seed behind the `reset`; for the owners that keep the file store it is the
-//! wipe and the `reset`, which empties that store. A record made behind such a start starts again at its
-//! first version.
+//! owner of the table that is every process of the cell seen stopped, the wipe of the volume, a table's
+//! name in the configuration that no cycle used, and `reset --config FILE fresh`, whose seed makes that
+//! table's first records; for the owners that keep the file store it is the wipe and the `reset`, which
+//! empties that store. A record made behind such a start stands at its first version. Nothing in the
+//! program shows a table's name as new: it is the act of whoever starts the cycle.
 //!
 //! This module names the end and starts no cycle. The start is the act of whoever starts the owner's next
 //! cycle, and nothing of this module holds a start to it: the exit an end gives ([`CycleEnd::exit`]) carries

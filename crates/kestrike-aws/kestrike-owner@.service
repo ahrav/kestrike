@@ -13,7 +13,7 @@ ExecStart=/usr/local/bin/kestrike-owner supervise --config /etc/kestrike-owner/%
 Restart=always
 RestartSec=1
 # 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
-# holds no supervisor. 9: the owner's store cycle ended, and the next start follows a reset. Both wait for an
+# holds no supervisor. 9: the owner's store cycle ended, and the next start follows a new cycle. Both wait for an
 # operator.
 RestartPreventExitStatus=2 9
 # A stop reaches the supervisor and the owner it started; the supervisor forwards it, reaps the owner and exits 0.

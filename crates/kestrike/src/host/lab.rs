@@ -106,7 +106,7 @@
 //! scale from another. So every tenure that loads a retained checkpoint and its suffixes, a restart's, a
 //! takeover's or another program's over the same state directory, must read under the provider that wrote
 //! them, which no code checks: a new cycle is the rule for it, the wipe of the volume with, for one
-//! owner, the emptying of the table's records of the volume and the seed behind the `reset`, and for
+//! owner, a table's name that no cycle used and the seed behind the `reset`, and for
 //! several owners of one drive the `reset`, which empties their file store. That covers a
 //! deadline a newer checkpoint carries over from an older one. What a load under the other provider does
 //! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
@@ -125,15 +125,21 @@
 //! is that `SegmentV2` wrote from a trusted reading of the true time. Where its condition holds, neither
 //! direction extends an entry's life. No load detects the change of provider, whichever of these it
 //! answers: a change of provider, a change of the word of the key `clock` over a kept volume among them, and
-//! a volume whose history is not known, start on a wiped volume and an emptied store.
+//! a volume whose history is not known, start on a wiped volume and a store of no earlier cycle: a table
+//! whose name no cycle used, or the file store that a `reset` emptied.
 //!
 //! Before each cycle, the operator wipes the volume's entire metadata prefix.
 //!
-//! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset.
+//! A store request that ended unknown ends the lab cycle, and the next cycle starts with a reset. For the
+//! owner of the table that cycle is every process of the cell seen stopped, the volume wiped, a table's name
+//! in the configuration that no cycle used, and `reset --config FILE fresh`. Nothing in the program shows a
+//! table's name as new: it is the act of whoever starts the cycle. The seed says no to a table whose
+//! record of the shard shows a cycle (USED-TABLE of the store session's seed), and a table that holds no
+//! record of the volume reads to it as one that no cycle used.
 //!
 //! A reset ends the store cycle. The store ties a value read through a client, and every witness built on
-//! such a value, to no cycle, and a record made behind a reset and the cell's emptying of the table's
-//! records, which a reset does not do, starts again at its first version, so a value read ahead of a reset
+//! such a value, to no cycle, and a record made behind a reset, in the file store that the reset emptied or
+//! in the next cycle's table, starts again at its first version, so a value read ahead of a reset
 //! can match a record of the next cycle. The caller's duty follows: it discards
 //! every value read through a client, and every witness built on one, ahead of the reset, and uses none
 //! behind it. No code holds a caller to that duty. What the types hold is the client itself: the client

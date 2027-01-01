@@ -54,7 +54,7 @@ pub(crate) enum End {
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
     /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
-    /// that stood in no store call): the cycle ended, and the next start follows a reset.
+    /// that stood in no store call): the cycle ended, and the next start follows a new cycle.
     Cycle = 9,
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
@@ -121,7 +121,7 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Cycle,
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the next start follows a reset",
+         behind any panic the process contained; the next start follows a new cycle",
     ),
     (
         End::Marked,
@@ -193,7 +193,7 @@ impl End {
 ///   hides the exit, and a status outside the table is no end of `run`: each names no label.
 /// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
 ///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
-///   behind a cycle's end follows a reset. Every other end is followed by the next start.
+///   behind a cycle's end follows a new cycle. Every other end is followed by the next start.
 pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let listed = ENDS
         .iter()

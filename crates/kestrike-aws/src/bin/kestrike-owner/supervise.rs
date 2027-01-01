@@ -242,7 +242,7 @@ pub(crate) const FAILED: u8 = 1;
 /// The command line or the configuration is refused, with nothing locked or started; or a child ended with
 /// the status of a refusal, and the supervisor started no next child.
 pub(crate) const REFUSED: u8 = 2;
-/// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
+/// A child's store cycle ended: the supervisor started no next child, and the next start follows a new cycle.
 pub(crate) const CYCLE: u8 = 9;
 
 /// The four command lines this module answers.
@@ -464,7 +464,7 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
         Ok(Stopped::Last(code)) => {
             let line = format!(
                 "the child ended with status {code}, the end of its store cycle: no next child is started, \
-                 and the next start follows a reset"
+                 and the next start follows a new cycle"
             );
             (CYCLE, Some(line))
         }

@@ -96,8 +96,9 @@ none.
   configuration names the clock that a lab owner reads, `segment` or
   `fixture`" says of a change of that word over a kept volume "the wipe
   of the volume and the `reset` are the rule for it". For one owner the
-  rule is a whole new cycle: the volume wiped, the table's records of the
-  volume emptied, and the seed behind the reset. A `reset` empties no
-  record of the table, so behind a wipe and a `reset` alone a shard that
-  has served is refused at its next start. For several owners of one
-  drive the two acts stand, since the `reset` empties their file store.
+  rule is a whole new cycle: the volume wiped, a table's name in the
+  configuration that no cycle used, and the seed behind the reset. A
+  `reset` removes no record of the table, so behind a wipe and a `reset`
+  alone a shard that has served is refused at its next start. For several
+  owners of one drive the two acts stand, since the `reset` empties their
+  file store.

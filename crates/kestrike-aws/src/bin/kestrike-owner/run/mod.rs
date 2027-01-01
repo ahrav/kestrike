@@ -81,9 +81,11 @@
 //!   nobody writes or that reads untrusted leaves both providers its readers, and the lab clock stands in
 //!   for neither. A run under `fixture` is no evidence for a trusted clock or for expiry across a restart,
 //!   and a change of the word over a volume that is kept goes with a new cycle: no record names the
-//!   provider that wrote a deadline, and no code checks it. For one owner the cycle is the wipe of the
-//!   volume, the emptying of the table's records of the volume and `reset --config FILE fresh`, since
-//!   behind a wipe and a `reset` alone a shard that has served is refused at its next start. For several
+//!   provider that wrote a deadline, and no code checks it. For one owner the cycle is every process of the
+//!   cell seen stopped, the wipe of the volume, a table's name in the configuration that no cycle used and
+//!   `reset --config FILE fresh`, since behind a wipe and a `reset` alone a shard that has served is refused
+//!   at its next start; nothing in the program shows a table's name as new, which is the act of whoever
+//!   starts the cycle. For several
 //!   owners of one drive it is the wipe and a `reset`, which empties their file store.
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
@@ -96,7 +98,7 @@
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
 //!   no option, no environment word and no operator's word for a mark.
 //! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
-//!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
+//!   that reads it, the run ends with the cycle's status, and the next start follows a new cycle. So ends a run
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.

@@ -204,7 +204,7 @@ fn a_supervision_s_end_names_the_word_s_status() {
         (2, Some(refused.to_owned()))
     );
     let cycle = "the child ended with status 9, the end of its store cycle: no next child is started, and \
-                 the next start follows a reset";
+                 the next start follows a new cycle";
     assert_eq!(ended_as(&Ok(Stopped::Last(9))), (9, Some(cycle.to_owned())));
     let second = "refused: another supervisor holds this state directory";
     assert_eq!(
