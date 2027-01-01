@@ -8,7 +8,7 @@ use super::Geometry;
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
-use super::golden::{A, BODY, HIT, J, K, RECOVERED};
+use super::golden::{A, BODY, HIT, J, K, MISSING, RECOVERED};
 use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
 use super::outcome::LoadCause;
@@ -448,11 +448,17 @@ fn a_search_that_stops_is_named_ahead_of_a_sample_of_either_tenure() {
 
 /// Damage of the whole volume behind the first capture still excuses it where a
 /// restore read its row unit, so the restore may have read that unit and retires no
-/// damage. The account of preservation reads no damage of the whole volume, so the
-/// restore retires both rows there and the entry is owed a witness.
+/// damage. The whole-volume row alone excuses the capture, also where the capture's
+/// own unit took no damage. The account of preservation reads no damage of the whole
+/// volume, so the restore retires the rows on the entry's units there and the entry is
+/// owed a witness.
 #[test]
 fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_read() {
-    for (volume, due) in [(true, None), (false, Some(LOST))] {
+    for (volume, own, due) in [
+        (true, true, None),
+        (true, false, None),
+        (false, true, Some(LOST)),
+    ] {
         let (first, second) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
         let mut s = Script::new();
         s.publish(K, A, BODY);
@@ -461,11 +467,14 @@ fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_re
             s.damaged(RECOVERED, None);
         }
         s.captured(RECOVERED, (K, A), CutId(0), (2, 3));
-        s.damaged(RECOVERED, Some(0));
+        if own {
+            s.damaged(RECOVERED, Some(0));
+        }
         s.damaged(RECOVERED, Some(2));
         s.activate(RECOVERED, Some(first), Some(CutId(0)));
         s.restore(K, A, CutId(0));
         s.activate(RECOVERED, Some(second), Some(CutId(0)));
+        s.lookup(K, MISSING, None);
         let history = s.finish();
         let defined = definition(history.rows(), K).map(|fault| fault.text);
         assert_eq!(defined, due);
