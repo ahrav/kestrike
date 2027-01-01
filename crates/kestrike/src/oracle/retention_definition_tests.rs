@@ -266,7 +266,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_905,
+        histories: 6_928,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -725,6 +725,9 @@ const NAMED: &[Named] = &[
     ("A1? 0<A 1<A T<0 D0 T<1 A2? rA hA", PASS, 0),
     // A tenure that dropped its cut beside an invalidation of unknown outcome.
     ("A1 0<A x1? T<0 D0", PASS, 0),
+    // The same where B's end shows that the invalidation landed, so that no order is left
+    // beside a binding of A.
+    ("B1<5 A2 0<A x1-2? nxB T<0 D0", PASS, 0),
     // What ends a hold, in frames where the tenure restores nothing that landed in it. An
     // early end by expiry stands behind a cover that may have landed, and a restore in the
     // next tenure shows that it did not.
@@ -969,11 +972,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_191,
+        histories: 2_209,
         parted: 0,
-        bound: 543,
+        bound: 560,
         bound_parted: 0,
-        told: 5_503,
+        told: 5_555,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
