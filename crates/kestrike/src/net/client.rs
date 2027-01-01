@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - BOUNDED: [`initialize`](Client::initialize) charges every key, session, request and upload structure once; [`poll`](Client::poll) handles at most one receive batch and stages at most `batch` request frames, which leave in at most `batch` datagrams, and steady-state get, put, poll, cancel and release allocate nothing.
-//! - Every received datagram is parsed with its truncation flag and authenticated under the owner's key. Every frame but an ownership frame is admitted by the session table before any request state reads it. A response frame is then admitted by the shared shard route, which raises the shard's high-water to the session's tenure and admits the frame only while the route is Bound to that tenure; once it refuses, the poll ends the session's GETs with `SessionMismatch` and its uploads, and requests on the session are refused with `Unrouted` until a later poll finds the route Bound to the session's tenure or a READY activates another session. Ownership frames (Holder, WrongOwner, Heartbeat and ProbeReply) merge into the shard routes on authentication alone, and a repeated one merges to the route it already produced; one withdraws a binding only as a WrongOwner of the active session, admitted above every sequence that session admitted and naming its tenure, while that session made the route's latest binding admission (`ShardRoutes::reply`). A receive batch authenticates its parsed datagrams two at a time, in order, each with the verdict it gets alone.
+//! - Every received datagram is parsed with its truncation flag and authenticated under the owner's key. Every frame but an ownership frame is admitted by the session table before any request state reads it. A response frame is then admitted by the shared shard route, which raises the shard's high-water to the session's tenure and admits the frame only while the route is Bound to that tenure; once it refuses, the poll ends the session's GETs with `SessionMismatch` and its uploads, and requests on the session are refused with `Unrouted` until a later poll finds the route Bound to the session's tenure or a READY activates another session. Ownership frames (Holder, WrongOwner, Heartbeat and ProbeReply) merge into the shard routes on authentication alone, and a repeated one merges to the route it already produced; one withdraws a binding only as a WrongOwner of the active session, admitted above every sequence that session admitted and naming its tenure, while that session made the route's latest binding admission (`ShardRoutes::reply`). A client that holds a declared shard (`Client::declare`) hands the routes the frames of that shard alone: a READY of another shard activates a session that is withheld for its whole life, and an ownership frame of another shard is dropped. A receive batch authenticates its parsed datagrams two at a time, in order, each with the verdict it gets alone.
 //! - The session opens through HELLO, CHALLENGE, CONFIRM and READY. The client resends its bootstrap frame after `bootstrap_retry_us`, at most `bootstrap_attempts` times per opening or accepted CHALLENGE, so an absent owner ends the opening with [`SessionState::Failed`]; a CHALLENGE that still arrives reopens it. A resend repeats the pending handshake's CONFIRM up to [`CONFIRM_REPEATS`](super::CONFIRM_REPEATS) times and then sends a fresh HELLO, so an opening whose CONFIRM keeps mismatching restarts the handshake when `bootstrap_attempts` exceeds that bound. A GET needs the active session, and replacing a session, or spending its send sequence, ends its GETs with `SessionMismatch` and its PUTs `Unknown`, or `NotStarted` when no send call reached any of their frames.
 //! - [`initialize`](Client::initialize) accepts only caps the wire can carry and a receive pool whose buffers' data room holds a complete protocol datagram, so every opening can encode its HELLO and every DATA frame can arrive whole, and whose configured control reserve holds the device ring's posted buffers plus one batch, so at initialization the data buffers that grants count and the buffers the ring and one batch hold are separate buffers. A retirement after initialization lowers the pool's data cap by one, and data leases live at that moment may exceed the cap, which leaves the reserve short by the excess until they drain ([`PacketPoolReport::reserve_shortfall`](super::PacketPoolReport::reserve_shortfall)).
 //! - The caller's thread owns the client and runs it to completion: it calls [`poll`](Client::poll) in its own loop, and [`next_deadline_us`](Client::next_deadline_us) names the earliest retry, expiry or bootstrap deadline, or 0 while a frame is due and the transport takes sends; a refused send is due again one retry interval later, so every due frame has a finite deadline.
@@ -236,9 +236,9 @@ pub struct PollReport {
     pub accepted: u32,
     /// Datagrams the transport took, a packed datagram once.
     pub sent: u32,
-    /// Datagrams dropped as from another peer, truncated, unparseable, unauthenticated, of an unexpected kind, failing the body crc, refused by the session table, the upload core or the shard route, or ownership frames for a shard the full route table does not hold; and frames left unsent because their session ended or its send sequence ran out.
+    /// Datagrams dropped as from another peer, truncated, unparseable, unauthenticated, of an unexpected kind, failing the body crc, refused by the session table, the upload core or the shard route, or ownership frames for a shard the full route table does not hold or, at a client that holds a declared shard, for another shard than that one; and frames left unsent because their session ended or its send sequence ran out.
     pub dropped: u32,
-    /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold.
+    /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold. At a client that holds a declared shard (`Client::declare`), also the frames that reach no route: each response frame of a session whose READY named another shard, and each ownership frame of another shard.
     pub unrouted: u32,
     /// The transport refused a send, which stays due for the next poll.
     pub blocked: bool,
@@ -269,14 +269,17 @@ pub struct Client<'m, D> {
     upload: UploadCore<'m>,
     receive: &'m PacketPool<'m>,
     routes: Arc<ShardRoutes>,
-    /// The shard the last activating READY bound, `None` before the first one; read only beside the active session's
-    /// tenure.
+    /// The shard that the request driver declared for this client's endpoint, `None` for a client that no driver built. A client that holds one hands the shard routes the frames of that shard alone, as [`declare`](Self::declare) states.
+    declared: Option<Shard>,
+    /// The shard the last activating READY named, `None` before the first one; read only beside the active session's
+    /// tenure. It is the READY's word also where the client holds another declared shard, so the observer gives it.
     shard: Option<Shard>,
-    /// The index of `shard`'s slot in the shard routes, at which `routable` reads the tenure the route publishes. The READY that binds `shard` stores it; it is `None` before the first such READY and for a shard the full route table does not hold. The full table gives that shard no route, so `routable` returns false while this is `None`.
+    /// The index of `shard`'s slot in the shard routes, at which `routable` reads the tenure the route publishes. The READY that binds `shard` stores it; it is `None` before the first such READY, for a shard the full route table does not hold and for a shard other than the declared one. Such a shard has no route of this client's, so `routable` returns false while this is `None`.
     route_slot: Option<usize>,
     /// Set when the poll ends the active session's GETs and uploads because the shard route stopped admitting its
     /// tenure. The READY that activates the next session clears it, and so does a later poll that finds the route bound
-    /// to the session's tenure again.
+    /// to the session's tenure again. A READY that names another shard than the declared one sets it, and it then
+    /// stands for that session's whole life, whatever the table binds.
     withheld: bool,
     /// The first wire generation of the active session. The release board issues generations in order across sessions, so every request admitted under the active session carries one at or above it and every request of an earlier session one below it; owner epochs repeat across owner boots and cannot tell the two apart.
     session_wires: u64,
@@ -455,6 +458,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             upload,
             receive: memory.receive,
             routes: memory.routes,
+            declared: None,
             shard: None,
             route_slot: None,
             withheld: false,
@@ -476,6 +480,15 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             invalidate_request: 0,
             invalidated: VecDeque::with_capacity(INVALIDATED_INBOX),
         })
+    }
+
+    /// Declares `shard` as the shard of this client's endpoint: from here on the client hands the shared shard routes the frames of that shard alone. The request driver calls it once at its build, with the shard that the endpoint's slot declares, ahead of the client's first poll, so no session stands at the call; a client that no driver built holds no declared shard and hands the routes every frame.
+    ///
+    /// A READY that names another shard is accepted and activates its session, and [`observe`](Self::observe) gives the shard it named, so the driver's READY check sets its slot's fault. That READY reaches no route and takes no place of the table, and its session is withheld from it on and for its whole life, whatever tenure the table binds for that shard: the session's responses are dropped and counted in [`PollReport::unrouted`], and it sends no request. An ownership frame that names another shard is dropped and counted there, ahead of the session table's word on a WRONG OWNER.
+    ///
+    /// The check adds no merge and changes none, so it keeps RouteMonotonic: each shard's high-water still never decreases in `(g, a)`. What it adds is that an endpoint raises the route of its slot's declared shard alone, so no frame of this endpoint takes the route from the owner that another slot declares.
+    pub(super) fn declare(&mut self, shard: Shard) {
+        self.declared = Some(shard);
     }
 
     pub fn state(&self) -> SessionState {
@@ -1058,7 +1071,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     fn withhold_unrouted(&mut self) -> bool {
         if self.withheld {
             self.withheld = match (self.shard, self.sessions.tenure(OWNER)) {
-                (Some(shard), Some(tenure)) => !self.routes.binds(shard, tenure),
+                // A session of another shard than the declared one stays withheld, whatever the table binds.
+                (Some(shard), Some(tenure)) => {
+                    !(merges(self.declared, shard) && self.routes.binds(shard, tenure))
+                }
                 _ => self.sessions.active(OWNER).is_some(),
             };
             return false;
@@ -1116,6 +1132,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             bootstrap_sent,
             invalidated,
             routes,
+            declared,
             shard,
             route_slot,
             withheld,
@@ -1136,6 +1153,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             bootstrap_sent,
             invalidated,
             routes: routes.as_ref(),
+            declared: *declared,
             shard,
             route_slot,
             withheld,
@@ -1748,6 +1766,8 @@ struct Inbox<'c, 'm> {
     bootstrap_sent: &'c mut u64,
     invalidated: &'c mut VecDeque<Invalidated>,
     routes: &'c ShardRoutes,
+    /// The client's declared shard, as [`Client::declare`] set it.
+    declared: Option<Shard>,
     shard: &'c mut Option<Shard>,
     route_slot: &'c mut Option<usize>,
     withheld: &'c mut bool,
@@ -1897,7 +1917,7 @@ impl<'m> Inbox<'_, 'm> {
         self.routed().then_some(session)
     }
 
-    /// Hands one authenticated datagram to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding; an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
+    /// Hands one authenticated datagram to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding. THE DECLARED SHARD ALONE: where the client holds a declared shard, a READY of another shard activates its session, withheld, and reaches no route, and an ownership frame of another shard is dropped and counted unrouted ([`Client::declare`]); an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
     fn dispatch(&mut self, frame: &Authenticated<'_, '_>, aim: Option<Aim>, now_us: u64) -> Taken {
         let header = frame.header();
         match header.kind {
@@ -1920,11 +1940,19 @@ impl<'m> Inbox<'_, 'm> {
                         self.upload.owner_takes(session, &frame.header());
                         *self.state = SessionState::Active;
                         *self.bootstrap = None;
-                        self.routes.ready(ready.shard, ready.tenure, self.binder());
+                        // THE DECLARED SHARD ALONE: a READY of another shard than the declared one is accepted, and its shard is kept for the observer, but it reaches no route and takes no place of the table, and its session is withheld from here on, which `routed` and `routable` read.
+                        let merged = merges(self.declared, ready.shard);
+                        if merged {
+                            self.routes.ready(ready.shard, ready.tenure, self.binder());
+                        }
                         *self.shard = Some(ready.shard);
                         // `ready` gives the shard its route and slot while the table has room, so the index is read after it.
-                        *self.route_slot = self.routes.slot(ready.shard);
-                        *self.withheld = false;
+                        *self.route_slot = if merged {
+                            self.routes.slot(ready.shard)
+                        } else {
+                            None
+                        };
+                        *self.withheld = !merged;
                         // No request is admitted under the fresh session yet; a board past its last generation admits none.
                         *self.session_wires = self
                             .requests
@@ -1977,6 +2005,11 @@ impl<'m> Inbox<'_, 'm> {
                 let Ok(body) = OwnershipBody::decode(header.kind, frame.frame().raw_body()) else {
                     return Taken::Dropped;
                 };
+                // THE DECLARED SHARD ALONE: a frame of another shard reaches no route and no session, and counts as the frame of a shard the full table does not hold does.
+                if !merges(self.declared, body.shard) {
+                    self.unrouted += 1;
+                    return Taken::Dropped;
+                }
                 let bound = self
                     .sessions
                     .tenure(OWNER)
@@ -2014,6 +2047,12 @@ impl<'m> Inbox<'_, 'm> {
 }
 
 pub(super) type Staged = (PeerId, u64, Option<u16>);
+
+/// Whether a client whose declared shard is `declared` hands the shard routes a frame of `shard`: it holds no declared shard, or `shard` is the one it holds ([`Client::declare`]).
+#[inline]
+fn merges(declared: Option<Shard>, shard: Shard) -> bool {
+    declared.is_none_or(|declared| declared == shard)
+}
 
 /// The active session's boot nonces when the frame of epoch `epoch` and wire ID `wire` belongs to it: the epoch matches and the wire generation is at or above `session_wires`, the active session's first.
 fn of_session(

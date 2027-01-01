@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-sessions-with-every-owner-the-declared-shard-alone",
+  "kind": "contract-change",
+  "changed": "The invariant of b-sessions-with-every-owner restates two clauses. Before, an engine client of the request driver handed the shared shard routes each activating READY, each response of that READY's session and each ownership frame under the shard the frame named, whatever shard its endpoint's slot declares: the route table held a route for each shard announced where the endpoints announced no more undeclared shards than its spare places, and an endpoint that announced two shards no slot declares was given the one spare place of a table of two for the first and was refused a route for the second. An endpoint that announced the shard another slot declares raised that shard's route the same way, and that slot's declared owner at an equal or a lower tenure was refused for the table's life. Now the driver hands each client its slot's declared shard (Client::declare in net/client.rs), and the client hands the routes the frames of that shard alone: a READY of another shard is accepted and sets the slot's fault as before, takes no place and raises no route, and its session is withheld for its whole life; an ownership frame of another shard is dropped and counted unrouted. So the table counts the declared places alone and has refused no frame, and an undeclared shard reaches a table only from outside the driver, by a frame of no session, where the first takes the spare place and the second is refused as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-sessions-with-every-owner",
+    "reason": "Its invariant states what the table holds behind an announcement of another shard, and three of its cases hold it: the case of an endpoint whose READY names another shard counts the two declared places of five and no route of the announced shard, and the two cases over the declared shard behind two others hold that the driver's client gives neither undeclared shard a place, read the dropped HOLDER in the polls' count of unrouted frames, and bring both shards to the table by a frame of no session. The cases of the route that an endpoint of another slot raises stand beside them in net/driver_tests/owners.rs and fail on the code ahead of the change."
+  }
+}

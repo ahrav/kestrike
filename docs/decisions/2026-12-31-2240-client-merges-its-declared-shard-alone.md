@@ -257,7 +257,7 @@ for a client that the driver built:
   raises its shared route from an activating READY" holds for a client
   of the driver at its slot's shard alone.
 
-Three cases of `net::driver_tests::owners` pin the reach that ends and
+Four cases of `net::driver_tests::owners` pin the reach that ends and
 fail under the check as written.
 `an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves`
 counts three places of the table's five, the undeclared shard's among
@@ -276,7 +276,12 @@ table, one place held of two, which already rejects a build that holds
 no place, and their put and get with bytes, keys and the table's
 refusals. The undeclared shards then reach the table through its own
 test entry for a frame of no session, which stands for pressure from
-outside the driver. The case
+outside the driver. The fourth,
+`rekeys::behind_a_commit_no_frame_leaves_at_the_old_epoch_and_each_session_serves_under_the_new_key`,
+used the route of a shard that no slot declares as its sign that a key
+authenticates a frame. It reads that sign in the poll's count of
+unrouted frames, which holds a frame that the key authenticated and the
+check turned down, and no frame that the key refused. The case
 `an_endpoint_that_announces_another_slots_declared_shard_holds_its_own_slots_fault_and_serves_neither`
 stays as it is: it launches the declared owner at a higher tenure, so
 it holds which endpoint is chosen and not the route at an equal or a
