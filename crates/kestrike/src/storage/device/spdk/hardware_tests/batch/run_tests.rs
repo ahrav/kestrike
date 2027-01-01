@@ -58,12 +58,12 @@ impl Drop for Scratch {
     }
 }
 
-/// Under a temporary directory of mode 0777, which the crate's rule refuses on every host, `Scratch::new` makes its directory under the selection's home fallback. In a child whose home is relative it panics with the refusal that the selection gives for that directory and no home. Each child's reports are compared whole, and behind both children the refused directory holds no entry and keeps its pinned modification time, which an entry made there and removed would move. So the case rejects a base taken from the temporary directory as spelled, a constructor that takes a place of its own where the selection refuses, and one that makes its directory ahead of the check.
+/// Under a temporary directory of mode 0777, which the crate's rule refuses on every host, `Scratch::new` makes its directory under the selection's home fallback. In a child whose home is relative it panics with the refusal that the selection gives for that directory and no home. The home is a private directory of the case's own, and the caller's `HOME` where the rule refuses that one, as it does below a sticky temporary directory; the first child is given the home that the case took. Each child's reports are compared whole, and behind both children the refused directory holds no entry and keeps its pinned modification time, which an entry made there and removed would move. So the case rejects a base taken from the temporary directory as spelled, a constructor that takes a place of its own where the selection refuses, and one that makes its directory ahead of the check.
 #[test]
 fn a_state_directory_stands_under_the_home_fallback_of_a_refused_temporary_directory_or_ends_in_the_refusal()
  {
     use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::time::{Duration, Instant, UNIX_EPOCH};
     let id = concat!(
         "storage::device::spdk::hardware_tests::batch::run_tests::",
@@ -78,9 +78,6 @@ fn a_state_directory_stands_under_the_home_fallback_of_a_refused_temporary_direc
         });
         return;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let home = home.filter(|home| home.is_absolute());
-    let home = home.expect("premise: HOME names an absolute directory");
     let owner = crate::bind::fixture::euid();
     let own = Scratch::new();
     let temp = own.path().join("refused");
@@ -90,8 +87,19 @@ fn a_state_directory_stands_under_the_home_fallback_of_a_refused_temporary_direc
     let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
     held.set_modified(pinned)
         .expect("premise: the case sets its directory's time");
+    let mut home = own.path().join("home");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&home)
+        .unwrap();
+    std::fs::set_permissions(&home, PermissionsExt::from_mode(0o700)).unwrap();
+    if crate::scratch::select(&temp, Some(&home), owner).is_err() {
+        let called = std::env::var_os("HOME").map(PathBuf::from);
+        let called = called.filter(|home| home.is_absolute());
+        home = called.expect("premise: HOME names an absolute directory");
+    }
     crate::scratch::select(&temp, Some(&home), owner)
-        .expect("premise: the rule admits the fallback under HOME");
+        .expect("premise: the rule admits the fallback under the home");
     let refusal = crate::scratch::select(&temp, None, owner)
         .expect_err("premise: with no home the selection refuses the directory");
     let fallback = std::fs::canonicalize(home.join(crate::scratch::HOME_BASE)).unwrap();
@@ -99,9 +107,10 @@ fn a_state_directory_stands_under_the_home_fallback_of_a_refused_temporary_direc
     assert_eq!(on_disk, fallback, "premise: the fallback is on a disk");
 
     let refused = ("TMPDIR", temp.as_os_str());
+    let chosen = ("HOME", home.as_os_str());
     let homeless = ("HOME", "relative".as_ref());
     for (env, told) in [
-        (&[refused][..], format!("base {fallback:?}")),
+        (&[refused, chosen][..], format!("base {fallback:?}")),
         (
             &[refused, homeless],
             format!("refused {:?}", Some(&refusal)),
