@@ -185,8 +185,7 @@ impl Worktree {
     /// the other's file. `None` where no add passed and the worktree holds no `.git`: Git writes that
     /// file ahead of the checkout, so an add that failed or was cut behind it has registered the
     /// worktree, and without it Git's removal refuses the worktree. Where one of the two directories
-    /// is gone, no file joins them, and a `.git` that leads to another directory by then has Git
-    /// remove that one.
+    /// is gone, no file joins them, and a `.git` that leads to another directory by then is named.
     ///
     /// # Errors
     ///
@@ -240,8 +239,7 @@ pub(crate) enum Stray {
     Gone(PathBuf),
     /// The file no longer joins the worktree to the directory that Git keeps for it: it names the
     /// second path, taken from the file's own directory where the file holds a relative one.
-    /// Git's removal goes by the two files, so it would take what this one leads to, and a
-    /// caller names no removal for such a worktree.
+    /// A caller asks Git for no removal of such a worktree, makes none itself and names none.
     Parted(PathBuf, PathBuf),
     /// The entry's status, or the directory's listing, cannot be read, so the question has no
     /// answer.

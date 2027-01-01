@@ -490,9 +490,7 @@ impl<'a> Scratch<'a> {
     /// by [`Worktree::registered`], asks whether the copy stands as it was made, by
     /// [`Scratch::stands`], and holds its `HEAD` and its files to the commit. The question comes ahead
     /// of the copy's first use: a program that Git starts for the checkout, as a filter of the
-    /// caller's configuration, runs during the add. The add turns `core.sparseCheckout` off: Git
-    /// gives a new worktree the sparse patterns of the one that it is added from, and a copy
-    /// holds each file that the commit lists.
+    /// caller's configuration, runs during the add.
     fn added(&self, commit: &str) -> Result<(), Fault> {
         let tree = self.tree();
         let place = tree
@@ -501,8 +499,6 @@ impl<'a> Scratch<'a> {
         let add = [
             "-c",
             "core.hooksPath=/dev/null",
-            "-c",
-            "core.sparseCheckout=false",
             "worktree",
             "add",
             "--quiet",
@@ -782,8 +778,8 @@ pub(super) fn directories(scratch: PathBuf) -> Result<[Made; 2], Fault> {
 /// of the three directories, or one that cannot be read. The refusal names the entry, the copy,
 /// which is to stay, and how it is cleared. For one of the two files that join the worktree to
 /// Git's directory and that leads elsewhere, it names the path that the file holds, with a
-/// character that is not printable as its escape, and no removal: Git's goes by those files,
-/// and would take what this one leads to.
+/// character that is not printable as its escape, and no removal: it says that the run asked
+/// Git for none, and to find out who wrote the file ahead of any removal by hand.
 fn unstrayed(scratch: &Made, worktree: &Worktree, needs: bool) -> Result<(), Fault> {
     let Some(stray) = strayed(Some(scratch), worktree, needs) else {
         return Ok(());
@@ -798,7 +794,7 @@ fn unstrayed(scratch: &Made, worktree: &Worktree, needs: bool) -> Result<(), Fau
         Stray::Parted(entry, named) => {
             let entry = entry.display();
             return Err(refusal(format!(
-                "{entry} no longer joins the worktree to the directory that Git keeps for it and names {named:?}: the copy {shown} is kept with nothing removed; find out who wrote that file ahead of any removal, since Git's removal of the worktree would take what the file leads to"
+                "{entry} no longer joins the worktree to the directory that Git keeps for it and names {named:?}: the copy {shown} is kept with nothing removed, and the run asked Git for no removal; find out who wrote that file ahead of any removal by hand"
             )));
         }
         Stray::Crossed(entry) => (

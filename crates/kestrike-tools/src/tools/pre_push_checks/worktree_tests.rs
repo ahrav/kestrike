@@ -6161,9 +6161,9 @@ fn an_entry_s_name_leaves_the_reason_one_line() {
     }
 }
 
-/// A worktree whose `.git` leads to another directory than the one that Git keeps for it stays, and
-/// Git's removal, which goes by that file, would take the directory that it leads to. Its line names
-/// the file and the path that it holds, and no command: the case refuses a printer that gives such
+/// A worktree whose `.git` leads to another directory than the one that Git keeps for it stays. Its
+/// line names the file and the path that it holds, says that the tool asked Git for no removal and
+/// made none itself, and names no command: the case refuses a printer that gives such
 /// a worktree the line of every other one, whose conditions all hold here. Both worktrees are
 /// left whole. With the file as Git wrote it, the same question lets the removal run.
 #[cfg(target_os = "linux")]
@@ -6200,9 +6200,9 @@ fn a_worktree_whose_file_leads_elsewhere_stays_with_no_command_that_removes_it()
             true,
             Some(format!(
                 "pre-push: 0123456789ab: the worktree {} stays, since {} no longer joins the \
-                 worktree to the directory that Git keeps for it and names {}; find out who wrote \
-                 that file ahead of any removal, since Git's removal of the worktree would take \
-                 what the file leads to",
+                 worktree to the directory that Git keeps for it and names {}; the tool asked Git \
+                 for no removal and made none itself: find out who wrote that file ahead of any \
+                 removal by hand",
                 tree.display(),
                 link.display(),
                 named.display()

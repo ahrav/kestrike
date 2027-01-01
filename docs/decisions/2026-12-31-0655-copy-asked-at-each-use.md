@@ -65,19 +65,21 @@ directory ahead of the first of them, and both files are closed by the add. Reas
 network file system keeps an unlinked file that is still open as an entry of
 its directory, and Git adds a worktree to an empty directory alone.
 
-Each tool adds its worktree with `core.sparseCheckout` off. Reason: Git gives
-a new worktree the sparse patterns of the one that it is added from (read on
-Git 2.50.1), and the comparison asks for each file that the commit lists, so a
-worktree of a sparse checkout would be refused by the first file outside its
-patterns.
+The pre-push checks add each worktree with `core.sparseCheckout` off. Reason:
+Git gives a new worktree the sparse patterns of the one that it is added from
+(read on Git 2.50.1), and the comparison asks for each file that the commit
+lists, so a worktree of a sparse checkout would be refused by the first file
+outside its patterns. The row judge's add takes no such option: the command
+refuses a checkout whose index marks an entry as skipped, at its opening
+comparison and ahead of any copy.
 
 Where the line on a worktree that stays names Git's removal, the command
 stands behind every condition under which it takes the worktree alone, and
 that the worktree's `.git` and the `gitdir` of Git's directory lead to each
 other is one of them. A worktree that stays because one of those two files
 leads elsewhere is named with that file and the path that it holds, and with
-no command: Git's removal goes by the two files and would take what that one
-leads to.
+no command: the tool asks Git for no removal of it and makes none itself, and
+the line says to find out who wrote the file ahead of any removal by hand.
 
 The recursive removal of the pre-push checks runs only where Git's failed, and
 only while the directory that was made stands at the name: a worktree that Git
@@ -95,8 +97,8 @@ a name and is never the file's own.
 
 What a caller sees: a sound tree is judged as before, but for one whose
 checkout converts a file and one with a tracked file of more than 1 GiB, which
-the comparison does not read. A push or a row from a sparse checkout is judged
-over the whole commit. A check of the hook whose worktree an earlier check
+the comparison does not read. A push from a sparse checkout is judged over the
+whole commit, and the row judge refuses such a checkout, as it did. A check of the hook whose worktree an earlier check
 changed does not run and fails the push, and so does a base's. A row whose
 plan's copy or whose Loom copy left the commit ends at exit 2 with no receipt.
 The reason why a worktree stays is one line, whatever the entry's name holds.
@@ -116,8 +118,7 @@ of `row_loom_tests.rs`, the two rows of
 the targets changes a file of the plan's copy,
 `a_comparison_starts_no_filter_and_names_a_file_that_a_checkout_converted`
 of `pointer_sides_tests.rs`,
-`a_copy_that_was_moved_during_its_add_is_handed_to_no_work`,
-`a_copy_added_from_a_sparse_checkout_holds_each_file_of_the_commit` and
+`a_copy_that_was_moved_during_its_add_is_handed_to_no_work` and
 `a_copy_whose_file_leads_elsewhere_is_refused_with_no_command_that_removes_it` of
 `row_copy_tests.rs`,
 `a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question`,

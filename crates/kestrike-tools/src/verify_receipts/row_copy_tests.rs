@@ -223,8 +223,8 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
 }
 
 /// A copy whose worktree's `.git` leads elsewhere than to the directory that Git keeps for it
-/// stays, and Git's removal, which goes by that file, would take what it leads to. The refusal
-/// names the file and the path that it holds, and no command: the case refuses a refusal that
+/// stays. The refusal names the file and the path that it holds, says that the run asked Git for
+/// no removal, and names no command: the case refuses a refusal that
 /// says of such a copy how every other one is cleared, whose conditions all hold here. Nothing
 /// of the copy is removed.
 #[test]
@@ -238,7 +238,7 @@ fn a_copy_whose_file_leads_elsewhere_is_refused_with_no_command_that_removes_it(
     assert_eq!(
         refused.reason().to_string(),
         format!(
-            "{} no longer joins the worktree to the directory that Git keeps for it and names {elsewhere:?}: the copy {} is kept with nothing removed; find out who wrote that file ahead of any removal, since Git's removal of the worktree would take what the file leads to",
+            "{} no longer joins the worktree to the directory that Git keeps for it and names {elsewhere:?}: the copy {} is kept with nothing removed, and the run asked Git for no removal; find out who wrote that file ahead of any removal by hand",
             link.display(),
             copy.path.display()
         )
@@ -442,32 +442,6 @@ esac
     assert!(reason.contains(named), "{reason}");
     let left = fs::read_dir(&tmp.0).expect("it lists").count();
     assert_eq!(left, 1, "the copy stays");
-}
-
-/// A copy holds each file of the judged commit also where the checkout that it is added from is
-/// sparse. Git gives a new worktree the sparse patterns of the one that it is added from, and
-/// the copy's add turns them off. The checkout leaves one file of the commit out, and the work
-/// finds that file in its copy. The case refuses an add without the option, whose copy is
-/// refused as one that differs from the commit at that file.
-#[test]
-fn a_copy_added_from_a_sparse_checkout_holds_each_file_of_the_commit() {
-    let Some(tmp) = Temporary::private("row-sparse-") else {
-        return;
-    };
-    let (_base, top, ..) = copied();
-    for file in ["kept", "left-out"] {
-        fs::write(top.join(file), "a file of the commit").expect("it is written");
-    }
-    let head = commit(&top, "two files");
-    git(&top, &["sparse-checkout", "set", "--no-cone", "/kept"]);
-    assert!(!top.join("left-out").exists(), "the checkout is sparse");
-    let mut environ = environ();
-    crate::environ::set(&mut environ, "TMPDIR", tmp.0.clone().into());
-    let held = super::row_copy::Scratch::within(&top, &environ, &head, |copy| {
-        Ok(copy.tree().join("left-out").is_file())
-    });
-    let held = held.map_err(|refused| refused.reason().to_string());
-    assert_eq!(held, Ok(true));
 }
 
 /// A copy whose directories cannot be made leaves nothing of its own behind and takes nothing

@@ -488,12 +488,12 @@ fn stays_line(tree: &Path, tip: &Text, since: &str) -> String {
 
 /// `parted_line` names the worktree `tree` of `tip` that stays since one of the two files that join
 /// it to the directory that Git keeps for it leads elsewhere, as `since` says with the file and the
-/// path that it names. The line names no command that removes the worktree: Git's removal goes by
-/// those two files, and would take what this one leads to.
+/// path that it names. The line says that the tool asked Git for no removal and made none itself,
+/// names no command, and says to find out who wrote the file ahead of any removal by hand.
 fn parted_line(tree: &Path, tip: &Text, since: &str) -> String {
     format!(
-        "pre-push: {}: the worktree {} stays, since {since}; find out who wrote that file ahead of \
-         any removal, since Git's removal of the worktree would take what the file leads to",
+        "pre-push: {}: the worktree {} stays, since {since}; the tool asked Git for no removal and \
+         made none itself: find out who wrote that file ahead of any removal by hand",
         short(tip),
         shown(tree)
     )

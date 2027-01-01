@@ -6106,9 +6106,10 @@ and the receipt step. `row` reads the record once and holds the judged
 receipt to the digest of those bytes: a receipt that binds no digest of
 the record, or another, is exit 2. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
-can write, a plain `/tmp` among them, is exit 2. The command adds a copy with
-`core.sparseCheckout` off, so it holds each file of the judged commit also
-where the checkout is sparse. Every run, one on a stored
+can write, a plain `/tmp` among them, is exit 2. A checkout whose sparse
+patterns leave a tracked file out is exit 2 ahead of any copy: the index marks
+such a file as skipped, and the command's opening comparison refuses an entry
+that is no plain tracked file. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
 `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
 Git directories or the evidence, or one at or under a directory that
@@ -6243,8 +6244,8 @@ directory of Git's, the three directories are the ones that were made, and the
 worktree's `.git` and that directory's `gitdir` lead to each other. The
 refusal names the first entry that it met, and there can be more. For a copy
 whose `.git` or `gitdir` leads elsewhere the refusal names that file and the
-path that it holds, and no removal: Git's goes by the two files and would take
-what that one leads to, so find out who wrote the file ahead of any removal. A bind
+path that it holds, and no removal: the run asked Git for none and made none,
+so find out who wrote the file ahead of any removal by hand. A bind
 mount of the copy's own file system below one of these directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
 the copy can stay behind in part. A copy stays too where the Cargo that reads
@@ -8502,10 +8503,10 @@ So does one that the tool cannot read to tell, with
 them. The same three are asked of the directory that Git keeps for the
 worktree in the repository's own, which Git's removal empties too, and the
 worktree stays as well where the file `.git` of the worktree or `gitdir` of
-that directory leads elsewhere. Its line names that file, the path that the
-file holds and no command, since Git's removal goes by the two files and would
-take what that one leads to:
-`pre-push: REV: the worktree PATH stays, since ENTRY no longer joins the worktree to the directory that Git keeps for it and names NAMED; find out who wrote that file ahead of any removal, since Git's removal of the worktree would take what the file leads to`.
+that directory leads elsewhere. Its line names that file and the path that the
+file holds, says that the tool asked Git for no removal and made none itself,
+and names no command:
+`pre-push: REV: the worktree PATH stays, since ENTRY no longer joins the worktree to the directory that Git keeps for it and names NAMED; the tool asked Git for no removal and made none itself: find out who wrote that file ahead of any removal by hand`.
 That directory is asked of behind an add that failed or was stopped too, where the
 worktree holds a `.git` file. The line
 names the first entry that the tool met, with each character of its name that is
