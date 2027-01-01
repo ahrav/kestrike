@@ -5642,19 +5642,25 @@ fn wired_public_start(
     started.expect("the start returned with no owner reachable")
 }
 
-/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station. Behind it the port hands in one datagram from that station: the HELLO's own datagram with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them. The row shows that the loan handed the endpoint's client enough of that datagram's header to know its peer and to read the version the case wrote into it. It does not show that the client got each byte of the datagram: the case compares no byte behind the version field. The handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them.
+/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station. Behind it the port hands in one datagram from that station: the HELLO's own datagram with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them. The row shows that the datagram was delivered to the endpoint as its owner's datagram, with the header version the case supplied: the wire maps the frame's outer address to the peer, and the client reads the version. It does not show that the client got each byte of the datagram: the case compares no byte behind the version field. The handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them.
 ///
-/// The port's far side runs inside a polling turn, where a failure contains the runtime, and a thread that drops a contained runtime parks. So the far side looks into no frame: it keeps a copy of the first frame the device took, returns every frame's buffers, and brings in the one frame the case's thread hands it. The case's thread reads the copy with its polling thread held at the gate: it holds the copy's length to a version field's place ahead of reading one, and the answer's length to the receive buffers' data room ahead of handing the answer over. A first frame too short for a version field fails the case on its own thread, and the case returns.
+/// The port's far side runs inside a polling turn, where a failure contains the runtime, and a thread that drops a contained runtime parks. So the far side looks into no frame: it keeps a copy of the first frame the device took, returns every frame's buffers, and brings in the one frame the case's thread hands it. The case's thread reads the copy with its polling thread held at the gate: it holds the copy's length to a version field's place ahead of reading one, and the answer's length to the receive buffers' data room ahead of handing the answer over. A first frame too short for a version field fails the case on its own thread, and the case returns. The far side still takes one receive buffer for the answer inside a turn, and a pool that refuses that take fails the turn. So the case runs in a child of the test executable, under a time bound: a runtime contained there parks the child's thread in the runtime's drop, and the child's bound fails the case and lets its suite go on.
 ///
 /// The scripted port reads its six counts from the native library, and a call of the counters leaves a note that asks the next turn for that read. The case reads its snapshot with no note left, so no turn asks the read, whichever assertion fails and however the case unwinds.
 ///
 /// The case rejects a frame that lends the port by the plain loan, which has no word on a port: the handle then reads the two counts of recoveries absent. It rejects a loan that draws from the port and hands the driver nothing: the count of the port's raw draws reads one all the same, and the endpoint's row records no other version. It rejects a frame that lends the silent transport in the port's place, whose HELLO never reaches the port.
 #[cfg_attr(
     miri,
-    ignore = "reads its process's entry for its scratch base, which Miri's isolation refuses"
+    ignore = "reads the test executable's path to start its child, which Miri's isolation refuses"
 )]
 #[test]
 fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan() {
+    const ID: &str = "native::hosted::runtime_tests::a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan";
+    crate::exact_child::run(ID, 4 * PROMPT, port_lent_by_its_own_loan);
+}
+
+/// The body of the case of the port's own loan, which runs in that case's child.
+fn port_lent_by_its_own_loan() {
     /// The version field of the datagram the port hands in: one above the version this build speaks.
     const OTHER: u16 = VERSION + 1;
     // A child another case forks while a lock's file is open here would hold the lock until it executes.

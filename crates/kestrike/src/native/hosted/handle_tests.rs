@@ -1200,28 +1200,28 @@ fn driven_put(
 
 /// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp, and the report behind it is counted as refused.
 ///
-/// The case moves the timer by its own hand, through the lock's script of it, over three readings, each above the one before. Every put is lent and submitted at the first and drained at the second, which is its turn's time and the reading the report of its admission carries. Where a report is delivered differs by the order. Published first, the report is delivered one microsecond behind the second reading, and the put ends at the third, by its deadline, which stands there, or by the stop. With the waiter first, the put ends at the third reading the same two ways, and the report is delivered behind that ending. With the polling side's own terminal first, the terminal is made and published at the third reading with the second as its admission, its completion reads the third as its decision and its end, and the report is delivered behind it. The stamp a completion carries is the second reading or none, and no other reading of a put's life equals the second. No act waits on the host's clock.
+/// The case moves the timer by its own hand, through the lock's script of it, over four readings, each above the one before: the lend, where a put is lent and submitted; the drain, which is the put's turn; the delivery, one microsecond behind the drain; and the end. What a report carries and the reading at which it is delivered are two things, and each order sets both. Published first, a report that carries the drain's reading is delivered at the delivery's reading, and the put ends at the end's reading, by its deadline, which stands there, or by the stop. One more report published first carries the drain's reading and is delivered at that reading itself, the tick of its own turn, and the lock takes it. With the waiter first, the put ends at the end's reading the same two ways, and a report that carries the drain's reading is delivered behind that ending, at the end's reading. With the polling side's own terminal first, the terminal is made and published at the end's reading and carries the drain's reading as its admission, its completion reads the end's reading as its decision and its end, and the report delivered behind it, which the lock refuses, carries one microsecond more than the drain's reading. The stamp a completion carries is the drain's reading or none, and no other reading of a put's life equals it. No act waits on the host's clock.
 ///
-/// The case rejects a table that gives a put's attempt for its admission, which reads the first reading, and one that stamps an admission where the stop ends the put, which reads the third. It rejects a lock that stamps an admission with the reading at which it delivers the report, which reads one microsecond late, and a table that gives a published terminal's decision for its admission, which reads the third. A case that made every act at one reading would pass each of the four.
+/// The case rejects a table that gives a put's attempt for its admission, which reads the lend's reading, and one that stamps an admission where the stop ends the put, which reads the end's. It rejects a lock that stamps an admission with the reading at which it delivers the report, which reads the delivery's, and a table that gives a published terminal's decision for its admission, which reads the end's. It rejects a lock that takes a report only where the reading it carries stands ahead of the delivery's: such a lock refuses the report delivered at the tick of its own turn. A case that made every act at one reading would pass each of the first four.
 #[test]
 fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     /// The timer's reading where each put is lent and submitted.
     const LENT_US: u64 = 1_000_000;
-    /// The timer's reading where each put is drained: the time of its turn, which the report of its admission carries.
+    /// The timer's reading where each put is drained: the time of its turn.
     const DRAINED_US: u64 = LENT_US + 500;
-    /// The timer's reading where an admission published ahead of the ending is delivered: one microsecond behind the reading the report carries.
+    /// The timer's reading of the delivery, one microsecond behind the drain: where the loop's reports published ahead of an ending are delivered. Each carries the drain's reading.
     const REPORTED_US: u64 = DRAINED_US + 1;
     /// The wait of the put that its deadline ends.
     const WAIT_US: u64 = 2_000;
-    /// The timer's reading where each put ends, by its deadline, by the stop or by the polling side's own terminal, and where a report behind an ending is delivered: the deadline of the put that waits [`WAIT_US`].
+    /// The timer's reading where each put ends, by its deadline, by the stop or by the polling side's own terminal, and where a report behind an ending is delivered: the deadline of a put that waits [`WAIT_US`].
     const ENDED_US: u64 = LENT_US + WAIT_US;
-    // A put lent and submitted at the first reading and drained at the second, which is its turn's time.
+    // A put lent and submitted at the lend's reading and drained at the drain's, which is its turn's time.
     let driven = |scene: &Arc<Shell>, wait_us| {
         let put = driven_put(scene, (LENT_US, DRAINED_US), wait_us);
         assert_eq!(put.3, DRAINED_US, "the turn's time is the drain's reading");
         put
     };
-    // The count of the reports the table refused of one admission's publication. Each admission is reported at the time of the turn that started its put, as the polling side reports it: a time the table's check of a call's time against the request's attempt holds, where a fixed one stands before the attempt once the shell's clock has run past it.
+    // One admission's publication, delivered at the reading the timer stands at: the count of the reports the table refused of it. The report carries `admitted_us`, which its caller gives: the time of the turn that started the put, or, behind the polling side's own terminal, one microsecond more. Each stands at or past the put's attempt, which the table's check of a call's time against the request's attempt holds.
     let admit = |scene: &Shell, started, admitted_us| {
         let mut reports = vec![Report::Admitted {
             started,
@@ -1231,13 +1231,13 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     };
     // The waiter's read: one take at the reading the case set the timer to. A put that is still pending there fails the case.
     let ended = |scene: &Arc<Shell>, ticket| done(scene.handle().take(ticket));
-    // The stop's ending, at the third reading.
+    // The stop's ending, at the end's reading.
     let stop = |scene: &Shell| {
         SIMULATED_US.set(Some(ENDED_US));
         scene.lock.close();
         scene.lock.stop();
     };
-    // The deadline's ending: the case moves the timer to the third reading, the put's deadline.
+    // The deadline's ending: the case moves the timer to the end's reading, the put's deadline.
     let expire = |_: &Shell| SIMULATED_US.set(Some(ENDED_US));
     type Ending = (&'static str, u64, fn(&Shell), Outcome);
     let waiters: [Ending; 2] = [
@@ -1245,7 +1245,7 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
         ("the proven stop", FAR_US, stop, Outcome::Stopped),
     ];
     for (waiter, wait_us, end, outcome) in waiters {
-        // The publication first, delivered behind the reading it carries.
+        // The publication first, delivered one microsecond behind the reading it carries.
         let scene = shell(1);
         let (ticket, started, _held, turn_us) = driven(&scene, wait_us);
         SIMULATED_US.set(Some(REPORTED_US));
@@ -1267,7 +1267,19 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
         assert_eq!(completion.outcome(), outcome, "{waiter}");
         assert_eq!(completion.admitted_us(), None, "{waiter}");
     }
-    // The terminal first: the polling side's own answer, made and published at the third reading, carries its own stamp, the second, and a report behind it is refused, since the entry owes no terminal, and changes nothing.
+    // The publication first, delivered at the reading it carries, the tick of its own turn: the lock takes it, and the stamp stands in the terminal the deadline writes.
+    let scene = shell(1);
+    let (ticket, started, _held, turn_us) = driven(&scene, WAIT_US);
+    assert_eq!(
+        admit(&scene, started, turn_us),
+        0,
+        "a report delivered at the tick of its own turn is taken"
+    );
+    expire(&scene);
+    let completion = ended(&scene, ticket);
+    assert_eq!(completion.outcome(), Outcome::Expired);
+    assert_eq!(completion.admitted_us(), Some(DRAINED_US));
+    // The terminal first: the polling side's own answer, made and published at the end's reading, carries its own stamp, the drain's reading, and a report behind it, which carries one microsecond more, is refused, since the entry owes no terminal, and changes nothing.
     let scene = shell(1);
     let (ticket, started, submit, turn_us) = driven(&scene, FAR_US);
     SIMULATED_US.set(Some(ENDED_US));
@@ -1282,7 +1294,7 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     assert_eq!(
         (completion.decided_us(), completion.end_us()),
         (ENDED_US, ENDED_US),
-        "the terminal's decision and its publication stand at the third reading"
+        "the terminal's decision and its publication stand at the end's reading"
     );
     SIMULATED_US.set(None);
 }
