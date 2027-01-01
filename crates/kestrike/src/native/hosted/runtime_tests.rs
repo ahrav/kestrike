@@ -5415,9 +5415,6 @@ impl Drop for Bound {
     }
 }
 
-/// One start of a scripted process on the public start's own path, as a call for any thread: it gives the start's answer and the transport the start's rig named, where that rig was built.
-type Start = Box<dyn FnOnce() -> (Result<Runtime, StartError>, Option<Wire>) + Send>;
-
 impl Scripted {
     /// A start from `config` on the public start's own path over the process's scripted stages, with the transport the public start's rig names where that rig was built.
     fn public(&self, config: Config) -> (Result<Runtime, StartError>, Option<Wire>) {
@@ -5431,42 +5428,30 @@ impl Scripted {
         config: Config,
         between: impl FnOnce() -> Box<dyn FnMut(u64)> + Send + 'static,
     ) -> (Result<Runtime, StartError>, Option<Wire>) {
-        self.starter(config, between)()
-    }
-
-    /// The start of [`public_with`](Self::public_with) as a call that borrows nothing of this value, for a caller that runs the start on a thread of its own.
-    fn starter(
-        &self,
-        config: Config,
-        between: impl FnOnce() -> Box<dyn FnMut(u64)> + Send + 'static,
-    ) -> Start {
         let reached = Arc::clone(&self.reached);
         let recorded = Arc::clone(&self.recorded);
         let (function, refuses) = (self.function, self.refuses);
         let (staged, unwritable) = (self.staged, self.unwritable);
         let dataplane = config.dataplane.config();
         let sized = (dataplane.receive, dataplane.reserve);
+        let named = Arc::new(Mutex::new(None));
+        let noted = Arc::clone(&named);
         let supervisor = self.supervisor.clone();
-        let latch = self.latch;
-        Box::new(move || {
-            let named = Arc::new(Mutex::new(None));
-            let noted = Arc::clone(&named);
-            let started = hosted_public_start(config, latch, move |script, wire| {
-                reached.fetch_add(1, Ordering::SeqCst);
-                let counted = Some(Arc::clone(&script.counted));
-                *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
-                script.fail.set(refuses);
-                script.plant.set(staged);
-                script.unwritable.set(unwritable);
-                script.function.set(function);
-                script.sized.set(Some(sized));
-                script.supervisor.replace(supervisor);
-                *noted.lock().unwrap() = Some(wire);
-                between()
-            });
-            let named = *named.lock().unwrap();
-            (started, named)
-        })
+        let started = hosted_public_start(config, self.latch, move |script, wire| {
+            reached.fetch_add(1, Ordering::SeqCst);
+            let counted = Some(Arc::clone(&script.counted));
+            *recorded.lock().unwrap_or_else(PoisonError::into_inner) = counted;
+            script.fail.set(refuses);
+            script.plant.set(staged);
+            script.unwritable.set(unwritable);
+            script.function.set(function);
+            script.sized.set(Some(sized));
+            script.supervisor.replace(supervisor);
+            *noted.lock().unwrap() = Some(wire);
+            between()
+        });
+        let named = *named.lock().unwrap();
+        (started, named)
     }
 }
 
@@ -6097,8 +6082,9 @@ impl Unwinds {
     ///
     /// # Panics
     ///
-    /// Where the hook is not reached inside [`PROMPT`] of `began`.
-    fn reached(&self, began: Instant) {
+    /// Where the hook is not reached inside [`PROMPT`] of this call.
+    fn reached(&self) {
+        let began = Instant::now();
         while !self.noted() {
             assert!(
                 began.elapsed() < PROMPT,
@@ -6109,22 +6095,18 @@ impl Unwinds {
     }
 }
 
-/// A runtime on the public start's own path whose polling thread unwinds between two turns: the hook of [`Unwinds`] panics once the start has returned, and this returns once the polling thread has reached the armed hook. [`PROMPT`] bounds the whole exchange from ahead of the start. The start runs on a thread of its own, so a start whose word never comes fails the case inside that bound, where a start on this thread would hold the case for good.
+/// A runtime on the public start's own path whose polling thread unwinds between two turns: the hook of [`Unwinds`] panics once the start has returned, and this returns once the polling thread has reached the armed hook.
+///
+/// Nothing here bounds the start. A wait for the hook that fails drops the runtime on this thread, and that drop waits with no bound for a containment's notice or the polling thread's end. So a caller runs its body in a child under [`run_in_scratch`], whose deadline ends a case that stalls at either.
 fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
     let unwinds = Unwinds::default();
     let hook = unwinds.hook();
-    let began = Instant::now();
     let between = move || -> Box<dyn FnMut(u64)> { Box::new(hook) };
-    let start = scene.starter(bound.config(), between);
-    let (started, starts) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = started.send(start().0);
-    });
-    let runtime = starts.recv_timeout(PROMPT);
-    let runtime = runtime.expect("the start returns inside the bound");
+    let runtime = scene.public_with(bound.config(), between).0;
+    // The arm stands behind the start's return: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
     unwinds.arm();
     let runtime = runtime.expect("the start comes up ahead of its first turn");
-    unwinds.reached(began);
+    unwinds.reached();
     runtime
 }
 
@@ -6172,23 +6154,27 @@ fn resumed(runtime: Runtime) {
 )]
 #[test]
 fn a_polling_thread_that_unwinds_closes_admission() {
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("closed");
-    let runtime = unwinding(&Scripted::new(), &bound);
-    let handle = runtime.handle();
-    let began = Instant::now();
-    while handle.lend().is_ok() {
-        assert!(
-            began.elapsed() < PROMPT,
-            "admission closes once the polling thread has unwound"
-        );
-        thread::yield_now();
-    }
-    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
-    let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
-    assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
-    resumed(runtime);
+    const ID: &str =
+        "native::hosted::runtime_tests::a_polling_thread_that_unwinds_closes_admission";
+    run_in_scratch(ID, Duration::from_secs(120), || {
+        // A child another case forks while a lock's file is open here would hold the lock until it executes.
+        let _live = Live::enter();
+        let bound = Bound::new("closed");
+        let runtime = unwinding(&Scripted::new(), &bound);
+        let handle = runtime.handle();
+        let began = Instant::now();
+        while handle.lend().is_ok() {
+            assert!(
+                began.elapsed() < PROMPT,
+                "admission closes once the polling thread has unwound"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+        let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
+        assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
+        resumed(runtime);
+    });
 }
 
 /// The limits of the one-entry table under the cases that spawn a polling thread whose body turns no driver, which submit no request.
@@ -6372,21 +6358,24 @@ fn a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_threa
 )]
 #[test]
 fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("unwound");
-    let scene = Scripted::new();
-    resumed(unwinding(&scene, &bound));
-    assert!(
-        bound.held(),
-        "the lock stays with the process behind the thread's unwind"
-    );
-    let steps = scene.steps();
-    assert_eq!(
-        (steps.clears(), steps.function()),
-        (1, Some(QUIET)),
-        "the function behind the resumed panic: asked once, and bus mastering reads off"
-    );
+    const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process";
+    run_in_scratch(ID, Duration::from_secs(120), || {
+        // A child another case forks while a lock's file is open here would hold the lock until it executes.
+        let _live = Live::enter();
+        let bound = Bound::new("unwound");
+        let scene = Scripted::new();
+        resumed(unwinding(&scene, &bound));
+        assert!(
+            bound.held(),
+            "the lock stays with the process behind the thread's unwind"
+        );
+        let steps = scene.steps();
+        assert_eq!(
+            (steps.clears(), steps.function()),
+            (1, Some(QUIET)),
+            "the function behind the resumed panic: asked once, and bus mastering reads off"
+        );
+    });
 }
 
 /// A bring-up that unwinds reaches its starter only with its network function shown stopped: the polling thread takes, behind the unwind, the asking it takes behind a refusal, and resumes the panic on its starter only where that asking shows the function stopped, its bus mastering off and no request of its own pending, or the start probed nothing. Each row plants one unwind in a scripted stage, on the public start's own path, over a real lock.
@@ -6558,7 +6547,7 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
 #[test]
 fn a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown() {
     run_in_scratch(UNWOUND_SERVING, Duration::from_secs(120), || {
-        // A runtime of `scene` whose polling thread has unwound between two turns, with what a park of that thread tells. The hook is the one [`unwinding`] uses, armed where the start has returned to this thread.
+        // A runtime of `scene` whose polling thread has reached the armed hook between two turns, with what a park of that thread tells: the hook notes itself ahead of its panic, so the thread's unwind can still be under way. The hook is the one [`unwinding`] uses, armed where the start has returned to this thread.
         let unwound = |scene: &Scripted, bound: &Bound| {
             let (told, tells) = mpsc::channel();
             let unwinds = Unwinds::default();
@@ -6573,7 +6562,7 @@ fn a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clea
             let runtime = scene.public_with(bound.config(), between).0;
             unwinds.arm();
             let runtime = runtime.expect("the start comes up ahead of its first turn");
-            unwinds.reached(Instant::now());
+            unwinds.reached();
             (runtime, tells)
         };
         let parking = || Scripted {

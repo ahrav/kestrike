@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::super::super::bringup::{self, ReleaseStage};
-use super::super::super::bringup_tests::{self, hosted_public_start, process_latch};
+use super::super::super::bringup_tests::{
+    self, hosted_public_start, process_latch, run_in_scratch,
+};
 use super::super::super::dataplane_tests::{BOOT, OTHER_BOOT, mappings};
 use super::super::super::hosted_tests::write_signals_masked;
 use super::super::config::{Config, ConfigError};
@@ -180,39 +182,42 @@ fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s(
 )]
 #[test]
 fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() {
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("mark-held");
-    let stop = bringup_tests::Plant::Refuse(ReleaseStage::PortStop);
-    let scene = Scripted {
-        staged: Some(stop),
-        ..Scripted::new()
-    };
-    let runtime = scene.public(bound.config()).0;
-    let runtime = runtime.expect("the start comes up: the fault stands in its release");
-    let contained = on_the_notice();
-    assert_eq!(runtime.stop(), contained, "the port's stop refuses");
-    ended(&scene);
-    assert_eq!(mark(&bound), laid(), "a held release keeps the mark");
-    assert!(bound.held(), "and the lock");
+    const ID: &str = "native::hosted::runtime_tests::boot_mark::a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark";
+    run_in_scratch(ID, Duration::from_secs(120), || {
+        // A child another case forks while a lock's file is open here would hold the lock until it executes.
+        let _live = Live::enter();
+        let bound = Bound::new("mark-held");
+        let stop = bringup_tests::Plant::Refuse(ReleaseStage::PortStop);
+        let scene = Scripted {
+            staged: Some(stop),
+            ..Scripted::new()
+        };
+        let runtime = scene.public(bound.config()).0;
+        let runtime = runtime.expect("the start comes up: the fault stands in its release");
+        let contained = on_the_notice();
+        assert_eq!(runtime.stop(), contained, "the port's stop refuses");
+        ended(&scene);
+        assert_eq!(mark(&bound), laid(), "a held release keeps the mark");
+        assert!(bound.held(), "and the lock");
 
-    let bound = Bound::new("mark-unmapped");
-    let scene = Scripted {
-        staged: Some(bringup_tests::Plant::Unmappable),
-        ..Scripted::new()
-    };
-    let runtime = scene.public(bound.config()).0;
-    let runtime = runtime.expect("the start comes up: the fault stands in its release");
-    let held = runtime.stop().release;
-    let held = held.expect("the stop joined its polling thread");
-    let held = held.expect_err("the arena's unmap refuses");
-    assert_eq!(held.stage, ReleaseStage::ArenaRelease);
-    assert_eq!(mark(&bound), laid(), "a kept arena keeps the mark");
-    assert!(bound.held(), "and the lock");
+        let bound = Bound::new("mark-unmapped");
+        let scene = Scripted {
+            staged: Some(bringup_tests::Plant::Unmappable),
+            ..Scripted::new()
+        };
+        let runtime = scene.public(bound.config()).0;
+        let runtime = runtime.expect("the start comes up: the fault stands in its release");
+        let held = runtime.stop().release;
+        let held = held.expect("the stop joined its polling thread");
+        let held = held.expect_err("the arena's unmap refuses");
+        assert_eq!(held.stage, ReleaseStage::ArenaRelease);
+        assert_eq!(mark(&bound), laid(), "a kept arena keeps the mark");
+        assert!(bound.held(), "and the lock");
 
-    let bound = Bound::new("mark-unwound");
-    resumed(unwinding(&Scripted::new(), &bound));
-    assert_eq!(mark(&bound), laid(), "an unwound thread keeps the mark");
+        let bound = Bound::new("mark-unwound");
+        resumed(unwinding(&Scripted::new(), &bound));
+        assert_eq!(mark(&bound), laid(), "an unwound thread keeps the mark");
+    });
 }
 
 /// A start that cannot lay its mark does not proceed. With no mark standing, a host whose boot ID does not read refuses the start where it claims its function, and a lay whose file does not sync, or whose directory does not sync behind its link, refuses it as the mappings' own: the scripted stages have recorded no step, no mark stands, and the lock is given back.

@@ -110,12 +110,14 @@ module shell {
       else {...section({...st, contained: true}, "Contained"), ev: event("settle", "Contained")}
   }
   /// A containment, from whichever thread contains: a watchdog's over a stalled polling side, or the polling
-  /// side's own. The polling side contains behind a turn's unwind. It contains wherever a stop of its leased
-  /// port fails: in its release, in the drop of a port that its unwinding thread still held started, in a
-  /// recovery of the port while it serves, and in the hand-back of a burst that is still quarantined. And
-  /// behind a caught unwind outside a turn it contains where its network function is still in reach and its
-  /// rig holds no starter's hold; a rig that holds one arms it there and tells no containment. One section
-  /// sets the flag, closes admission and ends the request that has no terminal `Contained`.
+  /// side's own. The polling side contains behind a turn's unwind. It contains once where a stop loses its
+  /// leased port, and a later stop of the lost port asks nothing again: in its release, in the drop of a
+  /// port that its unwinding thread still held started, in a recovery of the port while it serves, whose
+  /// watchdog is read around each stop and not during it, and in the hand-back of a burst that is still
+  /// quarantined, which stops the port only where the recovery's watch has not expired. And behind a caught
+  /// unwind outside a turn it contains where its network function is still in reach and its rig holds no
+  /// starter's hold; a rig that holds one arms it there and tells no containment. One section sets the flag,
+  /// closes admission and ends the request that has no terminal `Contained`.
   action contain = all {tick, not(st.ended), st.poll != "Ended",
     st' = {...section({...st, contained: true}, "Contained"), ev: event("contain", "Contained")}
   }
