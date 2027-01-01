@@ -2724,40 +2724,71 @@ fn a_later_view_of_a_predecessors_suffix_stops_the_open_of_a_tenure_that_loaded_
 }
 
 /// A view behind the open is held to the layout that the set was built under, as the open's record is: each suffix,
-/// the predecessor's that the attach loaded and the tenure's own, ends within the delta region from its start, and a
-/// named checkpoint lies in a slot of the layout with units that a slot holds. Each bound has a row at it, over which
-/// the due roll starts, and one past it, over which it does not and the open stops. A checkpoint of another name is
-/// judged foreign over a held read, so the rows that move it hold none.
+/// the tenure's own, the first predecessor's that the attach loaded and one between two others, ends within the delta
+/// region from its start, and a named checkpoint lies in a slot of the layout with units that a slot holds. Each
+/// bound has a row at it, over which the due roll starts, and one past it, over which it does not and the open
+/// stops. The region's length is written here from the fixture's own figures and read from no function of the
+/// product: a prefix of 40 units, less the 9 ahead of the first slot and three slots of three units, leaves 22
+/// blocks, so a suffix of 22 blocks fits and one of 23 does not. The rows at a suffix's bound also hold the duties'
+/// read, on the first view that they adopt, to the version and the record that the store holds. A checkpoint of
+/// another name is judged foreign over a held read, so the rows that move it hold none.
 #[test]
 fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_open() {
     use super::Open::Opened;
     use crate::failover::records::Ancestry;
-    fn end_past(record: &mut ShardRecord, session: u64, layout: &Layout, past: u64) {
-        let region = crate::storage::checkpoint::required_history(record, layout).1;
-        let mut suffixes = record.ancestry.as_slice().to_vec();
-        let own = suffixes.last_mut().expect("premise: a suffix");
-        assert_eq!(own.session, session, "premise: the tenure's own");
-        own.end = own.start + region + past;
-        record.ancestry = Ancestry::new(&suffixes).unwrap();
-    }
-    fn predecessor_past(record: &mut ShardRecord, session: u64, layout: &Layout, past: u64) {
-        let region = crate::storage::checkpoint::required_history(record, layout).1;
+    /// The chain of `record`, the first predecessor's suffix and the tenure's own, under the fixture's layout.
+    fn chain(record: &ShardRecord, session: u64, layout: &Layout) -> [Suffix; 2] {
+        assert_eq!(
+            (layout.units, layout.slots, layout.slot_units),
+            (40, 3, 3),
+            "premise: a prefix of 40 units and three slots of three"
+        );
         let [earlier, own] = *record.ancestry.as_slice() else {
             panic!("premise: a predecessor's suffix and the tenure's own");
         };
         assert!(
-            earlier.session < session && own.session == session,
-            "premise"
+            earlier.session + 2 < session && own.session == session,
+            "premise: a session lies between the predecessor's and the tenure's"
         );
-        let end = earlier.start + region + past;
-        let earlier = Suffix { end, ..earlier };
-        let own = Suffix {
+        [earlier, own]
+    }
+    /// `own` as one block behind `end`.
+    fn one_behind(own: Suffix, end: u64) -> Suffix {
+        Suffix {
             start: end,
             certified: end,
             end: end + 1,
             ..own
+        }
+    }
+    fn own_of(record: &mut ShardRecord, session: u64, layout: &Layout, blocks: u64) {
+        let [earlier, own] = chain(record, session, layout);
+        let end = own.start + blocks;
+        record.ancestry = Ancestry::new(&[earlier, Suffix { end, ..own }]).unwrap();
+    }
+    fn first_of(record: &mut ShardRecord, session: u64, layout: &Layout, blocks: u64) {
+        let [earlier, own] = chain(record, session, layout);
+        let end = earlier.start + blocks;
+        let chain = [Suffix { end, ..earlier }, one_behind(own, end)];
+        record.ancestry = Ancestry::new(&chain).unwrap();
+    }
+    /// A chain of three sessions: the first predecessor's suffix of one block, a second predecessor's of `blocks`
+    /// and the tenure's own of one.
+    fn middle_of(record: &mut ShardRecord, session: u64, layout: &Layout, blocks: u64) {
+        let [earlier, own] = chain(record, session, layout);
+        let first = Suffix {
+            end: earlier.start + 1,
+            ..earlier
         };
-        record.ancestry = Ancestry::new(&[earlier, own]).unwrap();
+        let start = first.end;
+        let middle = Suffix {
+            session: earlier.session + 2,
+            start,
+            certified: start,
+            end: start + blocks,
+        };
+        let chain = [first, middle, one_behind(own, middle.end)];
+        record.ancestry = Ancestry::new(&chain).unwrap();
     }
     fn named(record: &mut ShardRecord) -> &mut NamedCheckpoint {
         let named = record.checkpoint.as_mut().expect("premise: a checkpoint");
@@ -2765,37 +2796,64 @@ fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_
         named.capture += 1;
         named
     }
-    let rows: [(&str, Base, Move, bool); 11] = [
-        ("the record as it stands", Base::Older, |_, _, _| {}, true),
-        ("over no read", Base::Absent, |_, _, _| {}, true),
+    // Each row: its name, the duties' read at the move, the move, whether the view fits, and whether the row holds
+    // the adopted read to the stored one.
+    let rows: [(&str, Base, Move, bool, bool); 13] = [
         (
-            "an own suffix of the whole region",
+            "the record as it stands",
             Base::Older,
-            |record, session, layout| end_past(record, session, layout, 0),
+            |_, _, _| {},
+            true,
+            false,
+        ),
+        ("over no read", Base::Absent, |_, _, _| {}, true, false),
+        (
+            "an own suffix of 22 blocks",
+            Base::Older,
+            |record, session, layout| own_of(record, session, layout, 22),
+            true,
             true,
         ),
         (
-            "an own suffix one block past the region",
+            "an own suffix of 23 blocks",
             Base::Older,
-            |record, session, layout| end_past(record, session, layout, 1),
+            |record, session, layout| own_of(record, session, layout, 23),
+            false,
             false,
         ),
         (
-            "a predecessor's suffix of the whole region",
+            "a first predecessor's suffix of 22 blocks",
             Base::Older,
-            |record, session, layout| predecessor_past(record, session, layout, 0),
+            |record, session, layout| first_of(record, session, layout, 22),
+            true,
             true,
         ),
         (
-            "a predecessor's suffix one block past the region",
+            "a first predecessor's suffix of 23 blocks",
             Base::Older,
-            |record, session, layout| predecessor_past(record, session, layout, 1),
+            |record, session, layout| first_of(record, session, layout, 23),
+            false,
             false,
         ),
         (
-            "a predecessor's suffix one block past the region over no read",
+            "a first predecessor's suffix of 23 blocks over no read",
             Base::Absent,
-            |record, session, layout| predecessor_past(record, session, layout, 1),
+            |record, session, layout| first_of(record, session, layout, 23),
+            false,
+            false,
+        ),
+        (
+            "a suffix of 22 blocks between two of one block",
+            Base::Older,
+            |record, session, layout| middle_of(record, session, layout, 22),
+            true,
+            true,
+        ),
+        (
+            "a suffix of 23 blocks between two of one block",
+            Base::Older,
+            |record, session, layout| middle_of(record, session, layout, 23),
+            false,
             false,
         ),
         (
@@ -2803,11 +2861,13 @@ fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_
             Base::Absent,
             |record, _, layout| named(record).slot = layout.slots - 1,
             true,
+            false,
         ),
         (
             "a slot past the last",
             Base::Absent,
             |record, _, layout| named(record).slot = layout.slots,
+            false,
             false,
         ),
         (
@@ -2815,19 +2875,25 @@ fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_
             Base::Absent,
             |record, _, layout| named(record).units = layout.slot_units,
             true,
+            false,
         ),
         (
             "one unit more than a slot",
             Base::Absent,
             |record, _, layout| named(record).units = layout.slot_units + 1,
             false,
+            false,
         ),
     ];
-    for (row, base, moved, fits) in rows {
+    for (row, base, moved, fits, adopts) in rows {
         let behind = moved_behind_the_open(warm_volume_certified(0), (Opened, base, false), moved);
         match fits {
             true => assert!(behind.starts > 0, "{row}: {behind:?}"),
             false => refused_behind_the_open(row, &behind),
+        }
+        if adopts {
+            assert_eq!(behind.adopted.0, Opened, "{row}: {behind:?}");
+            assert_eq!(behind.read, Some(behind.stored), "{row}: the adopted read");
         }
     }
 }
