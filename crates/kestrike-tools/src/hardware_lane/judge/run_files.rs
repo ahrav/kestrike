@@ -37,7 +37,7 @@
 //! run ended the case with another status, while a second event of the same status keeps the
 //! credit of a receipt judged alone; among two receipts or more whose own files leave no defect
 //! such an event is another attempt of the case, which the last paragraph refuses, only where it
-//! does not equal the event the receipt records: an equal repeat, by Python's `==`, keeps the
+//! does not equal the event the receipt records: an equal repeat keeps the
 //! credit there too. The log must also hold the event the
 //! receipt's case records under `end`, so an exit
 //! event of another run of the role does not stand for the receipt's own: a receipt whose `end` is
@@ -108,8 +108,11 @@
 //! of the role and no other start event of the case may stand between the two: a receipt that
 //! keeps its own start event and names the exit event of another run of the role, a later one
 //! or an earlier one, is not credited by that run's `end` event. The place in the log decides,
-//! and no clock reading: a start event whose reading is spelled as an equal float still equals
-//! the log's event. A
+//! and no clock reading. An event that a receipt records is the log's event only where it
+//! equals it in every member and spells each number as the log does, an integer for an
+//! integer: the lane writes its copies from the values it appends, so a reading spelled as an
+//! equal float, or a `false` for a 0, is no copy, and a case's `exit` is held to the `status`
+//! of its exit event in the same way. A
 //! start event that equals the recorded one is no other. The log must hold the start event a
 //! case records among its start events of the case: where none of them equals it, a null or an
 //! absent `start` included, the case has a defect. The lane appends a case's start event ahead
@@ -325,8 +328,8 @@
 //! ahead of the start event its case records, where that event holds a host and a reading too
 //! and names the same host: the lane appends a case's start event ahead of its exit event, and
 //! the check compares the two readings of one case and no two roles' clocks. It reads the
-//! receipt's copy of the exit event and each event of the log that equals that copy, since a
-//! copy whose reading is spelled as an equal float equals the log's event by Python's `==`. The
+//! receipt's copies of the two events, which the log holds with each number of the copy's
+//! type. The
 //! log it is held to must hold the exit event of every recorded case of every such receipt, equal
 //! in every member, and not of its own receipt alone. And that log must hold no other exit event
 //! of the episode, profile, role and case of a recorded one that does not equal it, as another
@@ -516,7 +519,7 @@ impl Events {
     /// member, and none where the log holds no such event.
     fn place(&self, copy: &Value) -> Option<usize> {
         let mut held = self.held.iter();
-        let found = held.find(|(_, _, event)| equal(event, copy));
+        let found = held.find(|(_, _, event)| copied(event, copy));
         found.map(|(at, ..)| *at)
     }
 }
@@ -589,6 +592,8 @@ impl Events {
 ///    every member, an event of the log under the section's episode and profile that stands
 ///    ahead of that exit event and, where the log holds the case's `start`, behind it, and the
 ///    defect names the case, the event by the name the order judge finds it by, and the log.
+///    For a case that is a release by its declaration this defect stands behind those of
+///    items 7 to 9, which state the defects of its two observations in words of their own.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -659,7 +664,10 @@ impl Events {
 ///    do. These checks stand behind items 1 to 8, so a receipt that one of those refuses is
 ///    refused by that item's sentence.
 ///
-/// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
+/// Values compare by Python's `==`, as the pass over a receipt's own values compares them, but
+/// for an event that a receipt records and the `exit` of a case: each is held to the log's
+/// event, and to the `status` of the exit event, by [`copied`], which also asks for each number
+/// in the log's type. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
 /// leaves no reason only where the section stands and its recorded `id`s are the declared ones in
 /// their order. `defect` rests on none of that: an absent section, `cases` other than an array that
@@ -754,19 +762,17 @@ impl Judgment {
     ///    step back, so an event without the two members ties its receipt to no run. The check
     ///    asks that the two members stand and does not show that the lane wrote them.
     /// 2. A case of its own whose recorded exit event reads its host's clock ahead of the start
-    ///    event the case records, by the receipt's copy of the exit event or by an event of the
-    ///    log that equals that copy: the start event holds a text `host` and such a
+    ///    event the case records, by the receipt's copies of the two events, which the log holds
+    ///    with each number of the copy's type: the start event holds a text `host` and such a
     ///    `monotonic_ns`
     ///    as well, the two events name the same host, and the exit event's reading is below the
     ///    start event's. The lane appends a case's start event ahead of the case and its exit
     ///    event behind it, so such a pair is of no one execution of the case. The check compares
     ///    the two readings of one case and no two roles' clocks. Equal readings give no reason,
     ///    and neither does a case whose start event lacks one
-    ///    of the two members, or one whose two events name two hosts. The log's event is read
-    ///    beside the copy because a copy equals it by Python's `==` with its reading spelled as
-    ///    an equal float, which is no integer to compare.
+    ///    of the two members, or one whose two events name two hosts.
     /// 3. A recorded exit event of any such receipt that the log this receipt was held to does not
-    ///    hold, equal in every member by Python's `==`: the log must hold the exit event of every
+    ///    hold, equal in every member and with each number of its type, by [`copied`]: the log must hold the exit event of every
     ///    recorded case of every such receipt, and not of its own receipt alone.
     /// 4. A recorded exit event of any such receipt beside which that log holds another exit event
     ///    of the same `episode`, `profile`, `role` and `case` that does not equal it: the log holds
@@ -901,14 +907,7 @@ impl Judgment {
                     " records an exit event with no host or no clock reading of its run"
                 ));
             }
-            let reversed = |case: &&Recorded| {
-                let mut logged = held
-                    .events
-                    .every("exit")
-                    .filter(|event| equal(event, &case.end));
-                case.reversed(&case.end) || logged.any(|event| case.reversed(event))
-            };
-            if let Some(case) = held.cases.iter().find(reversed) {
+            if let Some(case) = held.cases.iter().find(|case| case.reversed()) {
                 return Some(text!(
                     case.id,
                     " records an exit event that reads its host's clock ahead of its start event"
@@ -918,7 +917,7 @@ impl Judgment {
                 return ordered(held);
             }
             let log = &held.events.log;
-            let holds = |end: &Value| held.events.every("exit").any(|event| equal(event, end));
+            let holds = |end: &Value| held.events.every("exit").any(|event| copied(event, end));
             if let Some((role, case)) = recorded().find(|(_, case)| !holds(&case.end)) {
                 return Some(text!(
                     "the observer's log ",
@@ -933,7 +932,7 @@ impl Judgment {
                 let exits = held.events.every("exit");
                 exits
                     .filter(|event| attempt(event, end))
-                    .any(|event| !equal(event, end))
+                    .any(|event| !copied(event, end))
             };
             if let Some((role, case)) = recorded().find(|(_, case)| twice(&case.end)) {
                 return Some(text!(
@@ -952,8 +951,8 @@ impl Judgment {
                 let events = held.events.every(kind);
                 let mut events = events.filter(|event| attempt(event, &case.end));
                 match (kind, &case.ack) {
-                    ("start", _) => events.any(|event| !equal(event, &case.start)),
-                    (_, Some(ack)) => events.any(|event| !equal(event, ack)),
+                    ("start", _) => events.any(|event| !copied(event, &case.start)),
+                    (_, Some(ack)) => events.any(|event| !copied(event, ack)),
                     (_, None) => events.next().is_some(),
                 }
             };
@@ -972,7 +971,7 @@ impl Judgment {
                         named.iter().all(same)
                     };
                     let mut ends = held.events.every("end").filter(own);
-                    ends.any(|event| !equal(event, &other.end))
+                    ends.any(|event| !copied(event, &other.end))
                 };
                 let Some(ended) = whole.iter().find(again) else {
                     return ordered(held);
@@ -1045,13 +1044,12 @@ impl Recorded {
         ack.chain(start).chain(read).chain(end)
     }
 
-    /// Whether the exit event `end` reads its host's clock ahead of the start event the case
-    /// records: both stamped, by [`stamped`], with one `host`, and the `monotonic_ns` of `end`
-    /// below that of the start event. `end` is the receipt's copy of the case's exit event or an
-    /// event of the log that equals it: Python's `==` takes a reading spelled `2.0` for the
-    /// log's `2`, and such a copy is not stamped.
-    fn reversed(&self, end: &Value) -> bool {
-        let start = &self.start;
+    /// Whether the exit event the case records reads its host's clock ahead of the start event
+    /// it records: both stamped, by [`stamped`], with one `host`, and the `monotonic_ns` of the
+    /// exit event below that of the start event. The two are the receipt's copies, which the
+    /// log holds with each number as the copy spells it, by [`copied`].
+    fn reversed(&self) -> bool {
+        let (start, end) = (&self.start, &self.end);
         let reading = |event| member(event, "monotonic_ns");
         let below = matches!(
             (reading(end), reading(start)),
@@ -1060,6 +1058,14 @@ impl Recorded {
         let hosted = equal(member(start, "host"), member(end, "host"));
         below && hosted && stamped(start) && stamped(end)
     }
+}
+
+/// Whether the log's event `event` is the event `copy` that a receipt records: equal in every
+/// member by Python's `==`, and with each number spelled as the copy spells it, so that an
+/// integer and the float or the boolean of its value are two. The lane writes a receipt's copy
+/// from the values it appends, and the clock checks read the copy's numbers.
+fn copied(event: &Value, copy: &Value) -> bool {
+    equal(event, copy) && json::line_sorted(event) == json::line_sorted(copy)
 }
 
 /// Whether `event` carries the `episode`, `profile`, `role` and `case` of the exit event `end`, the
@@ -1211,7 +1217,7 @@ fn case_defect<'a>(
     }
     let exit = keyed(entry, "exit");
     let mut statuses = own.iter().map(|(_, event)| member(event, "status"));
-    if let Some(other) = statuses.find(|status| !equal(status, exit)) {
+    if let Some(other) = statuses.find(|status| !copied(status, exit)) {
         let (exit, other) = (repr(exit), repr(other));
         return Some(text!(
             name,
@@ -1231,7 +1237,7 @@ fn case_defect<'a>(
             end
         ));
     }
-    let Some(&(ended, _)) = own.iter().find(|(_, event)| equal(event, end)) else {
+    let Some(&(ended, _)) = own.iter().find(|(_, event)| copied(event, end)) else {
         return Some(text!(
             name,
             " records an exit event that is not in the observer's log ",
@@ -1241,7 +1247,7 @@ fn case_defect<'a>(
     let start = keyed(entry, "start");
     let starts = events.of("start", true);
     let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
-    let started = starts.find(|(_, event)| equal(event, start));
+    let started = starts.find(|(_, event)| copied(event, start));
     let started = started.map(|(at, _)| at);
     at.push(Placed {
         case: id,
@@ -1310,28 +1316,29 @@ fn case_defect<'a>(
     let within = |at: usize| started.is_none_or(|started| started < at) && at < ended;
     let logged = |copy: &Value| {
         let mut held = events.held.iter();
-        held.any(|(at, _, event)| within(*at) && equal(event, copy))
+        held.any(|(at, _, event)| within(*at) && copied(event, copy))
     };
-    if let Some(lost) = chained(case).find(|copy| !logged(copy)) {
-        return Some(text!(
+    let lost = || {
+        let lost = chained(case).find(|copy| !logged(copy))?;
+        Some(text!(
             name,
             " records the event ",
             repr(chain_name(lost)),
             " that the observer's log ",
             log,
             " does not hold between the case's start event and its exit event"
-        ));
-    }
+        ))
+    };
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));
     let declared = declared.and_then(|case| shape::object(case).ok());
     // `told` found the case among the role's declared cases, so the three stand.
     let (Some(role), Some(declared), Some(entry)) = (held.role, declared, entry) else {
-        return None;
+        return lost();
     };
     let digest = match releases(role, declared, entry) {
         Ok(Some(digest)) => digest,
-        Ok(None) => return None,
+        Ok(None) => return lost(),
         Err(fault) => {
             return Some(text!(name, " has a release that cannot be judged: ", fault));
         }
@@ -1394,10 +1401,13 @@ fn case_defect<'a>(
         }
     }
     // Items 1 to 7 leave no defect of the case. What is left to show is that the release is this
-    // run's; the defect is kept in the case's place and reported behind item 8.
+    // run's; the defect is kept in the case's place and reported behind item 8, and behind it
+    // that of an event of the entry that the log does not hold, which for a release's two
+    // observations the checks above and those of its own run state in their words.
     let own = own_run(run, log, &printed, [start, end], &observations, entry);
+    let own = own.map(|defect| text!(name, " ", said, ": ", defect));
     if let Some(place) = at.last_mut() {
-        place.own = own.map(|defect| text!(name, " ", said, ": ", defect));
+        place.own = own.or_else(lost);
     }
     None
 }
@@ -1435,7 +1445,7 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     let rerun = |pair: &[Placed]| {
         let recorded = |event| {
             let mut starts = places.iter().filter_map(|place| place.start);
-            starts.any(|(_, start)| equal(event, start))
+            starts.any(|(_, start)| copied(event, start))
         };
         events.of("start", true).any(|(at, event)| {
             let between = pair[0].exit < at && at < pair[1].exit;
@@ -1492,7 +1502,7 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         }
         let again = |(at, event): (usize, &Value)| {
             let within = started < at && at < place.exit;
-            within && equal(member(event, "case"), place.case) && !equal(event, start)
+            within && equal(member(event, "case"), place.case) && !copied(event, start)
         };
         let between = if ended(started, place.exit) {
             "an end event of the role"
@@ -1519,7 +1529,7 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         };
         events.of("start", true).any(|(at, event)| {
             let between = pair[0].exit < at && at < pair[1].exit;
-            between && equal(member(event, "case"), pair[1].case) && !equal(event, start)
+            between && equal(member(event, "case"), pair[1].case) && !copied(event, start)
         })
     };
     if places.windows(2).any(restarted) {
@@ -1555,7 +1565,7 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     // ordinal is of another log or of another attempt, and the link names neither of the two.
     let shared = |(_, event): (usize, &Value)| {
         let numbered = ordinal.is_some_and(|ordinal| equal(member(event, "ordinal"), ordinal));
-        numbered && last.is_some_and(|last| !equal(event, last))
+        numbered && last.is_some_and(|last| !copied(event, last))
     };
     if events.of("exit", true).any(shared) {
         return Some(text!(
@@ -1656,7 +1666,7 @@ fn own_run(
             |held: &&Value| matches!(chain_name(held), Value::String(found) if *found == *record);
         let mut copies = observed.iter().filter(named);
         let same = match (copies.next(), copies.next()) {
-            (Some(only), None) => equal(only, event) && !others.iter().flatten().any(named),
+            (Some(only), None) => copied(only, event) && !others.iter().flatten().any(named),
             _ => false,
         };
         if !same {

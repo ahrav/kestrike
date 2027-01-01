@@ -1388,26 +1388,37 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
     );
 }
 
-/// The reads hold a release case's two observations to the log and no other observation: the
-/// controller-reset case names `KESTRIKE_MAPPINGS`, ends on the digest the lane read ahead of it and
-/// relays its `observe: ` lines, and its receipt keeps its credit over a log from which every
-/// observation is gone. A judge that holds each observation of a receipt to the log refuses here.
+/// The reads hold each observation a receipt records to the log, a release's two and every
+/// other: the controller-reset case names `KESTRIKE_MAPPINGS`, ends on the digest the lane read
+/// ahead of it and relays its `observe: ` lines, and its receipt earns no credit over a log from
+/// which every observation is gone. The judge refuses it by the first observation the case
+/// records, which the log does not hold within the case's run. A judge that holds a release's
+/// two observations to the log and no other credits here.
 #[test]
-fn a_case_that_releases_nothing_keeps_its_credit_over_a_log_with_no_observation() {
-    let (mut state, profile, _, receipt) = credited();
+fn a_case_that_releases_nothing_earns_no_credit_over_a_log_with_no_observation() {
+    let (mut state, profile, case, receipt) = credited();
     let log = log_of(&receipt);
     let events = fs::read_to_string(&log).expect("the observer's log reads");
     let observed = r#""kind": "observed""#;
+    let first = events.lines().find(|line| line.contains(observed));
+    let first = first.expect("the run relayed its observations");
+    let name = first.split(r#""name": ""#).nth(1);
+    let name = name.and_then(|rest| rest.split('"').next());
+    let name = name.expect("an observation holds its name");
     let kept: String = events
         .lines()
         .filter(|line| !line.contains(observed))
         .map(|line| format!("{line}\n"))
         .collect();
-    assert_ne!(kept, events, "the run relayed its observations");
     fs::write(&log, kept).expect("the log is written");
+    let at = Text::from_os(log.as_os_str()).repr();
+    let reason = format!(
+        "{case} records the event '{name}' that the observer's log {at} does not hold between \
+         the case's start event and its exit event"
+    );
     assert_eq!(
         state.judge(profile, &[&receipt]),
-        (0, format!("{profile}: credited on platform row {ROW}\n")),
+        refused_by_its_files(profile, &reason),
         "the log holds no observation"
     );
 }

@@ -3230,12 +3230,14 @@ fn refused_by(reasons: &[String]) -> (u8, String, String) {
 /// below zero, one past the observer's 64 bits, a float, a boolean or a text, or a host that is
 /// no text, and it credits a pair whose events hold the reading 0 or the last of the 64 bits.
 /// And where the owner's receipt alone holds its exit event's reading as the float of the same
-/// value, beside a log that holds the integer, which equals it, the owner has the reason. A
+/// value, beside a log that holds the integer, the owner is refused by its own files: its copy is
+/// not the log's event. A
 /// judge that compares the whole events alone credits every one of these pairs but the two of a
 /// client with a defect and of a cut log; one that counts
 /// the receipts it was handed gives the owner a reason beside the client's defect; one that asks
 /// a log for the recorded events ahead of the host and the reading names the event the owner's
-/// log lacks; and one that reads the host and the reading from the log's event credits the
+/// log lacks; and one that takes a copy for the log's event by Python's `==` and reads the host
+/// and the reading from the log's event credits the
 /// receipt of the float.
 #[test]
 fn exit_events_with_no_host_or_clock_reading_tie_no_receipts_to_one_run() {
@@ -3336,7 +3338,11 @@ fn exit_events_with_no_host_or_clock_reading_tie_no_receipts_to_one_run() {
     );
     end.insert("monotonic_ns", float);
     fs::write(&owner, json::text(&floated)).expect("the receipt is written");
-    let floated = refused_by(&[bare("owner", OWNER_CASE)]);
+    let unheld = format!(
+        "records an exit event that is not in the observer's log {}",
+        shown(&log_beside(&owner))
+    );
+    let floated = refused_by(&[uncredited("owner", OWNER_CASE, &unheld)]);
     assert_eq!(
         judged_over(&head, [&owner, &client]),
         floated,
@@ -4447,17 +4453,14 @@ fn transcripts_that_say_the_same_in_another_form_keep_the_credit() {
 /// The credit stands where the log says the same in another form: 131,072 empty lines ahead of the
 /// events, where a judge that reads the log's first 65,536 bytes finds no event, a line of U+001C
 /// alone and a line that is a JSON array are no events, a lone carriage return ends a line, a
-/// second exit event of the same status agrees with the first, and an exit event of the status 0.0
-/// equals the receipt's 0 by the pass's value equality.
+/// second line of the owner's exit event is the same event.
 #[test]
 fn a_log_that_says_the_same_in_another_form_keeps_the_credit() {
     let (judged, ..) = paired(|_, log| {
         let events = planted_log(log);
         let exit = owner_exit(&events);
-        let float = exit.replacen(r#""status": 0"#, r#""status": 0.0"#, 1);
-        assert_ne!(float, exit, "the planted event records the status 0");
         let blank = "\n".repeat(1 << 17);
-        let more = format!("{blank}{events}\n[]\n\u{1c}\n{exit}\r{float}\n");
+        let more = format!("{blank}{events}\n[]\n\u{1c}\n{exit}\r{exit}\n");
         fs::write(log, more).expect("the log is written");
     });
     assert_eq!(
@@ -5366,11 +5369,11 @@ fn exit_events_of_two_runs_with_no_end_event_between_them_earn_one_receipt_no_cr
 /// receipt credits and the later run's is refused by its `end` event. The later run's receipt
 /// that keeps its own start events and names the earlier run's exit events, the log standing as
 /// it was, is refused by its first case, whose start event the log holds behind the exit event
-/// it names; and so is that receipt with each start event's reading spelled as an equal float,
-/// `101.0` for the log's `101`, which still equals the log's event and is no reading that the
-/// check of the two clocks compares. A judge that holds the two events to one run only where
-/// the start stands ahead of the exit credits both by the earlier run's `end` event of 0, and
-/// one that leaves the order to the clocks credits the floats.
+/// it names. That receipt with each start event's reading spelled as an equal float,
+/// `101.0` for the log's `101`, is refused by its first case as well, whose start event is then
+/// none of the start events the log holds: a number of another type is no copy. A judge that
+/// holds the two events to one run only where
+/// the start stands ahead of the exit credits the first by the earlier run's `end` event of 0.
 #[test]
 fn a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit() {
     let (earlier, later) = (stamped(0), stamped(100));
@@ -5416,9 +5419,14 @@ fn a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit() {
         });
     let floated = again.with_file_name("floats.json");
     fs::write(&floated, floats).expect("the receipt is written");
+    let unheld = stopped_refused(&format!(
+        "{id} records as its start none of the start events the observer's log {} holds for the \
+         case",
+        runs.log_of(again)
+    ));
     assert_eq!(
         judged(&floated),
-        behind,
+        unheld,
         "the earlier run's exit events, the start readings as equal floats"
     );
     assert_eq!(judged(&given), behind, "the earlier run's exit events");
@@ -5839,6 +5847,57 @@ fn a_peer_s_log_that_holds_a_start_event_behind_its_case_s_exit_event_credits_no
         refused,
         "the client's receipt first"
     );
+}
+
+/// A receipt's copy of an event is the log's event only where each number is spelled as the
+/// log spells it: the lane writes its copies from the values it appends, so a number of another
+/// type is no copy. The stopped owner's receipt, its events stamped, credits beside the log of
+/// its run. With the clock reading of its first exit event spelled as an equal float in the
+/// receipt alone, it is refused: the log does not hold the exit event it records. With the
+/// reading of its first start event spelled so, it is refused by the start event; and with its
+/// first case's `exit` spelled `false` for the 0 of the exit event's status, by both values. A
+/// judge that compares a copy with the log's event by Python's `==` credits all three, and
+/// takes a start event so spelled out of its comparison of the two clock readings.
+#[test]
+fn a_copy_of_an_event_with_a_number_of_another_type_is_not_the_log_s_event() {
+    let run = stamped(10);
+    let section = object(member(object(&run), "hardware"));
+    let id = string(member(object(&array(member(section, "cases"))[0]), "id"));
+    let judged = |from: &str, to: &str| {
+        let mut written = Written::new();
+        let args = stopped_args(&mut written, &run);
+        let place = Path::new(args.last().expect("the receipt's path"));
+        let recorded = fs::read_to_string(place).expect("the receipt reads");
+        let spelled = recorded.replacen(from, to, 1);
+        assert_eq!(spelled == recorded, from == to, "the receipt holds {from}");
+        fs::write(place, spelled).expect("the receipt is written");
+        let log = resolved(&written.scratch.0).join("../observer");
+        let log = shown(&log.join(format!("{}.jsonl", string(member(section, "episode")))));
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        ((judged.code, judged.out, judged.err), log)
+    };
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged("", "").0, credited, "the receipt as the run left it");
+    let (exited, log) = judged(r#""monotonic_ns":12"#, r#""monotonic_ns":12.0"#);
+    let unheld = format!("{id} records an exit event that is not in the observer's log {log}");
+    assert_eq!(
+        exited,
+        stopped_refused(&unheld),
+        "an exit reading as a float"
+    );
+    let (started, log) = judged(r#""monotonic_ns":11"#, r#""monotonic_ns":11.0"#);
+    let unheld = format!(
+        "{id} records as its start none of the start events the observer's log {log} holds for \
+         the case"
+    );
+    assert_eq!(
+        started,
+        stopped_refused(&unheld),
+        "a start reading as a float"
+    );
+    let (status, _) = judged(r#""exit":0"#, r#""exit":false"#);
+    let other = format!("{id} exited False by its receipt and 0 by its exit event");
+    assert_eq!(status, stopped_refused(&other), "an exit of false");
 }
 
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
