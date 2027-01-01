@@ -62,7 +62,15 @@ owner fails the check where it passed before. Under an event arm that
 is a pair whose tenures stood in order as numbers. Under `control` it
 is a pair of two such owners that showed no change, one put with such
 an owner, and a pair in which one owner stated a session and no
-endpoint.
+endpoint. One stand-in of the tree wrote such owners: the scripted
+owner of the C program's cases,
+`crates/kestrike-c/tests/c_client/scripted.c`, raised a tenure's epoch
+by one at each act and opened a takeover's generation at epoch 1, and
+the case that asks the hosted check a verdict over its statuses failed
+behind this decision. It now raises an epoch by two and opens a
+generation at epoch 2, and the expected texts of its cases in
+`crates/kestrike-c/tests/c_client.rs` follow; the C program is
+unchanged.
 
 Not shown: no owner and no client ran on a device for this decision.
 The cases hold the reader over written texts and the program over
