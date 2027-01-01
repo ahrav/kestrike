@@ -387,8 +387,8 @@ fn a_report_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_artifact_le
 
 /// The two reads of a selected barrier lane's passing scan. The first answers a scan and judges
 /// nothing: a judgment of the scan asks for the gaps of its callers, and the first read asks for
-/// none. The judging one asks once and answers the receipt of the scan with an empty list of
-/// refusals, which
+/// none. The judging one asks once, and its answer is read back from the line that carries it to the
+/// aggregate: the receipt of the scan with an empty list of refusals, which
 /// the aggregate takes as the lane's finished judgment: null refusals, no `refusals` member or
 /// the scan's mark in its place would leave a passing lane incomplete.
 #[test]
@@ -406,7 +406,7 @@ fn a_passing_scan_is_a_scan_to_the_first_read_and_a_receipt_with_an_empty_list_t
     let read = |reading| ingest(top, &evidence, &Text::from("r1"), reading, &callers).unwrap();
     assert_eq!(json::line(&read(CLASSIFYING)), r#"{"scan": true}"#);
     assert_eq!(asked.get(), 0, "the first read judges the scan");
-    let judged = read(JUDGING);
+    let judged = json::parse(&json::line(&read(JUDGING))).unwrap();
     assert_eq!(asked.get(), 1, "the judging read judges the scan");
     let Value::Object(members) = &judged else {
         panic!("no document");
