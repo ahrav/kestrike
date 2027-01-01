@@ -894,7 +894,7 @@ than the table names it. Two runs that exchange what they reached at equal
 counts therefore block the row, each by the names its scenario does not
 require. The judge holds no order of the names. A line that holds its
 counts and no bracketed field is outside the form
-the judge reads; a line whose brackets hold fewer names than it counts
+the judge reads; a line otherwise in the form whose brackets hold fewer names than it counts
 reached is in the form and is refused on that count. A run of the lane that a worker printed before its lines
 carried the bracketed field holds lines without it alone, and the judge reads that run
 as not judged: each member line counts as a scenario line outside the form,

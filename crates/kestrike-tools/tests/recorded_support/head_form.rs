@@ -229,9 +229,11 @@ fn held_names<'a>(row: &'a Object, scenario: &str, legal: bool) -> Vec<&'a str> 
 /// passes them, and `first` for each place where `held` gives none. The rule finds a run line by its
 /// delimiters and checks no other syntax of it: the line starts with `fleet: scenario `, holds
 /// `; identity `, and ahead of the last of those `; situations ` with two counts of ASCII digits joined
-/// by ` of `; the scenario is the word behind the start and the profile the last word ahead of the
-/// first `: `. It returns `None` for every other line, and for one that counts more than
-/// [`MOST_NAMED`] situations reached.
+/// by ` of `; the scenario is the word behind the start, and the profile is the last of the words that
+/// remain behind the scenario's, ahead of the first `: ` behind the start. Where none remains, the rule
+/// asks `held` as for a profile other than the legal one: in a line that starts with
+/// `fleet: scenario legal: ` the word `legal` is the scenario. It returns `None` for every other line,
+/// and for one that counts more than [`MOST_NAMED`] situations reached.
 pub(crate) fn named_run<'a>(
     line: &str,
     first: &'a str,

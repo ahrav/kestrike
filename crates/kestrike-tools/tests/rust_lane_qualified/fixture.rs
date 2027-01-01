@@ -21,12 +21,15 @@ const STEP: Duration = Duration::from_secs(120);
 static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixtures.json")));
 
 /// The recorded lines, each run line of the fleet's scenarios as the head's judge reads it. The recording predates
-/// the names on a run line, so a recorded run line takes, behind its two counts, the names that a run of the worker
-/// printed for its scenario. Those lists stand under `reached` of the `long-run` fixture, copied from the member
-/// lines of one run of the two fleet cases, each scenario's as it stood on all 16 roots. They are no copy of the
-/// inventory's row: where the row's list for a scenario and the run's differ, the judge refuses the fixture's lines.
+/// the names on a run line, so a recorded run line takes, behind its two counts, as many names as it counts reached,
+/// from the list that a run of the worker printed for its scenario, in the list's order and from the first again
+/// where the count passes the list. The recorded lines of `stall`, `impaired-brief` and `zone-paused` count another
+/// number than their scenario's list holds. Those lists stand under `reached` of the `long-run` fixture, copied from
+/// the member lines of one run of the two fleet cases, each scenario's as it stood on all 16 roots. They are no copy
+/// of the inventory's row: the judge refuses a fixture's line whose names and the row's list for its scenario differ
+/// as collections of names, and it holds no order of the names.
 /// A recorded run line of a scenario that `reached` does not hold takes the name `unnamed` for each situation it
-/// counts, which the judge refuses where a span uses the line.
+/// counts reached. The judge refuses such a line that counts one or more where a span uses the line.
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let recorded = read("crates/kestrike-tools/src/selector/pattern_recorded.json");
     let Value::Object(reached) = member(member(&FIXTURES, "long-run"), "reached") else {

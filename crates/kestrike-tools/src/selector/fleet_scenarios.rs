@@ -10,8 +10,8 @@
 //! a bracketed field behind its two counts: as many names as it counts reached, and, where the judge
 //! read the names its scenario requires, each of them one of those and none more often than the
 //! scenario's list holds it. A run line without the bracketed field stands outside the run line's
-//! form; a line whose field holds other than as many names as the line counts reached is in the form
-//! and fails on that count. Where one count line stands and its totals prefix
+//! form; a line otherwise in the form whose field holds other than as many names as the line counts
+//! reached is in the form and fails on that count. Where one count line stands and its totals prefix
 //! reads, it counts the legal and the hostile run lines, and each hostile scenario of the table runs once
 //! on each root number of its range. Where one situations line stands, it names each situation once with
 //! the count of the places in which the run lines name it, and no other: a situation that a run line
@@ -610,7 +610,8 @@ fn within(reached: &[&str], declared: &[Value]) -> bool {
 /// `situation_reasons` adds the reasons the situations line disagrees with `reaching`, which holds for
 /// each situation a run line names the count of the places the run lines name it in: one
 /// reason for a line with an item outside its form, and otherwise one for each name, in the names'
-/// order, that the line names more than once, that it counts other than those places, or
+/// order, that the line names more than once, that it counts other than those places, that it names
+/// while no run line names it, also at a count of zero, or
 /// that it lacks while a run line names it. It copies a name into the reason that names it and nowhere
 /// else, and asks that reason's memory in one piece.
 fn situation_reasons(line: &Text, reaching: &BTreeMap<&str, u64>, reasons: &mut Vec<Text>) {

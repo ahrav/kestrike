@@ -1408,13 +1408,26 @@ fn moved(from: &mut Vec<Text>, to: &mut Vec<Text>, start: &str) {
 }
 
 /// The judge reads a line from the test that prints it alone. The row's witnesses and its member
-/// expression search the joined lines of the row's tests, so each of these runs keeps every line they
-/// search. The judge refuses the run by the line that stands in the output of another test of the
-/// row, with one reason for each pair of such a test and the test whose lines it printed, and holds
-/// that line to no other rule of its own: a digest row that moved is a row its process did not
-/// report, a digests line that moved closes no digest row, a run line that moved is no run, and a
-/// count line, a situations line and a digest row in a third test's output are read by no rule though
-/// they contradict the run.
+/// expression search the joined lines of the row's tests, so a run that moves a line from one of the
+/// row's two tests into the other keeps every line they search. The judge refuses such a run by the
+/// line that stands in the output of another test of the row, with one reason for each pair of such
+/// a test and the test whose lines it printed, and holds that line to no other rule of its own: a
+/// digest row that moved is a row its process did not report, a digests line that moved closes no
+/// digest row, and a run line that moved is no run. Where the digests line moves from the sweep's
+/// output into the digest case's and a row of the lane's own process from the digest case's into the
+/// sweep's, the judge gives two reasons and no other, one for each test, which prints a line of the
+/// other: a judge that took a digests line from the digest case's output as well as from the
+/// sweep's would add the reason of a row the lane's process did not report.
+///
+/// The recorded row lists those two tests alone; the third, `fleet::another`, is one the case itself
+/// hands to the judge. The judge takes a count line, a situations line and a digest row in that
+/// test's output as no count line, situations line or digest row of the run, though they contradict
+/// the run. A digests line there starts no comparison of the digest rows: with a row of the lane's
+/// own process moved beside it, a judge that started the comparison would add the reason of a row
+/// that process did not report, and the judge gives the reasons of the two lines in another test's
+/// output alone. Where the sweep prints neither a count line nor a situations line, the judge takes
+/// none from the digest case's output: two such lines that contradict the run lines give the reason
+/// of the lines in another test's output and none that rests on what they count.
 #[test]
 fn a_line_in_the_output_of_another_test_of_the_row_counts_for_no_other_rule_of_the_judge() {
     let row = &*ROW;
@@ -1476,9 +1489,11 @@ fn a_line_in_the_output_of_another_test_of_the_row_counts_for_no_other_rule_of_t
     ];
     assert_eq!(judged_cases(row, &sweep, &case), Ok(member_moved.clone()));
 
-    // A third test of the row prints a count line and a situations line that contradict the run lines
-    // and a digest row of another value, while the sweep and the digest case hold every line of theirs,
-    // the digests line among them: the judge reads none of the three lines.
+    // A third test, which the case hands to the judge beside the two the recorded row lists, prints a
+    // count line and a situations line that contradict the run lines and a digest row of another
+    // value, while the sweep and the digest case hold every line of theirs, the digests line among
+    // them: the judge takes none of the three as a count line, a situations line or a digest row of
+    // the run, and counts each among the lines in another test's output.
     let third = [
         "fleet: scenarios: 1 legal runs passed and 0 hostile runs ended in their required outcome on roots 1 to 1, each replayed to an equal report".to_owned(),
         "fleet: situations reached: veto 1".to_owned(),
@@ -1508,11 +1523,60 @@ fn a_line_in_the_output_of_another_test_of_the_row_counts_for_no_other_rule_of_t
     assert_eq!(judge_fleet_scenarios(row, &turned), Ok(member_moved));
     let turned = [(&names[1], &own[..]), (&names[0], &swept[..])];
     assert_eq!(judge_fleet_scenarios(row, &turned), Ok(Vec::new()));
+
+    // The digests line stands in the output of `fleet::another`, and beside it the `restarts-six` row
+    // of the lane's own process, which the digest case then lacks. A digests line outside the sweep's
+    // output starts no comparison of the digest rows, so the judge gives the reasons of the two lines
+    // in another test's output and none of a row the lane's process did not report.
+    let (mut sweep, mut case, mut other) = (swept.clone(), own.clone(), Vec::new());
+    moved(&mut sweep, &mut other, closing);
+    moved(&mut case, &mut other, unlabelled);
+    let printed = [
+        (&names[0], &sweep[..]),
+        (&names[1], &case[..]),
+        (&names[2], &other[..]),
+    ];
+    assert_eq!(
+        judge_fleet_scenarios(row, &printed),
+        Ok(vec![
+            misplaced("fleet::another", 1, SWEEP),
+            misplaced("fleet::another", 1, DIGEST_CASE),
+        ])
+    );
+
+    // The sweep prints neither a count line nor a situations line, and the digest case prints the two
+    // of `third`, which contradict the run lines. The judge takes neither from the digest case's
+    // output: it gives the reason of the two lines in another test's output and none that rests on
+    // what they count.
+    let (mut sweep, mut case, mut dropped) = (swept.clone(), own.clone(), Vec::new());
+    moved(&mut sweep, &mut dropped, "fleet: scenarios: ");
+    moved(&mut sweep, &mut dropped, "fleet: situations reached: ");
+    case.extend_from_slice(&third[..2]);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![misplaced(DIGEST_CASE, 2, SWEEP)])
+    );
+
+    // The digests line moves from the sweep's output into the digest case's, and the `restarts-six`
+    // row of the lane's own process from the digest case's into the sweep's. A digests line in the
+    // digest case's output starts no comparison of the digest rows either: the judge gives the
+    // reason of each test that prints a line of the other and none of a row the lane's process did
+    // not report, which a judge that took the digests line from either test of the row would add.
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, closing);
+    moved(&mut case, &mut sweep, unlabelled);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![
+            misplaced(SWEEP, 1, DIGEST_CASE),
+            misplaced(DIGEST_CASE, 1, SWEEP),
+        ])
+    );
 }
 
 /// The recording holds two cases with no line at all: the whole row, which gives no reason, and the row
-/// without its `judged` table, which is a fault. [`head_form`] hands every case the rows of the digest
-/// case, so the recorded cases no longer judge a run that printed nothing. These assertions hold the
+/// without its `judged` table, which is a fault. [`head_form`] hands each of the two the rows of the
+/// digest case, so neither judges a run that printed nothing. These assertions hold the
 /// judge to both recorded results on two tests that printed no line, and on no test.
 #[test]
 fn the_two_recorded_cases_without_a_line_give_their_results_where_nothing_is_printed() {
