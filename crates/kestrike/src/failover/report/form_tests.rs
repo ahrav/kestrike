@@ -1630,8 +1630,10 @@ fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host
     }
     for (stated, refusal) in [
         (gauge(2, 3, 3), ReportError::Flag),
+        (gauge(2, 0, 0), ReportError::Flag),
         (gauge(0, 3, 3), ReportError::Flag),
         (gauge(0, 0, 3), ReportError::Flag),
+        (gauge(0, 1, 0), ReportError::Flag),
         (gauge(1, 4, 3), ReportError::Field),
         (gauge(1, 0, 0), ReportError::Field),
     ] {
