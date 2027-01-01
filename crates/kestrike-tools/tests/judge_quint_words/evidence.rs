@@ -117,23 +117,32 @@ fn behind<'a>(argv: &'a [String], flag: &str) -> &'a [String] {
 }
 
 /// `facts` returns the result's members after `inputs` and the log, for the case `f` with the
-/// committed traces' `steps`, its argv `argv`, the pinned count `distinct` and the Connect replay's
-/// `actions`.
+/// committed traces' `steps`, its argv `argv`, the pinned count `distinct`, the Connect replay's
+/// `actions` and the SHA-256 `model` of its staged model.
 fn facts(
     f: &CaseFields,
     steps: Option<&[Integer]>,
     argv: &[String],
     distinct: Option<u64>,
     actions: &[String],
+    model: &str,
 ) -> (String, String) {
     let passed = "test result: ok. 1 passed;\n";
     match (f.command, steps) {
         (Form::Typecheck, _) => return (String::new(), "typecheck completed\n".into()),
         (Form::Replay, Some(_)) if f.expected == Expected::Violation => {
             let said = f.invariant.as_deref().expect("the control's words");
-            let panicked = format!("thread 'a::test' (7) panicked at a.rs:1:1:\n{said}\n");
-            let failed = "test result: FAILED. 0 passed; 1 failed;\n";
-            return (String::new(), panicked + failed);
+            let (trace, _) = said.split_once(':').expect("the control names a trace");
+            let test = &behind(argv, "--exact")[0];
+            return (
+                format!(", \"model_sha256\": \"{model}\""),
+                format!(
+                    "quint-check: Quint reads the changed model {model} in {trace}\n\
+                     thread '{test}' (7) panicked at a.rs:1:1:\n{said}\n\
+                     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered \
+                     out; finished in 0.01s\n"
+                ),
+            );
         }
         (Form::Replay, Some(steps)) => {
             let (traces, sum) = (steps.len(), steps.iter().map(count).sum::<usize>());
@@ -284,9 +293,10 @@ pub(super) fn runner() -> &'static Runner {
                 });
             let steps = DISPATCH.replay_steps(case);
             let steps = steps.unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (tail, log) = facts(f, steps.as_deref(), &argv, distinct, &actions);
             let inputs = DISPATCH.inputs(case, &source);
             let inputs = inputs.unwrap_or_else(|refusal| panic!("{refusal}"));
+            let model = hexdigest(inputs[0].1.as_bytes());
+            let (tail, log) = facts(f, steps.as_deref(), &argv, distinct, &actions, &model);
             let digests: Vec<String> = inputs
                 .iter()
                 .map(|(file, text)| format!("\"{file}\": \"{}\"", hexdigest(text.as_bytes())))

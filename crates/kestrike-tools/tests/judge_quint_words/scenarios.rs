@@ -153,6 +153,22 @@ fn shortened(run: &mut Run, case: &Made) {
     run.texts.push((case.name.clone(), "quint.log".into(), log));
 }
 
+/// The one replay that declares a failure: the control of the capture traces' regeneration.
+const CONTROL: &str = "capture-replay-mutant-side-list-emptied";
+
+/// `renamed` lays a single run whose files are the control's own, with another log of it: `log` makes that from the
+/// control's log and the digest that it names of the changed model. The result states `stated` as that digest.
+fn renamed(stated: &'static str, log: fn(&str, &str) -> String) -> Lay {
+    single(move |run| {
+        let case = runner().case(CONTROL);
+        let stated = (!stated.is_empty()).then_some(stated);
+        run.one(CONTROL, &[("model_sha256", stated)]);
+        let named = case.log.split_once("model ").expect("the log names it").1;
+        let log = log(&case.log, &named[..64]);
+        run.texts.push((CONTROL.into(), "quint.log".into(), log));
+    })
+}
+
 fn connect() -> &'static Made {
     runner().first(None, |case| {
         case.form == Form::Replay && case.tail.contains("per_action")
@@ -497,6 +513,30 @@ pub(super) fn cases() -> Vec<Scenario> {
                 run.one(name, &[]);
                 run.texts
                     .push((name.clone(), "quint.log".into(), "no outcome\n".into()));
+            }),
+        ),
+        refused(
+            "a_control_whose_log_names_no_changed_model_is_a_mismatch",
+            1,
+            format!(
+                "{CONTROL}: raw evidence refused: {CONTROL}: the log does not say ahead of 'overflow: \
+                 the committed trace differs from the model's' that Quint read the changed model for \
+                 that trace"
+            ),
+            renamed("", |log, _| {
+                let (_, ordinary) = log.split_once('\n').expect("a line names the model");
+                ordinary.to_owned()
+            }),
+        ),
+        refused(
+            "a_control_whose_log_names_another_model_is_a_mismatch",
+            1,
+            format!(
+                "{CONTROL}: the log says that Quint read another model than the one staged for the \
+                 case"
+            ),
+            renamed(ZEROS, |log, named| {
+                log.replace(named, ZEROS.trim_matches('"'))
             }),
         ),
         refused(

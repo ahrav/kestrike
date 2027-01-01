@@ -23,8 +23,9 @@ const STAND_IN: &str = "#!/bin/sh\n\
 const COUNTS: &str = "6 states generated, 4 distinct states found, 0 states left on queue\n";
 
 /// The log of a run that reaches the outcome `case` declares, its exit status and the facts the runner
-/// reads from it, as the members of a JSON object behind the constants.
-fn passing(case: &Case, model: &SessionModel) -> (String, u8, String) {
+/// reads from it, as the members of a JSON object behind the constants. The control of a regeneration names its staged
+/// model in its log, which the case's inputs from `source` give.
+fn passing(case: &Case, source: &Path, model: &SessionModel) -> (String, u8, String) {
     let f = case.fields();
     let tested = "test result: ok. 1 passed;\n";
     match (f.command, f.expected) {
@@ -81,10 +82,16 @@ fn passing(case: &Case, model: &SessionModel) -> (String, u8, String) {
         }
         (Command::Replay, Expected::Violation) => {
             let said = f.invariant.as_deref().unwrap();
+            let (trace, _) = said.split_once(':').unwrap();
+            let inputs = DISPATCH.inputs(case, source).unwrap();
+            let read = hexdigest(inputs[0].1.as_bytes());
+            let test = DISPATCH.replay_test(case).unwrap().unwrap();
             let log = format!(
-                "thread 'a::test' (7) panicked at a.rs:1:1:\n{said}\ntest result: FAILED. 0 passed; 1 failed;\n"
+                "quint-check: Quint reads the changed model {read} in {trace}\n\
+                 thread '{test}' (7) panicked at a.rs:1:1:\n{said}\n\
+                 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
             );
-            (log, 101, String::new())
+            (log, 101, format!(r#", "model_sha256": "{read}""#))
         }
         (Command::Replay, _) => {
             let steps = DISPATCH
@@ -170,7 +177,7 @@ fn a_case_of_each_kind_of_every_family_runs_on_its_own_files_command_and_constan
     for case in cases {
         let f = case.fields();
         let name = &f.name;
-        let (log, exit, facts) = passing(case, &session);
+        let (log, exit, facts) = passing(case, &source, &session);
         fs::write(&report, &log).unwrap();
         let environ: Environ = vec![
             ("PATH".into(), tools.clone().into()),

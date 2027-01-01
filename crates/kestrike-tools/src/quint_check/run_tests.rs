@@ -928,11 +928,15 @@ fn a_temporal_case_with_no_usable_jar_starts_nothing_and_another_tlc_case_asks_f
 
 /// The Quint of a regeneration's control reads the staged model, whose one line is changed, in the place of the copy
 /// that the writer made of the checkout's. The replay's own Quint reads the writer's copy. A stand-in takes Cargo's
-/// place: it makes the writer's copy in a directory of its own, starts `quint` there and ends as the test of `case`
-/// does, and where the staged model is gone ahead of that start, no Quint starts and the case fails.
+/// place: it makes the writer's copy in the directory of the trace `overflow`, starts `quint` there and ends as the test
+/// of `case` does. The log of the control names the copy that stands in that directory, by its digest, and that of the
+/// replay names none. The control fails where the staged model is gone ahead of that start, and no Quint starts; where
+/// the test ends in the declared words over no start of `quint`, as an ordinary replay can, beside the right staged
+/// files; and where its log names another model.
 #[test]
 fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_s_copy() {
     use crate::fixtures::tests::script;
+    use crate::python::hexdigest;
     use crate::quint_check::DISPATCH;
 
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -941,29 +945,47 @@ fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_
     let model = fs::read_to_string(source.join("capture.qnt")).unwrap();
     let emptied = model.replace("> CAP) st.side else", "> CAP) Set() else");
     assert_ne!(model, emptied);
-    let differs = "echo \"thread 'a' (7) panicked at a.rs:1:1:\"\n\
+    let named =
+        |digest: &str| format!("quint-check: Quint reads the changed model {digest} in overflow\n");
+    let differs = "echo \"thread 'storage::capture_replay_tests::generated_capture_traces_replay' (7) panicked at a.rs:1:1:\"\n\
                    echo \"overflow: the committed trace differs from the model's\"\n\
-                   echo 'test result: FAILED. 0 passed; 1 failed;'; exit 101\n";
+                   echo 'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101\n";
     let agrees = "echo 'core replay: traces=4 actions=43 agreement=all'\n\
                   echo 'test result: ok. 1 passed;'\n";
     let control = "capture-replay-mutant-side-list-emptied";
-    for (name, staged, ends, read) in [
-        ("capture-replay", true, agrees, Some(&model)),
-        (control, true, differs, Some(&emptied)),
-        (control, false, differs, None),
+    let other = named(&hexdigest(model.as_bytes()));
+    let printed = format!("printf '%s' '{other}'\n");
+    let started = "quint run case.qnt";
+    for (name, start, ends, read, log, passes) in [
+        ("capture-replay", started, agrees, Some(&model), "", true),
+        (
+            control,
+            started,
+            differs,
+            Some(&emptied),
+            &*named(&hexdigest(emptied.as_bytes())),
+            true,
+        ),
+        (
+            control,
+            "mv \"$STAGED\" gone.qnt; quint run case.qnt",
+            differs,
+            None,
+            "",
+            false,
+        ),
+        (control, ":", differs, None, "", false),
+        (control, &*printed, differs, None, &*other, false),
     ] {
         let scratch = Scratch::new("quint-control");
         let at = |below: &str| scratch.0.join(below);
-        for directory in ["bin", "writer", "output"] {
+        for directory in ["bin", "overflow", "output"] {
             fs::create_dir(at(directory)).unwrap();
         }
-        let removed = match staged {
-            true => String::new(),
-            false => format!("/bin/rm '{}/{name}/capture.qnt'\n", at("output").display()),
-        };
         let cargo = format!(
-            "#!/bin/sh\n{removed}cp quint/capture.qnt '{0}'\n(cd '{0}' && quint run case.qnt)\n{ends}",
-            at("writer").display()
+            "#!/bin/sh\nSTAGED='{}/{name}/capture.qnt'\ncp quint/capture.qnt '{1}'\n(cd '{1}'\n{start}\n)\n{ends}",
+            at("output").display(),
+            at("overflow").display()
         );
         script(&at("bin/cargo"), &cargo);
         script(&at("selected"), "#!/bin/sh\ncp capture.qnt read.qnt\n");
@@ -983,12 +1005,16 @@ fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_
             at("selected").as_os_str(),
             &Integer::from(1u64),
         );
-        assert_eq!(
-            fs::read_to_string(at("writer/read.qnt")).ok().as_ref(),
-            read,
-            "{name}"
-        );
-        assert_eq!(matches!(end, End::Passed(_)), staged, "{name}: {end:?}");
+        let found = fs::read_to_string(at("overflow/read.qnt")).ok();
+        assert_eq!(found.as_ref(), read, "{name}: {start}");
+        let written = fs::read_to_string(at("output").join(name).join("quint.log")).unwrap();
+        let said: String = written
+            .split_inclusive('\n')
+            .filter(|line| line.starts_with("quint-check: "))
+            .collect();
+        assert_eq!(said, log, "{name}: {start}");
+        let passed = matches!(end, End::Passed(_));
+        assert_eq!(passed, passes, "{name}: {start}: {end:?}");
     }
 }
 

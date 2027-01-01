@@ -1,7 +1,7 @@
 //! The capture tests check rows recorded by the script and the trace lengths `KILLS` gives. The document
 //! holds the blob of `quint/capture_check.py`, `0d0722ba4fba35dbe2148fe94f7424e4bdfb6e74`, which the tests compare
-//! with the frozen module's blob. The replay case's rows stand behind the script's: the family declares that
-//! case alone, and the tests hold it to the committed traces it binds.
+//! with the frozen module's blob. The family declares two cases behind the script's rows, the replay and its control,
+//! and the tests hold both to the committed traces they bind.
 
 use std::path::Path;
 
@@ -157,28 +157,46 @@ fn a_control_of_a_family_that_stages_no_changed_model_is_refused() {
 }
 
 const DECLARED: &str = "overflow: the committed trace differs from the model's";
+const RESULT: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8452 filtered out; finished in 3.39s\n";
 
-/// The lines that the replay's test and Cargo leave behind Quint's own output where the test panics at `place` in the
-/// words `said`.
+/// Two digests of a changed model. The run of `failed` names the first.
+const DIGESTS: [&str; 2] = [
+    "5f0b2b1a6c1f4f0c9f3de2a7c4b8d9016e7a5b3c2d1f0e9a8b7c6d5e4f3a2b1c",
+    "00000000000000000000000000000000000000000000000000000000000000ff",
+];
+
+/// The line by which the runner's `quint` names the changed model that it gives Quint for `trace`.
+fn report(digest: &str, trace: &str) -> String {
+    format!("quint-check: Quint reads the changed model {digest} in {trace}\n")
+}
+
+/// The lines that the control's run leaves where its test panics at `place` in the words `said`: for each trace the
+/// runner's report and Quint's own output, then the lines of the test and of Cargo.
 fn failed(place: &str, said: &str) -> String {
+    let made = REPLAY_TRACES.map(|(trace, _)| {
+        report(DIGESTS[0], trace) + "[ok] No violation found (27ms at 37 traces/second).\n\n"
+    });
     format!(
-        "\nrunning 1 test\n[ok] No violation found (27ms at 37 traces/second).\n\n\
+        "\nrunning 1 test\n{}\
          thread '{REPLAY_TEST}' (6845) panicked at crates/kestrike/src/{place}:\n{said}\n\
          note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\
          test {REPLAY_TEST} ... FAILED\n\nfailures:\n\nfailures:\n    {REPLAY_TEST}\n\n\
-         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8452 filtered out; finished in 3.39s\n\n\
-         error: test failed, to rerun pass `-p kestrike --lib`\n"
+         {RESULT}\nerror: test failed, to rerun pass `-p kestrike --lib`\n",
+        made.concat()
     )
 }
 
 /// The control passes on the failure it declares and on no other end of its command: another trace that differs, a
 /// replay that disagrees at a state, a writer that failed, as over a model whose invariant a trace breaks, a run that
-/// passes, a build that fails, a second panic, and the declared words where no panic says them or with more behind
-/// them. A verdict that reads the exit status alone, or looks for the words anywhere in the log, passes one of them.
+/// passes, a build that fails, a second panic or one of another thread, a result ahead of the panic, and the declared
+/// words where no panic says them or with more on their line. An ordinary replay can fail in the very words, over a
+/// fixture that went stale: its log names no changed model and is refused, as is a log that names the model for other
+/// traces alone or names two models. A verdict that reads the exit status alone, looks for the words anywhere in the log
+/// or asks for no model passes one of them.
 #[test]
 fn the_control_passes_on_its_declared_failure_alone() {
     use crate::json::{Object, Value};
-    use crate::quint_check::{Refused, SessionModel, judge};
+    use crate::quint_check::{Refused, SessionModel, judge, ran_staged};
 
     let control = changed();
     let judged = |log: &str, code: u64| {
@@ -193,9 +211,30 @@ fn the_control_passes_on_its_declared_failure_alone() {
     };
     let compared = "storage/capture_replay_tests.rs:1255:9";
     let declared = failed(compared, DECLARED);
-    assert_eq!(judged(&declared, 101), Ok(Object::new()));
-    let opened = declared.replace("\nthread '", &format!("test {REPLAY_TEST} ... thread '"));
-    assert_eq!(judged(&opened, 101), Ok(Object::new()));
+    let digests = |name: &str, digest: &str| {
+        let mut digests = Object::new();
+        digests.insert(name, Value::String(digest.into()));
+        digests
+    };
+    let read = digests("model_sha256", DIGESTS[0]);
+    assert_eq!(judged(&declared, 101).as_ref(), Ok(&read));
+    for line in ["thread '", "quint-check: "] {
+        let started = format!("\ntest {REPLAY_TEST} ... {line}");
+        let opened = declared.replacen(&format!("\n{line}"), &started, 1);
+        assert_eq!(judged(&opened, 101).as_ref(), Ok(&read), "{line}");
+    }
+
+    let none = Object::new();
+    let staged = |case: &Case, file: &str, digest: &str| {
+        let facts = if *case == control { &read } else { &none };
+        ran_staged(case, facts, &digests(file, digest))
+    };
+    assert_eq!(staged(&control, MODEL, DIGESTS[0]), Ok(()));
+    assert_eq!(staged(&replay(), MODEL, DIGESTS[1]), Ok(()));
+    for (file, digest) in [(MODEL, DIGESTS[1]), ("case.qnt", DIGESTS[0])] {
+        let another = "capture-replay-mutant-side-list-emptied: the log says that Quint read another model than the one staged for the case";
+        assert_eq!(staged(&control, file, digest), Err(another.into()));
+    }
 
     let replayed = "storage/capture_replay_tests.rs:1261:32";
     let passed = format!(
@@ -217,6 +256,11 @@ fn the_control_passes_on_its_declared_failure_alone() {
             101,
         ),
         (failed(compared, &format!("{DECLARED} at state 10")), 101),
+        (failed(compared, &format!("{DECLARED}\u{2028}later")), 101),
+        (
+            failed(compared, &format!("test {REPLAY_TEST} ... {DECLARED}")),
+            101,
+        ),
         (failed(replayed, "overflow: state 10: side list"), 101),
         (
             failed("bind/fixture.rs:539:9", "trace generation completed"),
@@ -232,17 +276,10 @@ fn the_control_passes_on_its_declared_failure_alone() {
         (declared.clone(), 1),
         (declared.replace(" panicked at ", " stopped at "), 101),
         (declared.replace("test result: ", "result: "), 101),
-        (
-            format!("{declared}test result: FAILED. 0 passed; 1 failed;\n"),
-            101,
-        ),
-        (
-            declared.replace(
-                "test result: FAILED. 0 passed; 1 failed",
-                "test result: FAILED. 1 passed; 1 failed",
-            ),
-            101,
-        ),
+        (format!("{declared}{RESULT}"), 101),
+        (format!("{RESULT}{}", declared.replace(RESULT, "")), 101),
+        (declared.replace("0 passed;", "1 passed;"), 101),
+        (declared.replace("1 failed;", "1 failed; and more;"), 101),
     ];
     for (at, (log, code)) in others.iter().enumerate() {
         let refusal = format!(
@@ -253,6 +290,33 @@ fn the_control_passes_on_its_declared_failure_alone() {
             Err(Refused::Mismatch(refusal)),
             "row {at}"
         );
+    }
+
+    let own = report(DIGESTS[0], "overflow");
+    let unnamed = format!(
+        "the log does not say ahead of '{DECLARED}' that Quint read the changed model for that trace"
+    );
+    let two = format!(
+        "the log says that Quint read the changed models '{}' and '{}'",
+        DIGESTS[0], DIGESTS[1]
+    );
+    let foreign = format!(
+        "the log holds the panic of the thread 'a::test', and the case's test is {REPLAY_TEST}"
+    );
+    let earlier = [0, 1].map(|at| report(DIGESTS[at], "reuse"));
+    for (log, reason) in [
+        (declared.replace("quint-check: ", ""), &unnamed),
+        (declared.replace(&own, ""), &unnamed),
+        (declared.replace(&own, "") + &own, &unnamed),
+        (declared.replace(&earlier[0], &earlier[1]), &two),
+        (declared.clone() + &report(DIGESTS[1], "overflow"), &two),
+        (
+            declared.replace(&format!("thread '{REPLAY_TEST}'"), "thread 'a::test'"),
+            &foreign,
+        ),
+    ] {
+        let refusal = format!("capture-replay-mutant-side-list-emptied: {reason}");
+        assert_eq!(judged(&log, 101), Err(Refused::Mismatch(refusal)));
     }
     let other = declared.replace(
         &format!("test {REPLAY_TEST} ..."),

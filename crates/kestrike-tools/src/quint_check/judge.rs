@@ -11,6 +11,7 @@ use regex::Regex;
 use super::case::property_repr;
 use super::session_argv::{SAMPLES, STEPS};
 use super::session_cases::reach_action;
+use super::traces::differing;
 use super::{Case, Command, Dispatch, Expected, Refusal, forms};
 use crate::json::{Integer, Object, Value};
 use crate::text::{is_line_break, newlines};
@@ -154,8 +155,9 @@ patterns! {
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored(?: \(\d+\.\d+%\))?\z";
     WITNESS = r"\A[^\s]+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
-    FAILED = r"\Atest result: FAILED\. 0 passed; 1 failed;";
-    PANICKED = r"\Athread '.+' (?:\(\d+\) )?panicked at [^\s]+:\d+:\d+:\z";
+    FAILED = r"\Atest result: FAILED\. 0 passed; 1 failed; \d+ ignored; \d+ measured; \d+ filtered out; finished in [\d.]+s\z";
+    PANICKED = r"\Athread '(.+)' (?:\(\d+\) )?panicked at [^\s]+:\d+:\d+:\z";
+    CHANGED = r"\Aquint-check: Quint reads the changed model ([^\s]+) in (.+)\z";
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
     SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
     RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
@@ -712,7 +714,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 
 /// `judge` returns the facts of the run of `case` that `log` and `status` record.
 /// A core replay returns `traces` and `actions`; the Connect replay adds `longest` and `per_action`.
-/// The control of a regeneration, a core replay that declares a violation, returns an empty object.
+/// The control of a regeneration, a core replay that declares a violation, returns `model_sha256`, the digest of the model that its log says Quint read, which the caller holds to the case's staged model by [`ran_staged`].
 /// A simulation returns `traces`, `lengths` and `witnessed`.
 /// A TLC result contains `states` and `depth` and can also contain `trace` (a state count) and `lasso`.
 /// A typecheck returns an empty object when `status` is the integer 0 and `log` is free of a `(?i)\berror\b` match.
@@ -729,6 +731,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
 /// For a replay that passes every check of its verdict, `judge` returns [`Refused::Value`] with the sentence of the refusal that [`Dispatch::command`] gives for the case, ahead of the two checks of the log's test name below, and returns no facts.
+/// For the control of a regeneration that passes every other check, `judge` returns [`Refused::Mismatch`] when the one panic of `log` is of a thread other than the test of the case's command.
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 /// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
 /// For a TLC case, if `log` contains a line starting with `Parsing file `, the first such line must match `Parsing file <module>.tla` or `Parsing file <directory>/<module>.tla`, with `<module>` equal to the `--main` argument. Either form can end with ` (file:<address>)`, where `<address>` holds no white space. A violation yields [`Refused::Mismatch`] for an otherwise valid case.
@@ -751,6 +754,11 @@ pub fn judge(
     let facts = verdict(case, log, status, family, steps, bound, session)?;
     let test = dispatch.replay_test(case);
     if let Some(test) = test.map_err(|refusal| Refused::Value(refusal.0))? {
+        let foreign = |thread: &&str| differing(case).is_some() && *thread != test;
+        if let Some(other) = log.lines().filter_map(panicked).find(foreign) {
+            let other = quoted(other);
+            refuse! { Mismatch, case.fields().name, "the log holds the panic of the thread {other}, and the case's test is {test}" }
+        }
         let mut names = lines(log).filter_map(|line| tested(line.text)).peekable();
         let unnamed = names.peek().is_none();
         if let Some(other) = names.find(|name| *name != test) {
@@ -876,6 +884,11 @@ fn printed(line: &str) -> &str {
     started.map_or(line, |started| &line[started.end()..])
 }
 
+/// The thread that a panic's header names, behind the start of a test where libtest left one on the header's line.
+fn panicked(line: &str) -> Option<&str> {
+    PANICKED.captures(printed(line)).map(first)
+}
+
 fn tested(line: &str) -> Option<&str> {
     let named = STARTED.captures(line);
     named.or_else(|| SLOW.captures(line)).map(first)
@@ -908,24 +921,70 @@ fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
     Ok(members([("traces", traces), ("actions", actions)]))
 }
 
-/// Cargo's exit status for a test executable that ran and failed. A build that fails ends at another.
+/// Cargo's exit status for a test executable that ran and failed, and for a build that failed: the log tells the two
+/// apart.
 const TEST_FAILED: u64 = 101;
 
-/// The verdict of a regeneration's control: libtest's one result is one failed test and none passed, the log holds one
-/// panic, and the line under it is the words the case declares, whole. A writer that fails, as over a model that does not
-/// parse or whose invariant a trace breaks, a replay that disagrees at a state and another trace that differs each panic
-/// in other words.
+/// The member of a control's facts that holds the digest of the model that Quint read, by its log.
+const MODEL_READ: &str = "model_sha256";
+
+/// The verdict of a regeneration's control. Its log holds, line by line and in this order:
+///
+/// - the report of the runner's `quint` that Quint reads the changed model for the trace that the case names;
+/// - the one panic, whose thread [`judge`] holds to the case's test, with the words that the case declares as the whole
+///   next line, byte for byte;
+/// - libtest's one result in its whole form, one failed test and none passed.
+///
+/// Each such report of the log, for whatever trace, gives the same digest, and the facts give it on. A writer that
+/// fails, as over a model that does not parse or whose invariant a trace breaks, a replay that disagrees at a state and
+/// another trace that differs each panic in other words. An ordinary replay that fails in the declared words reports no
+/// changed model.
 fn differed(case: &Case, log: &str, code: &Integer) -> Facts {
     let f = case.fields();
     let said = f.invariant.as_deref().unwrap_or_default();
-    let texts = || lines(log).map(|line| printed(line.text));
-    let failed = only("test result:", &FAILED, texts()).is_some();
-    let mut panics = texts().skip_while(|text| !PANICKED.is_match(text)).skip(1);
-    let alone = panics.next() == Some(said) && !panics.any(|text| PANICKED.is_match(text));
+    let calm = |line: &&str| panicked(line).is_none();
+    let mut behind = log.lines().skip_while(calm).skip(1);
+    let alone = behind.next() == Some(said) && behind.clone().all(|line| calm(&line));
+    let failed = only("test result:", &FAILED, log.lines()).is_some()
+        && only("test result:", &FAILED, behind).is_some();
     if *code != Integer::from(TEST_FAILED) || !failed || !alone {
         refuse! { Mismatch, f.name, "expected the one failure '{said}' (exit {code})" }
     }
-    Ok(Object::new())
+    let report = |line| Some(CHANGED.captures(printed(line))?.extract().1);
+    let named = |[_, trace]: &[&str; 2]| differing(case) == Some(trace);
+    let mut ahead = log.lines().take_while(calm).filter_map(report);
+    let Some([ran, _]) = ahead.find(named) else {
+        refuse! { Mismatch, f.name, "the log does not say ahead of '{said}' that Quint read the changed model for that trace" }
+    };
+    if let Some([other, _]) = log
+        .lines()
+        .filter_map(report)
+        .find(|[digest, _]| *digest != ran)
+    {
+        let [ran, other] = [ran, other].map(quoted);
+        refuse! { Mismatch, f.name, "the log says that Quint read the changed models {ran} and {other}" }
+    }
+    Ok(members([(MODEL_READ, Value::String(ran.into()))]))
+}
+
+/// `ran_staged` holds the control of a regeneration to its own staged model: the digest in `facts` that its log gives of
+/// the model that Quint read is the one in `inputs`, the digests of the files in the case's directory by their names. It
+/// passes every other case. [`judge`] holds no text of the directory, so the runner and the judge of a stored run each
+/// call this with the digests that they take of it.
+///
+/// # Errors
+///
+/// The sentence of the mismatch, with the case's name.
+pub fn ran_staged(case: &Case, facts: &Object, inputs: &Object) -> Result<(), String> {
+    let f = case.fields();
+    let staged = inputs.get(&format!("{}.qnt", f.family));
+    if differing(case).is_none() || staged.is_some() && facts.get(MODEL_READ) == staged {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: the log says that Quint read another model than the one staged for the case",
+        f.name
+    ))
 }
 
 fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {

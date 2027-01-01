@@ -4393,7 +4393,10 @@ differs in `side` of its last state, which the replay does not compare. The
 case passes where its test fails with the one panic
 `overflow: the committed trace differs from the model's`, and at no other
 failure: a writer that fails, an earlier trace that differs and a replay that
-disagrees are each refused. The writer records the digest of the text it read,
+disagrees are each refused. Its log names the model that ran: the runner's
+`quint` prints the SHA-256 of each copy it lays beside a trace, and the case
+passes only where the one for `overflow` is the staged copy's and no line names
+another. The writer records the digest of the text it read,
 so under the control a trace in the test's scratch directory names the
 checkout's model and not the copy that Quint ran. The control shows that the
 test compares `overflow` with its file. That the same loop compares the other

@@ -301,7 +301,11 @@ const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
 /// staged in `directory` over the writer's and then starts the selected binary. A trace so made names the digest of the
 /// checkout's model, which the writer read, while Quint ran the changed one, and that holds for the traces of this
 /// case's scratch directory alone. They differ from the committed traces in their states and not in their record. A
-/// copy that fails ends the shim at its status, and the writer with it.
+/// copy that fails ends the shim at its status, and the writer with it. Behind the copy the shim reports what Quint will
+/// read, in the one line that the verdict of the control asks for: the SHA-256 of the file as it lies in the writer's
+/// directory, and that directory's name, which is the trace's. Without it the log of an ordinary replay that fails in the
+/// same words would read as the control's. The line goes to standard error: the writer leaves it to its child under every
+/// style, and so the test and Cargo do to the case's log, while two styles discard Quint's standard output.
 ///
 /// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
 /// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,
@@ -318,7 +322,13 @@ fn replay_environment(
     let mut script = shim(quint, session);
     if let Some(model) = changed {
         let staged = shell::join([&Text::from_os(directory.join(model).as_os_str())]);
-        let copy = text!("#!/bin/sh\ncp ", &staged, " . || exit\n");
+        let copy = text!(
+            "#!/bin/sh\ncp ",
+            &staged,
+            " . && ran=$(sha256sum < ",
+            model,
+            ") || exit\necho \"quint-check: Quint reads the changed model ${ran%% *} in ${PWD##*/}\" >&2\n"
+        );
         let copy = copy.to_os().expect("shell quoting preserves OS text");
         script = [copy, script].into_iter().collect();
     }
@@ -643,6 +653,16 @@ impl<'a> Runner<'a> {
             | Refused::Value(reason)
             | Refused::Key(reason) => reason,
         })?;
+        let string = |text: &str| Value::String(Text::from(text));
+        let mut digests = Object::new();
+        for (name, _) in &inputs {
+            let read = match model.take_if(|_| name == super::session::MODEL) {
+                Some(read) => read,
+                None => staged(name)?,
+            };
+            digests.insert(name.as_str(), string(read.digest()));
+        }
+        super::ran_staged(case, &facts, &digests)?;
         clean_apalache(&directory)?;
         let seconds = Value::Float(started.elapsed().as_secs_f64());
         let Some(Value::Float(seconds)) = python::round(&seconds, 2) else {
@@ -654,7 +674,6 @@ impl<'a> Runner<'a> {
         )
         .map_err(RunError::Progress)?;
         let mut record = Object::new();
-        let string = |text: &str| Value::String(Text::from(text));
         record.insert("case", string(&f.name));
         record.insert(
             "command",
@@ -684,14 +703,6 @@ impl<'a> Runner<'a> {
         record.insert(member, Value::Object(stated));
         for (key, value) in facts.into_members() {
             record.insert(key, value);
-        }
-        let mut digests = Object::new();
-        for (name, _) in &inputs {
-            let read = match model.take_if(|_| name == super::session::MODEL) {
-                Some(read) => read,
-                None => staged(name)?,
-            };
-            digests.insert(name.as_str(), string(read.digest()));
         }
         record.insert("inputs", Value::Object(digests));
         Ok(End::Passed(Value::Object(record)))

@@ -1,7 +1,7 @@
 # 2027-01-01. The Quint lane holds one failed replay as an outcome: the control of a regeneration
 
-A replay case of the Quint runner that binds committed traces may declare a
-violation in one form: one replacement in its model, and as its property the
+A replay case of the Quint runner's family `capture` may declare a violation
+in one form: one replacement in its model, and as its property the
 words `<trace>: the committed trace differs from the model's`, for a trace
 that the replay declares. Each other replay that carries a replacement or
 declares a violation is refused as before. The first such case is
@@ -16,6 +16,8 @@ How: the `quint` that the runner puts ahead on a replay's `PATH` copies the
 staged, changed model over the trace writer's copy and then starts the
 selected Quint. The lane's judge passes the case at exit 101, with one failed
 test, one panic, and the declared words as the whole line under that panic.
+The log also names the model that ran: that `quint` reports the digest of each
+copy it lays, and the judge holds the named trace's to the staged model.
 
 Refused: a second top for the writer through `KESTRIKE_REPLAY_TOOLS`. The
 writer then records the changed text's digest, so a changed comment fails

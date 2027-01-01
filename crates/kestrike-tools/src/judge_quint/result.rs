@@ -18,7 +18,7 @@ use super::readers::{finite, read_below};
 use crate::genmc::refusal::{self, Code, Error, Refusal, listed, lookup, tool_failure, unordered};
 use crate::json::{Integer, Object, Value};
 use crate::python::{ascii_digits, equal, hexdigest, int, less, repr, sorted, str_of, truthy};
-use crate::quint_check::{Case, Command, Expected};
+use crate::quint_check::{Case, Command, Expected, ran_staged};
 use crate::text::{Text, newlines};
 
 /// `RunnerView` is the caller's interface to the Quint runner for one case. [`common_checks`] calls
@@ -146,7 +146,9 @@ fn mismatch(reason: String) -> Error {
 /// `quint.log`; the tool failure `<name> retains no <file>: <words>` for a failed read of an input,
 /// and a tool failure for bytes other than its text; the mismatch `<name>: raw evidence refused:
 /// <words>` for a failed read of `quint.log`, and for the view's [`Error::Runtime`] or [`Error::Os`]
-/// at `judge`; a mismatch for a fact unequal, by [`equal`], to the result's member of its name; and
+/// at `judge`; the mismatch of [`ran_staged`] for the control of a regeneration whose log gives another
+/// model than the staged one; a mismatch for a fact unequal, by [`equal`], to the result's member of its
+/// name; and
 /// the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
 /// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so do a path
 /// containing a NUL and a name of `inputs` that is no relative path of plain names. A failed
@@ -228,7 +230,7 @@ pub fn common_checks(
             Value::String(hexdigest(text.as_bytes()).into()),
         );
     }
-    if !equal(member("inputs"), &Value::Object(digests)) {
+    if !equal(member("inputs"), &Value::Object(digests.clone())) {
         return Err(tool_failure(format!(
             "{name} checked a model or an instance other than the runner's"
         )));
@@ -275,6 +277,7 @@ pub fn common_checks(
         Err(error) => return Err(error),
     };
     let digest = hexdigest(log.as_bytes());
+    ran_staged(case, &facts, &digests).map_err(mismatch)?;
     if facts
         .iter()
         .any(|(key, fact)| !equal(result.get_text(key).unwrap_or(ABSENT), fact))
@@ -315,8 +318,8 @@ fn returned(error: &Error) -> bool {
 /// case's command word, `seconds` and the member of [`RunnerView::stated`], which is `constants` unless the
 /// runner states the case otherwise, and the kind adds its members in this order:
 ///
-/// - a case that replays committed traces, by [`RunnerView::replays`]: `traces` and `actions`, and nothing for one that
-///   declares a violation, whose log the view's judgment alone reads;
+/// - a case that replays committed traces, by [`RunnerView::replays`]: `traces` and `actions`, or for one that declares a
+///   violation, the control of a regeneration, `model_sha256`, the digest of the model that its log says Quint read;
 /// - the Connect replay: `traces`, `actions`, `longest` and `per_action`;
 /// - a simulation: `traces`, `lengths` and `witnessed`;
 /// - a TLC case: `distinct`, the second item of the fact `states`, `depth`, null where the result
@@ -334,8 +337,8 @@ fn returned(error: &Error) -> bool {
 /// `trace_bounds` and the result's own is absent or unequal or stands beside `constants`; an error of
 /// [`RunnerView::replays`]; then by kind.
 ///
-/// A replay of committed traces that declares `ok`: [`Error::Key`] for a result without `traces`, then without
-/// `actions`.
+/// A replay of committed traces: [`Error::Key`] for a result without `traces`, then without `actions`, or without
+/// `model_sha256` for the control.
 ///
 /// The Connect replay: the mismatch `<name> replayed <traces> traces of <actions> actions reaching
 /// <per_action>, declared <count> traces reaching every action`, each value as [`str_of`] writes
@@ -397,11 +400,12 @@ pub fn check_result(
         }
     }
     bounds.insert(member, stated);
-    // The control of a regeneration declares a violation and counts no trace: its facts are empty.
     if view.replays(case)? {
-        if fields.expected == Expected::Ok {
-            join(&mut bounds, result, &["traces", "actions"])?;
-        }
+        let keys = match fields.expected {
+            Expected::Ok => &["traces", "actions"][..],
+            Expected::Violation => &["model_sha256"],
+        };
+        join(&mut bounds, result, keys)?;
     } else {
         match fields.command {
             Command::Replay => connect_replay(view, name, result, &mut bounds)?,
