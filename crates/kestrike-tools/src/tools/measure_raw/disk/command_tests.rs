@@ -131,10 +131,10 @@ fn twenty_seconds(_: Instant, _: Duration) -> Duration {
 /// The seconds of bounds that one case goes through at the most: the bounds that missed, and the
 /// one that `bounded` tries next, so 10 s, 20 s, 40 s and 80 s where each misses. The guard
 /// `the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty` runs every case of
-/// the module once more in one child, which it stops at 300 s. An attempt lasts about its bound
-/// where its starts are prompt, as they are in that child, and the attempts of a case then end
-/// inside the child's time. The sum is of bounds and of no clock: a slow start lengthens an
-/// attempt and takes none of the bounds that are left.
+/// the module once more in one child, which it stops at 300 s. The sum is a ceiling on the
+/// bounds that a case names, and no promise that the child ends in time: it counts no clock, so
+/// a slow start lengthens an attempt and takes none of the bounds that are left, and it counts
+/// neither a row that hit nor the wait for a thread of cases.
 const BOUNDS_S: u64 = 150;
 
 thread_local! {
@@ -1173,6 +1173,32 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
     assert_eq!(refusal, "the command reached its 600 s");
     assert_eq!(cell.starts(), 0);
     assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
+}
+
+/// The schedule of `bounded`, under a closure that misses by script and waits for nothing: a
+/// case that misses three times is handed 10 s, 20 s, 40 s and 80 s.
+#[test]
+fn a_case_that_misses_three_times_is_handed_10_20_40_and_80_s() {
+    let mut handed = Vec::new();
+    bounded(|bound| {
+        handed.push(bound);
+        bound == 80
+    });
+    assert_eq!(handed, [10, 20, 40, 80]);
+}
+
+/// A case whose every bound misses is ended where the 150 s of bounds are gone: it is not
+/// handed 160 s, and it does not return as if a bound had held its event.
+#[test]
+#[should_panic(
+    expected = "no bound under 160 s held the event, and the bounds that missed come to 150 s of \
+                the 150 s that a case goes through"
+)]
+fn a_case_whose_every_bound_misses_fails_behind_150_s_of_bounds() {
+    bounded(|bound| {
+        assert!(bound <= 80, "a bound of {bound} s");
+        false
+    });
 }
 
 /// `seen` runs `command` beside a thread that looks for `mark` every 5 ms, and returns what the

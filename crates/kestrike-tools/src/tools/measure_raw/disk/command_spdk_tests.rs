@@ -1148,12 +1148,22 @@ fn a_binder_that_does_not_start_is_no_refusal_of_the_drive() {
 fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
     bounded(|limit| {
         let cell = seated("measure-raw-bind-limit");
-        let slow = format!("[ \"$1\" = --release ] || sleep {limit}.5\n");
-        cell.write("binder-behavior", &slow);
         let drives = format!("{} {}", cell.drive(0), cell.drive(1));
         let line = format!("{drives} --cpus 0-1 --limit-s {limit} {POINT}");
         let asked = asked(&cell, Word::Point, "spdk", &line);
         let begun = Instant::now();
+        // The binder of a bind waits to the attempt's own end and half a second more, by the
+        // kernel's uptime, whenever it was started: an attempt then lasts its limit, and not a
+        // start of the binder and the limit again. The uptime is read behind `begun` and in
+        // hundredths of a second, which the hundredth more covers.
+        let until = crate::chaos_harness::tests::up() + Duration::from_millis(limit * 1_000 + 510);
+        let slow = format!(
+            "[ \"$1\" = --release ] || {{ read -r up _ < /proc/uptime; \
+             left=$(({} - 10#${{up/./}})); [ \"$left\" -le 0 ] || \
+             sleep \"$((left / 100)).$(printf %02d $((left % 100)))\"; }}\n",
+            until.as_millis() / 10
+        );
+        cell.write("binder-behavior", &slow);
         // The event is the first bind's line in the binder's order, found ahead of the limit's
         // end on the clock of `begun`. The command's time is read on its own thread as it
         // returns, ahead of the join with the thread that looks.
