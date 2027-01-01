@@ -16,9 +16,9 @@
 //! with standard output a pipe that no process reads.
 //!
 //! A dry run writes one line of the load's progress to standard error at each 65,536 fills of
-//! the load that have ended, and no other line at exit 0. A standard error that takes no byte
-//! holds no run: the run exits 0 inside its bound with the samples file of a run whose reader
-//! drains.
+//! the load that have ended, and no other line at exit 0. A dry run whose standard error is a
+//! full pipe that nobody reads exits 0 inside its bound with the samples file of a run whose
+//! reader drains.
 
 use std::fs::{self, File};
 use std::io::{self, PipeReader, Read};
@@ -371,7 +371,8 @@ fn full_pipe() -> (PipeReader, File, usize) {
     (unread, full, held)
 }
 
-/// A standard error that takes no byte holds no dry run. The load of 140,000 fills calls for
+/// A dry run whose standard error is a full pipe ends as one whose standard error is read.
+/// The load of 140,000 fills calls for
 /// two lines of progress, and the run's standard error is a pipe that the case filled to its
 /// last byte and reads only behind the run's end, so neither line is ever taken. The run still
 /// ends inside [`WITHIN`], at exit 0, with the line of its samples file on standard output,
@@ -380,9 +381,12 @@ fn full_pipe() -> (PipeReader, File, usize) {
 /// none of the run's: the case shows that the pipe took nothing, and so that the run did not
 /// end by a line that found room.
 ///
-/// The case rejects a driver that writes a line of progress on the thread that runs the load,
-/// or that waits at any place for a writer of such a line with no bound: that run does not
-/// end, and [`bounded_started`] stops it at [`WITHIN`].
+/// The case rejects a driver whose write of a line on the thread that runs the load blocks on
+/// this pipe, and one that waits with no bound, on the way this run takes, for a writer that
+/// the pipe holds: neither run ends, and [`bounded_started`] stops it at [`WITHIN`]. It
+/// rejects no more. A driver that writes a line on that thread only where the sink is ready
+/// for it passes, and so does one that writes no line, which the case of the two lines
+/// rejects.
 #[test]
 fn a_dry_run_whose_standard_error_takes_no_byte_ends_with_the_samples_file_of_a_read_run() {
     let scratch = Scratch::within(scratch_root(), "measure-drive-unread-progress");
