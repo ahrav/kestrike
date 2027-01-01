@@ -1,8 +1,12 @@
 //! The tenure's calls of what the tree of the kind's start commit lacks, in this tree's form: each function makes the call that the module makes in this tree, and each type names this tree's type. `tenure_form.start.rs`, which no `mod` line names, holds the same functions with the same signatures and the same type names in the start commit's form, and a lay of the module over that commit puts it in this file's place. A case of `tenure_tests` holds the two files to one list of functions, signatures and type names.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::MutexGuard;
 
+use super::super::cell::binding::{OwnerLock, Recorded};
+use super::super::cell::inputs::Inputs;
+use super::super::cell::measure::{Device, Reads, Steps, Tenures};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::phases::Plan;
@@ -127,4 +131,43 @@ pub(super) fn plan(
         fills: None,
         full: false,
     }
+}
+
+/// The cell's values of a tenure in the state directory `state`, for the measure case's tenure over the bound volume. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read: this tree's cell has a member for them, and the io2 stand's tenure holds its lock to the numbers it reads itself from the descriptor it is lent, with which these have to agree.
+pub(super) fn tenures<'t>(
+    (state, admitted): (&'t Path, Option<(u64, u64)>),
+    binding: &'t Recorded,
+    shape: &'t Shape,
+    scope: (&'t str, u64),
+    limit_us: u64,
+    boot: &'t str,
+    binder: &'t dyn Steps,
+) -> Tenures<'t> {
+    Tenures {
+        state,
+        admitted: admitted.unwrap_or_default(),
+        binding,
+        shape,
+        scope,
+        limit_us,
+        boot,
+        binder,
+    }
+}
+
+/// The cell's probe of the run's volume under the owner lock, held to `admitted`, the serial that the run's caller admitted where it named one: the io2 module's own probe of this tree.
+pub(super) fn probed(
+    admitted: Option<&str>,
+    inputs: &Inputs,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    super::super::io2::cell_form::device(admitted, inputs, kind, lock)
+}
+
+/// The serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`, by one read of the variable, or the refusal of a value of another form by that name: the io2 module's own read of this tree.
+pub(super) fn serial_named(
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>, String> {
+    super::super::io2::measure::serial_named(var)
 }

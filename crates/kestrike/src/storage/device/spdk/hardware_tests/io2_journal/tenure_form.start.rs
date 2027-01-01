@@ -1,8 +1,12 @@
 //! The tenure's calls of what the tree of the kind's start commit lacks, in that commit's form: each function does what the start commit's storage and cell offer in the place of the call that `tenure_form.rs` makes. No `mod` line names this file: a lay of the module over the start commit puts it in the place of `tenure_form.rs`, which holds the same functions with the same signatures and the same type names in this tree's form. A case of `tenure_tests` holds the two files to one list of functions, signatures and type names.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::MutexGuard;
 
+use super::super::cell::binding::{OwnerLock, Recorded};
+use super::super::cell::inputs::{Inputs, Reader};
+use super::super::cell::measure::{self, Device, Reads, Steps, Tenures};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::phases::Plan;
@@ -118,5 +122,67 @@ pub(super) fn plan(
         refill_cap_s,
         limit_us,
         samples_limit,
+    }
+}
+
+/// The cell's values of a tenure in the state directory `state`, for the measure case's tenure over the bound volume. The start commit's cell has no member for the numbers of the admitted directory: the io2 stand's tenure holds its lock to the numbers it reads itself from the descriptor it is lent, and over this cell that hold is the only one.
+pub(super) fn tenures<'t>(
+    (state, admitted): (&'t Path, Option<(u64, u64)>),
+    binding: &'t Recorded,
+    shape: &'t Shape,
+    scope: (&'t str, u64),
+    limit_us: u64,
+    boot: &'t str,
+    binder: &'t dyn Steps,
+) -> Tenures<'t> {
+    let _ = admitted;
+    Tenures {
+        state,
+        binding,
+        shape,
+        scope,
+        limit_us,
+        boot,
+        binder,
+    }
+}
+
+/// The cell's probe of the run's volume under the owner lock, held to `admitted`, the serial that the run's caller admitted where it named one. The start commit's cell takes no serial, and the io2 module that stands beside this form has no probe that does, so this form compares the serial that the probe answers, which writes nothing.
+pub(super) fn probed(
+    admitted: Option<&str>,
+    inputs: &Inputs,
+    kind: &dyn Reads,
+    lock: &OwnerLock,
+) -> Result<Device, String> {
+    let device = measure::device(&inputs.base(), kind, lock)?;
+    match admitted.is_none_or(|serial| serial == device.serial) {
+        true => Ok(device),
+        false => Err(format!(
+            "the volume's serial reads {:?}, and KESTRIKE_CELL_ADMITTED_SERIAL names another",
+            device.serial
+        )),
+    }
+}
+
+/// The serial that the caller names in `KESTRIKE_CELL_ADMITTED_SERIAL`, by one read of the variable, or the refusal of a value of another form by that name. The io2 module that stands beside this form has no such read and this cell no writer of a shown value, so the kind's rule is stated here, with the value whole.
+pub(super) fn serial_named(
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Option<String>, String> {
+    let Some(value) = var("KESTRIKE_CELL_ADMITTED_SERIAL") else {
+        return Ok(None);
+    };
+    let refused = |value: &str, rule: &str| {
+        Err(format!(
+            "{}: {value}: {rule}",
+            Reader::name("ADMITTED_SERIAL")
+        ))
+    };
+    match value.into_string() {
+        Ok(serial) if crate::bind::is_serial(&serial) => Ok(Some(serial)),
+        Ok(serial) => {
+            let rule = "1 to 20 printable ASCII characters with no space and no =";
+            refused(&serial, rule)
+        }
+        Err(value) => refused(&value.to_string_lossy(), "a value in UTF-8"),
     }
 }

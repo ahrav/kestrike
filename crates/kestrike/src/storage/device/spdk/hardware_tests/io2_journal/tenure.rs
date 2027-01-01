@@ -244,7 +244,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
 }
 
 /// The bound of a tenure's opening on a rig whose patience is a time: the attach, the format's survey of the plan's delta region and the replay behind it, as one wait. The format's bootstrap surveys the whole delta region of the layout its attach bound ahead of its first root write, and once more behind a survey that marked no unit, each run of it read through a maintenance buffer. A plan of this module holds a journal block for the records of every key its run fills: at the sizes of the workload, 636,000 records of 161 bytes, that is 25,000 blocks at the least, where the cell's layout holds 33 (`layout_tests`). Those reads, one run behind the other, pass the 10 seconds that the volume's rig gives each other step at well under a millisecond a read, on a sound volume. So the opening alone waits 180 seconds, and each other wait of the module keeps the rig's own patience. The longer bound is not what ends a command that a device holds: the driver reports such a command by the I/O timeout of its connection, which this bound leaves as it stands.
-const OPENING: Duration = Duration::from_secs(180);
+pub(super) const OPENING: Duration = Duration::from_secs(180);
 
 /// The patience of a tenure's opening on a rig whose own patience is `own`: [`OPENING`] where that patience is a time, and where it counts polls as many times that count as [`OPENING`] is of [`PATIENCE`], the time the volume's rig waits at each other step.
 fn opening(own: Patience) -> Patience {

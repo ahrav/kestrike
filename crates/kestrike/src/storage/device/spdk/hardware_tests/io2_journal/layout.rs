@@ -37,6 +37,9 @@ pub(super) const AGED_NS: u64 = FIRST_NS + FLUSH_NS;
 /// The polls that move the tenure's clock by one nanosecond: the polls that the tenure's clock counts, each step of the paced rig and of the check behind a run. At 1 the clock moves at each poll, and poll `FLUSH_NS - 1` of that count sets the last reading the clock gives and latches the clock's failure in that same poll: a run whose two spans, whose pass's end and whose check behind them take that many polls ends with the clock's failure, and a run of fewer does not. A run on a volume states its count of polls, and where that count nears the bound this one number rises: at 8 the clock moves once in eight polls, the bound stands eight times as far, and a stage of the volume's writer that took no block is tried again within eight polls. A working value.
 pub(super) const POLLS_A_NS: u64 = 1;
 
+/// The poll of the tenure's count that sets the last reading the clock gives, [`FLUSH_NS`] less one nanoseconds above the first, and latches the clock's failure: a run's two spans, its pass's end and the check behind them take fewer polls than this.
+pub(super) const CLOCK_POLLS: u64 = (FLUSH_NS - 1) * POLLS_A_NS;
+
 /// The most blocks of the tenure's log that stand unwritten at once: each sealed block until the volume's writer has counted its write's end as written, so a block whose write a device holds counts, and the open block, counted once. The log refuses an append whose last block would pass that count; a record that fits the room of the last allowed block passes this bound, and the log's other refusals still hold for it. A working value.
 const QUEUE_BLOCKS: usize = 64;
 
