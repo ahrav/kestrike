@@ -13,9 +13,9 @@ use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::identity::Incarnation;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
-use crate::failover::records::{Ancestry, ERA, Reach, ShardRecord, VolumeId};
-use crate::failover::report::Ended;
-use crate::failover::report::Phase;
+use crate::failover::records::{Ancestry, ERA, NamedCheckpoint, Reach, ShardRecord, VolumeId};
+use crate::failover::report::alarm_tests::fired_on_entries;
+use crate::failover::report::{Ended, Metadata, Phase, VolumeEntry};
 use crate::host::HostGate;
 use crate::host::config::{Client as Peer, Config};
 use crate::host::keys::EPOCH;
@@ -54,10 +54,12 @@ use crate::storage::device::{
 };
 use crate::storage::page_coverage::page_len;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::store::Key;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::object_key;
 use crate::storage::{
-    BootClock, BufferArena, EngineBudget, PacketLayout, ServingClock, ValidatedBufferConfig,
+    BootClock, BufferArena, EngineBudget, LoadCause, LoadRefusal, PacketLayout, ServingClock,
+    ValidatedBufferConfig,
 };
 use caller::Errand;
 
@@ -322,6 +324,27 @@ impl World {
         let store = RangesStore::open(&lock, 1).unwrap();
         let first = &self.several.ranges()[..1];
         store.first_records(first, &self.drive).unwrap();
+    }
+
+    /// Names, as the last tenure of `owner` could have, a checkpoint in `owner`'s record. No unit of it stands in the
+    /// range.
+    fn names_a_checkpoint_it_lacks(&self, owner: usize) {
+        let lock = OwnerLock::acquire(&self.setup.state).unwrap();
+        let store = RangesStore::open(&lock, OWNERS).unwrap();
+        let (mut client, (shard, ..)) = store.client(owner as u8).unwrap();
+        let read = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+        let record = *read.value();
+        let named = NamedCheckpoint {
+            slot: 0,
+            session: (1 << 32) | (2 * u64::from(record.attempts)),
+            capture: (record.checkpoint).map_or(1, |named| named.capture + 1),
+            units: 2,
+        };
+        let naming = ShardRecord {
+            checkpoint: Some(named),
+            ..record
+        };
+        client.replace(&read, naming).unwrap();
     }
 
     pub(crate) fn relocked(&self) {
@@ -1114,6 +1137,55 @@ fn an_owner_that_waits_behind_the_refused_first_owner_says_so_once_with_that_own
             seen.said
         );
         assert!(!seen.served(1), "{:#?}", seen.said);
+    });
+}
+
+/// The entries of `owner`'s opens, each decoded from its own encoding, with the incarnation that reported.
+fn opened(seen: &Seen, owner: usize) -> Vec<(crate::host::link::Incarnation, VolumeEntry)> {
+    let entries = seen.statuses[owner].iter().filter_map(|status| {
+        let entry = (status.entry).filter(|entry| entry.metadata == Some(Metadata::Open))?;
+        let encoded = entry.encode().expect("the entry encodes");
+        let entry = VolumeEntry::decode(&encoded).expect("the entry decodes");
+        Some((status.incarnation, entry))
+    });
+    entries.collect()
+}
+
+/// An owner of one range of a local drive reports the load that it dropped as the owner of a whole volume does. Its
+/// record names a checkpoint whose units the range does not hold. The process's first start of it refuses the load and
+/// clears the record with the load's account. The next start opens cold and reports the account from its first entry of
+/// that open on. The drive's other owner serves beside it and reports no dropped load.
+#[test]
+fn an_owner_of_a_range_reports_its_dropped_load_at_its_next_start_and_its_neighbour_none() {
+    let name =
+        "an_owner_of_a_range_reports_its_dropped_load_at_its_next_start_and_its_neighbour_none";
+    in_a_child(name, || {
+        let world = World::new(21);
+        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+        world.names_a_checkpoint_it_lacks(0);
+        let open = |now: &Now<'_>, owner: usize| {
+            let mut entries = now.statuses[owner].iter().filter_map(|status| status.entry);
+            entries.any(|entry| entry.metadata == Some(Metadata::Open))
+        };
+        let seen = run(&world, until(|now| open(now, 0) && open(now, 1)));
+        let first = seen.statuses[0].first().expect("a status").incarnation;
+        let own = opened(&seen, 0);
+        assert!(!own.is_empty(), "{:#?}", seen.said);
+        for (incarnation, entry) in own {
+            assert_ne!(incarnation, first, "{:#?}", seen.said);
+            let load = (entry.load_refusal, entry.load_cause);
+            assert_eq!(
+                load,
+                (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved))
+            );
+            assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+        }
+        let beside = opened(&seen, 1);
+        assert!(!beside.is_empty(), "{:#?}", seen.said);
+        for (_, entry) in beside {
+            assert_eq!((entry.load_refusal, entry.load_cause), (None, None));
+        }
     });
 }
 

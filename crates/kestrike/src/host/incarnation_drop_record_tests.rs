@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::failover::report::alarm_tests::fired_on_entries;
-use crate::failover::report::tests::carried;
 use crate::failover::report::{Gauge, Metadata, VolumeEntry};
 use crate::failover::rollout::tests::{self as zone, Hosted};
 use crate::failover::rollout::{Action, Gate, Grade, Reason, State as Wave, grade};
@@ -32,7 +31,6 @@ struct Sealed {
     incarnation: u64,
     entry: Option<VolumeEntry>,
     record: ShardRecord,
-    carried: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +150,6 @@ impl Hosting {
                 incarnation: self.running,
                 entry,
                 record,
-                carried: carried(record.owner, &report.entries).len(),
             };
             self.read(&sealed);
             self.sealed.push(sealed);
@@ -380,16 +377,17 @@ fn cleared(run: &Across) {
         (last.attempts, last.checkpoint),
         (before.attempts + 2, None)
     );
-    let fell = run.first.status.fallen_back();
-    assert_eq!(
-        fell.map(|fell| (Some(fell.refusal), Some(fell.cause))),
-        Some(DROPPED)
-    );
+    assert_eq!(before.ancestry.account(), None);
+    for record in [after, last] {
+        let account = record.ancestry.account();
+        let stored = account.map(|load| (Some(load.refusal), Some(load.cause)));
+        assert_eq!(stored, Some(DROPPED));
+    }
     let (phases, sealed) = first_of(run);
     assert_eq!(phases, [Phase::Starting]);
     assert!(!sealed.is_empty());
     for sealed in sealed {
-        assert_eq!((sealed.entry, sealed.carried), (None, 0), "{sealed:?}");
+        assert_eq!(sealed.entry, None, "{sealed:?}");
     }
     assert_eq!((run.label, run.backoff_us), (Some(Label::Held), BACKOFF_US));
     let cold = run.second.ending.as_ref().expect("the second ending");
@@ -426,41 +424,13 @@ fn cold_entries(run: &Across) -> Vec<(&Sealed, VolumeEntry)> {
     entries
 }
 
-#[test]
-fn a_cold_incarnation_given_the_clearing_incarnation_s_status_reports_the_refusal_and_halts_the_gate()
- {
-    let run = across(Caller::Carries);
+fn the_cold_incarnation_reports_the_dropped_load_and_halts_the_gate(caller: Caller) {
+    let run = across(caller);
     cleared(&run);
-    for (sealed, entry) in cold_entries(&run) {
+    for (_, entry) in cold_entries(&run) {
         assert_eq!((entry.load_refusal, entry.load_cause), DROPPED);
-        assert_eq!(sealed.carried, 1);
         assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
     }
-    let refused: Vec<_> = (run.reads.iter())
-        .filter(|read| read.load_refusal.is_some())
-        .collect();
-    assert!(!refused.is_empty());
-    for read in refused {
-        assert_eq!(read.grade, Grade::Unhealthy(Reason::LoadDamage));
-        assert_eq!(
-            (read.state, read.reason, read.unreleased),
-            (Wave::Halted, Some(Reason::LoadDamage), true)
-        );
-    }
-    assert_eq!(run.last, (Wave::Halted, Some(Reason::LoadDamage)));
-}
-
-#[test]
-fn a_cold_incarnation_given_no_attempt_reports_no_refusal_and_halts_the_gate_as_load_damage() {
-    let run = across(Caller::Process);
-    cleared(&run);
-    assert_eq!(run.second.status.fallen_back(), None);
-    for (sealed, entry) in cold_entries(&run) {
-        assert_eq!((entry.load_refusal, entry.load_cause), (None, None));
-        assert_eq!(sealed.carried, 0);
-        assert_eq!(fired_on_entries("load-refused", &[entry]), 0);
-    }
-    assert!(run.sealed.iter().all(|sealed| sealed.carried == 0));
     let [first, _] = run.incarnations;
     for read in &run.reads {
         assert!(read.unreleased, "{read:?}");
@@ -473,10 +443,22 @@ fn a_cold_incarnation_given_no_attempt_reports_no_refusal_and_halts_the_gate_as_
             false => (Grade::Inconclusive, Wave::Verifying, Some(Reason::Canary)),
         };
         assert_eq!((read.grade, read.state, read.reason), expected, "{read:?}");
+        assert_eq!(read.load_refusal, DROPPED.0.filter(|_| read.entry));
         assert!(!(read.entry && read.incarnation == first), "{read:?}");
     }
     assert!(run.reads.iter().any(|read| read.entry));
     assert_eq!(run.last, (Wave::Halted, Some(Reason::LoadDamage)));
+}
+
+#[test]
+fn a_cold_incarnation_given_the_clearing_incarnation_s_status_reports_the_refusal_and_halts_the_gate()
+ {
+    the_cold_incarnation_reports_the_dropped_load_and_halts_the_gate(Caller::Carries);
+}
+
+#[test]
+fn a_cold_incarnation_given_no_attempt_reports_the_refusal_and_halts_the_gate_as_load_damage() {
+    the_cold_incarnation_reports_the_dropped_load_and_halts_the_gate(Caller::Process);
 }
 
 /// The entries, each decoded from its own encoding, that the named standby of `world` hands to the status cell over an
@@ -554,4 +536,35 @@ fn a_standby_that_takes_over_a_record_with_an_account_reports_the_dropped_load()
     }
     let held = shard_now(&world.store).ancestry.account();
     assert_eq!(held, Some(account));
+}
+
+/// A lost host: the store acknowledges the clear and the clearing host is lost. The named standby then takes the
+/// shard over with a store client and a recovery status of its own and opens cold. Each entry its takeover's tenure
+/// hands to the status cell, decoded from its own encoding, reads the metadata `open` beside the refusal and the
+/// cause of the load that the lost host dropped, and `load-refused` fires once on it.
+#[test]
+fn a_standby_that_takes_over_behind_an_acknowledged_clear_and_opens_cold_reports_the_dropped_load()
+{
+    let mut world = World::warm(true);
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        ..record
+    });
+    let clearing = super::incarnation(&world, &Link::default(), Drive::plain());
+    let ending = clearing.ending.expect("the clearing incarnation's end");
+    assert!(
+        matches!(ending.fallback, Some(Fell::Back(Fallback::Dropped(_)))),
+        "premise: the store acknowledged the clear: {:?}",
+        ending.fallback
+    );
+    let cleared = shard_now(&world.store);
+    assert_eq!(cleared.checkpoint, None, "premise: the clear committed");
+    for entry in cold_successor_entries(&mut world) {
+        assert_eq!(
+            (entry.metadata, entry.load_refusal, entry.load_cause),
+            (Some(Metadata::Open), DROPPED.0, DROPPED.1),
+            "the decoded entry of the cold open"
+        );
+        assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+    }
 }

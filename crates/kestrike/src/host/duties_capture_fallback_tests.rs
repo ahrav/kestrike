@@ -4,8 +4,9 @@ use super::{
     Lands, content, fill_then_publish, gets_over, policy, shard_record, staged_over,
     staged_over_on, warm_volume_certified,
 };
-use crate::failover::records::{Ancestry, ShardRecord, Suffix};
+use crate::failover::records::{ShardRecord, Suffix};
 use crate::host::fallback::reach_tests::Host;
+use crate::host::fallback::tests::accounting;
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::incarnation::Fell;
 use crate::host::link::Link;
@@ -82,15 +83,13 @@ fn a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_un
         let Err(unbrought) = brought else {
             panic!("the load reached Live");
         };
-        fall_back(&gate, unbrought, &mut client(&store), given, &mut {
-            crate::failover::report::RecoveryStatus::NO_ATTEMPT
-        })
+        fall_back(&gate, unbrought, &mut client(&store), given)
     });
     assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
     let cleared = shard_record(&store);
     assert_eq!(
         (cleared.checkpoint, cleared.cut, cleared.ancestry),
-        (None, 0, Ancestry::default())
+        (None, 0, accounting("LoadRefusal::StaleWrite cause=Saved"))
     );
 
     // The dropped checkpoint holds object 9 with the body `content(9, 9)`, so the cold tenure publishes another.
@@ -247,7 +246,7 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
     let cleared = shard_record(&store);
     assert_eq!(
         (cleared.checkpoint, cleared.cut, cleared.ancestry),
-        (None, 0, Ancestry::default())
+        (None, 0, accounting("LoadRefusal::StaleWrite cause=Saved"))
     );
     assert_eq!(cleared.attempts, before.attempts + 1);
     flip();
@@ -257,4 +256,53 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
     );
     let misses = [1, 9].map(|n| (n, Fetched::Missing, Vec::new())).to_vec();
     assert_eq!(restarted(), (0, misses), "the cold open behind the clear");
+}
+
+/// The write that names a shard's next checkpoint ends the account of the drop ahead of it, and no report has to carry
+/// it first. A load with a limit's refusal is dropped, the cold tenure publishes a checkpoint, one byte of which then
+/// changes, and the load of that checkpoint is dropped for damage. No report is sealed anywhere. The record holds the
+/// account of the second load alone, and the next cold open reports it.
+#[test]
+fn a_second_drop_behind_the_cold_tenure_s_checkpoint_is_reported_in_the_place_of_the_first() {
+    use crate::failover::report::RecoveryStatus;
+    use crate::host::fallback::handover_tests::live_entry;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let gate = HostGate::qualified();
+    let (make, limited) = crate::host::fallback::tests::LIMIT_ROWS[0];
+    let (store, media) = make();
+    let drops = |registry: &crate::storage::gate_fixture::Control, reason: &str| {
+        let volume = storage(1);
+        let fallen = Host::over((&store, registry, &media), &volume).run(|brought, _, _, given| {
+            let Err(unbrought) = brought else {
+                panic!("{reason}: the load reached Live");
+            };
+            let refused = crate::host::fallback::tests::owner(unbrought);
+            assert_eq!(refused.open_reason().to_string(), reason);
+            fall_back(&gate, unbrought, &mut client(&store), given)
+        });
+        assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+        let cleared = shard_record(&store);
+        assert_eq!(
+            (cleared.checkpoint, cleared.ancestry),
+            (None, accounting(reason))
+        );
+    };
+    assert_eq!(limited, "LoadRefusal::StaleWrite cause=Limit");
+    drops(&own_holds(), limited);
+    let nine = content(9, 0x99);
+    let filled = staged_over((store.clone(), media.clone()), |mut stage| {
+        fill_then_publish(&mut stage, (9, &nine, false), policy(), Lands::ColdCut)
+    });
+    let published = shard_record(&store);
+    let named = published.checkpoint.expect("the cold tenure's checkpoint");
+    assert_eq!(published.ancestry.account(), None);
+    media.borrow_mut()[row_unit(named, 0) as usize * IO_UNIT + IO_UNIT / 2] ^= 0xff;
+    drops(&filled.registry, "LoadRefusal::StaleWrite cause=Saved");
+    let world = (&store, &filled.registry, &media);
+    let (entry, installed) = live_entry(world, RecoveryStatus::NO_ATTEMPT);
+    assert_eq!(installed, 0, "premise: the next start opens cold");
+    assert_eq!(
+        (entry.load_refusal, entry.load_cause),
+        (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved))
+    );
 }

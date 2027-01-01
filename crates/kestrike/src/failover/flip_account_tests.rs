@@ -1,5 +1,5 @@
-//! A shard record that holds the account of a dropped load, under each writer that keeps the active volume, which
-//! carries the account, and under the two that leave the volume, which end it. The watermark gives each unnamed record
+//! A shard record that holds the account of a dropped load: the clear that stores it, each writer that keeps the active
+//! volume, which carries it, and the two that leave the volume, which end it. The watermark gives each unnamed record
 //! the answer it gives the same record with no account.
 
 use super::*;
@@ -205,8 +205,96 @@ fn a_transfer_and_a_second_clear_refuse_a_record_with_an_account_as_any_with_no_
         Err(TenureRefusal::Target)
     );
     assert_eq!(
-        dropped(&read, Target::of(&read), CAPTURED),
+        dropped(&read, Target::of(&read), CAPTURED, ACCOUNT),
         Err(TenureRefusal::Target)
+    );
+}
+
+/// A client that published [`CAPTURED`] as the owner at `E = 1`: the client, its record and its tenure.
+fn published() -> (Shared, Client<Shared, MemLog>, Read<ShardRecord>, Session) {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let named = ShardRecord {
+        checkpoint: Some(CAPTURED),
+        ..*bumped.committed().value()
+    };
+    let published = owner.replace(bumped.committed(), named).unwrap();
+    let session = Session::activate(bumped).unwrap();
+    assert_eq!(published.value().attempts, 1, "premise");
+    (store, owner, published, session)
+}
+
+/// The clear stores the account it is given, of any refusal with either cause that drops a checkpoint, in the one
+/// write that clears the checkpoint. An account of another cause is refused ahead of any request, and the record keeps
+/// its checkpoint.
+#[test]
+fn the_clear_stores_the_account_it_is_given_and_refuses_a_cause_that_drops_no_checkpoint() {
+    use crate::failover::report::LOAD_REFUSALS;
+    assert_eq!(LOAD_REFUSALS.len(), 12, "premise: every refusal");
+    for &refusal in LOAD_REFUSALS {
+        for (cause, drops) in [
+            (LoadCause::Saved, true),
+            (LoadCause::Limit, true),
+            (LoadCause::Clock, false),
+            (LoadCause::Later, false),
+        ] {
+            let account = FellBack { refusal, cause };
+            let (store, mut owner, published, _) = published();
+            let bumped = owner.bump(&published).unwrap();
+            let committed = bumped.committed().clone();
+            let session = Session::activate(bumped).unwrap();
+            let requests = store.0.borrow().requests(&key());
+            let cleared = owner.drop_checkpoint(&committed, &session, CAPTURED, account);
+            let sent = store.0.borrow().requests(&key()) - requests;
+            let held = crate::storage::store_tests::stored(&store).1;
+            if !drops {
+                let refused = Err(StoreError::Stale(crate::failover::retire::Stale::Target));
+                assert_eq!(cleared.map(drop), refused, "{account:?}");
+                assert_eq!((sent, held), (0, *committed.value()), "{account:?}");
+                continue;
+            }
+            assert_eq!(sent, 1, "{account:?}: one write");
+            assert_eq!(held.ancestry.account(), Some(account));
+            assert_eq!(held.encode()[4..6], [0, 8], "{account:?}");
+            let emptied = ShardRecord {
+                ancestry: Ancestry::default(),
+                ..held
+            };
+            let expected = ShardRecord {
+                checkpoint: None,
+                ..*committed.value()
+            };
+            assert_eq!(emptied, expected, "{account:?}: every other field");
+            assert_eq!(*cleared.unwrap().value(), held, "{account:?}");
+        }
+    }
+}
+
+/// No clear stores an account at `E = 1`: a checkpoint there is the tenure's own, and the clear of one is refused ahead
+/// of any request. The same checkpoint is cleared at `E = 2`.
+#[test]
+fn no_clear_stores_an_account_below_the_second_attempt_of_a_generation() {
+    let (store, mut owner, published, session) = published();
+    let requests = store.0.borrow().requests(&key());
+    let own = owner.drop_checkpoint(&published, &session, CAPTURED, ACCOUNT);
+    let refused = Err(StoreError::Stale(crate::failover::retire::Stale::Target));
+    assert_eq!(own.map(drop), refused);
+    assert_eq!(store.0.borrow().requests(&key()), requests);
+    let held = crate::storage::store_tests::stored(&store).1;
+    assert_eq!(
+        (held.checkpoint, held.ancestry.account()),
+        (Some(CAPTURED), None)
+    );
+    let bumped = owner.bump(&published).unwrap();
+    let committed = bumped.committed().clone();
+    let next = Session::activate(bumped).unwrap();
+    let cleared = owner.drop_checkpoint(&committed, &next, CAPTURED, ACCOUNT);
+    let cleared = *cleared.unwrap().value();
+    assert_eq!(
+        (cleared.attempts, cleared.ancestry.account()),
+        (2, Some(ACCOUNT))
     );
 }
 

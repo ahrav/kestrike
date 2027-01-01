@@ -15,7 +15,7 @@
 use super::*;
 use crate::failover::flip::{designated, transferred};
 use crate::failover::fresh::tests as fresh_tests;
-use crate::failover::records::VolumeRecord;
+use crate::failover::records::{Ancestry, ShardRecord, VolumeRecord};
 use crate::failover::report::VolumeEntry;
 use crate::failover::rollout::tests::{self as gate_tests, Hosted, World};
 use crate::failover::rollout::{Action, ActionKind, Command, Gate, Grade, Reason, State, grade};
@@ -309,14 +309,15 @@ fn ran<'w>(
 type Make = fn() -> Storage<TestPlatform>;
 
 /// One restart of a wave: the storage of the restarted incarnation, its traffic, whether an incarnation ahead of
-/// it runs the cold fallback over the refused load, the saved object whose payload is damaged on the device
+/// it runs the cold fallback over the refused load, whether that clear's account then leaves the record, as where a
+/// build that stores none cleared it, the saved object whose payload is damaged on the device
 /// ahead of the restart, and the ticks the gate takes behind the tenure's stop.
 #[derive(Clone, Copy)]
 struct Spec {
     make: Make,
     plan: Plan,
     falls_back: bool,
-    own_process: bool,
+    unaccounted: bool,
     clock: ClockReading,
     damaged: Option<u8>,
     linger: usize,
@@ -547,7 +548,6 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
     let carried = Cell::new(RecoveryStatus::NO_ATTEMPT);
     if spec.falls_back {
         let changed = (spec.make)();
-        let mut status = carried.get();
         let fallen =
             crate::host::fallback::reach_tests::Host::over((&store, &registry, &media), &changed)
                 .run(|brought, _, _, refused| {
@@ -555,20 +555,17 @@ fn wave(left: Left, spec: Spec, (id, from, target): Release) -> (Waved, Left) {
                         panic!("the load reached Live");
                     };
                     let gate = HostGate::qualified();
-                    crate::host::fallback::fall_back(
-                        &gate,
-                        unbrought,
-                        &mut client(&store),
-                        refused,
-                        &mut status,
-                    )
+                    crate::host::fallback::fall_back(&gate, unbrought, &mut client(&store), refused)
                 });
         assert!(
             matches!(fallen, crate::host::fallback::Fallback::Dropped(_)),
             "{fallen:?}"
         );
-        if !spec.own_process {
-            carried.set(status);
+        if spec.unaccounted {
+            rewrite(&store, |record| ShardRecord {
+                ancestry: Ancestry::default(),
+                ..record
+            });
         }
     }
     let base_us = end_us + H;
@@ -783,7 +780,7 @@ fn restarted(make: Make, fills: u8, reads: usize) -> Spec {
             captures: true,
         },
         falls_back: false,
-        own_process: false,
+        unaccounted: false,
         clock: TRUSTED,
         damaged: None,
         linger: 6,
@@ -953,6 +950,33 @@ fn a_restart_that_reopened_cold_under_a_narrowed_limit_halts_the_wave_as_load_da
     assert_eq!(waved.last, (State::Halted, Some(Reason::LoadDamage)));
 }
 
+/// A restart admitted over a record that still holds an account grades on the drop that the account names, also where
+/// that drop is older than the action. The first wave's restart falls back and opens cold, and its tenure names no
+/// checkpoint. A second release then restarts it under the storage that wrote the saved set: the start opens cold for
+/// the same account, and the wave halts.
+#[test]
+fn a_restart_over_the_account_of_an_older_drop_halts_the_wave_as_load_damage() {
+    const AGAIN: Release = (2, gate_tests::NEW, gate_tests::OLD);
+    let mut spec = Spec {
+        falls_back: true,
+        ..restarted(narrow, 0, 0)
+    };
+    spec.plan.captures = false;
+    let (dropped, left) = wave(first(), spec, FORTH);
+    assert_eq!(dropped.last, (State::Halted, Some(Reason::LoadDamage)));
+    assert_eq!(left.sealed.record.checkpoint, None, "premise");
+    let (again, _) = wave(left, restarted(same, 1, 1), AGAIN);
+    assert_eq!(again.ahead, (State::Verifying, Some(Reason::Canary)));
+    assert_eq!(again.second.installed, 0, "the restart opens cold");
+    assert_eq!(fresh_reads(&again, &SAVED), (1, 1));
+    for read in &again.reads {
+        assert!(read.load_refused && read.unreleased, "{read:?}");
+        assert_eq!(read.grade, Grade::Unhealthy(Reason::LoadDamage));
+    }
+    assert_eq!(again.next, []);
+    assert_eq!(again.last, (State::Halted, Some(Reason::LoadDamage)));
+}
+
 #[test]
 fn a_restart_that_reads_one_damaged_saved_object_halts_the_wave_as_load_damage() {
     let spec = Spec {
@@ -1037,19 +1061,18 @@ fn release_failures(waved: &Waved) -> Vec<&'static str> {
     }
 }
 
-fn cold_in_its_own_process() -> Waved {
+fn cold_behind_an_unaccounted_clear() -> Waved {
     let spec = Spec {
         falls_back: true,
-        own_process: true,
+        unaccounted: true,
         ..restarted(narrow, 1, 1)
     };
     wave(first(), spec, FORTH).0
 }
 
 #[test]
-fn a_cold_restart_in_a_process_of_its_own_behind_a_cleared_checkpoint_halts_the_wave_as_load_damage()
- {
-    let waved = cold_in_its_own_process();
+fn a_cold_restart_behind_a_clear_that_stored_no_account_halts_the_wave_as_load_damage() {
+    let waved = cold_behind_an_unaccounted_clear();
     assert_eq!(waved.second.installed, 0, "the tenure opened cold");
     assert_eq!(saved_reads(&waved, &SAVED), (0, 0, 10));
     assert_eq!(fresh_reads(&waved, &SAVED), (1, 1));
@@ -1064,7 +1087,10 @@ fn a_cold_restart_in_a_process_of_its_own_behind_a_cleared_checkpoint_halts_the_
 
 #[test]
 fn control_saved_unread_fails_the_cold_restart_scenario() {
-    let waved = gate_tests::with_plant(gate_tests::Plant::SavedUnread, cold_in_its_own_process);
+    let waved = gate_tests::with_plant(
+        gate_tests::Plant::SavedUnread,
+        cold_behind_an_unaccounted_clear,
+    );
     assert_eq!(
         release_failures(&waved),
         ["a restart whose tenure holds none of its saved set was released"]
