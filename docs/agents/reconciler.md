@@ -4184,8 +4184,8 @@ journal's status lines hold the `states` of the ticks that ran, where
 they show nothing of a tenure taken between the last tick and the table's
 removal; `status.json` holds the last tick alone, and `kestrike-record`
 reads the table that stands. This guide therefore gives no act for a table
-made again: keep the unit stopped and take the zone to the escalation that
-step W1 names.
+made again: keep the unit stopped, also across a boot by the hold that opens
+step W1, and take the zone to the escalation that step W1 names.
 
 The table is the zone. A loop that starts over a table that holds records
 takes them for its own zone's, over an empty watermark too, once one live
@@ -4290,11 +4290,14 @@ and step 3 of `docs/runbooks/failover/RB-control-plane.md` routes that exit.
 A synced write or a rename that the disk lost whole leaves earlier bytes
 that decode: the next start runs on that lower floor with no exit and no
 line. Where such a loss is suspected, and behind a host crash or a power
-loss on a disk whose premise is unverified, keep the service stopped
-across a boot, by the disable and the stop of
-[step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore),
-and take step W1 of that runbook, which holds a
-restored copy to its proof and to two persons.
+loss on a disk whose premise is unverified, keep a stopped service stopped,
+also across a boot by the hold that opens
+[step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file),
+and take that step, which holds a restored copy to its proof and to two
+persons. That hold stops no unit: leave a service that a boot has started
+again as found, and escalate to `{escalation_owner}`, as rule B of
+[the watermark rules](#watermark-rules) states for an interrupted final
+tick.
 A run that ends inside a publish can leave `.status.json.staged` and
 `.status.sealed.staged` in the directory, and a run that ends inside a whole
 replace of the watermark can leave `watermark.tmp`. The next publish removes
@@ -4332,16 +4335,22 @@ the new run has printed `opened, TableId` or a status line, establish that
 `watermark` still holds the bytes the service last
 wrote. Where the check does not show the file unchanged, as where a backup was
 copied over any of its names in place, keep the service stopped and follow
-[step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file).
+[step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file),
+which opens with the hold across a boot.
 Otherwise keep `watermark` in place and use
 [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 for the checked removal of other names and the conditions for a start.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
 the file's mount. Take a backup of `watermark` as a copy at a name that nothing
 holds, by the command and the reads of that step: a plain `cp` writes over a
-file that stands at the name, or through a link there. `ln`, `cp -l` and
-`rsync --link-dest` give the same file a
-second name.
+file that stands at the name, or through a link there. The compare among
+those reads holds for a stopped service alone, with every other writer of
+the file held. A copy of a running service's file is unverified, whatever
+the compare prints: a raise between the copy and the compare can make a
+sound copy differ, so a difference there is no sign of damage and no ground
+to stop the unit. The checked copy and its compare wait for an interval in
+which the service stands stopped by an act that is permitted by itself.
+`ln`, `cp -l` and `rsync --link-dest` give the same file a second name.
 
 A `watermark` whose header states a format version that the build does not
 read is refused and left as it stands. `run` exits 4 with

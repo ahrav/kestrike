@@ -3,14 +3,14 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right, and with write access to `{hold_file}` there, the lock and the record of step R1's holds; for the running-file record that step R1's rollback takes behind a start, the access of the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares), as that entry states; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
-| Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
+| Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1, and `{oncall}` alone for step W1's hold across a boot; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
 | Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: where a `withdrawn-regression` page opened step R3 without step R1, step R3's statement reads not shown closed; otherwise every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record reads as step L1 read it, or, where step L1 could not read or decode it, the lines its read printed are recorded with the tenure marked not read; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report's entry for the volume is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`), whose `entries.watermark` is unavailable: the watermark is unread, which shows no repair of the log, and that entry's `entries.recovery.check`, `entries.recovery.store` and `entries.tenure`, the last report that read `log` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or, for `store-regression` whose firing named all three values of step G1 of the store guide and whose `log` label came from the firing or a later report, a later entry reads `unavailable`. In that case the entry is recorded as `unavailable` beside the firing, with the report's writer boot and sequence. Beside the `log` label and the read that gave it stand the words that the later read shows no repair of the log. The entry's `entries.tenure` as read and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation that step G1 takes from step L1's `clear` branch. The same record is required for a `log` taken from the report field without all three firing values; keep the diagnostic fields above for a held restart. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and under a held entry whose `entries.recovery.store` reads `log` at check `bump` the store can hold that bump, so the record can stand one attempt above step L1's reading; neither is a failed verification. On each branch the escalation is acknowledged. |
@@ -1230,8 +1230,43 @@ keeps its own precondition and approvals.
 ### Step W1: Restore the watermark file
 
 - **Effect:** IRREVERSIBLE once the service runs over the copy, TWO-PERSON-REQUIRED
-- **Precondition:** the unit is stopped; `{state_dir}` ran before and holds no `watermark`, or holds one the service
-  did not last write; `{approver}` agrees.
+- **Precondition:** the unit is stopped and is held across a boot as below; `{state_dir}` ran before and holds no
+  `watermark`, or holds one the service did not last write; `{approver}` agrees.
+
+  The hold across a boot comes first, ahead of the Target proof. A boot starts an enabled unit whatever the exit
+  of its last run (`WantedBy=multi-user.target` in the unit file): `RestartPreventExitStatus=2 3 4 126` bars the
+  service manager's own restart alone. The hold is of this one unit: it stops no unit, is no part of step R1 and
+  writes no line of `{hold_file}`. It is REVERSIBLE and restores nothing, so it is `{oncall}`'s act, as the
+  disable of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) is, and it is made
+  also where no restore follows: the state of the file and `{approver}`'s agreement are conditions of the restore.
+  A line that licenses no step W1 licenses no restore, and leaves this hold open to its unit. It is step 3's
+  disable, so that step's checks on a unit that it keeps from a start go with it each time, also where
+  [the watermark rules](RB-control-plane.md#watermark-rules) let nothing else be changed.
+
+  Take the unit's lock and read its holds by the rule of
+  [step R1's Action](#step-r1-stop-the-reconciler-before-the-restore), append no line and cut no torn tail. Where
+  the lock is not taken, the read prints no `whole` or a hold stands, disable nothing: the run of a standing hold
+  owns the unit's boot setting. Name the unit and its watermark in the escalation, with what was read. Otherwise,
+  in this order:
+  - The record, ahead of the disable, which drops the exit status and the `InvocationID` of a stopped unit: the
+    exit status, the start time and the `InvocationID` of the last run, by
+    `systemctl show -p ActiveState -p ExecMainCode -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID -p Job kestrike-reconciler`,
+    and the first word that `systemctl is-enabled --full kestrike-reconciler` prints, ahead of the links that
+    `--full` lists. An empty `Job=` shows no queued job, and under `ExecMainCode=0` the manager holds no ended run,
+    so `ExecMainStatus=0` is no exit status there. An empty `InvocationID=` is row 5 of step 3's table: record the
+    ending that its journal read gives, or mark it unread.
+  - The disable, on the word `enabled`: `sudo systemctl disable kestrike-reconciler`, to exit 0. It prints
+    `Removed` with the path of the unit's link under `multi-user.target.wants`. On the word `disabled` make no
+    disable, and make the sync and the second read all the same.
+  - The sync: `sync -f /etc/systemd/system` and, where `multi-user.target.wants` still stands in it, `sync -f` of
+    that directory, each to exit 0. The disable syncs nothing, so a power cut ahead of the sync can leave the link
+    for the next boot.
+  - The second read: `systemctl is-enabled --full kestrike-reconciler` prints `disabled`, with an exit above 0.
+
+  Release the lock, `exec 8<&-`, behind the second read and step 3's last reads, and also where the hold was not
+  made. Where the first word is another one, a command fails or the second read
+  prints another word, the unit's start at a boot is not shown barred: say so in the escalation, with the readings.
+  `disabled` is the word read: it bars no start by a person and none by another unit.
 - **Target proof:** the copy's source and time against the journal's last stop line; the check that the copy holds
   every raise the service made: `TBD - BLOCKS EXECUTION`.
 - **Action:** `TBD - BLOCKS EXECUTION` until that check exists. Never run `init` over a directory that ran before.
@@ -1245,8 +1280,14 @@ keeps its own precondition and approvals.
   every mark in memory and checks each store result against them, and a start takes its floor from the file
   ([the reconciler guide](../../agents/reconciler.md#state-directory)).
 - **Retry or reconcile:** none.
-- **Rollback or roll-forward:** none after the service has run over the restored file.
-- **Evidence:** the copy's source, time and SHA-256, and both persons.
+- **Rollback or roll-forward:** none after the service has run over the restored file. This step starts no unit and
+  puts no boot setting back. The word that the hold recorded goes back only at a return that is permitted by itself,
+  by a ruling in `{evidence_store}` that covers this unit and that act; a referral to this step, a restored file and
+  a second read of `disabled` are no such return.
+- **Evidence:** the copy's source, time and SHA-256, and both persons. For the hold across a boot: its record, each
+  command's exit and the word of the second read, or what was not read, kept with this unit's evidence of
+  RB-control-plane step 3, which the guide's enable reads
+  ([Deployment](../../agents/reconciler.md#deployment)).
 
 ## A host owner's failed watermark log
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1240,18 +1240,19 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     start nothing and tell both parties that the bar may stand.
 
     For a unit that this step keeps from a start over its watermark, or leaves active over a known write: for
-    boot protection, save the unit reply, the matched `Started` and the word from
-    `systemctl is-enabled --full kestrike-reconciler`, or say which was unread. Use
+    boot protection, make the hold across a boot of
+    [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), where its commands
+    stand, with the checks of this paragraph. Save the unit reply and the matched `Started` with the hold's
+    record, or say which was unread. Use
     [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) to report
     other paths at that sample. For `enabled`, under the unit's lock with no R1 hold and the recorded run and
     state read again, require just the shipped wants link and no `Also=` in
-    `systemctl cat kestrike-reconciler`, then `sudo systemctl disable kestrike-reconciler` to exit 0 naming
-    just that link `Removed`, then `sync -f /etc/systemd/system` and, where `multi-user.target.wants` still
-    stands in it, `sync -f` of that directory, each to exit 0. For a unit that read `disabled` at first, make
-    the same syncs under the same lock and the same reads. For either word require behind them that
-    `systemctl is-enabled --full kestrike-reconciler` prints `disabled` (nonzero), that those start-path reads
-    show no other unit that starts it, and that the unit read, with an empty `Job`, and the `Started` line are
-    the recorded ones still. Where one of these fails, the escalation names the unit's boot protection as
+    `systemctl cat kestrike-reconciler`, then the hold's disable to exit 0 naming just that link `Removed`, then
+    the hold's sync. For a unit that read `disabled` at first, make the same sync under the same lock and the
+    same reads. For either word require behind them that the hold's second read prints `disabled` (nonzero), that
+    those start-path reads show no other unit that starts it, and that the unit read, with an empty `Job`, and
+    the `Started` line are the recorded ones still. Where one of these fails, the escalation names the unit's
+    boot protection as
     unproved, with the readings. This stops no running unit. Report `disabled`
     only as the word read; it does not exclude a manual start. Name unproved boot protection as such. Give the
     readings and any earlier disable record to the party that settles the file and the party that deploys.
@@ -1915,9 +1916,15 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     `{state_dir}` or a directory above it, each by its resolved path where a component is a symbolic link.
     A readable file does not show this. Where the third condition stays open, as on a host whose site keeps
     no such record: keep the
-    unit stopped and escalate to `{escalation_owner}` with the journal's line and the reading. A lost or replaced
-    file, or a cause you cannot confirm:
-    keep the unit stopped and follow [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file).
+    unit stopped, also across a boot by the hold of
+    [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file) with this step's
+    checks, and escalate to `{escalation_owner}` with the journal's line and the reading. A file shown lost or
+    replaced: keep the unit stopped and follow
+    [RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file), under that step's Precondition.
+    A cause you cannot confirm, over a file shown to be the one the service last wrote: that step's restore does
+    not apply. Start nothing and restore nothing, keep the unit stopped, also across a boot by the hold of that
+    step with this step's checks, and escalate to `{escalation_owner}` with the journal's line and the readings.
+    Where the file is shown neither way, do the same, the hold included, and say so in the escalation.
   - 4 with `the watermark file has more than one hard link`: `{state_dir}/watermark` has a second name, as `ln`,
     `cp -l` or `rsync --link-dest` gives a file. The service writes the watermark in place, which would change the
     bytes under that name too, so it refuses the file
@@ -1948,8 +1955,13 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     all others are known spares, needed by no reader or writer, outside other services' state directories. Keep
     that equal-lines `watermark` entry. Where the listing does not pass, remove nothing, keep the unit stopped
     and escalate to `{escalation_owner}` with the count and the listing. A name that nothing reads,
-    such as a backup: with `{approver}`, who checks the name against the listing, remove it
-    (`sudo rm -- <name>`). For a wanted backup at count 1, choose a vacant name in a directory reserved for this
+    such as a backup: with `{approver}`, who checks the name against the listing, remove it. Behind that check and
+    directly ahead of the removal, read the entry at the name itself once more:
+    `sudo stat -c '%d:%i' -- {state_dir}/watermark <name>`, which follows no link at the name itself, has to exit 0
+    and print one pair twice. Only then run `sudo rm -- <name>`. Where the entry cannot be read or its pair
+    differs, remove nothing, list the names again and start this check anew, with `{approver}`. This is a last read
+    and no lock on the name: a rename between it and the removal goes unseen. For a wanted backup at count 1, choose
+    a vacant name in a directory reserved for this
     copy through verification. Require `sudo cp -npT -- {state_dir}/watermark <name>` to exit 0. A skipped
     destination can also give 0. Require `sudo stat -c '%F %h %d:%i' -- {state_dir}/watermark <name>` to show
     two singly linked regular files with distinct device:inode pairs. Then require
@@ -1974,8 +1986,9 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     beneath the mount stand as they stood. The line does not show which of the two holds every raise: an earlier
     build wrote a mounted file in place. Restore nothing and run no `init`. This step holds no unmount: read the
     mount (`findmnt -n -o SOURCE,TARGET,FSTYPE {state_dir}/watermark`), which reads the mount table of the shell
-    that runs it and can print no line; keep the unit stopped whatever it prints and escalate to
-    `{escalation_owner}` with the journal's line and that reading.
+    that runs it and can print no line; keep the unit stopped whatever it prints, also across a boot by the hold
+    of [step W1 of RB-store-degraded](RB-store-degraded.md#step-w1-restore-the-watermark-file) with this step's
+    checks, and escalate to `{escalation_owner}` with the journal's line and that reading.
   - 4 with `the kernel reports no mount ID for the file watermark or for its directory`: the service compares the
     watermark's mount with its directory's and needs a kernel that reports a mount ID, Linux 5.8 or later. Keep
     the unit stopped and escalate to `{escalation_owner}` with the kernel release (`uname -r`).
