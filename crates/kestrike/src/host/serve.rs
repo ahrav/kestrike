@@ -1272,7 +1272,8 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
 ///
 /// A turn whose view changed what the owner finds of its enrolled standby adds one line that says so, in one `write`
-/// call under the same rules. A turn that ends the tenure writes none.
+/// call under the same rules, also where that turn ends the tenure. A turn that unwinds ahead of that call writes
+/// none.
 ///
 /// After the last serving turn and before teardown, `serve` makes one attempt to write the tenure's
 /// [`refusal_line`] to `record` if any refusal count is nonzero, in one `write` call.
@@ -1309,9 +1310,6 @@ where
                 }
                 held = holds;
             }
-            if let Some(word) = owner.take_standby_word() {
-                standby_line(&owner, word, at, &mut *record);
-            }
         }
     });
     let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
@@ -1343,10 +1341,11 @@ fn stopped_whole(exit: Exit, tail: Tail) -> Exit {
 }
 
 /// One serving turn of `owner` at `at`, the body of [`serve`]'s loop. The turn polls the owner, runs `duties` on
-/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, and returns the exit that ends
+/// it, makes the tenure's one attempt at its [`recovery_line`] once the line exists, offers `record` a line of its own
+/// where the duties' view changed what the owner finds of its enrolled standby, and returns the exit that ends
 /// the tenure, if any: the exit [`ended`] names for the owner's state, ahead of the exit `duties` returned, or
 /// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
-/// that writes the line.
+/// that writes the recovery line.
 ///
 /// `owner` is a `Live` owner with its tenure's coverage installed, as [`bring_up`] returns it and as a rise
 /// stepped through `turn_up` leaves it: a serving turn advances no bring-up. A turn latches no exit: a later
@@ -1380,6 +1379,9 @@ where
     if !*recorded {
         record_line(owner, recorded, record);
     }
+    if let Some(word) = owner.take_standby_word() {
+        standby_line(owner, word, at, record);
+    }
     if let Some(exit) = ended(owner).or(duty) {
         return Some(exit);
     }
@@ -1397,7 +1399,8 @@ where
 /// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
 /// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
 /// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
-/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure.
+/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure. What the turn's view
+/// changed of the owner's word on its enrolled standby stays unwritten.
 #[must_use = "the exit ends the tenure whose turn unwound"]
 pub fn unwound<'a, P, D, T>(
     owner: &Owner<'_, 'a, '_, P, D, T>,

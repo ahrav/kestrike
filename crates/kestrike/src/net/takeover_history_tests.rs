@@ -3088,11 +3088,11 @@ impl<'w> Serving<'w> {
         let writing = (&mut recorded, &mut line as &mut dyn std::io::Write);
         let exit =
             crate::host::incarnation::turn(&gate, &mut self.owner, &stop, now, &mut duty, writing);
-        if let Ok(mut line) = String::from_utf8(line)
-            && line.ends_with('\n')
-        {
-            line.pop();
-            self.recovery_line = Some(line);
+        // The turn can write a line on the enrolled standby to the same sink.
+        let written = String::from_utf8(line).unwrap_or_default();
+        let recovery = (written.split_inclusive('\n')).find(|line| line.starts_with("recovery "));
+        if let Some(line) = recovery.and_then(|line| line.strip_suffix('\n')) {
+            self.recovery_line = Some(line.to_owned());
         }
         self.note_flip(self.owner.authority_report().flip);
         exit

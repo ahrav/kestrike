@@ -1011,7 +1011,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
-    /// What the duties' latest view changed of their word on the enrolled standby, until `serve` takes it for its line.
+    /// What the duties' latest view changed of their word on the enrolled standby, until the turn takes it for its line.
     standby_word: Option<StandbyWord>,
     /// `held` stores at most [`INVALIDATIONS`] INVALIDATE pairs.
     held: HeldPairs,

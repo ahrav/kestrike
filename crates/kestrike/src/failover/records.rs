@@ -5346,7 +5346,8 @@ mod tests {
     }
 
     /// Each limit of a statement fails by itself under its own name with both values, and where two fail the one that
-    /// the record stores first is named. A statement that passes names none, and the two readings agree on it.
+    /// the record stores first is named, in each pair that the record stores side by side. A statement that passes
+    /// names none, and the two readings agree on it.
     #[test]
     fn a_statement_that_cannot_hold_an_owner_s_set_names_the_first_limit_that_fails() {
         let (units, length) = (NonZeroU64::new, NonZeroU32::new);
@@ -5403,6 +5404,41 @@ mod tests {
                     of.reserve_units = units(3).unwrap();
                 }),
                 Some("reserve_units states 3 wants 2"),
+            ),
+            (
+                changed(&|of| {
+                    of.payload_units = units(4095).unwrap();
+                    of.slots = units(65).unwrap();
+                }),
+                Some("slots states 65 wants 64"),
+            ),
+            (
+                changed(&|of| {
+                    of.reserve_units = units(3).unwrap();
+                    of.payload_units = units(4095).unwrap();
+                }),
+                Some("payload_units states 4095 wants 4096"),
+            ),
+            (
+                changed(&|of| {
+                    of.chunk_len = length(32768).unwrap();
+                    of.reserve_units = units(3).unwrap();
+                }),
+                Some("reserve_units states 3 wants 2"),
+            ),
+            (
+                changed(&|of| {
+                    of.encoding = BlockWrite::Atomic;
+                    of.chunk_len = length(32768).unwrap();
+                }),
+                Some("chunk_len states 32768 wants 65536"),
+            ),
+            (
+                changed(&|of| {
+                    of.largest_units = length(16).unwrap();
+                    of.encoding = BlockWrite::Atomic;
+                }),
+                Some("encoding states atomic wants sealed"),
             ),
             (
                 changed(&|of| {

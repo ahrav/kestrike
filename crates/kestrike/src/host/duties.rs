@@ -1451,21 +1451,27 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
         self.viewed_tenure = names;
+        // The enrollment and the stated limits of the standby a complete view names; `None` for an incomplete view.
+        let standby = volume.as_ref().zip(shard.as_ref()).map(|(volume, shard)| {
+            let (volume, shard) = (volume.value(), shard.value());
+            let named = shard.standby.filter(|_| volume.volume == shard.active);
+            let enrolled = named.is_some_and(|standby| volume.enrolled(standby).is_some());
+            let stated = named.and_then(|standby| Some((standby, volume.stated(standby)?)));
+            (enrolled, stated)
+        });
         if let Some(roll) = self.rolling.as_mut() {
             roll.viewed = shard.as_ref().filter(|_| names).map(|read| *read.value());
             roll.volume_read = volume.is_some();
             // An incomplete view preserves the previous value of `roll.standby_enrolled`.
-            if let (Some(volume), Some(shard)) = (volume.as_ref(), shard.as_ref()) {
-                let (volume, shard) = (volume.value(), shard.value());
-                roll.standby_enrolled = volume.volume == shard.active
-                    && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
-                roll.stated = (shard.standby)
-                    .filter(|_| volume.volume == shard.active)
-                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
+            if let Some(standby) = standby {
+                (roll.standby_enrolled, roll.stated) = standby;
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
-        self.judge_standby(owner);
+        // A record of another tenure names that tenure's standby.
+        if let Some(stated) = standby.and_then(|(_, stated)| stated).filter(|_| names) {
+            self.judge_standby(owner, stated);
+        }
         match &shard {
             // A view that ends the turn preserves the record window even when its shard leg names the tenure.
             Some(read) if names => match read.naming(owner.tenure()).filter(|_| !ended) {

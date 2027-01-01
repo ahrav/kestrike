@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::super::Open;
 use super::super::capture_tests::{GetRun, policy_every, published, replaced};
@@ -14,12 +15,16 @@ use crate::failover::records::{
     Ancestry, Host as HostId, NamedCheckpoint, ShardRecord, StatedLimits,
 };
 use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
-use crate::failover::takeover::tests::{attach_b, b_host, c_host, designate, rewrite_volume};
+use crate::failover::takeover::tests::{
+    attach_b, b_host, c_host, designate, rewrite, rewrite_volume,
+};
 use crate::host::fallback::reach_tests::Host;
 use crate::host::fallback::tests::owner;
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::recover_tests::Identity;
-use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on, take_over};
+use crate::host::serve::loop_tests::{
+    Rounds, TestOwner, staged_over_on, staged_restart_as_on, take_over,
+};
 use crate::host::serve::tests::{content, inline, warm_volume_wide};
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
@@ -615,21 +620,24 @@ type Refused = (MetadataOutcome, Option<LoadCause>, bool);
 
 fn refused_at_the_target(left: &Requested, target: (Make, Limits)) -> Refused {
     first_start(&world(left), target)
-        .expect("premise: the target's load refuses the owner's checkpoint")
+        .expect_err("premise: the target's load refuses the owner's checkpoint")
 }
 
-/// The standby's first start over the storage `make` builds, with the fallback behind a refused load. `None` where
-/// the start came up.
+/// The standby's first start over the storage `make` builds: the count of the objects it installed where it came up,
+/// or its refused load, with the fallback behind it.
 fn first_start(
     ((store, media), registry): &(Volume, Control),
     (make, wanted): (Make, Limits),
-) -> Option<Refused> {
+) -> Result<u64, Refused> {
     let first = make();
     assert_eq!(limits(&first), wanted, "premise: the target's storage");
     let mut status = RecoveryStatus::NO_ATTEMPT;
     let host = Host::over((store, registry, media), &first).restarting_as(Identity::standby());
     host.run(|brought, _, _, given| {
-        let unbrought = brought.as_mut().err()?;
+        let unbrought = match brought {
+            Ok(owner) => return Ok(owner.recovery_report().warm.installed),
+            Err(unbrought) => unbrought,
+        };
         let refused = {
             let owner = owner(unbrought);
             let cause = owner.recovery_report().warm.cause;
@@ -637,7 +645,7 @@ fn first_start(
         };
         let gate = HostGate::qualified();
         let returned = fall_back(&gate, unbrought, &mut client(store), given, &mut status);
-        Some((
+        Err((
             refused.0,
             refused.1,
             matches!(returned, Fallback::Dropped(_)),
@@ -691,18 +699,36 @@ enum Reads {
     Standby(Option<HostId>),
     /// The volume record is unread, so the view is incomplete.
     Unread,
+    /// The shard record names C as the owner of the next attempt, and B as its standby.
+    Succeeded,
 }
 
-/// The lines the owner's record holds behind a tenure of the warm volume in which no handoff is asked. Each of
-/// `reads` stands through two views ahead of the next one. C is the named standby, B is enrolled beside it, and
-/// both pairs state the owner's own limits where the tenure starts.
-fn said(reads: &[Reads]) -> Vec<String> {
+/// How the tenure of [`said`] runs.
+#[derive(Clone, Copy, PartialEq)]
+enum Runs {
+    /// `serve` steps it to a stop behind two views of the last change, under duties that take requests.
+    Served,
+    /// As `Served`, under duties with neither of the options `roll` and `requests`, which hold no roll.
+    Rollless,
+    /// As `Served`, with a caller that steps each turn.
+    Stepped,
+    /// As `Served`, to a stop that reads set in the turn that adopts the first view of the last change.
+    Stopped,
+    /// As `Served`, to an exit that the duties return in that turn.
+    Ended,
+}
+
+/// The lines the owner's record holds behind a tenure of the warm volume in which no handoff is asked, and for each
+/// of `reads` the tick of the turn that adopted the first view of it. Each of `reads` stands through two views ahead
+/// of the next one. C is the named standby, B is enrolled beside it, and both pairs state the owner's own limits
+/// where the tenure starts.
+fn said(runs: Runs, reads: &[Reads]) -> (Vec<String>, Vec<u64>) {
     let volume = warm();
     attach_b(&volume.0);
     rewrite_volume(&volume.0, |record| {
         (record.pairs.iter_mut()).for_each(|pair| pair.limits = Some(stated(&storage(1))));
     });
-    let said = staged_over_on(
+    staged_over_on(
         volume,
         own_alone(),
         || storage(1),
@@ -712,42 +738,69 @@ fn said(reads: &[Reads]) -> Vec<String> {
                 inner: store.clone(),
                 answer: std::rc::Rc::default(),
             };
-            let deadline = super::super::roll_tests::deadline();
-            let mut duties =
-                step_duties_on(&stage, answering, None, STEP_US).requesting(super::key(), deadline);
-            let (submitted, adopted) = (Cell::new(0), Cell::new(0));
-            let (mut reads, mut until) = (reads.iter(), 0);
-            let (served, said) = stage.serve_until(
-                |_, _, stop| {
-                    if adopted.get() < until {
-                        return;
-                    }
-                    super::VOLUME_DOWN.set(false);
-                    match reads.next() {
-                        Some(Reads::States(host, limits)) => rewrite_volume(&store, |record| {
-                            let mut pairs = record.pairs.iter_mut();
-                            let pair = pairs.find(|pair| pair.host == *host);
-                            pair.expect("premise: an enrolled host").limits = *limits;
-                        }),
-                        Some(Reads::Standby(standby)) => designate(&store, *standby),
-                        Some(Reads::Unread) => super::VOLUME_DOWN.set(true),
-                        None => stop.store(true, std::sync::atomic::Ordering::Release),
-                    }
-                    until = submitted.get() + 2;
-                },
-                |owner, now| {
-                    let exit = duties.turn(owner, now);
-                    let seen = duties.rolling.as_ref().and_then(|roll| roll.seen);
-                    submitted.set(duties.views);
-                    adopted.set(seen.map_or(0, |(_, view)| view));
-                    exit
-                },
+            let mut duties = step_duties_on(&stage, answering, None, STEP_US);
+            if runs != Runs::Rollless {
+                duties = duties.requesting(super::key(), super::super::roll_tests::deadline());
+            }
+            assert_eq!(duties.rolling.is_none(), runs == Runs::Rollless, "premise");
+            let (submitted, adopted, until) = (Cell::new(0), Cell::new(0), Cell::new(0));
+            let (ticks, last) = (RefCell::new(Vec::new()), Cell::new(0));
+            let mut left = reads.iter();
+            let script = |_: &Rounds<'_>, _: u64, stop: &AtomicBool| {
+                // The turn ahead adopts the view in flight, the first one of the last change.
+                let lands = left.len() == 0 && submitted.get() + 1 == until.get();
+                if runs == Runs::Stopped && lands {
+                    stop.store(true, Ordering::Release);
+                }
+                if adopted.get() < until.get() {
+                    return;
+                }
+                super::VOLUME_DOWN.set(false);
+                match left.next() {
+                    Some(Reads::States(host, limits)) => rewrite_volume(&store, |record| {
+                        let mut pairs = record.pairs.iter_mut();
+                        let pair = pairs.find(|pair| pair.host == *host);
+                        pair.expect("premise: an enrolled host").limits = *limits;
+                    }),
+                    Some(Reads::Standby(standby)) => designate(&store, *standby),
+                    Some(Reads::Unread) => super::VOLUME_DOWN.set(true),
+                    Some(Reads::Succeeded) => rewrite(&store, |record| ShardRecord {
+                        owner: c_host(),
+                        attempts: record.attempts + 1,
+                        standby: Some(b_host()),
+                        ..record
+                    }),
+                    None => stop.store(true, Ordering::Release),
+                }
+                until.set(submitted.get() + 2);
+            };
+            let turn = |owner: &mut TestOwner<'_>, now: u64| {
+                let exit = duties.turn(owner, now);
+                let viewed = duties.views - u64::from(duties.viewing.is_some());
+                submitted.set(duties.views);
+                last.set(now);
+                if adopted.replace(viewed) < viewed && viewed + 1 == until.get() {
+                    ticks.borrow_mut().push(now);
+                }
+                let ends = runs == Runs::Ended && ticks.borrow().len() == reads.len();
+                exit.or(ends.then_some(Exit::Stopped))
+            };
+            let (served, lines) = match runs {
+                Runs::Stepped => stage.step_until(script, turn),
+                _ => stage.serve_until(script, turn),
+            };
+            let succeeded = matches!(reads.last(), Some(Reads::Succeeded));
+            assert_eq!(served.exit != Exit::Stopped, succeeded, "premise: the end");
+            let ticks = ticks.into_inner();
+            assert_eq!(ticks.len(), reads.len(), "premise: a view of each change");
+            assert_eq!(
+                ticks.last() == Some(&last.get()),
+                matches!(runs, Runs::Stopped | Runs::Ended) || succeeded,
+                "premise: whether the tenure ends in the turn of its last change's first view"
             );
-            assert_eq!(served.exit, Exit::Stopped, "premise: the tenure's end");
-            said
+            (lines.lines().map(str::to_owned).collect(), ticks)
         },
-    );
-    said.lines().map(str::to_owned).collect()
+    )
 }
 
 /// The payload units that a smaller standby states: fewer than the owner's [`PAYLOAD_UNITS`].
@@ -762,7 +815,8 @@ fn of_units(units: u64) -> StatedLimits {
 }
 
 /// The owner compares its enrolled standby's stated limits with its own in each complete view and writes one line in
-/// the view in which the answer changes. Each row reads the whole of what the record says of a standby.
+/// the view in which the answer changes. Each row reads the whole of what the record says of a standby, and wants each
+/// line with the tick of the turn that adopted the first view of the change it names.
 #[test]
 fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live() {
     let (b, c) = (b_host(), c_host());
@@ -779,63 +833,128 @@ fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live()
     };
     let units = |host| lacks(host, "payload_units states 40 wants 65");
     let holds = |host: HostId| format!("standby-holds g 3 a 10 host {}", host.get());
-    let rows: [(&str, &[Reads], Vec<String>); 11] = [
+    type Row<'r> = (&'r str, Runs, &'r [Reads], Vec<(usize, String)>);
+    let rows: [Row<'_>; 17] = [
         (
             "fewer payload units, in two views",
+            Runs::Served,
             &[fewer],
-            vec![units(c)],
+            vec![(0, units(c))],
         ),
-        ("the owner's limits", &[states(c, equal)], vec![]),
-        ("more payload units", &[states(c, of_units(70))], vec![]),
-        ("no stated limits", &[Reads::States(c, None)], vec![]),
+        (
+            "the owner's limits",
+            Runs::Served,
+            &[states(c, equal)],
+            vec![],
+        ),
+        (
+            "more payload units",
+            Runs::Served,
+            &[states(c, of_units(70))],
+            vec![],
+        ),
+        (
+            "no stated limits",
+            Runs::Served,
+            &[Reads::States(c, None)],
+            vec![],
+        ),
         (
             "no standby beside a pair of fewer units",
+            Runs::Served,
             &[Reads::Standby(None), fewer],
             vec![],
         ),
         (
             "an incomplete view behind the line",
+            Runs::Served,
             &[fewer, Reads::Unread, fewer],
-            vec![units(c)],
+            vec![(0, units(c))],
         ),
         (
             "a pair that states none behind the line",
+            Runs::Served,
             &[fewer, Reads::States(c, None), fewer],
-            vec![units(c)],
+            vec![(0, units(c))],
         ),
         (
             "enough units behind the line, and fewer again",
+            Runs::Served,
             &[fewer, states(c, equal), fewer],
-            vec![units(c), holds(c), units(c)],
+            vec![(0, units(c)), (1, holds(c)), (2, units(c))],
         ),
         (
             "another limit ahead of the one that failed",
+            Runs::Served,
             &[fewer, states(c, fewer_slots)],
-            vec![units(c), lacks(c, "slots states 63 wants 64")],
+            vec![(0, units(c)), (1, lacks(c, "slots states 63 wants 64"))],
+        ),
+        (
+            "another count of fewer units",
+            Runs::Served,
+            &[fewer, states(c, of_units(41))],
+            vec![
+                (0, units(c)),
+                (1, lacks(c, "payload_units states 41 wants 65")),
+            ],
         ),
         (
             "another standby of fewer units in its place",
+            Runs::Served,
             &[
                 fewer,
                 states(b, of_units(FEWER_UNITS)),
                 Reads::Standby(Some(b)),
             ],
-            vec![units(c), units(b)],
+            vec![(0, units(c)), (2, units(b))],
         ),
         (
             "a standby of enough units in its place, and the first again",
+            Runs::Served,
             &[fewer, Reads::Standby(Some(b)), Reads::Standby(Some(c))],
-            vec![units(c), units(c)],
+            vec![(0, units(c)), (2, units(c))],
+        ),
+        (
+            "a successor's record that names a standby of fewer units",
+            Runs::Served,
+            &[states(b, of_units(FEWER_UNITS)), Reads::Succeeded],
+            vec![],
+        ),
+        (
+            "fewer units under duties that hold no roll",
+            Runs::Rollless,
+            &[fewer],
+            vec![(0, units(c))],
+        ),
+        (
+            "fewer units and enough again, to a caller that steps the turns",
+            Runs::Stepped,
+            &[fewer, states(c, equal)],
+            vec![(0, units(c)), (1, holds(c))],
+        ),
+        (
+            "fewer units in the turn that reads a stop",
+            Runs::Stopped,
+            &[fewer],
+            vec![(0, units(c))],
+        ),
+        (
+            "fewer units in the turn whose duties return an exit",
+            Runs::Ended,
+            &[fewer],
+            vec![(0, units(c))],
         ),
     ];
     let failed = inline(|| {
-        let judged = rows.iter().filter_map(|(row, reads, wanted)| {
-            let lines = said(reads);
-            let told: Vec<&str> = (lines.iter().map(String::as_str))
+        let judged = rows.iter().filter_map(|(row, runs, reads, wanted)| {
+            let (lines, ticks) = said(*runs, reads);
+            let told: Vec<&String> = (lines.iter())
                 .filter(|line| line.starts_with("standby"))
-                .map(|line| line.rsplit_once(" at ").map_or(line, |(head, _)| head))
                 .collect();
-            (told != *wanted)
+            let wanted: Vec<String> = (wanted.iter())
+                .map(|(read, line)| format!("{line} at {}", ticks[*read]))
+                .collect();
+            (told != wanted.iter().collect::<Vec<_>>())
                 .then(|| format!("{row}: wants {wanted:?}, the record holds {lines:?}"))
         });
         judged.collect::<Vec<_>>()
@@ -862,12 +981,12 @@ fn smaller() -> Storage<TestPlatform> {
 }
 
 /// The owner of `volume`, which holds `held`, serves it, publishes a checkpoint and ends with no handoff. C then takes
-/// the shard over and starts over the storage of `target`. Returns where the owner's checkpoint ends, how C's first
-/// start was refused, and the tenure that C serves from the start behind it.
+/// the shard over and starts over the storage of `target`. Returns where the owner's checkpoint ends, what C's first
+/// start came to, and the tenure that C serves from the start behind it.
 fn taken_over(
     (volume, held): (Volume, &Held),
     target: (Make, Limits),
-) -> (u64, Option<Refused>, Next) {
+) -> (u64, Result<u64, Refused>, Next) {
     let placement = placement_tenure((volume, held.clone()), &[]);
     assert_eq!(
         (&placement.exit, placement.ran),
@@ -879,18 +998,18 @@ fn taken_over(
     let (store, media) = &placement.volume;
     take_over(&registry, media, store);
     let world = (placement.volume, registry);
-    let refused = first_start(&world, target);
+    let first = first_start(&world, target);
     (
         reach,
-        refused,
+        first,
         restarted(Identity::standby(), world, target, held),
     )
 }
 
 /// A takeover compares no limits, so a standby of fewer payload units than the owner takes the shard. Where the
 /// owner's checkpoint names a unit past the end of its storage, its load is refused, the fallback drops the checkpoint
-/// and it serves an empty cache. Where the checkpoint ends below, it serves every object, as a standby of the owner's
-/// units does over the fuller volume.
+/// and it serves an empty cache. Where the checkpoint ends below, its first start installs every object and the start
+/// behind it serves them, as those of a standby of the owner's units do over the fuller volume.
 #[test]
 fn a_takeover_by_a_standby_of_fewer_payload_units_starts_cold_where_the_checkpoint_passes_its_end()
 {
@@ -909,42 +1028,42 @@ fn a_takeover_by_a_standby_of_fewer_payload_units_starts_cold_where_the_checkpoi
         &'h str,
         (fn() -> Volume, &'h Held),
         (Make, Limits),
-        (u64, Option<Refused>),
+        (u64, Result<u64, Refused>),
     );
     let arms: [Arm<'_>; 3] = [
         (
             "filled past unit 40, a standby of 40 units",
             (warm_volume_wide, &past),
             (smaller, fewer),
-            (49, Some(dropped)),
+            (49, Err(dropped)),
         ),
         (
             "filled past unit 40, a standby of 65 units",
             (warm_volume_wide, &past),
             (|| storage(1), OWNER),
-            (49, None),
+            (49, Ok(48)),
         ),
         (
             "filled below unit 40, a standby of 40 units",
             (warm, &below),
             (smaller, fewer),
-            (4, None),
+            (4, Ok(4)),
         ),
     ];
     inline(|| {
         for (arm, (volume, held), target, wanted) in arms {
-            let (reach, refused, next) = taken_over((volume(), held), target);
-            let served = match refused {
-                Some(_) => cold(&next, held),
-                None => holds(&next, held),
+            let (reach, first, next) = taken_over((volume(), held), target);
+            let served = match first {
+                Err(_) => cold(&next, held),
+                Ok(_) => holds(&next, held),
             };
             println!(
-                "{arm}: the checkpoint ends at unit {reach}, the first start is refused {refused:?}, and C serves \
-                 {} of {} objects",
+                "{arm}: the checkpoint ends at unit {reach}, the first start gives {first:?}, and C serves {} of {} \
+                 objects",
                 next.installed,
                 held.len()
             );
-            assert_eq!((reach, refused), wanted, "{arm}");
+            assert_eq!((reach, first), wanted, "{arm}");
             assert!(served, "{arm}: {next:?}");
         }
     });
