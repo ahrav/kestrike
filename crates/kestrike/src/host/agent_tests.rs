@@ -11562,6 +11562,29 @@ fn a_kept_store_alarm_takes_no_other_volume_s_place_in_a_full_report() {
     assert_eq!(reports[2].entries, [], "each stood in one report");
 }
 
+/// A regression pages from the report of 10 s, the next start serves with a clear mark at the seal of 20 s, and its
+/// own regression pages from that of 30 s, since the clear reading between ended the row's run. A tenure between them
+/// ended on a regression too. Its alarm takes no place of the clear reading and pages behind the two.
+#[test]
+fn a_clear_reading_between_two_regressions_stands_in_its_report_and_each_pages() {
+    let received = [
+        (8, serving(1)),
+        (9, regressed(1)),
+        (11, starting(2)),
+        (13, serving(2)),
+        (14, regressed(2)),
+        (15, starting(3)),
+        (18, serving(3)),
+        (28, regressed(3)),
+        (31, starting(4)),
+    ];
+    let rows = [regressed(1), serving(3), regressed(3)].map(|row| [reported(&row)]);
+    let second = [kept_alarm(&regressed(2))];
+    let expected: [&[_]; 6] = [&rows[0], &rows[1], &rows[2], &[], &second, &[]];
+    let fired = [("withdrawn-regression", 3)];
+    assert_reports("a clear reading", 10, &received, &expected, &fired);
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
