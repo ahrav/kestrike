@@ -1,5 +1,7 @@
 use super::controls::Step;
-use super::{Deltas, Input, accepted, at, at_schema, catalog, controls, evaluate, report, row};
+use super::{
+    Deltas, Input, accepted, at, at_schema, catalog, controls, evaluate, report, row, with_value,
+};
 use crate::failover::report::{
     ENTRY_12, ENTRY_LEN, Gauge, Holdings, Phase, Reader, SCHEMA, VolumeEntry, command_errors,
 };
@@ -122,6 +124,67 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
             .map(|fired| (fired.series.split('/').nth(1).unwrap(), fired.at_us))
             .collect();
         assert_eq!(on, [(shard, 1)], "{id}");
+    }
+}
+
+/// The byte rise of one report, from 3 to 4 failed reads and failed writes, beside each thing that a view can hold
+/// at the wide count's member. A byte row stands aside for a count that the wide row can read, a whole number, 0
+/// among them, and for nothing else: where the member is absent, null, a flag, a text, a negative number, a
+/// fraction, a list or an object, the wide row reads no count there, so the byte row tickets the failure. The
+/// absent member is an arm of its own beside the null that a sealed report states: an evaluator that takes
+/// whatever is not null for a known count passes the null and sets the byte row aside for a flag, and one that
+/// compares with null alone would set it aside for a member that the entry does not hold.
+#[test]
+fn a_byte_row_stands_aside_for_a_wide_count_that_the_wide_row_can_read_and_for_nothing_else() {
+    use serde_json::{Value, json};
+    let steps = [3, 4].map(|count| {
+        report(VolumeEntry {
+            read_errors: Some(count),
+            write_errors: Some(count),
+            ..controls::owner()
+        })
+    });
+    let sealed = accepted("a byte rise", &steps);
+    let without = |member: &str| -> Vec<Input> {
+        let mut inputs = sealed.clone();
+        for input in &mut inputs {
+            let Input::Record { view, .. } = input else {
+                panic!("a tick among the reports");
+            };
+            let entry = view["entries"][0].as_object_mut().unwrap();
+            assert_eq!(entry.remove(member), Some(Value::Null), "{member}");
+        }
+        inputs
+    };
+    for (byte, wide, member) in [
+        ("read-failed-byte", "read-failed", "read_failed"),
+        ("write-failed-byte", "write-failed", "write_failed"),
+    ] {
+        let field = format!("entries.{member}");
+        let no_count = [
+            json!(null),
+            json!(false),
+            json!(true),
+            json!("4"),
+            json!(-1),
+            json!(1.5),
+            json!([4]),
+            json!({"count": 4}),
+        ];
+        let stated = no_count.iter().map(|value| {
+            let inputs = with_value(&sealed, &field, value);
+            (format!("{field} = {value}"), inputs)
+        });
+        let absent = (format!("no {field}"), without(member));
+        for (who, inputs) in stated.chain([absent]) {
+            assert_eq!(places(byte, "ticket", &inputs), [1], "{byte}: {who}");
+            assert_eq!(places(wide, "ticket", &inputs), NEVER, "{wide}: {who}");
+        }
+        for count in [0, 7, 4_294_967_293_u64] {
+            let inputs = with_value(&sealed, &field, &json!(count));
+            assert_eq!(places(byte, "ticket", &inputs), NEVER, "{byte}: {count}");
+            assert_eq!(places(wide, "ticket", &inputs), NEVER, "{wide}: {count}");
+        }
     }
 }
 

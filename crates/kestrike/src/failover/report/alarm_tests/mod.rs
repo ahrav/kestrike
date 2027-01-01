@@ -22,7 +22,8 @@
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. A `guard`
 //! filter that states `known` in the place of `in`, which a `delta` row alone may hold, sets aside every record
-//! whose count it finds known, 0 among them, so a row can stand aside for the row that reads that count. A record
+//! whose count it finds known, a whole number that is not negative, 0 among them, so a row can stand aside for the
+//! row that reads that count. A record
 //! set aside is no held one: the row reads its own count there as on any record, so the count's reset identity
 //! keeps its highest reading, and takes the record as a report with no rise, which ends a latch as an omitted entry
 //! does and fires nothing (`Rule::aside`). Among the
@@ -1093,13 +1094,15 @@ fn unavailable(value: Option<&Value>, gauge: bool) -> bool {
         || (gauge && value.is_some_and(|v| v == "unavailable"))
 }
 
-/// Whether one filter holds for one series: its field holds one of its values, or, for a filter with `known`, any
-/// value, 0 among them.
+/// Whether one filter holds for one series: its field holds one of its values, or, for a filter with `known`, a
+/// count that a `delta` row can read, a whole number that is not negative, 0 among them. A member that is absent,
+/// null or anything else than such a count is unknown: the row that reads the count takes no reading there, so
+/// the guarded row does not stand aside for it.
 fn filter_holds(record: &Value, scope: &Value, filter: &Value) -> bool {
     let held = field(record, scope, filter["field"].as_str().unwrap());
     match filter["in"].as_array() {
         Some(values) => held.is_some_and(|held| values.contains(held)),
-        None => !unavailable(held, false),
+        None => held.is_some_and(Value::is_u64),
     }
 }
 
