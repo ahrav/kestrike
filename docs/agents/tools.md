@@ -1219,7 +1219,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike/src/net/driver/mod.rs` | `crates/kestrike/src/net/client.rs` | The INVALIDATED frames the engine keeps between two reads of its inbox, 64: `INVALIDATED_INBOX` of the client, at which it drops the next frame, and `INVALIDATED_INBOX` of the driver, above which `Driver::new` refuses a client batch. The client's case `an_inbox_filled_to_its_bound_drops_nothing` holds its number to 64; the driver's case `a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive` fails where the client keeps fewer. |
 | `crates/spdk-sys/build.rs` | `crates/spdk-sys/native/header-digest.sh` | The variables a header digest is computed under, `PATH`, `HOME` and `TMPDIR`: `KEPT` of `Digest` in the build script, under which it starts both digest scripts, and `kept` of the shell script, under which the script starts its compiler for every caller. The form of a compile as well: the crate directory as the working directory, `-Inative` ahead of the install's flags, and the source by its path under `native/`, in `compile_shim` of the build script and in the script's start of `cc` for its listing. `the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_include_outside_the_include_root` of `crates/spdk-sys/src/select_tests.rs` holds the script's side over a stand-in compiler that records its directory and its words; no case compares the two starts as text. `the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environment` of `crates/spdk-sys/src/select_tests.rs` runs the build script whole under a `BASH_ENV` that prints and a `CPATH`; no case compares the two lists as text. |
 | `crates/spdk-sys/build.rs` | `scripts/rust-lane.sh` | The measure of an install's archives. The lane takes the SHA-256 of the `Archive: ` lines that `crates/spdk-sys/native/install.sh measure` prints and exports it as `SPDK_SYS_ARCHIVES`; the build script takes the SHA-256 of the `Archive: ` lines of the install's build record, each ended by one line feed, and, where the variable is set, hands the record's patch set to the library only where the two are one value. The build script also takes the SHA-256 of each copy it stages, the plan's archives' and the archives' of the libraries the link takes by a bare name, and, wherever the record holds `Archive: ` lines, hands the patch set on only where the one line of the archive's name states that digest and no line names such a library's archive that does not stand: `states` and `names` of `crates/spdk-sys/native/select.rs` read the line in the form `line` of `crates/kestrike-tools/src/tools/native_install/sums.rs` writes it, for a name that needs no escape. `a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_did_not_read` of `crates/spdk-sys/src/select_tests.rs` holds the build script's reading to `sha256sum` over a copied install's archives, and `an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone` holds `states` and `names` to rows of its own. `the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_record` in `crates/spdk-sys/src/select_tests.rs` holds the build script's half to `sha256sum` over a record's lines; `preflight_gives_cargo_the_digest_of_every_archive_row_a_bundled_archive_s_among_them` in `crates/kestrike-tools/tests/rust_lane_native.rs` runs the lane's preflight and holds the variable its cargo starts under to the digest of the measured lines. The lane also exports the lines themselves, each ended by one line feed, as `SPDK_SYS_ARCHIVE_ROWS`; the build script fails unless the SHA-256 of that value is `SPDK_SYS_ARCHIVES` and, where it hands on no patch set, fails for a copy of the link plan whose SHA-256 is another than the one row of its archive's file name states. `the_build_holds_each_copy_it_links_to_the_lane_s_row_of_its_archive` in `crates/spdk-sys/src/select_tests.rs` holds the build script's half, and the preflight case holds the exported lines to the measured ones and to the bytes of `native-archive-rows.txt`. |
-| `crates/spdk-sys/native/refusal.rs` | `crates/spdk-sys/native/install.sh` | What an install that the install records turn down is told: each route is named only where it can end in a build of that install. For an install whose target and core no record names: `unrecorded` of the Rust module, which the build script of `spdk-sys` prints, and the line of `record` of the shell script each name a regeneration in a private checkout with the variable `SPDK_PKG_CONFIG_PATH` (the module as the build's own, the script with the install's metadata directory, since `regenerate.sh` reads `/usr/local/lib/pkgconfig` without it) and, for an x86-64 target alone (the module reads the whole triple, `x86_64-unknown-linux-gnu`) and an install whose flags do not name the portable core already, the build of the portable install by the words `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX`, `portable` of the module and `portable` of the script. Each names the crate's CPU guard `crates/spdk-sys/native/cpu.c` and no route for an AArch64 install of another core than `neoverse-n1`, `neoverse-v1` and `neoverse-v2`: `GUARDED_CORES` of the module by the flag, the script by the core of the record's name. The module names the two targets of the records and no route for another target, which the script never sees, since its target is `uname -m` with the GNU triple. For a portable install whose flags hold another word than the portable record's, as the `-mno-avx512f` of DPDK's configuration: the module, which reads it as an install that no record names, and the script, which finds the record of that name and refuses its target line, each name the regeneration and no build. For a sanitized install both put `--enable-asan` behind `--target-arch=x86-64-v2` in those words: the module where the target line holds ` Sanitizer: address. `, the script where libdpdk links `-lasan`. For an install whose headers digest otherwise than its record's: `other_headers` of the module and the line of `record` each name the record and the digest, send the builder to what DPDK's configuration found on the build host and to `rte_build_config.h`, name a build on a host with the development files of the record's host, into a new, empty prefix and with the options of the refused install's own build (the module names `--target-arch=x86-64-v2` and `--enable-asan` as the record's line shows them, the script asks for them in words), and a regeneration in a private checkout, with `install.sh record` behind it for an install that `install.sh build` of that checkout made and for no other, and add the portable build for an x86-64 install whose flags name `-march=native`. The module reads the target from the record's target line and the script from `uname -m`. The cases of `crates/spdk-sys/src/refusal_tests.rs` hold the module's texts whole for both targets and for the installs that have no route, `the_build_sends_an_install_no_record_names_to_the_portable_build_on_x86_64_alone` and `the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s` of `crates/spdk-sys/src/select_tests.rs` hold them through the build script, and `record_refuses_an_install_whose_core_no_install_record_holds` of that file, with its sanitized row and its rows of a guarded and an unguarded core, `record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build` of that file and `record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on_x86_64_the_portable_build` of `crates/kestrike-tools/tests/rust_lane_native.rs` hold the script's lines over a stand-in `uname`. No case compares the words of the two files with one another. |
+| `crates/spdk-sys/native/refusal.rs` | `crates/spdk-sys/native/install.sh` | What an install that the install records turn down is told: each refusal states what was read and names each route with the condition under which it applies, and says nothing of how a build that it has not read would end. For an install whose target and core no record names: `unrecorded` of the Rust module, which the build script of `spdk-sys` prints, and the line of `record` of the shell script each name a regeneration in a private checkout with the variable `SPDK_PKG_CONFIG_PATH` naming the refused install's metadata (the module as the build read it, the script with the install's metadata directory, since `regenerate.sh` reads `/usr/local/lib/pkgconfig` without it) and, for an x86-64 target alone (the module reads the whole triple, `x86_64-unknown-linux-gnu`) and an install whose flags do not name the portable core already, the build of the portable install by the words `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig`, `portable` of the module and `portable` of the script. For an AArch64 install each goes by the machine that the install's `rte_build_config.h` defines, which the crate's CPU guard `crates/spdk-sys/native/cpu.c` reads, and not by the `-mcpu` word of the flags: the module, which is handed no header, states the condition (`GUARDED`), and the script reads the header and names the routes for `neoverse-n1`, `neoverse-v1` and `neoverse-v2`, the header's machine and no route for another, and the condition where the header shows no one definition. The module names the two targets of the records and no route for another target, which the script never sees, since its target is `uname -m` with the GNU triple; for flags that name no core the module names the portable build on x86-64 and no route on AArch64, where the script stops at its own rule that the flags name a core. For an install of the record's core whose flags are not the record's: the module, which reads it as an install that no record names, and the script, which finds the record of that name and refuses its target line, each name the regeneration and, for an x86-64 install of another core than the portable one, the portable build. For a sanitized install both put `--enable-asan` behind `--target-arch=x86-64-v2` in those words: the module where the target line holds ` Sanitizer: address. `, the script where libdpdk links `-lasan`. For an install whose headers digest otherwise than its record's: `other_headers` of the module and the line of `record` each name the record and the digest, send the builder to what DPDK's configuration found on the build host and to `rte_build_config.h`, name a build on a host with the development files of the record's host, into a new, empty prefix and with the options of the refused install's own build (the module names `--target-arch=x86-64-v2` and `--enable-asan` as the record's line shows them, the script asks for them in words), and a regeneration in a private checkout, with `install.sh record` behind it under its condition, the pins, the patch set and the build inputs that the install's build recorded (`LINEAGE` of the module, `lineage` of the script), and add the portable build for an x86-64 install whose flags name `-march=native`. The module reads the target from the record's target line and the script from `uname -m`. The cases of `crates/spdk-sys/src/refusal_tests.rs` hold the module's texts whole for both targets and for the installs that have no route, `the_build_sends_an_install_no_record_names_to_the_portable_build_on_x86_64_alone` and `the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s` of `crates/spdk-sys/src/select_tests.rs` hold them through the build script, and `record_refuses_an_install_whose_core_no_install_record_holds` of that file, with its sanitized row and its rows of a header that defines a guarded machine, another machine and none, `record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build` of that file, with its row of a native install, and `record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on_x86_64_the_portable_build` of `crates/kestrike-tools/tests/rust_lane_native.rs` hold the script's lines over a stand-in `uname`. No case compares the words of the two files with one another. |
 | `crates/spdk-sys/native/select.rs` | `crates/spdk-sys/native/install.sh` | The record an install's build left in it, `share/spdk-sys/build.txt`, as each reader takes it: only where its name resolves, each link followed, to a file under the resolved prefix, and no more of it than 1 MiB. `Held::record_below` and `RECORD_BYTES_MAX` of the Rust module, by which the build script of `spdk-sys` reads the record and gives no digest for one outside the prefix or above the bound, and `record` of the shell script with its `RECORD_BYTES_MAX`, which refuses both ahead of its search for the `Source` line. `a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_resolution` and `an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone` of `crates/spdk-sys/src/select_tests.rs` hold the Rust module's side, and `record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s_bound` the script's, each to a bound of 1 MiB that the case writes; no case compares the two constants as text. |
 | `crates/spdk-sys/native/select.rs` | `crates/spdk-sys/native/install.sh` | The words of a target line. `normalized` and `prefixes` of the Rust module part a line at single spaces, and `normalize_include_root` of the script at every blank. `spaced` of the Rust module admits a record only where its target line is words of the bytes `0x21` to `0x7E` without the backslash parted by single spaces, and on such a line the two give the same words. `the_build_and_the_install_script_normalize_one_target_line_alike` of `crates/spdk-sys/src/select_tests.rs` gives both the same lines, and `a_record_whose_target_line_holds_a_tab_is_refused_when_it_is_read` holds the form; `record` of the script and `native_identity` of `scripts/rust-lane.sh` take a stored line from the word `target-line` of the tool `native-install` (`target_lines` of `crates/kestrike-tools/src/tools/native_install/outputs.rs`), which holds it to the same form by the same `word_byte` that `spaced` calls. `a_record_whose_target_line_holds_a_tab_is_refused_when_it_is_read` gives one table of lines to `spaced` and to the word. |
 | `crates/spdk-sys/native/select.rs` | `crates/spdk-sys/regenerate.sh` | The lock of the generated tree, the file `lock` under `crates/spdk-sys/src/generated`: `LOCK` and `shared` of the Rust module, by which the build script holds it shared from its read of the install records through its last read of the selected output, and the `flock -x` of the shell script, which holds it from the copy of its output through its sweep. `record` of `crates/spdk-sys/native/install.sh` holds it by the same words around its rename. `the_sweep_waits_for_a_writer_s_rename_and_keeps_the_output_its_record_names`, `the_sweep_waits_for_a_reader_and_the_reader_s_output_stands_at_its_second_read` and `record_waits_for_the_lock_and_leaves_a_record_that_changed_while_it_ran` of `crates/spdk-sys/src/select_tests.rs` hold a lock on that file from the case and read that each script waits for it. While it holds the lock, the build script copies the three files of the selected output into `generated` under `OUT_DIR` and hands that copy to the compiler as `SPDK_SYS_GENERATED`, in a bindings-only build as well, so the compile reads no file under the checkout's `outputs`; `the_compile_reads_the_build_s_copy_of_an_output_the_sweep_removed_behind_the_script` of the same file holds that. The copy is stable while one build uses `OUT_DIR`, which Cargo's lock of the build directory gives: a run that fails at a copy leaves the published copy whole, and a later run replaces it. Beside `src/generated` the build script names `installs`, the selected record and the three files of the selected output as rerun inputs, in both builds, so a change of one of them reruns the script in a tree that Cargo can search and not list; the same case reads those lines. `native_identity` of `scripts/rust-lane.sh` and `output_bindings` of `crates/kestrike-tools/src/qualified_envelope/records.rs` read a record and its output without the lock. An account that can open the file can hold the lock; the build then stops after 60 seconds and a writer after 600. A held span starts no build of `spdk-sys`. The one program the shell script starts through the launcher under the lock is the word `unnamed-outputs` of the tool `native-install`, behind its start of the word `scratch` ahead of the lock, and with the lock's descriptor closed for that start; the launcher builds into `target/tools`, a target directory of its own, so its Cargo waits for no lock of a build directory that a build of `spdk-sys` holds. Each start of the launcher in `record` stands ahead of the lock. |
@@ -6974,12 +6974,18 @@ record `<target>-neoverse-v2`, which Graviton4 and Graviton5 builds share. `reco
 sanitized one for `neoverse-v1`, has its `record` exit 1 with
 `install.sh: no install record src/generated/installs/<target>-neoverse-v1-asan; in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset)`.
 On an x86-64 host, where `uname -m` prints `x86_64`, the line goes on with the second route that
-an install has there unless its flags name the portable core already:
-`, or build the portable install, whose flags select a shipped record on a host where DPDK's configuration adds no flag for the toolchain: crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX`.
-On an AArch64 host the line names the regeneration for the cores `neoverse-n1`, `neoverse-v1`
-and `neoverse-v2` alone, the three that the crate's CPU guard `crates/spdk-sys/native/cpu.c`
-holds a rule for. For every other core it names no route:
-`install.sh: no install record src/generated/installs/<target>-<core>[-asan], and no route goes on for an install of this core: the crate's CPU guard, crates/spdk-sys/native/cpu.c, holds a rule for an AArch64 install of Neoverse N1, V1 or V2 alone, and the crate's build would stop at that guard behind a record that regenerate.sh wrote for this install`.
+an install has there unless its flags name the portable core already, with the condition under
+which that build's install selects a record:
+`; or crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig`.
+On an AArch64 host the line goes by the machine that the install's `rte_build_config.h`
+defines as `RTE_MACHINE`, which the crate's CPU guard `crates/spdk-sys/native/cpu.c` reads, and
+not by the `-mcpu` word of the flags. The guard holds a rule for `neoverse-n1`, `neoverse-v1`
+and `neoverse-v2`, and an install of `-mcpu=neoverse-v1+crypto` whose header defines
+`neoverse-v1` is sent to the regeneration. For a header that defines another machine the line
+names no route:
+`install.sh: no install record src/generated/installs/<target>-<core>[-asan]; no route goes on for this install: INCLUDEDIR/rte_build_config.h defines RTE_MACHINE as "MACHINE", and the crate's CPU guard, crates/spdk-sys/native/cpu.c, which the crate's build compiles against that header, holds a rule for neoverse-n1, neoverse-v1 and neoverse-v2 alone`.
+Where the header shows no one such definition, the line names the regeneration behind
+`where INCLUDEDIR/rte_build_config.h defines RTE_MACHINE as neoverse-n1, neoverse-v1 or neoverse-v2, the machines that the crate's CPU guard, crates/spdk-sys/native/cpu.c, holds a rule for,`.
 Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
 FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` judges no part and
 passes its make variables as pinned. `arm-part` gives every other FILE one of two refusals, each at
@@ -6998,10 +7004,11 @@ build, the pinned SPDK and DPDK choose the platform. The outcomes below hold at 
 a change of `SPDK_COMMIT` or `DPDK_COMMIT` in `crates/spdk-sys/native/install.sh` calls for reading
 the four files this paragraph names again. At those commits SPDK's `dpdkbuild/Makefile`, lines 15
 to 18, passes `-Dplatform=generic` where `uname -m` prints `aarch64` and `uname -p` prints `unknown`. That
-platform's flags name `-march=armv8-a+crc`, a core that no install record of this checkout holds
-and that the crate's CPU guard holds no rule for, so
-where that build reaches `record`, `record` exits 1 with the line above that names the guard
-and no route,
+platform's flags name `-march=armv8-a+crc`, a core that no install record of this checkout holds,
+and its header defines the machine `armv8a` (`config/arm/meson.build`, line 35), which the
+crate's CPU guard holds no rule for, so
+where that build reaches `record`, `record` exits 1 with the line above that names the header's
+machine and no route,
 and the install already under PREFIX. A second `build` into that PREFIX is refused as occupied, and
 one into a PREFIX that is absent or empty stops at the same step. On every other such AArch64 host,
 in a build with no `--cross-prefix`, DPDK's default platform (`meson_options.txt`), `native`, runs
@@ -7352,24 +7359,36 @@ starts the word from a directory of its own in the scratch tree, where a compile
 output that its words name by a relative path, and the link probe writes its program to the
 word's FILE, a name in that directory, in the place of a file that stands there; an output
 that a word of `CC` names by an absolute path lands where that path names. A probe asks for
-its operand byte for byte, and an operand that no probe can carry is the usage at exit 2: a
+its operand byte for byte, and an operand that no probe can carry, or that the word's one
+line of result cannot, is the usage at exit 2: a
 header that holds `>`, `"`, a line feed or a carriage return, which the preprocessor reads as
-the end of a line as well, a header whose probe's text is longer than 4,096 bytes, and a
+the end of a line as well, a header whose probe's text is longer than 4,096 bytes, a library
+or a package that holds a line feed or a carriage return, and a
 package whose first byte is `-`. No probe holds the word: it writes a probe's text in one
 write, which returns whether or not the probe reads, since a text of at most 4,096 bytes fits
-the smallest buffer Linux gives a pipe, and it runs each probe under a limit of 60 seconds in
-the crate's bounded capture (`kept_within` of `crates/kestrike-tools/src/process.rs`), which
-reads the probe's standard error to its end, keeps its first 512 bytes and, at the limit, ends
-the probe's program with SIGKILL and reaps it; a process that program started and left behind
-is not the word's child. The word
+the smallest buffer Linux gives a pipe. Each probe's program leads a session and a process
+group of its own and runs under a limit of 60 seconds, which counts from a reading of the
+clock ahead of its start; a thread of the word reads the probe's standard error to its end
+and keeps its first 512 bytes. The word waits for the program's exit, for the limit or for a
+SIGINT, SIGTERM or SIGHUP, which it records, and then ends the probe's process group through
+the crate's group stop (`stop_group` of `crates/kestrike-tools/src/process.rs`), whichever of
+the three came: SIGTERM and then SIGKILL to the group in immediate succession, and a reap of
+the program bounded by 10 seconds, with the program held unreaped until that stop so that its
+id names its group. A compiler that the probe's program started and waits on, and a process
+it left behind in its group, so end with the probe. The stop reaches the group's members
+that the word may signal: a process that moved to a session or a group of its own, or that
+took other credentials, can run on behind it. The word
 prints nothing at exit 0 where each probe exits 0; where one exits otherwise, it prints each
 failed probe, parted by `; `, at exit 1, as `the header NAME (PROGRAM exited CODE: TEXT)`,
 `the library NAME (...)` or `the pkg-config metadata of NAME (...)`, where TEXT is the kept
-bytes of the program's standard error on one line, and `(PROGRAM exited CODE and printed
-nothing)` where it printed none. A failed probe is not yet a file the host lacks: a link that
+bytes of the program's standard error on one line, `(PROGRAM exited CODE and printed
+nothing)` where it printed none, and `(PROGRAM exited CODE and printed no visible character in
+its first 512 bytes)` where the kept bytes hold none. A failed probe is not yet a file the host lacks: a link that
 cannot write its output, as where FILE's directory is gone or full, exits as a link that
 finds no library does, and the program's words tell the two apart. A probe that does not
-start, whose end cannot be read, that a signal ends or that runs past the limit has answered
+start, whose end cannot be read, that a signal ends, that the word does not see exit within
+the limit of its start, whose group the stop does not see end, or whose wait a recorded
+signal ends has answered
 nothing: the word exits 1 with nothing on standard
 output and one line on standard error that names the program, and `build` stops with
 `install.sh: the probes of what the build host holds of DPDK's lookups did not run (exit 1)`,
@@ -7378,15 +7397,17 @@ as it does at the usage's exit 2. For each one the configuration finds it writes
 `RTE_LIBRTE_VHOST_NUMA`, `RTE_BACKTRACE`, `RTE_LIBRTE_VHOST_POSTCOPY`, `RTE_HAS_OPENSSL`), and a
 record's header digest covers that header. Where a probe fails, `build` stops ahead of the clone
 with one line,
-`install.sh: of DPDK's lookups that the host of each shipped install record answers with "found", these probes failed on this host: PROBES. Each is named with what its program printed; read it, since a failed probe is not yet a development file the host lacks, as where the compiler could not write its output. Where the host lacks libnuma, its library or numaif.h, DPDK's configuration stops with an error where it is set for more than one NUMA node, as on x86-64, and elsewhere writes other lines into rte_build_config.h; where it lacks execinfo.h, linux/userfaultfd.h or OpenSSL's pkg-config metadata, this build would run to its last step and end there on other headers than a shipped record holds, since the records' digests cover rte_build_config.h. Install the development files that hold each and run build again`,
-where PROBES is the word's output, in the lists' order. The line parts the two ends of a host
-that lacks a file. The pinned build needs libnuma with
-`numaif.h`: DPDK's configuration stops with an error where it is set for more than one NUMA
-node and finds no libnuma (`config/meson.build`, lines 446 to 454). By the pinned sources it
-ends at status 0 on a host without `execinfo.h`, without `linux/userfaultfd.h` or without
-OpenSSL's pkg-config metadata, so for those three the refusal is a rule of this script and no
-need of the build: it holds a build to what the hosts of the shipped records hold. It closes
-one route a builder had, to build on a host without one of those three and then regenerate a
+`install.sh: of DPDK's lookups that the host of each shipped install record answers with "found", these probes failed on this host: PROBES. Each is named with what its program printed; read it, since a failed probe is not yet a development file the host lacks, as where the compiler could not write its output. For each of these lookups that it answers with "found", DPDK's configuration writes a line into rte_build_config.h, which the records' header digests cover. Where a probe failed because the host lacks the development file it names, install the package that holds that file and run build again`,
+where PROBES is the word's output, in the lists' order. The line says what the probes printed
+and what the lookups decide, names the development package for a probe that failed on an
+absent file alone, and says nothing of how far a build on the host would run. By the pinned
+sources DPDK's configuration stops with an error where it is set for more than one NUMA
+node and finds no libnuma (`config/meson.build`, lines 446 to 454), and goes on without
+`execinfo.h`, without `linux/userfaultfd.h` and without
+OpenSSL's pkg-config metadata; the script reads no further into what a build on such a host
+does. The refusal is a rule of this script: it holds a build to what the hosts of the shipped
+records hold. It closes
+one route a builder had, to build on a host without one of them and then regenerate a
 local record from that install in a private checkout; such a host installs the development
 files first, and no option skips the refusal. The same configuration looks for five
 libraries that the install does not require, libfdt, libarchive, libbsd, jansson and libpcap, and
@@ -7490,7 +7511,7 @@ where the record differs from the copy it read ahead of the lock. It takes that 
 its first read of the record's target line and header digest, through the words
 `target-line` and `header-digest`, and it gives the copy to the word
 `named-output`: where the word refuses the copy, `record` stops with
-`install.sh: RECORD is no install record, so it stays as it is; in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset); where install.sh build of that checkout made this install, from the patch set that checkout holds, install.sh record PREFIX then writes its lineage, and record refuses every other install`.
+`install.sh: RECORD is no install record, so it stays as it is; in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset); where that checkout holds the pins, the patch set and the build inputs that this install's build recorded in PREFIX/share/spdk-sys/build.txt, and the install measures as that file records, install.sh record PREFIX then writes its lineage`.
 It gives the word the record it assembled as well, ahead of the lock and the rename: where the
 lineage takes a record past the word's 1 MiB, `record` stops with
 `install.sh: RECORD with the lineage of PREFIX is no install record, so it stays as it is`.
@@ -7847,7 +7868,8 @@ refuses it as occupied, and [the simulation hosts guide](sim-hosts.md) gives the
 it from the SPDK tree.
 
 After a `build` that stopped in its `record` step, `install.sh record PREFIX` writes the lineage
-once the record's header digest equals the install's, in place of a second `build`;
+once the record's target line and header digest are the install's and the install measures as
+its build recorded, in place of a second `build`;
 `regenerate.sh` reads the install it rewrites the record for through
 `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`, a sanitized install included. `build` puts
 `build.txt` into the install once its measurement is whole, and `record` refuses an install
@@ -7866,51 +7888,74 @@ metadata carries that word into the install's flags), and
 build they were taken from, since `rte_build_config.h` names what that build's compiler gave
 for its CPU (`RTE_COMPILE_TIME_CPUFLAGS`): another build digests alike where it wrote the same
 bytes, on whatever CPU it ran. Three things turn an install down, at `record` and in the build
-script of `spdk-sys` alike. No record names its target and core, as for a Graviton2 build
+script of `spdk-sys` alike. Each refusal states what was read, the flags line or the record
+and the digests, and names each route on with the condition under which it applies; neither
+text says how a build that it has not read would end, and the two name the same routes under
+the same conditions. No record names its target and core, as for a Graviton2 build
 (`neoverse-n1`) or another `--target-arch`: `record` exits 1 with the missing record's line
 above, and the build script with
-``no install record names `LINE` (recorded for TARGET: LINES); in a private checkout on a host with this install that crates/spdk-sys/regenerate.sh serves, run that script under the SPDK_PKG_CONFIG_PATH of this build, which writes the record this build reads``,
+``no install record names `LINE` (recorded for TARGET: LINES); in a private checkout on a host that crates/spdk-sys/regenerate.sh serves, run that script with SPDK_PKG_CONFIG_PATH naming this install's metadata, as this build read it (the script reads /usr/local/lib/pkgconfig where that variable is unset): it writes this install's record into that checkout``,
 to which it adds for the target `x86_64-unknown-linux-gnu`, the one target whose portable install the records name,
 and for an install whose flags do not name `-march=x86-64-v2` already,
-`, or build the portable install, whose flags select a shipped record on a host where DPDK's configuration adds no flag for the toolchain, with crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig`.
-The build script names a route only where the route can end in a build of that install. For
+`; or crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig`.
+For
 a target other than `aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`, a musl one
 among them, the text behind the semicolon is
-`the install records name the targets aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu alone, and crates/spdk-sys/regenerate.sh writes a record of the one its host's machine names, so no regeneration writes a record of TARGET: build the crate for one of those two targets`.
-For an AArch64 install whose flags name none of `-mcpu=neoverse-n1`, `-mcpu=neoverse-v1` and
-`-mcpu=neoverse-v2` it is
-`the crate's CPU guard, crates/spdk-sys/native/cpu.c, holds a rule for an AArch64 install of Neoverse N1, V1 or V2 alone, and this install's flags name none of the three: a record that crates/spdk-sys/regenerate.sh wrote for this install would pass this check, and the build would stop at that guard, so no route goes on for an install of this core`.
+`the install records name the targets aarch64-unknown-linux-gnu and x86_64-unknown-linux-gnu alone, and crates/spdk-sys/regenerate.sh writes a record of the GNU target that its host's machine names, so no regeneration writes a record of TARGET: build the crate for one of those two targets`.
+For flags that name no `-mcpu` and no `-march` word, which `regenerate.sh` refuses at its
+first read of them, it is
+`this install's flags name no -mcpu or -march core, and crates/spdk-sys/regenerate.sh refuses an install whose flags name none`,
+with `; ` and the portable build behind it for the x86-64 target and
+`, so no route goes on for this install` for the AArch64 one; `record` stops at such flags
+ahead of its routes, with `install.sh: the install's flags name no -mcpu or -march core`.
+For an AArch64 install the build script, which is handed no header, puts the guard's
+condition ahead of the regeneration,
+`where this install's rte_build_config.h defines RTE_MACHINE as neoverse-n1, neoverse-v1 or neoverse-v2, the machines that the crate's CPU guard, crates/spdk-sys/native/cpu.c, holds a rule for,`,
+and behind it
+`; the build compiles that guard against this install's headers, and the guard admits no other machine`,
+where `record` reads the header and names the regeneration, the header's machine and no
+route, or the condition, as above.
 Or the record of the install's core holds other flags, which `record` reads by the record's
 name and the build script as an install that no record names. `record` exits 1 with
-``install.sh: RECORD records `LINE`, not this install's `LINE`; a build repeated on this host gives these flags again, as where DPDK's configuration adds -mno-avx512f on x86-64 for a toolchain that fails its probe. One route goes on: in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset), in the place of the record of that name; where install.sh build of that checkout made this install, from the patch set that checkout holds, install.sh record PREFIX then writes its lineage, and record refuses every other install``,
-and for a portable install of such flags the build script's text behind the semicolon is
-`this install is a portable one whose flags hold another word than the portable record's, as where DPDK's configuration adds -mno-avx512f on a host whose toolchain fails its probe, and the same build on this host gives the same flags;`
-and the regeneration as above: neither names the portable build, which made that install.
+``install.sh: RECORD records `LINE`, not this install's `LINE`; in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset), in the place of the record of that name; where that checkout holds the pins, the patch set and the build inputs that this install's build recorded in PREFIX/share/spdk-sys/build.txt, and the install measures as that file records, install.sh record PREFIX then writes its lineage``,
+and behind it, for an x86-64 install of another core than the portable one, the portable
+build in the words above. For a portable install the build script's text behind the semicolon is
+`this install's flags name the portable core, -march=x86-64-v2, and no record holds this flags line;`
+and the regeneration as above: neither names the portable build for an install that is a
+portable one already, and neither says why its flags are not the record's.
 Or the record it selects holds another header digest. `record` then exits 1 with
-``install.sh: RECORD records headers with digest DIGEST, and this install's headers digest DIGEST; read what DPDK's configuration found on the build host, the `found` and `Has header` lines of the build's output, against INCLUDEDIR/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix and with each option this install's own build took, --enable-asan and --target-arch among them; or, in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset), and where install.sh build of that checkout made this install, from the patch set that checkout holds, install.sh record PREFIX then writes its lineage, and record refuses every other install``,
+``install.sh: RECORD records headers with digest DIGEST, and this install's headers digest DIGEST; read what DPDK's configuration found on the build host, the `found` and `Has header` lines of the build's output, against INCLUDEDIR/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix and with each option this install's own build took, --enable-asan and --target-arch among them; or, in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset); where that checkout holds the pins, the patch set and the build inputs that this install's build recorded in PREFIX/share/spdk-sys/build.txt, and the install measures as that file records, install.sh record PREFIX then writes its lineage``,
 and the build script with the same two routes behind
-`the installed headers (digest DIGEST) differ from the ones RECORD records;`. The build script
+`the installed headers (digest DIGEST) differ from the ones RECORD records;`. For an AArch64
+install both stand by the header's machine as the refusals above do: `record` opens the routes
+with `Where INCLUDEDIR/rte_build_config.h defines RTE_MACHINE as` and the guard's three
+machines where the header shows no one definition, and ends at `No route goes on for this
+install:` with the header's machine where it defines another, as for a generic install that
+selected a record a regeneration once wrote for it; the build script opens them with
+`Where this install's rte_build_config.h defines RTE_MACHINE as` and the three. The build script
 names the first route's build with the options the record's line shows,
 `crates/spdk-sys/native/install.sh build PREFIX` with `--target-arch=x86-64-v2` for a portable
 record and `--enable-asan` for a sanitized one, and asks for each further option the install's
 own build took: a build named bare gives a native install of no sanitizer, which selects
-another record. Its second route ends at the regeneration, which writes the record the build
-reads, and names `install.sh record` for an install that the checkout's own `install.sh build`
-made. Each line names `record` for that install alone: the regeneration cures the headers, and
-`record` then measures the install against the checkout's patches and refuses one built from
-another patch set, as an install of a checkout that held one patch fewer. For an x86-64
+another record. Its second route is the regeneration, with the variable naming this install's
+metadata, and names `install.sh record` under its condition. `record` compares the install's
+build record with the pins of the checkout it runs in and measures the install against that
+record, whose lines hold the digests of the patch set and of the build's inputs: it asks for
+those inputs, in whichever checkout holds them, and refuses an install that does not meet
+them, as an install of a checkout that held one patch fewer or one made by hand. For an x86-64
 install whose flags name `-march=native`, each of the two lines ends
-`. On x86-64 the headers of a -march=native install hold what its build host's compiler and DPDK's configuration gave, so such an install of another CPU or toolchain than the record's digests otherwise as well: crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install`.
+`. On x86-64 the headers of a -march=native install hold what its build host's compiler and DPDK's configuration gave, so such an install of another CPU or toolchain than the record's can digest otherwise as well: crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install, which selects a shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig`.
 For a sanitized install, each line that names the portable build names it with
 `--target-arch=x86-64-v2 --enable-asan`: the portable sanitized install selects a record of its
 own, and the build named without that option gives an install of no sanitizer.
 `crates/spdk-sys/native/refusal.rs` holds the build script's two texts.
 
 The routes on differ by the refusal. Where no record names the target and core, or the record
-of the core holds other flags, a build repeated on that host gives the same flags again: such
-an install has the regeneration alone, and an x86-64 install that is no portable one has the
-portable build as well. An install of a target that no record names, and an AArch64 install
-of a core that the CPU guard holds no rule for, have no route on, and the refusal says so.
+of the core holds other flags, the install has the regeneration, and an x86-64 install that is
+no portable one has the portable build as well, whose install selects a shipped record where
+its flags are that record's. An install of a target that no record names, an AArch64 install
+whose flags name no core, and an AArch64 install whose header defines a machine that the CPU
+guard holds no rule for have no route on, and the refusal says so.
 Where the selected record holds another
 header digest, two routes go on. A new build takes a PREFIX that is absent or empty, so the refused
 install stays where it stands and `SPDK_PKG_CONFIG_PATH` names the new prefix's
@@ -7919,11 +7964,14 @@ on any host with the development files the record's host holds. The new build ta
 of the refused install's own build, `--enable-asan` and `--target-arch` among them: named bare
 it gives a native install of no sanitizer, whose flags select another record. A regeneration records the install as it stands:
 `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh`, on a host that
-`regenerate.sh` serves, which is Amazon Linux 2023 with the programs the script's head comment
-names, writes the record the build reads; without the variable the script reads the install
+`regenerate.sh` serves, which is one whose `bindgen`, `clang` and `rustfmt` print the versions
+the script requires (`bindgen 0.73.2`, `clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`,
+which is Amazon Linux 2023's package, and `rustfmt 1.10.0`), writes the record the build
+reads; without the variable the script reads the install
 at `/usr/local`, and it writes a record of the GNU target that `uname -m` names and of no
 other. `crates/spdk-sys/native/install.sh record PREFIX`
-then writes the lineage of an install that the checkout's own `install.sh build` made; it
+then writes the lineage of an install whose build record names the pins of that checkout and
+that measures as the record says, under the checkout's patch set and build inputs; it
 refuses an install made by hand and one of another patch set, and the build takes their
 regenerated record with a warning that it holds no lineage. The regeneration writes tracked
 files, the install's record and its output, beside the shipped records or in the place of the

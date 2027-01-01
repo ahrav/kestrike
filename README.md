@@ -119,21 +119,28 @@ core holds other flags, as where the configuration added `-mno-avx512f` to a
 portable install's: the last step exits 1 with both target lines. Or the
 record the install selects holds another header digest, as a `-march=native`
 build can on another x86-64 CPU or with another toolchain than the record's:
-the last step exits 1 with both digests. Two installs have no route on, and
-the refusal says so in the place of a route, `cargo build` for both and the
-command's last step for the second. The records and the
-two scripts that write them name the targets `aarch64-unknown-linux-gnu` and
-`x86_64-unknown-linux-gnu` alone, so no record serves another target, a musl
-one among them. And the crate's CPU guard, `crates/spdk-sys/native/cpu.c`,
-holds a rule for an AArch64 install of Neoverse N1, V1 or V2 alone: the
-crate's build stops at that guard for an install of another core, as the
-generic one that the pinned build makes on a host where `uname -p` prints
-`unknown`, whatever record names it. For every other install the
-routes on differ by the refusal. Where no record names the target and core,
-or the record holds other flags, a build repeated on that host gives the same
-flags again: such an install has the second route below alone, and an x86-64
+the last step exits 1 with both digests. Two installs have no route on. The
+shipped records are of the two supported targets,
+`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu`, and each of the
+two scripts names its record by the machine it runs on with the GNU suffix,
+so neither writes a record of another target, a musl one among them, and
+`cargo build` says so in the place of a route. And the crate's CPU guard,
+`crates/spdk-sys/native/cpu.c`, holds a rule for an AArch64 install whose
+`rte_build_config.h` defines the machine `neoverse-n1`, `neoverse-v1` or
+`neoverse-v2` alone, whatever record names the install and whatever `-mcpu`
+word its flags hold: the command's last step reads that header and says so
+for another machine, and `cargo build` names its routes under that condition.
+The generic install that the pinned build makes on a host where `uname -p`
+prints `unknown` defines another machine; the command's own platform flag
+for Graviton5 stands behind that choice and replaces it there. For every
+other install the
+routes on differ by the refusal, and each is named with the condition under
+which it applies. Where no record names the target and core,
+or the record holds other flags, the install has the second route below,
+and an x86-64
 install that is no portable one has the portable install of the first as
-well. Where the digests differ, both routes go on:
+well, which selects a shipped record where its flags are that record's.
+Where the digests differ, both routes go on:
 
 - Build again into a new, empty prefix, with what the record's host had: on
   x86-64 `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`,
@@ -156,7 +163,8 @@ well. Where the digests differ, both routes go on:
   accepts that record as it accepts a shipped one. Without the variable the
   script reads the install at `/usr/local`.
   `crates/spdk-sys/native/install.sh record PREFIX` then writes the lineage of
-  an install that `install.sh build` of that checkout made from the patches
+  an install whose build record names the commits that checkout pins and
+  that measures as that record says, under the patch set and the build inputs
   that checkout holds; it refuses an install of another patch set and an
   install made by hand, whose record the build takes with a warning that it
   holds no lineage. The crate's tests pass with a record under a name of its
@@ -164,9 +172,9 @@ well. Where the digests differ, both routes go on:
   another prefix fails, in that checkout, the test that holds each shipped
   record to its prefix. `regenerate.sh` needs three programs beside the
   build's own: `bindgen` 0.73.2, `rustfmt` 1.10.0 and clang 15.0.7 as Amazon
-  Linux 2023 packages it. The script holds clang's version line to that
-  package's text, so it runs on that distribution and ends at that check on
-  another. It writes a
+  Linux 2023 packages it. The script holds the opening of each program's
+  version line to those words, clang's to that package's text, and ends at
+  that check for a program that prints another. It writes a
   record of the GNU target of the machine it runs on and of no other. It
   takes the checkout by the path it was started from: the change stays in
   that checkout where that path names it for the whole run, and a checkout

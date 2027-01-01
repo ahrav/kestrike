@@ -126,9 +126,14 @@
 //! is compiled: with libarchive the member `eal_unix_eal_firmware.c.o` of
 //! `librte_eal.a`, which defines `rte_firmware_read`, reads a compressed
 //! firmware file through that library, and under the patch it reads a
-//! plain file alone; with libbsd each member that copies a string by
-//! `strlcpy` calls that library's, and under the patch the header's own,
-//! which has the same contract.
+//! plain file alone; with libbsd each member that includes
+//! `rte_string_fns.h` with `RTE_USE_LIBBSD` defined and calls `strlcpy`
+//! or `strlcat` calls that library's, and under the patch the header's
+//! own. The three members of `lib/telemetry` that call them undefine the
+//! flag and call the header's own in either build. The two definitions
+//! return alike below a source and a size of `INT_MAX` bytes and can
+//! differ above it; the decision of 2026-12-31 on the patch, under
+//! `docs/decisions`, says what was compared and what was not.
 //! The five DPDK drivers that call `rte_firmware_read` (`ml/cnxk`,
 //! `net/bnx2x`, `net/intel/ice`, `net/nfp`, `net/qede`) are none of the
 //! controlled build's, whose install holds the definition and no
@@ -226,9 +231,11 @@
 //! with `--prefix=/opt/spdk-v25.05.1-x86-64-v2 --target-arch=x86-64-v2` in
 //! place of `--prefix=/usr/local`, installed with `make install setup_cmd=true`, and
 //! selected through
-//! `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`. Its
-//! flags name `-march=x86-64-v2`, so it selects its own install record; the
-//! include prefix is normalized away during selection.
+//! `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`. It
+//! selects its own install record where its flags, each word in its
+//! order, are that record's: DPDK's configuration can add a word to them,
+//! as `-mno-avx512f` where its probe of the toolchain fails. The include
+//! prefix is normalized away during selection.
 //!
 //! # CPU check
 //!
@@ -277,8 +284,9 @@
 //! beside the other options above, installed with `make install setup_cmd=true` and
 //! selected through `SPDK_PKG_CONFIG_PATH=/opt/spdk-v25.05.1-asan/lib/pkgconfig`,
 //! records `-lasan` in its DPDK link metadata. Configured with
-//! `--target-arch=x86-64-v2` as well, it is the portable sanitized install:
-//! its flags name `-march=x86-64-v2`, so it selects a record of its own. The
+//! `--target-arch=x86-64-v2` as well, it is the portable sanitized install,
+//! which selects a record of its own where its flags, each word in its
+//! order, are that record's. The
 //! build requires the Rust flags to select `-Zsanitizer=address` for a
 //! sanitized install, and fails naming
 //! the Rust flags' sanitizers otherwise. The sanitized configuration runs on
@@ -355,7 +363,8 @@
 //!    ones that the host of each install record answers with "found", and
 //!    `HOST_LOOKUPS` of the tools crate's `tests/rust_lane_native.rs` is a
 //!    copy of the lines of `config/meson.build` that look the build host's
-//!    libraries up, the five that no part of the install uses among them.
+//!    libraries up, the five that the install does not require among
+//!    them.
 //!    A lookup the new release adds enters one of the two.
 //! 3. The install step: `make install setup_cmd=true` of
 //!    `native/install.sh`. The install step of the pinned `python/Makefile`
@@ -366,7 +375,10 @@
 //!    satisfies the symbol or instruction check listed under "Prerequisite
 //!    install". The patch of the configuration's lookups has no such
 //!    check: read the new release's lookups against its hunks, and bring
-//!    its digest in `HEADER_HELD` of `src/select_tests.rs` along.
+//!    its digest in `HEADER_HELD` of `src/select_tests.rs` along. Read
+//!    the new release's callers of `rte_firmware_read`, its
+//!    `rte_string_fns.h` and the files that undefine `RTE_USE_LIBBSD`
+//!    against the decision that lets that patch stand with no check.
 //! 5. The version pin: `SPDK_VERSION` of `native/metadata.rs` and the
 //!    versions that `PREREQUISITE` of `build.rs` names.
 //! 6. The header digest of the install's record under

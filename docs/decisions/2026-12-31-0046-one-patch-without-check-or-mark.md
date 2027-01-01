@@ -27,10 +27,23 @@ patch can change an archive:
   with that library's calls: `rte_firmware_read` then reads a
   compressed firmware file through `archive_read_data`. Under the patch
   the member opens and reads a plain file alone.
-- On a build host that holds libbsd, a build without the patch compiles
-  each member that copies a string by `strlcpy` against that library's
-  function, which has the contract of the header's own. Under the patch
-  the members use the header's own.
+- On a build host that holds libbsd, a build without the patch defines
+  `RTE_USE_LIBBSD`, and `lib/eal/include/rte_string_fns.h` (lines 92
+  to 97 at the pinned DPDK commit) then takes `strlcpy` and `strlcat`
+  from that library's header; under the patch both names are the
+  header's own `rte_strlcpy` and `rte_strlcat` (lines 60 to 77). The
+  flag reaches each member that includes that header and calls one of
+  the two names. A search of the source directories of a controlled
+  install's DPDK archives, without their FreeBSD and Windows files,
+  finds 209 lines that call one of the two, in 52 files of `lib/eal`, `lib/ethdev`,
+  `lib/cmdline`, `lib/telemetry`, `lib/mbuf`, `lib/ring`,
+  `lib/mempool`, `lib/reorder`, `lib/cryptodev`, `lib/compressdev`,
+  `lib/hash`, `lib/vhost`, `drivers/bus/pci`, `drivers/bus/vdev` and
+  `drivers/net/ena`. The three files of `lib/telemetry` that call them
+  undefine `RTE_USE_LIBBSD` ahead of the header (`telemetry.c` line 17,
+  `telemetry_data.c` line 10, `telemetry_legacy.c` line 14), so their
+  members call the header's own in either build and the patch changes
+  none of them.
 
 The different archive is accepted, each member on its own ground:
 
@@ -41,15 +54,29 @@ The different archive is accepted, each member on its own ground:
   `crates/spdk-sys/native/install.sh` names none of them, and the
   static archives of a controlled install hold the definition of
   `rte_firmware_read` and no reference to it.
-- The members that copy a string: the library's function and the
-  header's own have one contract, so nothing the product links can
-  observe which of the two a member was compiled against.
+- The members that call `strlcpy` or `strlcat`: the two definitions
+  were compared at the pinned commit, and they are one contract below a
+  length and not above it. The header's `rte_strlcpy` returns the `int`
+  result of `snprintf` cast to `size_t`, where the library's function
+  returns the source's length as a `size_t`: for a source of more than
+  `INT_MAX` bytes, or a size above `INT_MAX`, the two can return and
+  copy otherwise. Below those lengths each copies at most one byte
+  fewer than the size, ends the copy with a NUL where the size is not
+  0, and returns the source's length. Whether a call that the product
+  reaches passes such a length was not looked at: the sources and the
+  sizes of those calls were not read. The exception for these members
+  stands by a decision taken in the owner's place on 2027-01-01, whose
+  ground is that no call of the product is known at a length where the
+  two functions' results differ. It rests on that decision and on the
+  comparison of the two definitions, and on no reading of the calls.
 
-So the build reads no archive for the patch: a check of those members
-would hold an effect that nothing the product links can observe. Two
-changes take this decision up again: a driver, or another caller, that
-reads firmware through that member, and a change of either function's
-contract at a later pin.
+So the build reads no archive for the patch. For the firmware member a
+check would hold an effect that nothing the product links can observe;
+for the members that call the two string functions the check is left
+out by the decision above. Three changes take this decision up again: a
+driver, or another caller, that reads firmware through that member, a
+change of either string function's definition at a later pin, and a
+call of the product found at a length where the two differ.
 
 On a host that holds none of the five libraries, an install built
 without the patch is built from the same answers as one built with it
