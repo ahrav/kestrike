@@ -775,14 +775,16 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 }
 
 /// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names and
-/// no newer one of its key, and it names its fill by itself where it states the whole identity. A removal that names no
+/// no newer one of its key, and it names its fill by itself where it states the whole identity: a whole removal of
+/// another version under the same allocation and session ends nothing. A removal that names no
 /// entry leaves the lists short of what a replay does, and the step refuses it. Behind the hole of an unflushed tail a
 /// load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged block.
 /// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a
 /// range that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records
 /// there, hang on the tenure's last capture.
 ///
-/// Rejects a step that takes a late removal for the end of the key's newer fill, one that leaves out a removal of an
+/// Rejects a step that takes a late removal for the end of the key's newer fill, one that takes a whole removal by its
+/// name alone, one that leaves out a removal of an
 /// entry that it never read, one that takes a record behind a tail's hole for a refill, and one that writes beside a
 /// hole ahead of a later command.
 #[test]
@@ -803,8 +805,8 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     let unit = layout.prefix_unit(slot, 1).unwrap() as usize * IO_UNIT;
     let unit = &pristine[unit..unit + IO_UNIT];
     let taken = rows(unit, cell.cycle.acts.keys);
-    let [(a, _), (b, b1), (c, _), (d, d1), (e, _), ..] = taken[..] else {
-        panic!("the unit holds rows of five fills: {taken:?}");
+    let [(a, _), (b, b1), (c, _), (d, d1), (e, _), (f, _), ..] = taken[..] else {
+        panic!("the unit holds rows of six fills: {taken:?}");
     };
     let entry = |key: u64, slot: usize, version: u64| CaptureEntry {
         key: key_bytes(key),
@@ -829,12 +831,14 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         remove(c, 233, 14),
         old(d),
         remove(e, 234, 15),
+        insert(f, 235, 17),
+        remove(f, 235, 16),
     ]
     .map(|record| record.body().unwrap());
     cell.journaled(first, &bodies);
     let damage = cell.struck(CheckpointUnit).unwrap().damage.unwrap();
     assert_eq!(damage.takes, taken);
-    assert_eq!(damage.refilled, [(a, 12), (b, 13)]);
+    assert_eq!(damage.refilled, [(a, 12), (b, 13), (f, 17)]);
 
     let restored = |cell: &mut Cell<'_>, bodies: &[(u8, Vec<u8>)]| {
         cell.rig.media.borrow_mut().copy_from_slice(&pristine);
@@ -852,6 +856,8 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         (c, 14),
         (d, d1),
         (e, 15),
+        (f, 16),
+        (f, 17),
     ];
     assert_eq!(damage.takes, listed);
 

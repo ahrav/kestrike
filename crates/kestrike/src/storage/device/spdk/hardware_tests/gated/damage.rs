@@ -428,13 +428,22 @@ impl Journal {
 /// The fills of the entries that a decode met, by the allocation and the session that name each.
 type Names = BTreeMap<delta::Name, Fill>;
 
-/// A record of a suffix that decoded whole: the block that ends it, whether that block holds all of it, and the
-/// incarnations that it removes and inserts, each with its fill of the pattern.
+/// A record of a suffix that decoded whole: the block that ends it, whether that block holds all of it, and what it
+/// removes and inserts, each with its fill of the pattern. A removal states its entry's whole identity or its name alone.
 struct Entry {
     lsn: u64,
     alone: bool,
-    removed: Option<(delta::Name, Fill)>,
-    inserted: Option<(delta::Name, Fill)>,
+    removed: Option<(delta::Removed, Fill)>,
+    inserted: Option<(delta::Identity, Fill)>,
+}
+
+impl Entry {
+    fn fills(&self) -> impl Iterator<Item = Fill> {
+        let removed = self.removed.map(|(_, fill)| fill);
+        removed
+            .into_iter()
+            .chain(self.inserted.map(|(_, fill)| fill))
+    }
 }
 
 /// The records of a suffix, those of the blocks that landed behind its unflushed tail's first hole among them. A load
@@ -780,7 +789,7 @@ impl Reading<'_> {
                 if fill.is_none() {
                     walk.lacks.get_or_insert(lsn);
                 }
-                Some((removed.name, fill?))
+                Some((removed, fill?))
             });
             let inserted = inserted.and_then(|inserted| {
                 let entry = inserted.identity;
@@ -789,7 +798,7 @@ impl Reading<'_> {
                     self.fill(&entry.key, entry.version)?,
                 );
                 names.insert(name, fill);
-                Some((name, fill))
+                Some((entry, fill))
             });
             walk.entries.push(Entry {
                 lsn,
@@ -875,15 +884,16 @@ impl Reading<'_> {
             )
         })?;
         let takes: Vec<Fill> = on(unit).collect();
-        // A removal ends the incarnation that it names and no later one of its key.
-        let mut last: BTreeMap<u64, (delta::Name, Fill)> = BTreeMap::new();
+        // A removal ends the incarnation that it names and no later one of its key. One that states a whole identity
+        // names that entry alone, as the product's replay takes it, and not another version under the same name.
+        let mut last: BTreeMap<u64, (delta::Identity, Fill)> = BTreeMap::new();
         let loaded = |walk: &'_ Walk, entry: &&Entry| entry.lsn < walk.hole;
         let ahead = walks
             .iter()
             .flat_map(|walk| walk.entries.iter().filter(move |entry| loaded(walk, entry)));
         for entry in ahead {
-            if let Some((name, (key, _))) = entry.removed
-                && last.get(&key).is_some_and(|(own, _)| *own == name)
+            if let Some((removed, (key, _))) = entry.removed
+                && last.get(&key).is_some_and(|(own, _)| removed.names(own))
             {
                 last.remove(&key);
             }
@@ -905,8 +915,7 @@ impl Reading<'_> {
             (walk, journal.certified, &journal.lsns);
         let (lsn, lacks) = match word {
             Word::JournalCertified => {
-                let own =
-                    |entry: &&Entry| entry.alone && entry.removed.or(entry.inserted).is_some();
+                let own = |entry: &&Entry| entry.alone && entry.fills().next().is_some();
                 let first = entries.iter().find(own).map(|entry| entry.lsn);
                 let lacks = "no block below that end holds a whole record of the pattern";
                 (first.filter(|&lsn| lsn < certified), lacks)
@@ -927,10 +936,7 @@ impl Reading<'_> {
         );
         let lsn = lsn.ok_or_else(|| format!("{holds}: {lacks}"))?;
         let behind = entries.iter().filter(|entry| entry.lsn >= lsn);
-        let takes = behind
-            .flat_map(|entry| [entry.removed, entry.inserted])
-            .flatten();
-        let takes: BTreeSet<Fill> = takes.map(|(_, fill)| fill).collect();
+        let takes: BTreeSet<Fill> = behind.flat_map(Entry::fills).collect();
         Ok(Chosen {
             target: Target::Lsn(lsn),
             takes: takes.into_iter().collect(),
