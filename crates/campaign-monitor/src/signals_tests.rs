@@ -626,28 +626,41 @@ fn a_queue_with_no_controller_warns_at_once_and_a_running_controller_waits_the_i
 
 #[test]
 fn free_space_projects_a_fill_time_from_the_sample_an_hour_back() {
-    let projected = |free: u64, history: &[Sample]| {
-        let shown = snapshot(json!({"observed_ms": 7_200_000, "space": space_facts(free)}));
+    let now = 7_200_000;
+    let projected = |observed_ms: u64, free: u64, history: &[Sample]| {
+        let shown = snapshot(json!({"observed_ms": observed_ms, "space": space_facts(free)}));
         detect(&shown, history)
             .into_iter()
             .find(|signal| signal.detector == "space")
     };
-    let hour_ago = |free: u64| Sample {
-        observed_ms: 3_600_000,
-        free_bytes: Some(free),
+    let reading = |observed_ms, free_bytes| Sample {
+        observed_ms,
+        free_bytes,
         ..Sample::default()
     };
-    let space_signal = projected(100 << 30, &[hour_ago(110 << 30)]).unwrap();
+    let hour_ago = |free| reading(3_600_000, Some(free));
+    let space_signal = projected(now, 100 << 30, &[hour_ago(110 << 30)]).unwrap();
     assert_eq!(space_signal.title, "state filesystem fills in about 10h00m");
-    let at_horizon = projected(24 << 30, &[hour_ago(25 << 30)]).unwrap();
+    let missing_at_cutoff = [
+        reading(0, Some(60 << 30)),
+        reading(1_800_000, Some(70 << 30)),
+        reading(3_600_000, None),
+        reading(3_600_001, Some(120 << 30)),
+    ];
+    assert_eq!(
+        projected(now, 60 << 30, &missing_at_cutoff).unwrap().title,
+        "state filesystem fills in about 9h00m"
+    );
+    assert!(projected(3_599_999, 60 << 30, &[reading(0, Some(120 << 30))]).is_none());
+    let at_horizon = projected(now, 24 << 30, &[hour_ago(25 << 30)]).unwrap();
     assert_eq!(at_horizon.title, "state filesystem fills in about 1d00h");
     let past_horizon = (24 << 30) + (1 << 20);
-    assert!(projected(past_horizon, &[hour_ago(past_horizon + (1 << 30))]).is_none());
+    assert!(projected(now, past_horizon, &[hour_ago(past_horizon + (1 << 30))]).is_none());
     let stepped = Sample {
         observed_ms: 7_300_000,
         ..hour_ago(25 << 30)
     };
-    assert!(projected(24 << 30, &[hour_ago(25 << 30), stepped]).is_none());
+    assert!(projected(now, 24 << 30, &[hour_ago(25 << 30), stepped]).is_none());
 }
 
 #[test]

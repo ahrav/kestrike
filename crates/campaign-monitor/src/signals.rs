@@ -732,10 +732,15 @@ fn space(context: &Context) -> Vec<Signal> {
     {
         return Vec::new();
     }
-    let Some((elapsed, old_free)) = context.history.iter().rev().find_map(|sample| {
-        let elapsed = snapshot.observed_ms.checked_sub(sample.observed_ms)?;
-        (elapsed >= PROJECTION_WINDOW_MS).then_some((elapsed, sample.free_bytes?))
-    }) else {
+    let age = |sample: &Sample| snapshot.observed_ms.saturating_sub(sample.observed_ms);
+    let end = context
+        .history
+        .partition_point(|sample| age(sample) >= PROJECTION_WINDOW_MS);
+    let Some((elapsed, old_free)) = context.history[..end]
+        .iter()
+        .rev()
+        .find_map(|sample| Some((age(sample), sample.free_bytes?)))
+    else {
         return Vec::new();
     };
     let used = old_free.saturating_sub(free);
