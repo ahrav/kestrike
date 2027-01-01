@@ -2274,6 +2274,7 @@ fn watch(scene: Scene) -> Seen {
         let mut before = SERVES;
         let mut read = Vec::<(Authority, u64)>::new();
         let (mut sealed, mut counted) = (Vec::new(), None);
+        let mut reader = Reader::default();
         let mut healthy = true;
         let (served, _) = stage.serve_until(
             |rounds, round, stop| {
@@ -2312,7 +2313,7 @@ fn watch(scene: Scene) -> Seen {
                 let bytes = exchange(&mut owner, &mut standby, now, isolated);
                 healthy &= owner.agent.healthy(now);
                 let entry = bytes.map(|bytes| {
-                    let (entry, served) = entry_of(&bytes);
+                    let (entry, served) = entry_of(&mut reader, &bytes);
                     let before = std::mem::replace(&mut counted, served);
                     (
                         entry,
@@ -2383,12 +2384,14 @@ fn watch(scene: Scene) -> Seen {
     })
 }
 
-/// The shard's entry in the report `bytes` seals, with its count of served reads.
-fn entry_of(bytes: &[u8]) -> (Entry, Option<u64>) {
-    let report = Reader::default().accept(bytes, reader_key).unwrap();
+/// The entry of the shard's active volume in the report `bytes` that the owner's agent seals, with its count of served
+/// reads. `reader` reads every report of the walk, so it refuses one that it took before.
+fn entry_of(reader: &mut Reader, bytes: &[u8]) -> (Entry, Option<u64>) {
+    let report = reader.accept(bytes, reader_key).unwrap();
+    assert_eq!(report.writer.host, a_host());
     let entry = (report.entries.iter())
-        .find(|entry| entry.shard == shard())
-        .expect("the report holds the shard's entry");
+        .find(|entry| (entry.shard, entry.volume) == (shard(), volume_id()))
+        .expect("the report holds the active volume's entry");
     let words = (entry.phase, entry.serving, entry.refusal, entry.withdrawal);
     (words, entry.served)
 }
