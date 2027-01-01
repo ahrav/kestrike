@@ -188,13 +188,21 @@ impl Host {
         self.0.driver(bdf).as_deref() == Some(bind::VFIO)
     }
 
-    /// `names_override` returns `true` when `path` names the `driver_override` of the function that stands at `bdf`, by the address or through a directory that the caller holds open. A held directory whose function has left the address names no such file.
+    /// `names_override` returns `true` for the two spellings by which a release writes the `driver_override` at `bdf`: the address's own path, and `/proc/thread-self/fd/<number>` where that descriptor of the calling thread holds the directory that stands at `bdf`. The caller keeps the descriptor open through its write, so the second spelling leads to the directory that was compared. Any other spelling is refused, a link to the function among them: its name can lead to another function behind this look.
     fn names_override(&self, bdf: &str, path: &Path) -> bool {
+        let function = self.0.pci(bdf);
         let directory = |at: &Path| fs::metadata(at).ok().map(|at| (at.dev(), at.ino()));
-        let stands = directory(&self.0.pci(bdf));
-        path.ends_with("driver_override")
-            && stands.is_some()
-            && path.parent().and_then(directory) == stands
+        let held = |at: &Path| {
+            let number = at.strip_prefix("/proc/thread-self/fd").ok();
+            let number = number.and_then(Path::to_str);
+            number.is_some_and(|number| {
+                number
+                    .parse::<u32>()
+                    .is_ok_and(|fd| fd.to_string() == number)
+            }) && directory(at).is_some_and(|at| directory(&function) == Some(at))
+        };
+        path == function.join("driver_override")
+            || (path.ends_with("driver_override") && path.parent().is_some_and(held))
     }
 
     /// `holds` returns `true` when the serial of `record` resolves to the address in `record` with the recorded namespace number, sector size and capacity.

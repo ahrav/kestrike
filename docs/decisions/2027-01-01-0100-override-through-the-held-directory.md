@@ -17,15 +17,19 @@ then stays.
 address, so a function that takes the address between the comparison and one of
 those two writes still gets it, as the bind runbook says of a bind.
 
-**The guards of the measuring cell compare the directory and not the path's
-text.** They take an override at the function that stands at the recorded
-address, by the address or through a held directory, and refuse one at any
-other function. Both forms are taken, since the cell is laid over an older
-commit too, whose release writes by the address.
+**The guards of the measuring cell take two spellings of an override.** One is
+the recorded address's own path, as before, since the cell is laid over an
+older commit too, whose release writes by it. The other is the path of a
+descriptor of the calling thread, where that descriptor holds the directory
+that stands at the recorded address. Every other spelling is refused, a link
+to that function among them. Reason: the guard forwards the path that it was
+given, and the name behind any other spelling can turn between the look and
+the write.
 
 **A start of the cell hands the reasons of a failed launch to its caller.** An
-empty list is a refused open whose `OPEN` line was printed inside the limit.
+empty list is a refused open with no other fault that the launch knows of.
 Reason: a caller that read the exit alone could not tell such a start from one
-that printed no line. The start that has to be refused as waiting behind a
-refused planned handoff reads the list: it fails beside any reason, and its
-caller looks for no line any more.
+whose `OPEN` line failed. The start that has to be refused as waiting behind a
+refused planned handoff reads the list and fails beside any reason. No clock is
+read behind the write of that line, so its caller still holds the step to the
+line and its time.

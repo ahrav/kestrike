@@ -4104,12 +4104,13 @@ stops A alone.
   A's in its own record of the handoff and B's in the record of `resolve`, and exits 1 over another. The start of the host
   that does not own has to be refused as waiting, A with `Recovery::Waits` and B with `Exit::Stopped` behind the product's
   wait, and then hands the device back. In the simulated cases it issues no reservation command. On a device nothing counts
-  them: that follows from the role which the store gives the start. It exits 0 behind its `OPEN` line, printed inside the
-  limit, and 1 where it serves, is refused otherwise, prints no such line in time or meets a fault as it hands the device
-  back. It answers for the start that its own launch made and for no other. A knows its part
-  by its own record of the handoff, and B by the record of `resolve`, each in a start asked again behind a refused bind as
-  well. A start of A behind a handoff with no end on record exits 1. The other host's start is held to its own open as every
-  gated start.
+  them: that follows from the role which the store gives the start. It exits 0 behind its `OPEN` line, and 1 where it
+  serves, is refused otherwise, knows that the line did not go out in time or meets a fault as it hands the device back. It
+  answers for the start that its own launch made and for no other. It reads no clock behind the write of that line, so its
+  exit does not tell a line that came behind the limit, and the caller holds the step to the line and its time. A knows its
+  part by its own record of the handoff, and B by the record of `resolve`, each in a start asked again behind a refused
+  bind as well. A start of A behind a handoff with no end on record exits 1. The other host's start is held to its own
+  open as every gated start.
 - **`handoff_check`** on A runs behind a refused transfer alone, under the event arm and with no peer. It judges the first
   warm start behind the fault by A's own ledger up to the boundary, and `check:late-row` names a row behind it. It exits 2
   for a later tenure, for a ledger whose rows up to the boundary are others than `handoff` read, and behind an unanswered

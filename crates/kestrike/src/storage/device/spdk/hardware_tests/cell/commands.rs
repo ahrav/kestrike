@@ -2572,8 +2572,10 @@ pub(crate) fn start_by<U: Units>(
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
 /// How a start's launch ended. `Ok` holds the exit of an end that the launch has told itself, and 0 behind an accepted
-/// open. `Err` holds the reasons of a start whose unit was submitted and that hands its device back: none where the
-/// open was refused, its `OPEN` line was printed inside the limit and the unwind met no fault. [`exit_told`] tells them.
+/// open. `Err` holds the reasons that [`submit_bound`] returned: a launch that failed ahead of the unit's submission, an
+/// open that did not come, an `OPEN` line that was not written by its writer's limit and a failure to hand the device
+/// back. It holds none behind a refused open where the launch met nothing of these. The launch tells no reason of an
+/// `Err`; [`exit_told`] tells each.
 pub(crate) type LaunchEnd = Result<i32, Vec<String>>;
 
 /// `start` requires a record from its bind to hand the volume back. When `whole` is `None`, `held_or_kept` returns

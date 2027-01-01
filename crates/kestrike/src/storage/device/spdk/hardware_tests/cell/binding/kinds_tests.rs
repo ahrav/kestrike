@@ -2318,14 +2318,39 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
         "the recorded address, held"
     );
     assert_eq!(read(&handed.attribute), "\n");
-    std::fs::rename(recorded_at, sys.join("left")).unwrap();
+    std::fs::write(&handed.attribute, "(null)\n").unwrap();
+    let alias = sys.join("alias");
+    std::os::unix::fs::symlink(recorded_at, &alias).unwrap();
+    let turned = (alias.clone(), other.parent().unwrap().to_owned());
+    let probes = control_probe(move |_, _| {
+        std::fs::remove_file(&turned.0).unwrap();
+        std::os::unix::fs::symlink(&turned.1, &turned.0).unwrap();
+        None
+    });
+    assert_eq!(
+        refused(&alias.join("driver_override"), "\n"),
+        unnamed,
+        "a link to the function"
+    );
+    drop(probes);
+    assert_eq!(
+        (read(&handed.attribute), read(&other)),
+        ("(null)\n".to_owned(), "(null)\n".to_owned())
+    );
+    let left = sys.join("left");
+    std::fs::rename(recorded_at, &left).unwrap();
     on_driver(&handed.cell.host, BDF, "nvme");
+    let left = left.join("driver_override");
+    std::fs::write(&left, "left\n").unwrap();
     assert_eq!(
         refused(&through(&own), "\n"),
         unnamed,
         "a function that left the address, held"
     );
-    assert_eq!(read(&handed.attribute), "(null)\n");
+    assert_eq!(
+        (read(&handed.attribute), read(&left)),
+        ("(null)\n".to_owned(), "left\n".to_owned())
+    );
 }
 
 /// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far. `now` adds the microseconds of `read_us`, which a case's thread raises while a read of the identity waits on it. `now` panics once one instance has given `READINGS` readings.

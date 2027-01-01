@@ -17402,8 +17402,13 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     );
     let through = |held: &std::fs::File| super::commands::within(held).join("driver_override");
     let (own, other) = (own.unwrap(), other.unwrap());
-    let refused = |held, row: &str| {
-        let refused = found.written(&through(held), RESTORED).expect_err(row);
+    let alias = bound.scratch.path().join("alias");
+    symlink(recorded_at, &alias).unwrap();
+    let quiet = |_: u32| {};
+    let turned = Settled::new(&quiet, &UNREAD);
+    let found = Restoring::through(&bound.host, &bound.recorded, &turned, AMPLE);
+    let refused = |path: &std::path::Path, row: &str| {
+        let refused = found.written(path, RESTORED).expect_err(row);
         assert_eq!(
             (refused.kind(), refused.to_string().as_str()),
             (io::ErrorKind::InvalidInput, address),
@@ -17415,15 +17420,26 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
             "{row}"
         );
     };
-    refused(&other, "the other address's directory, held");
+    refused(&through(&other), "the other address's directory, held");
     found.written(&through(&own), RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
-    std::fs::rename(recorded_at, bound.scratch.path().join("left")).unwrap();
+    std::fs::write(&bound.restored, UNRESTORED).unwrap();
+    turned.ahead.set(Some(Box::new(|| {
+        std::fs::remove_file(&alias).unwrap();
+        symlink(bound.untouched.parent().unwrap(), &alias).unwrap();
+    })));
+    refused(&alias.join("driver_override"), "a link to the function");
+    turned.ahead.take();
+    let left = bound.scratch.path().join("left");
+    std::fs::rename(recorded_at, &left).unwrap();
     on_driver(&bound.host, bdf, "nvme");
+    std::fs::write(left.join("driver_override"), "left\n").unwrap();
     refused(
-        &own,
+        &through(&own),
         "the held directory of a function that left the recorded address",
     );
+    let left = std::fs::read_to_string(left.join("driver_override")).unwrap();
+    assert_eq!(left, "left\n", "the function that left gets no write");
 }
 
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.
@@ -17436,6 +17452,7 @@ pub(crate) struct Settled<'s> {
     readings: std::cell::Cell<u32>,
     read_us: &'s std::sync::atomic::AtomicU64,
     settled: &'s dyn Fn(u32),
+    ahead: std::cell::Cell<Option<Box<dyn FnOnce() + 's>>>,
 }
 
 impl<'s> Settled<'s> {
@@ -17447,12 +17464,16 @@ impl<'s> Settled<'s> {
             readings: std::cell::Cell::new(0),
             read_us,
             settled,
+            ahead: std::cell::Cell::new(None),
         }
     }
 }
 
 impl Kernel for &Settled<'_> {
     fn write(&self, path: &std::path::Path, value: &str) -> io::Result<()> {
+        if let Some(act) = self.ahead.take() {
+            act();
+        }
         SysfsKernel.write(path, value)
     }
 

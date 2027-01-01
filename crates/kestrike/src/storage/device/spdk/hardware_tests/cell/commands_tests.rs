@@ -19455,7 +19455,12 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
         let held = state_held(state, euid()).unwrap();
         let launched = super::commands::launched;
         let caller = (euid(), &host);
+        let said = super::said::Deferred::begin();
         let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        let ahead = super::said::waiting();
+        let exit = super::commands::exit_told(ended.clone());
+        let told = super::said::waiting();
+        drop(said);
         let unit = super::units::unit_name(&exercise.base, 1);
         let unopened = vec![
             "the unit ended with no open record".to_owned(),
@@ -19463,6 +19468,18 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
         ];
         let end = if opens { Ok(0) } else { Err(unopened) };
         assert_eq!(ended, end, "opens {opens}: {:?}", units.held);
+        let reasons = end.err().unwrap_or_default();
+        let lines: Vec<String> = reasons.iter().map(|why| format!("cell: {why}")).collect();
+        assert_eq!(
+            (exit, &told[ahead.len()..]),
+            (i32::from(!opens), &lines[..])
+        );
+        let early = |line: &&String| reasons.iter().any(|why| line.contains(why.as_str()));
+        assert_eq!(
+            ahead.iter().find(early),
+            None,
+            "the launch told a reason itself"
+        );
         let [words] = &units.ran[..] else {
             panic!("opens {opens}: one submission: {:?}", units.ran)
         };

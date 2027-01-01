@@ -12,13 +12,17 @@
 //! between the designation and the former's drain has the form of a refused transfer as well. Each host's start is held to
 //! the same files: the first one's to those of its own record, the second one's to those that `resolve` read.
 //!
-//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]), with its `OPEN` line
-//! printed inside the limit and no fault as it hands the device back. That start then exits 0, and every other end of it
-//! exits 1, a start that serves among them. Its host's `stop` exits 0 behind a start that was refused so, and 1 behind
-//! every other: it reads the records, and none of them says whether the line was printed.
+//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]). That start exits 0 where
+//! its launch knows of no failed or late print of its `OPEN` line and of no fault as it hands the device back. Every other
+//! end of it exits 1, a start that serves among them. Its host's `stop` reads the records: it asks for that refusal and a
+//! failed end record, beside the conditions of the cell's own `stop`. It certifies neither what the start printed nor how
+//! the start exited, since no record states either.
 //!
 //! TRUSTED: the records are taken as the cell wrote them under its locks. One that was altered or taken away by hand is
 //! found only where a check names it.
+//!
+//! Limit: the start reads no clock behind the write of its `OPEN` line. A line whose write ended behind the limit leaves
+//! the exit at 0, so the caller holds the step to the line and its time.
 
 use std::io::ErrorKind;
 
@@ -303,8 +307,8 @@ pub(super) struct Start<'s> {
 }
 
 /// The exit of the start `start`, whose launch ended with `exit` (LEFT-STORE, OTHER-WAITS). `alone` says that the launch
-/// ended at a refused open and gave no reason beside it: the `OPEN` line was printed inside the limit, and the unwind met
-/// no fault.
+/// ended at a refused open and gave no reason beside it: it knows of no failed or late print of the `OPEN` line, and the
+/// unwind met no fault.
 ///
 /// A second host that serves is held to its own record of the store that it found, which names a former for a landed
 /// transfer alone. So a start that served as the named standby fails where the record of `resolve` is lost as well.
