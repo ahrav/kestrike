@@ -18,7 +18,7 @@ use super::client::{
     Flight, Handed, Objects, TapeClient, config, fetched, offers, prepares, uploaded, waits,
 };
 use super::host_form;
-use super::sizing::{Plan, RECORD};
+use super::sizing::{Cased, Plan, RECORD};
 use super::sizing_tests::small;
 use super::tenure::{TICKS, Turn, tenure};
 use super::tenure_tests::{WAIT, doubled};
@@ -238,8 +238,8 @@ pub(super) fn frames(net: &RefCell<Net<'_>>, side: usize) -> Vec<Header> {
 fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
     let sized = mixed(32);
     let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
-    let endpoint = plan.host.owner;
-    let places = plan.host.places.client_large;
+    let endpoint = plan.endpoint();
+    let places = plan.host().places.client_large;
     assert_eq!(endpoint.serve.max_wait_us, WAIT_US);
     let wide = OwnerConfig {
         caps: Caps {
@@ -340,11 +340,12 @@ fn a_request_that_the_client_refuses_for_good_ends_at_its_deadline() {
 fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     const OTHER_US: u64 = 7_000_000;
     let (shape, residents) = mixed(4);
-    let mut plan = Plan::new(&shape, &residents, 8, 32).unwrap();
-    let places = plan.host.places.client_large;
-    let mut resends = |wait_us| {
-        plan.host.owner.serve.max_wait_us = wait_us;
-        config(&plan.host.owner, places).map(|configured| configured.upload.attempts)
+    let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
+    let places = plan.host().places.client_large;
+    let resends = |wait_us| {
+        let mut endpoint = plan.endpoint();
+        endpoint.serve.max_wait_us = wait_us;
+        config(&endpoint, places).map(|configured| configured.upload.attempts)
     };
     assert_eq!(resends(12_884_901_888_000), Ok(4_294_967_295));
     let why = Cut::new("client: 12884901888001 us of resends of a fill");
@@ -356,8 +357,9 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     };
     let polls = [(0, 2), (OTHER_US - 1, 2), (OTHER_US, 0)];
     let resent = [(0, 2), (3_000, 2), (6_000, 2), (8_999, 2), (9_000, 0)];
-    for (wait_us, polls, begins) in [(OTHER_US, &polls[..], 2), (9_000, &resent, 3)] {
-        plan.host.owner.serve.max_wait_us = wait_us;
+    let waits = [Cased::WaitOfSevenSeconds, Cased::WaitOfNineMillis];
+    for (wait, polls, begins) in [(waits[0], &polls[..], 2), (waits[1], &resent, 3)] {
+        let plan = plan.cased(wait);
         standing_over(&plan, &mut |client, at, _| {
             let mut ends = Vec::new();
             let end = &mut |flight: Flight, outcome, _| {
@@ -375,7 +377,7 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
             assert_eq!(ends, ops.map(|op| (op, Outcome::Error)));
             let sent = frames(&client.net, 1).into_iter();
             let sent = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
-            assert_eq!(sent, begins, "the BEGINs of {wait_us} us");
+            assert_eq!(sent, begins, "the BEGINs under {wait:?}");
         });
     }
 }
@@ -387,7 +389,7 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
 /// more, at one whose boxes pass 32 bits, at one whose boxes leave no batch under them, and at a window of none.
 #[test]
 fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas() {
-    let endpoint = planned(&mixed(4)).host.owner;
+    let endpoint = planned(&mixed(4)).endpoint();
     let refused = |slots: u32, window: u32| {
         let caps = Caps { slots, window };
         config(&OwnerConfig { caps, ..endpoint }, slots - 2).err()
@@ -920,7 +922,7 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
     let unfit = [(1, extent), (48, 0)].map(|(metadata, body)| Class { metadata, body });
     let unfit = unfit.map(|class| [objects.classes[0], class]);
     let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
-    let window = plan.host.owner.put.window;
+    let window = plan.endpoint().put.window;
     let granted = 8 * window as usize;
     let mut started = None;
     let mut sending = BTreeMap::<_, BTreeSet<u32>>::new();

@@ -1,4 +1,4 @@
-//! The nineteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The eighteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -9,7 +9,7 @@ use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::shape::Values;
 use super::client::PACKET_LEN;
-use super::sizing::{Asked, Host, Places, beside};
+use super::sizing::{Asked, Host};
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
 use crate::host::fencer::Release;
@@ -54,6 +54,12 @@ where
 /// is left to writes. The poll is the cell's rig's, and no bound holds the writes that stand open. The owner checks each
 /// body on its own thread, so every CPU beside its own is left to the recovery helpers.
 ///
+/// Every figure here is the fixture's choice, since this tree deploys no owner whose functions could be asked: the
+/// endpoint, the pools, the helpers' CPUs and the marks of the storage. The marks keep one free slot, allow one object of
+/// the storage's two caps retired for each PUT, and stand low at the reserve, that allowance and as much again for the
+/// PUTs in flight, the floor that this owner's start asks. No seating runs here, so the table that `asked` states is not
+/// read and the plan states none. It is the module's one constructor of a [`Host`] on this tree.
+///
 /// The arena stands on memory node 0 whatever the CPU of the shape's owner, as the arenas of this tree's cell do, beside the
 /// storage's volume and its placement. The measured tree's owner has its arena on the node of its CPU, and that tree's form
 /// refuses a pair that states another node than 0, so no run compares two owners whose arenas stand apart. This form reads
@@ -78,61 +84,90 @@ where
 ///
 /// `read_ops` with the counts, where the lesser of the reads that the shape and its pool back and of the request table's
 /// bound leaves no slot beside the PUTs, or the refusal of the thread's affinity for a shape with no CPU pair.
-pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
-    let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
-    let buffers = recorded.pool(PoolKind::ReadResponse).count;
-    let backed = (values.read_ops).min(buffers / (BUFFERS_PER_READ + u32::from(values.read_ahead)));
-    let slots = backed.min(MAX_REQUEST_SLOTS);
-    if slots <= puts {
-        return Err(format!(
-            "read_ops: {backed} read-backed request slots under a table of {MAX_REQUEST_SLOTS} leave none for a GET beside {puts} PUTs"
-        ));
+pub(super) fn host(shape: &Shape, asked: &Asked<'_>) -> Result<Host, String> {
+    fixture::host(shape, asked)
+}
+
+pub(super) use fixture::Seal;
+
+/// The body of [`host`]. The module alone makes a [`Seal`], so nothing outside it, a case of this file among them, makes a
+/// [`Host`].
+mod fixture {
+    use super::super::sizing::{Answers, Places, RESERVE_UNITS, beside, charges};
+    use super::*;
+
+    /// The proof that a [`Host`] comes from [`host`]: its member is private to this module.
+    pub(in super::super) struct Seal(());
+
+    pub(super) fn host(shape: &Shape, asked: &Asked<'_>) -> Result<Host, String> {
+        let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
+        let buffers = recorded.pool(PoolKind::ReadResponse).count;
+        let backed =
+            (values.read_ops).min(buffers / (BUFFERS_PER_READ + u32::from(values.read_ahead)));
+        let slots = backed.min(MAX_REQUEST_SLOTS);
+        if slots <= puts {
+            return Err(format!(
+                "read_ops: {backed} read-backed request slots under a table of {MAX_REQUEST_SLOTS} leave none for a GET beside {puts} PUTs"
+            ));
+        }
+        let mut owner = OWNER;
+        (owner.request_slots, owner.peer_requests) = (slots, slots);
+        (owner.get_reserve, owner.peer_get_reserve) = (slots - puts, slots - puts);
+        (owner.caps.slots, owner.serve.slots) = (slots, slots);
+        owner.serve.replies = owner.serve.replies.max(slots);
+        (owner.put.puts, owner.put.peer_puts) = (puts, puts);
+        owner.put.run_waiters = puts;
+        let packets = PoolSpec {
+            kind: PoolKind::PacketReceive,
+            count: puts * owner.put.window + owner.batch,
+            buffer_len: PACKET_LEN,
+        };
+        let pools = PoolKind::ALL.map(|kind| recorded.pool(kind)).into_iter();
+        let pools = pools.filter(|pool| pool.count > 0).chain([packets]);
+        let config = BufferConfig {
+            hugepage: recorded.hugepage(),
+            nodes: NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+            pools: &pools.collect::<Vec<_>>(),
+        };
+        let arena = config.validate();
+        let held = (values.read_commands)
+            .saturating_add(values.metadata_commands)
+            .saturating_add(asked.limits.commands());
+        // The fixture's marks: an allowance of one object of the storage's two caps for each PUT, and a low mark of the
+        // reserve, that allowance and as much again for the PUTs in flight, which is the floor that this owner's start asks.
+        let retired_units = u64::from(puts) * charges(shape)?.capped;
+        let marks = VolumeWatermarks {
+            low_units: RESERVE_UNITS + 2 * retired_units,
+            min_free_slots: 1,
+            retired_units,
+        };
+        let answers = Answers {
+            owner,
+            places: Places {
+                large: puts,
+                small: 0,
+                client_large: puts,
+                client_small: 0,
+            },
+            flights: puts,
+            marks,
+            reserve: owner.batch,
+            requests: puts,
+            helpers: beside(shape)?,
+            recovery_io: None,
+            checks: Vec::new(),
+            rates: None,
+            write_join: None,
+            poll: TICK,
+            write_share: u32::from(values.table_depth).saturating_sub(held),
+            open_writes: None,
+            table: None,
+            entry: None,
+            shape: shape.clone(),
+            arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
+        };
+        Ok(Host::sealed(&Seal(()), answers))
     }
-    let mut owner = OWNER;
-    (owner.request_slots, owner.peer_requests) = (slots, slots);
-    (owner.get_reserve, owner.peer_get_reserve) = (slots - puts, slots - puts);
-    (owner.caps.slots, owner.serve.slots) = (slots, slots);
-    owner.serve.replies = owner.serve.replies.max(slots);
-    (owner.put.puts, owner.put.peer_puts) = (puts, puts);
-    owner.put.run_waiters = puts;
-    let packets = PoolSpec {
-        kind: PoolKind::PacketReceive,
-        count: puts * owner.put.window + owner.batch,
-        buffer_len: PACKET_LEN,
-    };
-    let pools = PoolKind::ALL.map(|kind| recorded.pool(kind)).into_iter();
-    let pools = pools.filter(|pool| pool.count > 0).chain([packets]);
-    let config = BufferConfig {
-        hugepage: recorded.hugepage(),
-        nodes: NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
-        pools: &pools.collect::<Vec<_>>(),
-    };
-    let arena = config.validate();
-    let held = (values.read_commands)
-        .saturating_add(values.metadata_commands)
-        .saturating_add(asked.limits.commands());
-    Ok(Host {
-        owner,
-        places: Places {
-            large: puts,
-            small: 0,
-            client_large: puts,
-            client_small: 0,
-        },
-        small_units: 0,
-        reserve: owner.batch,
-        requests: puts,
-        helpers: beside(shape)?,
-        recovery_io: None,
-        checks: Vec::new(),
-        rates: None,
-        write_join: None,
-        poll: TICK,
-        write_share: u32::from(values.table_depth).saturating_sub(held),
-        open_writes: None,
-        shape: shape.clone(),
-        arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
-    })
 }
 
 /// The storage's test volume with `cpus` for its recovery helpers. The start commit's `test_volume_with` reads the
@@ -214,15 +249,6 @@ pub(super) fn released<D: Disk>(release: Release<'_, D>) -> Option<Result<D, Com
         Release::Driver(disk) => Some(Ok(disk)),
         Release::Outstanding(table) => Some(Err(table)),
         Release::Unconnected => None,
-    }
-}
-
-/// The volume's watermarks, with one free slot kept.
-pub(super) fn watermarks(low_units: u64, retired_units: u64) -> VolumeWatermarks {
-    VolumeWatermarks {
-        low_units,
-        min_free_slots: 1,
-        retired_units,
     }
 }
 
@@ -406,7 +432,7 @@ mod endpoint_tests {
         let record = RECORD.replace("16384", "2097152");
         let shape = small(24, &[(48, 241_011)], &record).unwrap();
         let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-        assert_eq!(plan.host.owner.put.command_bytes, 1 << 20);
+        assert_eq!(plan.endpoint().put.command_bytes, 1 << 20);
         let disk = Dry::new(shape.bytes, &plan.shape().values(), limits()).unwrap();
         assert_eq!(disk.geometry().max_transfer, 262_144);
 
@@ -470,6 +496,7 @@ mod endpoint_tests {
             write_share: 9,
             open_writes: None,
             depth: 16,
+            table: None,
         };
         assert_eq!(stated(&plan), expected);
         let arena = plan.arena(TestPlatform::heap(4096)).unwrap();

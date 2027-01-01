@@ -1,19 +1,18 @@
-//! The nineteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The eighteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
 //! own tree. Those here are of the literal answers of `endpoint`, `rest` and `mismatched`, of what `host` takes from the
-//! host's plan and what it refuses, of the load that a record states over that plan, and of the cut and the road of a fill
-//! over it. Those of the start form are of the fixture's endpoint, of buffers longer than a turn's bytes, of the watermarks
-//! over an object of two extents, of what a plan states there and of the answer of `rest`.
+//! host's plan and from its seating and what it refuses, of the load that a record states over that plan, and of the cut and
+//! the road of a fill over it. Those of the start form are of the fixture's endpoint, of buffers longer than a turn's bytes,
+//! of the marks over an object of two extents, of what a plan states there and of the answer of `rest`.
 
 use std::io::Write;
 use std::ops::Range;
 use std::thread::Scope;
 
-use super::super::cell::binding::{Rated, node_of};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
-use super::super::cell::shape::{Record, Values};
-use super::sizing::{Asked, Host, Places, beside};
+use super::super::cell::shape::Values;
+use super::sizing::{Asked, Host};
 use crate::bind::DeviceKind;
 use crate::failover::poll::Holder;
 use crate::failover::report::RecoveryStatus;
@@ -30,8 +29,8 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CommandTable, CpuSet, Decision, Disk, EngineBudget, HostGrant, PhysicalClock, SMALL_UNITS,
-    Storage, TickConfig, VolumeConfig, VolumeWatermarks,
+    CommandTable, CpuSet, Disk, EngineBudget, HostGrant, PhysicalClock, Storage, TickConfig,
+    VolumeConfig,
 };
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
@@ -53,38 +52,46 @@ where
 /// The kind that the module's owner serves, as the product's names have it. The measure's name for it is `io2`.
 const KIND: DeviceKind = DeviceKind::Ebs;
 
-/// The start of this tree's owner over a volume of the module's kind, which the host's side of a plan is read from.
-mod deployed {
-    use std::cmp::Reverse;
-    use std::net::{Ipv4Addr, SocketAddrV4};
-    use std::path::PathBuf;
+pub(super) use deployed::Seal;
 
+/// The start of this tree's owner over a volume of the module's kind, which the host's side of a plan is read from. The
+/// module alone makes a [`Seal`], so nothing outside it, a case of this file among them, makes a [`Host`].
+mod deployed {
+    use std::fmt::Debug;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::super::super::cell::binding::Rated;
     use super::super::super::cell::owner::{ENGINE_BUDGET, Shape};
     use super::super::super::cell::shape::{Record, Values};
-    use super::super::sizing::{Asked, caps};
+    use super::super::sizing::{Answers, Asked, Host, Places, Table, beside, caps};
     use super::super::tenure::timed;
     use super::KIND;
-    use crate::bind::{NvmeBinding, identities};
+    use crate::bind::{NvmeBinding, OwnerBudgets, Seating, identities};
     use crate::failover::attachments::InstanceId;
     use crate::host::config::{Client, Config};
     use crate::host::plan::Plan;
-    use crate::storage::CpuSet;
+    use crate::storage::owner_fixture::TestPlatform;
+    use crate::storage::{CpuSet, Decision};
+
+    /// The proof that a [`Host`] comes from [`host`]: its member is private to this module.
+    pub(in super::super) struct Seal(());
+
+    /// What the form holds of a seat: the plan with the seat laid on it, the table that it was taken over, and the entry
+    /// that stands in a table of the caller's.
+    type Seated = (Plan, Table, Option<Arc<dyn Debug + Send + Sync>>);
 
     /// The plan that [`Plan::starting`] makes of a volume of `shape`'s bytes for its keys and its largest body, at the
-    /// rates of `asked` and for one client, over `cpus`, the CPUs beside the owner's own. Where the shape states a CPU pair
-    /// the checks of bodies take the CPUs of [`seat`], with the nodes that `node_of` states. With no pair the plan's own
-    /// choice stands, the highest of `cpus`. The others are the recovery helpers', one at the least. The members that no
-    /// count of the plan rests on hold any value.
+    /// rates of `asked` and for one client, over the CPUs beside the owner's own. It is the plan ahead of the owner's
+    /// seat: the host's start seats the owner behind it ([`seated`]). The members that no count of the plan rests on hold
+    /// any value.
     ///
     /// # Errors
     ///
-    /// The refusal of the limits, or the plan's own, in its words.
-    pub(super) fn plan(
-        shape: &Shape,
-        asked: &Asked,
-        cpus: CpuSet,
-        node_of: impl Fn(u32) -> Option<u32>,
-    ) -> Result<Plan, String> {
+    /// The refusal of the limits, of the thread's affinity, or the plan's own, in its words.
+    pub(super) fn plan(shape: &Shape, asked: &Asked<'_>) -> Result<Plan, String> {
         let (bounds, periods) = timed(asked.limits).map_err(|cut| cut.what)?;
         let (_, body) = caps(&shape.classes);
         let config = Config {
@@ -126,30 +133,91 @@ mod deployed {
             serial: String::new(),
             pci: row.map_or((0, 0), |(_, _, pci)| pci),
         };
-        let plan = Plan::starting(&config, cpus, Some(&mapped))
-            .map_err(|refused| format!("the host's plan: {refused}"))?;
-        match shape.cpus {
-            Some(pair) => {
-                let near = |cpu| node_of(cpu) == pair.node();
-                let checks = seat(cpus, plan.body_checkers(), near);
-                plan.seated(cpus, (&checks, None), pair.node())
-            }
-            None => Ok(plan),
-        }
+        Plan::starting(&config, beside(shape)?, Some(&mapped))
+            .map_err(|refused| format!("the host's plan: {refused}"))
     }
 
-    /// The CPUs that a start of the host grants the checks of bodies over `cpus`, those beside the owner's own, `asked` of
-    /// them at most: the lowest one stays with the recovery helpers, and of the others the start takes those on the owner's
-    /// node, which `near` tells, ahead of the rest, and the highest first. The plan does not know the nodes and takes the
-    /// highest wherever it lies, so the start of an owner seats the checks anew (`OwnerBudgets::enter`), as this does.
-    /// That start also passes by a CPU that another owner of the host has entered. Nothing here reads those entries, so this
-    /// is its answer on a host that runs no other owner.
-    fn seat(cpus: CpuSet, asked: usize, near: impl Fn(u32) -> bool) -> Vec<usize> {
-        let mut free: Vec<usize> = cpus.cpus().skip(1).collect();
-        free.sort_by_key(|&cpu| (!u32::try_from(cpu).is_ok_and(&near), Reverse(cpu)));
-        free.truncate(asked);
-        free.sort_unstable();
-        free
+    /// The CPU that the owner of `shape` stands on and the CPUs that its process may use, that one among them: the pair's,
+    /// or the calling thread's own where the shape states none.
+    fn standing(shape: &Shape) -> Result<(u32, Vec<u32>), String> {
+        let (owner, mut cpus) = match shape.cpus {
+            Some(pair) => (pair.owner(), pair.recovery()),
+            None => {
+                let cpus =
+                    CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}"))?;
+                // SAFETY: any thread may ask for the number of the CPU that it stands on.
+                let standing = unsafe { libc::sched_getcpu() };
+                let standing = u32::try_from(standing).map_err(|_| "cpus: the thread's own CPU")?;
+                (standing, cpus)
+            }
+        };
+        cpus.insert(owner as usize);
+        let permitted = cpus.cpus().map(|cpu| u32::try_from(cpu).ok());
+        let permitted = permitted.collect::<Option<Vec<u32>>>();
+        Ok((owner, permitted.ok_or("cpus: a CPU past 32 bits")?))
+    }
+
+    /// `plan` with the seat that a start of the host takes for it: the start enters the host's table of running owners
+    /// ([`OwnerBudgets::enter`]), which gives the owner its CPU and node, its recovery helpers theirs and the checks of
+    /// bodies theirs, past each CPU that a running owner polls or checks on, and lays that seat on the plan
+    /// ([`Plan::seated`]). This is that call, with the plan's own figures as the start hands them over: its budgets, its
+    /// arena's bytes and the threads that it asks. The table is the caller's, and its entry then stands for as long as the
+    /// plan holds it. Where the caller states none, the table is a directory of this call's own that holds no other owner
+    /// and goes with the call: the seat of a host that runs no other owner. The start binds its thread to the seat's CPU;
+    /// this call binds nothing, since the cell has pinned a pair's thread and a shape with no pair pins none.
+    ///
+    /// # Errors
+    ///
+    /// The start's refusal of the seat, in its words. A seat on another CPU than the pair's owner or on another node than
+    /// the pair's: the cell pinned the thread ahead of the plan, so such a tenure would not run the host's seat.
+    pub(super) fn seated(shape: &Shape, asked: &Asked<'_>, plan: Plan) -> Result<Seated, String> {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let name = format!("io2-duties-{}-{call}", std::process::id());
+        let (standing, permitted) = standing(shape)?;
+        let permitted = plan.permitted(&permitted);
+        let unbound = |_: u32| -> std::io::Result<Option<std::io::Error>> { Ok(None) };
+        let seating = Seating {
+            permitted: &permitted,
+            standing,
+            controller: asked.seats.and_then(|seats| seats.controller),
+            arena: plan.backing()?,
+            checks: plan.body_checkers(),
+            bind: &unbound,
+        };
+        let enter = |host: &crate::bind::Host, locks: &Path| {
+            OwnerBudgets::enter(host, locks, Path::new(&name), plan.budgets(), &seating)
+                .map_err(|refused| format!("cpus: the host's seat: {refused}"))
+        };
+        let (entered, table) = match asked.seats {
+            Some(seats) => (enter(seats.host, seats.locks)?, Table::Stated),
+            None => {
+                let own = std::env::temp_dir().join(format!("kestrike-{name}"));
+                let entered = enter(&crate::bind::Host::system(), &own);
+                // The table held this call's entry alone, and nothing reads it behind the seat.
+                let _ = std::fs::remove_dir_all(&own);
+                (entered?, Table::Alone)
+            }
+        };
+        let seat = entered.seat().clone();
+        if let Some(pair) = shape.cpus {
+            let (seated, node) = (seat.processor(), seat.node().unwrap_or(0));
+            if seated != pair.owner() || node != pair.memory_node() {
+                return Err(format!(
+                    "cpus: a start of the host seats this owner on CPU {seated} of node {node}, and the pair has it on CPU {} of node {}",
+                    pair.owner(),
+                    pair.memory_node()
+                ));
+            }
+        }
+        let cpus = |seat: &[u32]| seat.iter().map(|cpu| *cpu as usize).collect::<Vec<_>>();
+        let recovery = CpuSet::from_cpus(&cpus(seat.recovery()))
+            .ok_or("cpus: a recovery CPU beyond the affinity mask")?;
+        // A shape with no pair pins no thread, so its memory stands on node 0, where the cell's rig has its arena.
+        let node = shape.cpus.and(seat.node());
+        let plan = plan.seated(recovery, (&cpus(seat.checks()), seat.shares()), node)?;
+        let entry: Arc<dyn Debug + Send + Sync> = Arc::new(entered);
+        Ok((plan, table, (table == Table::Stated).then_some(entry)))
     }
 
     /// Holds `record`, which a rig of the plan is built from, to the attach of `plan`. The cell makes its record of a kind
@@ -184,30 +252,140 @@ mod deployed {
             )),
         }
     }
+
+    /// The body of [`super::host`], which alone makes the seal.
+    pub(super) fn host(shape: &Shape, asked: &Asked<'_>) -> Result<Host, String> {
+        if let Some(bytes) = shape.record.as_ref().and_then(Record::budget)
+            && bytes != ENGINE_BUDGET
+        {
+            return Err(format!(
+                "engine budget: the shape's record states {bytes} bytes, and each storage of a plan is held to {ENGINE_BUDGET}"
+            ));
+        }
+        let node = shape.cpus.and_then(|cpus| cpus.node()).unwrap_or(0);
+        if node != 0 {
+            return Err(format!(
+                "cpus: the owner's CPU is on memory node {node}, and the start commit's owner has its arena on node 0 whatever its CPU"
+            ));
+        }
+        let (plan, table, entry) = seated(shape, asked, plan(shape, asked)?)?;
+        if let (Some(_), Some(short)) = (shape.cpus, plan.body_check_shortfall()) {
+            return Err(short);
+        }
+        let rated = Rated {
+            host: plan.grant(),
+            limits: asked.limits,
+        };
+        let record = Record::selected(KIND.name(), Some(&rated))?.ok_or("the cell's record")?;
+        runs(&plan, &record)?;
+        let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
+        for class in &shape.classes {
+            let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
+            if !matches!(decision, Decision::Admit(_)) {
+                return Err(format!(
+                    "classes: the storage of the host's plan answers {decision:?} to {class:?}"
+                ));
+            }
+        }
+        let marks = storage.floor_terms().and_then(|terms| terms.marks);
+        let marks = marks.ok_or("the storage of the host's plan answers no maintenance marks")?;
+        let owner = plan.owner(&storage)?;
+        let (arena, put) = (data.arena.validate(), owner.put);
+        let places = Places {
+            large: put.puts - put.small_puts,
+            small: put.small_puts,
+            client_large: put.peer_puts - put.peer_small_puts,
+            client_small: put.peer_small_puts,
+        };
+        // A fill that the owner takes for a small one goes to a small place alone: where the client's share of those is
+        // full the owner refuses it and lends it no large one. So the lesser share holds, and the large one alone where the
+        // owner sets no small place apart.
+        let flights = match places.small {
+            0 => places.client_large,
+            _ => places.client_large.min(places.client_small),
+        };
+        let shape = Shape {
+            record: Some(record),
+            ..shape.clone()
+        };
+        let answers = Answers {
+            places,
+            flights,
+            marks,
+            owner,
+            reserve: data.reserve,
+            requests: owner.request_slots,
+            helpers: storage.recovery.cpus,
+            recovery_io: Some(storage.recovery.io),
+            checks: plan.body_check_cpus().to_vec(),
+            rates: Some(asked.rates),
+            write_join: Some(shape.values().write_join),
+            poll: plan.tick(),
+            write_share: plan.shaped().write_commands,
+            open_writes: Some(plan.shaped().open_writes),
+            table: Some(table),
+            entry,
+            shape,
+            arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
+        };
+        Ok(Host::sealed(&Seal(()), answers))
+    }
 }
 
-/// The host's side of a plan for `shape`, at the rates of `asked`: what an owner of this tree starts with on a volume of the
-/// kind. The start commit has no owner that starts, so its form keeps the shape's own record and the wire fixture's values.
+/// The host's side of a plan for `shape`, at the rates and over the table of `asked`: what an owner of this tree starts with
+/// on a volume of the kind. It is the module's one constructor of a [`Host`], and it works out no figure of the deployment:
+/// it asks the functions that a start of the host runs and keeps what they answer. The start commit has no owner that
+/// starts, so its form keeps the shape's own record and the wire fixture's values.
 ///
-/// - The attach, whole and with its join, and the storage poll. They take the place of a record that `shape` states, and the
-///   join that the plan states is the one of the record that takes its place.
-/// - The pools of the arena, the packets of the receive pool among them. The rig's driver registers that arena, so a write
-///   can leave from the packets that brought its bytes. The volume decides that by the record's length: one of more than
-///   half the join leaves from its packets, and a shorter one from a copy, which the volume can join with others.
+/// What each member is the answer of:
+///
+/// - The attach, whole and with its join, and the storage poll: `host::plan::Plan::starting`, by `shaped` and `tick`. They
+///   take the place of a record that `shape` states, and the join that the plan states is the one of the record that takes
+///   its place.
+/// - The pools of the arena, the packets of the receive pool among them, and the packets kept from data use:
+///   `Plan::dataplane`. The rig's driver registers that arena, so a write can leave from the packets that brought its
+///   bytes. The volume decides that by the record's length: one of more than half the join leaves from its packets, and a
+///   shorter one from a copy, which the volume can join with others.
 /// - The endpoint: the windows, the budgets of a turn, each count of requests and of live PUTs, the client's share of them,
-///   the waits, and the packets kept from data use. `Plan::owner` asks for a storage that the same plan initialized, so the
-///   form makes one for the call and drops it.
-/// - The CPUs of the threads that check bodies apart from the owner's own, and those that are left to the recovery helpers.
-///   At the rates of the kind's workload the host starts one such thread. Over a CPU pair it stands on the CPU that a start
-///   takes on a host with no other owner, the highest one on the owner's node where the pair has one there beside the
-///   helpers'.
-/// - The share of the volume's bytes that the recovery of its storage takes.
+///   the waits and the maintenance work: `Plan::owner`, over the storage that `Plan::storage` initialized, which the form
+///   makes for the call and drops.
+/// - The marks of the storage: the low units, the free slots, the retired allowance, the units apart, the units of a read
+///   and the spare rights, all six as that same storage holds them, which `watermarked` of `host/plan.rs` made. The
+///   tenure's own storage carries them whole and its layout is made for them ([`Plan::over`](super::sizing::Plan::over)).
+/// - Whether the owner takes a class: `decide_admission` of that storage. The flights that the client has places for are
+///   the lesser of its two shares of the endpoint's places, and the large share alone where the owner sets no small place
+///   apart.
+/// - The owner's CPU and node, the CPUs of the recovery helpers and those of the threads that check bodies:
+///   `bind::OwnerBudgets::enter`, the seating of a start, over the table that `asked` states, and `Plan::seated` with its
+///   answer. At the rates of the kind's workload the host starts one such thread.
+/// - The share of the volume's bytes that the recovery of its storage takes, and the bound on the payload writes that stand
+///   open with the share of the command table that is left to writes: that storage and `Plan::shaped`.
 ///
-/// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
-/// each fill, its watermarks stand at the floor of the owner's places, where the host's stand above it, and its metadata cap
-/// is the largest of the shape's classes. A class that the storage of the host's plan does not admit is refused, so a fill
-/// of this tenure is one that the deployed owner's storage takes too. The limits of its recovery but the CPUs and that share
-/// are the fixture's.
+/// The fixture's choices: what no function of the deployment gives a rig. No case and no record of a run may state one of
+/// them as the deployment's.
+///
+/// 1. The layout of the tenure's storage: a checkpoint slot for each pass, a journal block for each fill, and a pool of a
+///    slot for each key, each PUT, each smallest object of the retired allowance and the free slots of the marks. The host
+///    lays out a volume that the control plane made.
+/// 2. That storage's metadata cap, the largest of the shape's classes, where the host's is 64 bytes whatever the classes,
+///    and the limits of its recovery but the CPUs and the share. A class that the host's storage does not admit is refused,
+///    so a fill of this tenure is one that the deployed owner's storage takes too.
+/// 3. The bounds of the journal, the ceiling and the pace of the capture policy, and the periods of the views and of the
+///    listing: the gated owner's and the tenure's constants.
+/// 4. The engine budget: the cell's, which the form hands the host's plan as its configuration's. A record that states
+///    another is refused.
+/// 5. One client with its address and its keys, and the tenure's gate, which reads no grant.
+/// 6. The depth of the command table and the bound on the open payload writes as the host asks them of the device. A
+///    serving start attaches at the lower shape that its gate derives where the device grants fewer commands; the tenure
+///    does not, and such a device refuses its attach behind the store's first records.
+/// 7. The record that a rig is built from: the cell's, of 1,024 keys on 1 GiB at the same rates. Sizes at which the host's
+///    attach is another are refused.
+/// 8. With no table stated, a host that runs no other owner, and with no address stated, no controller. A shape with no
+///    CPU pair pins no thread: it is seated for the CPU that the planning thread stands on, and its memory stands on
+///    node 0.
+/// 9. The five members that a case can give a plan in a test's build, each by its name: a longest wait of 7 s and one of
+///    9 ms, a get's window of 16 fragments, a batch of no datagram, and a prefix of 32 units
+///    (`Plan::cased`). No record of a run states a plan that holds one.
 ///
 /// The host lays the arena on the memory node of the owner's CPU. The start commit's owner has its arena on node 0 whatever
 /// that CPU is, so over a CPU on another node the two trees would not run one comparison, and the form takes no pair that
@@ -216,71 +394,16 @@ mod deployed {
 ///
 /// # Errors
 ///
-/// A record with an engine budget of its own, which neither this storage nor the tenure's would keep. A CPU pair that states
-/// another node than 0, and one that leaves no CPU for a thread that the host's owner checks bodies on: over such a pair the
-/// tenure would run another owner than the one of its rates. A shape with no pair takes the CPUs of the calling thread but the
-/// one it stands on, and goes on without the thread where they leave none for it, as a start of the host does over two CPUs.
-/// The refusal of the thread's affinity, and the plan's refusal of the shape or the rates, in its words. Sizes at which the
-/// cell's record of the rates is another attach than the plan's. A class that the storage of the host's plan does not admit.
-pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
-    if let Some(bytes) = shape.record.as_ref().and_then(Record::budget) {
-        return Err(format!(
-            "engine budget: the shape's record states {bytes} bytes, and no storage of a plan is held to them"
-        ));
-    }
-    let node = shape.cpus.and_then(|cpus| cpus.node()).unwrap_or(0);
-    if node != 0 {
-        return Err(format!(
-            "cpus: the owner's CPU is on memory node {node}, and the start commit's owner has its arena on node 0 whatever its CPU"
-        ));
-    }
-    let plan = deployed::plan(shape, asked, beside(shape)?, node_of)?;
-    if let (Some(_), Some(short)) = (shape.cpus, plan.body_check_shortfall()) {
-        return Err(short);
-    }
-    let rated = Rated {
-        host: plan.grant(),
-        limits: asked.limits,
-    };
-    let record = Record::selected(KIND.name(), Some(&rated))?.ok_or("the cell's record")?;
-    deployed::runs(&plan, &record)?;
-    let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
-    for class in &shape.classes {
-        let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
-        if !matches!(decision, Decision::Admit(_)) {
-            return Err(format!(
-                "classes: the storage of the host's plan answers {decision:?} to {class:?}"
-            ));
-        }
-    }
-    let owner = plan.owner(&storage)?;
-    let (arena, put) = (data.arena.validate(), owner.put);
-    let shape = Shape {
-        record: Some(record),
-        ..shape.clone()
-    };
-    Ok(Host {
-        places: Places {
-            large: put.puts - put.small_puts,
-            small: put.small_puts,
-            client_large: put.peer_puts - put.peer_small_puts,
-            client_small: put.peer_small_puts,
-        },
-        small_units: SMALL_UNITS,
-        owner,
-        reserve: data.reserve,
-        requests: owner.request_slots,
-        helpers: storage.recovery.cpus,
-        recovery_io: Some(storage.recovery.io),
-        checks: plan.body_check_cpus().to_vec(),
-        rates: Some(asked.rates),
-        write_join: Some(shape.values().write_join),
-        poll: plan.tick(),
-        write_share: plan.shaped().write_commands,
-        open_writes: Some(plan.shaped().open_writes),
-        shape,
-        arena: arena.map_err(|error| format!("arena config: {error:?}"))?,
-    })
+/// A record with another engine budget than the one that each storage of a plan is held to. A CPU pair that states another
+/// node than 0. The refusal of the seat by the host's start, a thread that may use one CPU alone among them, and a seat on
+/// another CPU or node than the pair's. A pair whose seat leaves no CPU of its own for a thread that the host's owner checks
+/// bodies on: over such a pair the tenure would run another owner than the one of its rates. A shape with no pair goes on
+/// without the thread where its seat has none for it, as a start of the host does over two CPUs. The refusal of the thread's
+/// affinity, and the plan's refusal of the shape or the rates, in its words. Sizes at which the cell's record of the rates is
+/// another attach than the plan's. A class that the storage of the host's plan does not admit: that storage is made ahead
+/// of the answer, and the refusal stands ahead of the tenure's own storage, of its store and of its driver.
+pub(super) fn host(shape: &Shape, asked: &Asked<'_>) -> Result<Host, String> {
+    deployed::host(shape, asked)
 }
 
 /// The storage's test volume with `cpus` for its recovery helpers and the write rules of `values`, which the start
@@ -343,20 +466,6 @@ pub(super) fn released<D: Disk>(release: Release<'_, D>) -> Option<Result<D, Com
         Release::Driver(disk) => Some(Ok(disk)),
         Release::Outstanding(table) => Some(Err(table)),
         Release::Unconnected | Release::Refused => None,
-    }
-}
-
-/// The volume's watermarks, with one free slot kept. The start commit's [`VolumeWatermarks`] lacks the last three
-/// members. Their values here charge no unit that a read holds apart from the retired allowance, and hold none of an
-/// object's rights back.
-pub(super) fn watermarks(low_units: u64, retired_units: u64) -> VolumeWatermarks {
-    VolumeWatermarks {
-        low_units,
-        min_free_slots: 1,
-        retired_units,
-        apart_units: u64::MAX,
-        read_units: 0,
-        spare_rights: 0,
     }
 }
 
@@ -494,14 +603,16 @@ mod deployed_tests {
     use super::super::client_tests::{WAIT_US, mixed, request, standing_over, watched};
     use super::super::front::{Front, Tape};
     use super::super::front_tests::{stated, step};
-    use super::super::sizing::{Asked, Plan, RECORD, beside};
-    use super::super::sizing_tests::{asked, small};
+    use super::super::sizing::{Asked, Plan, RECORD, Table};
+    use super::super::sizing_tests::{Tabled, asked, small};
     use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::{AttachShape, CpuSet, Decision, NodeMask, PoolKind};
 
-    /// The host's own plan for `shape`, which states no CPU pair.
-    fn planned(shape: &Shape, asked: &Asked) -> crate::host::plan::Plan {
-        super::deployed::plan(shape, asked, beside(shape).unwrap(), |_| None).unwrap()
+    /// The host's own plan for `shape`, with the seat of a start of the host laid on it.
+    fn planned(shape: &Shape, asked: &Asked<'_>) -> crate::host::plan::Plan {
+        let plan = super::deployed::plan(shape, asked).unwrap();
+        let (plan, ..) = super::deployed::seated(shape, asked, plan).unwrap();
+        plan
     }
 
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
@@ -532,7 +643,8 @@ mod deployed_tests {
         assert_eq!(ran, host.shaped().shape);
         assert!(ran.write_join > 0, "premise: the kind joins");
         assert_eq!(plan.shape().tick(), host.tick());
-        assert_eq!(Ok(plan.host.arena), host.dataplane().arena.validate());
+        let arena = plan.host().arena.clone();
+        assert_eq!(Ok(arena), host.dataplane().arena.validate());
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
         assert_eq!(plan.storage().unwrap().recovery.io, host.recovery_share());
         let row = AttachShape::named(super::KIND.name()).unwrap();
@@ -552,42 +664,52 @@ mod deployed_tests {
         assert_eq!(cuts, [262_144, 65_536]);
     }
 
-    /// The host sets the highest CPU of the pair, beside the owner's, apart for the one thread that checks bodies at the
-    /// workload's rates, and leaves the other one to the helpers of the tenure's storage. At 6,000 operations and 1,500 MiB
-    /// a second it asks for no such thread, and the helpers have both. A pair of two CPUs leaves none for the thread and is
-    /// refused in the host's words.
+    /// The host sets one CPU beside the owner's apart for the one thread that checks bodies at the workload's rates, and leaves
+    /// the other one to the helpers of the tenure's storage. At 6,000 operations and 1,500 MiB a second it asks for no such
+    /// thread, and the helpers have both. A pair of two CPUs leaves none for the thread and is refused in the host's words.
+    /// The pair's CPUs stand on node 0 of the case's own host, which runs no other owner.
     #[test]
-    fn a_plan_sets_the_highest_cpu_beside_the_owner_s_apart_for_the_checks_of_bodies() {
-        let slow = Asked {
-            rates: (6_000, 1_500 << 20),
-            ..asked()
-        };
-        let planned = |cpus: &[usize], asked: &Asked| {
+    fn a_plan_sets_a_cpu_beside_the_owner_s_apart_for_the_checks_of_bodies() {
+        let tabled = Tabled::on(&[(0, &[3, 7, 11])]);
+        let slow = (6_000, 1_500 << 20);
+        let planned = |cpus: &[usize], rates| {
             let shape = Shape {
                 concurrency: 4,
                 cpus: Some(cpus_of(Ok(CpuSet::from_cpus(cpus).unwrap()), Ok(7)).unwrap()),
                 ..small(24, &[(48, 241_011)], RECORD).unwrap()
             };
-            let plan = Plan::over(&shape, &[24], 24, 8, asked)?;
+            let asked = Asked {
+                rates,
+                ..tabled.asked()
+            };
+            let plan = Plan::over(&shape, &[24], 24, 8, &asked)?;
             let (helpers, stated) = (plan.storage()?.recovery.cpus, stated(&plan));
             let apart = stated.check_cpus.cpus().collect::<Vec<_>>();
             assert_eq!(stated.check_threads, apart.len());
-            assert_eq!(plan.host.checks, apart, "what the endpoint is handed");
+            assert_eq!(stated.table, Some(Table::Stated));
+            assert_eq!(plan.host().checks, apart, "what the endpoint is handed");
             Ok::<_, String>((apart, helpers))
         };
         let held = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
-        assert_eq!(planned(&[3, 7, 11], &asked()), Ok((vec![11], held(&[3]))));
-        assert_eq!(planned(&[3, 7, 11], &slow), Ok((vec![], held(&[3, 11]))));
-        let why = planned(&[3, 7], &asked()).expect_err("no CPU for the thread");
+        let fast = asked().rates;
+        assert_eq!(planned(&[3, 7, 11], fast), Ok((vec![11], held(&[3]))));
+        assert_eq!(planned(&[3, 7, 11], slow), Ok((vec![], held(&[3, 11]))));
+        let why = planned(&[3, 7], fast).expect_err("no CPU for the thread");
         assert!(why.starts_with("body checks: 0 of 1 threads"), "{why}");
     }
 
-    /// The checks of bodies take the CPU that a start of the host grants them, and not the one that the host's plan names
-    /// ahead of it. The owner has CPU 7 of node 0, and CPU 3 is the helpers' as the lowest. Of 9 and 11 the start takes the
-    /// one on the owner's node, and the higher one where both or neither lie there. The case states each node itself. A form
-    /// that keeps the plan's choice has 11 each time.
+    /// The checks of bodies take the CPU that a start of the host seats them on, over the host's own table of running owners.
+    /// The owner has CPU 7 of node 0, and CPU 3 is the helpers' as the lowest. Of 9 and 11 the start takes the one on the
+    /// owner's node, and the higher one where both or neither lie there. The case's host states each node. A form that keeps
+    /// the plan's own choice ahead of the seat has 11 each time.
+    ///
+    /// In the last arm another owner has entered the table with its thread of the checks on CPU 11. The start passes that
+    /// CPU by for the checks and for the helpers, so the checks stand on 9 and the helpers keep 3 alone. A form that sorts the
+    /// CPUs itself knows nothing of that owner and has 11: it read no table. The case enters that owner by the host's own
+    /// call and takes each figure that it expects from the rule of that call's doc, worked by hand.
     #[test]
-    fn the_checks_of_bodies_take_the_cpu_that_a_start_of_the_host_grants_them() {
+    fn the_checks_of_bodies_take_the_cpu_that_the_host_s_seating_grants_them() {
+        use crate::bind::{OwnerBudgets, Seating};
         let held = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
         let pair = cpus_of(Ok(held(&[3, 7, 9, 11])), Ok(7)).unwrap();
         let pair = pair.on(Some(0));
@@ -595,32 +717,58 @@ mod deployed_tests {
             cpus: Some(pair),
             ..small(24, &[(48, 241_011)], RECORD).unwrap()
         };
-        for (nine, eleven, granted, helpers) in [
+        let seated = |tabled: &Tabled| {
+            let plan = Plan::over(&shape, &[24], 24, 8, &tabled.asked()).unwrap();
+            let helpers = plan.storage().unwrap().recovery.cpus;
+            assert_eq!(plan.host().helpers, helpers, "the helpers of the storage");
+            (plan.host().checks.clone(), helpers)
+        };
+        let arms: [(Option<u32>, Option<u32>, usize, [usize; 2]); 4] = [
             (Some(0), Some(1), 9, [3, 11]),
             (Some(0), None, 9, [3, 11]),
             (Some(0), Some(0), 11, [3, 9]),
             (Some(1), Some(1), 11, [3, 9]),
-        ] {
-            let node_of = |cpu| match cpu {
-                9 => nine,
-                11 => eleven,
-                _ => Some(0),
-            };
-            let plan = super::deployed::plan(&shape, &asked(), pair.recovery(), node_of).unwrap();
-            assert_eq!(plan.body_check_cpus(), [granted], "{nine:?} {eleven:?}");
-            let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
-            assert_eq!(storage.recovery.cpus, held(&helpers));
+        ];
+        for (nine, eleven, granted, helpers) in arms {
+            let mut nodes = vec![(0_u32, vec![3_u32, 7]), (1, vec![])];
+            for (cpu, node) in [(9, nine), (11, eleven)] {
+                if let Some(node) = node {
+                    nodes[node as usize].1.push(cpu);
+                }
+            }
+            let nodes: Vec<(u32, &[u32])> =
+                (nodes.iter().map(|(node, cpus)| (*node, &cpus[..]))).collect();
+            let seat = seated(&Tabled::on(&nodes));
+            assert_eq!(seat, (vec![granted], held(&helpers)), "{nine:?} {eleven:?}");
         }
+        let tabled = Tabled::on(&[(0, &[1, 3, 5, 7, 9, 11])]);
+        let unbound = |_: u32| -> std::io::Result<Option<std::io::Error>> { Ok(None) };
+        let other = Seating {
+            permitted: &[1, 5, 11],
+            standing: 5,
+            controller: None,
+            arena: 2 << 20,
+            checks: 1,
+            bind: &unbound,
+        };
+        let name = std::path::Path::new("/etc/kestrike-owner/other.conf");
+        let other = OwnerBudgets::enter(&tabled.host, &tabled.locks, name, 1, &other).unwrap();
+        let entered = (other.seat().processor(), other.seat().checks());
+        assert_eq!(entered, (5, &[11][..]), "premise: the other owner's seat");
+        assert_eq!(seated(&tabled), (vec![9], held(&[3])));
+        drop(other);
     }
 
-    /// A shape with no CPU pair goes on without the thread of the checks where the thread that plans it may use no third CPU,
-    /// since one is the owner's own and one the helpers'. Each thread of the case is held to as many CPUs as it names, as
-    /// far as the case's own thread has them. A form that counts the owner's CPU among those beside it states a thread over
-    /// two CPUs, and one that refuses such a shape as it refuses a pair fails there too.
+    /// A shape with no CPU pair is seated as a start of the host seats an owner over the CPUs of the thread that plans it. A
+    /// thread that may use one CPU has no seat, as no start has one there. Over two CPUs one is the owner's and one the
+    /// helpers', and the shape goes on without the thread of the checks. From the third CPU on it has that thread. Each
+    /// thread of the case is held to as many CPUs as it names, as far as the case's own thread has them. A form that counts
+    /// the owner's CPU among those beside it states a thread over two CPUs, and one that refuses such a shape as it refuses
+    /// a pair fails there too. The plan states that it was seated over a table of the form's own.
     #[test]
     fn a_shape_with_no_pair_has_a_thread_of_the_checks_from_its_third_cpu_on() {
         let own: Vec<usize> = CpuSet::current().unwrap().cpus().collect();
-        for (count, helpers, threads) in [(1, 1, 0), (2, 1, 0), (3, 1, 1)] {
+        for (count, seated) in [(1, None), (2, Some((1, 0))), (3, Some((1, 1)))] {
             let Some(cpus) = own.get(..count) else {
                 continue;
             };
@@ -628,10 +776,14 @@ mod deployed_tests {
             let planned = std::thread::spawn(move || {
                 held.apply_current().unwrap();
                 let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
-                let host = Plan::new(&shape, &[24], 24, 8).unwrap().host;
-                (host.helpers.len(), host.checks.len())
+                let plan = Plan::new(&shape, &[24], 24, 8)?;
+                assert_eq!(stated(&plan).table, Some(Table::Alone));
+                Ok::<_, String>((plan.host().helpers.len(), plan.host().checks.len()))
             });
-            assert_eq!(planned.join().unwrap(), (helpers, threads), "{count} CPUs");
+            match (planned.join().unwrap(), seated) {
+                (Err(why), None) => assert!(why.starts_with("cpus: the host's seat: "), "{why}"),
+                (planned, seated) => assert_eq!(planned.ok(), seated, "{count} CPUs"),
+            }
         }
     }
 
@@ -664,24 +816,36 @@ mod deployed_tests {
         assert_eq!(over(64 << 20, 24), Ok(192));
     }
 
-    /// A shape whose record states an engine budget is refused ahead of each other step, and so ahead of the two storages,
-    /// neither of which would keep it. The case gives the shape a CPU pair on node 1 as well, whose refusal comes ahead of
-    /// any plan, and the budget is named all the same.
+    /// A shape whose record states another engine budget than the one that each storage of a plan is held to is refused ahead
+    /// of each other step, and so ahead of the two storages, neither of which would keep it: on a sound shape with no pair,
+    /// and on a pair of node 1, whose own refusal comes ahead of any plan and behind the budget's. A record that states the
+    /// enforced budget itself states nothing that a plan does not hold, and has the plan of a record with none. A form that
+    /// refuses every stated budget fails on it, and one that refuses a budget on an unsound pair alone plans the first.
     #[test]
-    fn a_shape_with_an_engine_budget_of_its_own_is_refused_ahead_of_any_storage() {
+    fn a_shape_with_another_engine_budget_than_the_enforced_one_is_refused_ahead_of_any_storage() {
+        use super::super::super::cell::owner::ENGINE_BUDGET;
+        assert_eq!(ENGINE_BUDGET, 268_435_456, "premise: the cell's budget");
         let pair = cpus_of(Ok(CpuSet::from_cpus(&[3, 7, 11]).unwrap()), Ok(7)).unwrap();
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
-        let shape = Shape {
-            record: Some(Record::budgeted(shape.record.clone(), 8, 4096)),
-            cpus: Some(pair.on(Some(1))),
-            ..shape
+        let budgeted = |bytes, cpus| {
+            let shape = Shape {
+                record: Some(Record::budgeted(shape.record.clone(), 8, bytes)),
+                cpus,
+                ..shape.clone()
+            };
+            Plan::new(&shape, &[24], 24, 8)
         };
-        let why = Plan::new(&shape, &[24], 24, 8).map(drop);
-        let why = why.expect_err("a budget that no storage keeps");
-        assert!(
-            why.starts_with("engine budget: ") && why.contains("4096"),
-            "{why}"
-        );
+        for cpus in [None, Some(pair.on(Some(1)))] {
+            let why = budgeted(4096, cpus).map(drop);
+            let why = why.expect_err("a budget that no storage keeps");
+            let named = "engine budget: the shape's record states 4096 bytes, and each storage of a plan is held to 268435456";
+            assert_eq!(why, named);
+        }
+        let stated = budgeted(268_435_456, None).expect("the enforced budget, stated");
+        let plain = Plan::new(&shape, &[24], 24, 8).unwrap();
+        assert_eq!(stated.host().owner, plain.host().owner);
+        assert_eq!(stated.host().marks, plain.host().marks);
+        assert_eq!(stated.layout(), plain.layout());
     }
 
     /// A class that the storage of a deployed owner does not admit is refused. That storage caps an object's metadata at 64
@@ -701,19 +865,34 @@ mod deployed_tests {
         );
     }
 
-    /// The low watermark of a tenure at the workload's sizes is the floor that its owner asks at its start, by the owner's own
-    /// count of its two classes of places. The figures of the count stand in the case of the workload's population.
+    /// The marks that a tenure's storage maintains under are those of the host's own storage for the same shape at the same
+    /// rates, all six, at the workload's sizes: 64 GiB and 600,000 keys of the four classes. The case reads them from the
+    /// storage of the host's plan, which nothing of the tenure's plan writes, and states the figures that it read there at
+    /// the commit that introduced the case, so a host whose marks move fails it and shows the move. A tenure that works its
+    /// own marks out, as one of this module did, has a low mark of 17,394 over an allowance of 15,104 and one free slot.
+    ///
+    /// The pool of the tenure's storage holds the slots that those marks ask beside the keys: one for each of the 256 PUTs,
+    /// one for each 2 units of the retired allowance, since the smallest object charges 2, and the free slots of the marks.
     #[test]
-    fn the_low_watermark_is_the_floor_that_the_owner_asks_for_both_classes_of_places() {
+    fn the_marks_of_a_tenure_s_storage_are_those_of_the_host_s_own_storage() {
         let shape = Shape {
             bytes: 64 << 30,
             keys: 600_000,
             ..mixed(24).0
         };
         let plan = Plan::new(&shape, &[150_000; 4], 600_000, 8).unwrap();
-        let terms = plan.storage().unwrap().floor_terms().unwrap();
-        assert_eq!(terms.floor_classed(23, 233), Ok(17_394));
-        assert_eq!(terms.marks.unwrap().low_units, 17_394);
+        let storage = plan.storage().unwrap();
+        let own = storage.floor_terms().unwrap().marks.unwrap();
+        let host = planned(&shape, &asked());
+        let host = host.storage(TestPlatform::heap(4096)).unwrap();
+        let host = host.floor_terms().unwrap().marks.unwrap();
+        assert_eq!(own, host, "the tenure's marks and the host's");
+        let figures = (host.low_units, host.min_free_slots, host.retired_units);
+        assert_eq!(figures, (131_661, 13_546, 129_371), "the host's marks");
+        let held = (host.apart_units, host.read_units, host.spare_rights);
+        assert_eq!(held, (19_293, 59, 1), "the host's marks for reads");
+        let slots = storage.pool().records().len() as u64;
+        assert_eq!(slots, 600_000 + 256 + 129_371 / 2 + 13_546, "the pool");
     }
 
     /// The host's plan is made from the members of the shape, each read where it stands. The case changes one member at a time
@@ -786,11 +965,16 @@ mod deployed_tests {
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
         let pair = cpus_of(Ok(CpuSet::from_cpus(&[3, 7, 11]).unwrap()), Ok(7)).unwrap();
         let planned = |node| {
+            // A host that states node 0 for the owner's CPU, and one that states none for it.
+            let tabled = match node {
+                Some(_) => Tabled::on(&[(0, &[3, 7, 11])]),
+                None => Tabled::on(&[(0, &[3, 11])]),
+            };
             let shape = Shape {
                 cpus: Some(pair.on(node)),
                 ..shape.clone()
             };
-            Plan::new(&shape, &[24], 24, 8).map(|plan| *plan.host.arena.nodes())
+            Plan::over(&shape, &[24], 24, 8, &tabled.asked()).map(|plan| *plan.host().arena.nodes())
         };
         for node in [None, Some(0)] {
             assert_eq!(planned(node), Ok(NodeMask::from_nodes(&[0]).unwrap()));
@@ -833,7 +1017,7 @@ mod deployed_tests {
             let storage = host.storage(TestPlatform::heap(4096)).unwrap();
             let owner = host.owner(&storage).unwrap();
             let plan = Plan::over(&shape, &residents, shape.keys, 8, &asked).unwrap();
-            assert_eq!(plan.host.owner, owner);
+            assert_eq!(plan.host().owner, owner);
             assert!(host.lends(), "the plan's pool backs its lending");
             let (data, shaped, stated) = (host.dataplane(), host.shaped(), stated(&plan));
             let mut pools = data.arena.pools.iter();
@@ -879,7 +1063,7 @@ mod deployed_tests {
                 concurrency,
                 ..shape.clone()
             };
-            Plan::over(&shape, &residents, 24, 8, &slow).map(|plan| plan.host.places)
+            Plan::over(&shape, &residents, 24, 8, &slow).map(|plan| plan.host().places)
         };
         let share = planned(1).unwrap().client_large;
         assert_eq!(share, 4, "premise: half of eight");
@@ -899,7 +1083,7 @@ mod deployed_tests {
         let (mut shape, residents) = mixed(4);
         shape.concurrency = 1;
         let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
-        let places = plan.host.places;
+        let places = plan.host().places;
         let apart = 3 < places.client_large && places.client_large < places.large;
         assert!(apart, "premise: four counts apart: {places:?}");
         let due = (0..24).map(|key| Row {
@@ -913,7 +1097,7 @@ mod deployed_tests {
             let other = Front::tape((tape, at), objects, &plan, client).unwrap();
             for (mut front, flights) in [(own, 1_u32), (other.limited(3), 3)] {
                 assert_eq!(step(&mut front, client, at), Ok(false));
-                let ran = (client.in_flight(), plan.stated(&front).load);
+                let ran = (client.in_flight(), plan.stated(&front).unwrap().load);
                 assert_eq!(ran, (flights as usize, flights));
                 at += WAIT_US;
                 let end = &mut |_, _, _| Ok(());
@@ -954,7 +1138,7 @@ mod lent_tests {
     fn a_fill_leaves_from_its_packets_where_its_record_is_longer_than_half_the_join() {
         let join = |(shape, residents): &(Shape, Vec<u64>)| {
             let plan = Plan::new(shape, residents, 12, 8).unwrap();
-            plan.host.write_join.unwrap() as usize
+            plan.host().write_join.unwrap() as usize
         };
         let half = join(&mixed(12)) / 2;
         let lengths = [half - IO_UNIT, half].map(|bytes| (48, bytes - 48));

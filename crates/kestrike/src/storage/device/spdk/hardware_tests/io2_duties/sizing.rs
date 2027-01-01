@@ -11,12 +11,22 @@
 //!   ahead of such an end.
 //! - POLICY-COVERS-POOL: the policy admits a member and a side-list entry for every pool slot, so a full pool starts a
 //!   pass, and the removals of a pass cannot end it at the side list's bound.
-//! - MAINTAINED: the volume carries watermarks, since the owner's maintenance, which frees the fill record of each
-//!   ended PUT, does nothing over a volume with none.
-//! - RESIDENT: the payload holds the resident objects that the caller counts for each class beside the low watermark,
-//!   where the free units left count as maintenance counts them: in whole charges of the largest object's first extent.
-//!   The count takes the free units for one run. Free units in several runs hold fewer whole charges, and maintenance
-//!   can then evict from a population that the plan admits.
+//! - MAINTAINED: the volume carries the marks of the host's side of the plan, since the owner's maintenance, which frees the
+//!   fill record of each ended PUT, does nothing over a volume with none.
+//! - RESIDENT: the payload holds the resident objects that the caller counts for each class beside the low mark of the
+//!   host's side, where the free units left count as maintenance counts them: in whole charges of the largest object's
+//!   first extent. The count takes the free units for one run. Free units in several runs hold fewer whole charges, and
+//!   maintenance can then evict from a population that the plan admits.
+//! - HOST-CLOSED: what the form's one constructor answers ([`host_form::host`]) stands in a [`Host`] whose members no case
+//!   and no other file of the module can set: the form alone makes one, a plan keeps it behind its own members, which are
+//!   private too, and both are read through functions. A case that needs an owner or a layout that no host plans takes it
+//!   through `Plan::cased`, a door of a test's build alone with a name for each case's need, and no record of a run
+//!   states a plan that it marked.
+
+use std::fmt::Debug;
+use std::ops::Deref;
+use std::path::Path;
+use std::sync::Arc;
 
 use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
@@ -35,7 +45,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::{
     BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, HostShare,
     IO_UNIT, PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
-    StorageConfig, TickConfig, ValidatedBufferConfig, Volume,
+    StorageConfig, TickConfig, ValidatedBufferConfig, Volume, VolumeWatermarks,
 };
 
 /// The shape record of a tenure at a concurrency of 8, in working values, which a plan runs in the start commit's tree. In
@@ -54,16 +64,7 @@ const TIME_CEILING_NS: u64 = 100_000_000;
 /// The least time between two unit writes of a pass.
 const PACED_UNIT_NS: u64 = 100_000;
 /// The clean reserve of the storage, in units.
-const RESERVE_UNITS: u64 = 1;
-
-/// The low watermark over a retired allowance of `retired_units`, for an owner of `places` whose largest object charges
-/// `largest` units: the reserve, the allowance, and what each PUT in flight can still ask, which is a largest object for
-/// one of a large place and at most `small_units` for one of a small place. It is the floor that the owner's start asks.
-fn low_units(retired_units: u64, places: Places, (largest, small_units): (u64, u64)) -> u64 {
-    let asked =
-        u64::from(places.large) * largest + u64::from(places.small) * largest.min(small_units);
-    RESERVE_UNITS + retired_units + asked
-}
+pub(super) const RESERVE_UNITS: u64 = 1;
 
 /// The largest metadata and the largest body of `classes`, which two of them can hold.
 pub(super) fn caps(classes: &[Class]) -> (usize, usize) {
@@ -93,18 +94,23 @@ pub(super) fn beside(shape: &Shape) -> Result<CpuSet, String> {
 }
 
 /// What the shape's objects charge, in units.
-struct Charges {
+pub(super) struct Charges {
     /// One object of each class, in the shape's order.
-    classes: Vec<u64>,
+    pub(super) classes: Vec<u64>,
     /// The smallest class's object.
-    least: u64,
+    pub(super) least: u64,
     /// An object of the storage's two caps, the largest one it admits. It can span two extents where no class does.
-    capped: u64,
+    pub(super) capped: u64,
     /// The first extent of that object, the charge that maintenance counts free units in.
-    first: u64,
+    pub(super) first: u64,
 }
 
-fn charges(shape: &Shape) -> Result<Charges, String> {
+/// The charges of `shape`'s objects, by the product's geometry of an object over the tenure's chunk.
+///
+/// # Errors
+///
+/// The text names a shape with no class, or an object past the object limit.
+pub(super) fn charges(shape: &Shape) -> Result<Charges, String> {
     let record = RecordConfig {
         chunk_len: CHUNK_LEN,
     }
@@ -126,13 +132,37 @@ fn charges(shape: &Shape) -> Result<Charges, String> {
     })
 }
 
-/// What the caller of a plan states of its volume and of the driver. A measure takes the rates from its gate and a case
-/// states its own.
+/// What the caller of a plan states of its volume, of the driver and of the host that the tenure runs on. A measure takes the
+/// rates from its gate and the table from its host, and a case states its own.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Asked {
+pub(super) struct Asked<'a> {
     /// The operations and the bytes that the volume is provisioned to complete in a second.
     pub(super) rates: (u64, u64),
     pub(super) limits: ReservationLimits,
+    /// The host's table of running owners, which a start of the host enters for its seat. With none stated the form of a
+    /// tree whose host seats its owner takes the seat that such a start has on a host with no other owner, and the plan
+    /// states that ([`Stated::table`]).
+    pub(super) seats: Option<Seats<'a>>,
+}
+
+/// Where a start of the host reads its running owners and the memory nodes of its CPUs.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Seats<'a> {
+    /// The roots of the host's kernel state: the nodes of its CPUs and of the controller, its memory and its free pages.
+    pub(super) host: &'a crate::bind::Host,
+    /// The device lock directory, which holds an entry for each running owner.
+    pub(super) locks: &'a Path,
+    /// The PCI address of the device's controller, whose node the seating prefers, where the caller knows one.
+    pub(super) controller: Option<&'a str>,
+}
+
+/// Over which table the seat of a plan was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Table {
+    /// The host's own, which the plan's caller stated. The plan holds its entry there for as long as it lives.
+    Stated,
+    /// One of the form's own that held no other owner, since the caller stated none.
+    Alone,
 }
 
 /// An owner's places for live PUTs, which its two classes hold apart, and the one client's share of them.
@@ -142,19 +172,6 @@ pub(super) struct Places {
     pub(super) small: u32,
     pub(super) client_large: u32,
     pub(super) client_small: u32,
-}
-
-impl Places {
-    /// The most requests that the one client keeps in flight with none of its fills refused for want of a place. Each can be
-    /// a fill of any class. A fill that the owner takes for a small one goes to a small place alone: where the client's share
-    /// of those is full the owner refuses it and lends it no large one. So the lesser share holds, and the large one alone
-    /// where the owner sets no small place apart.
-    pub(super) fn flights(&self) -> u32 {
-        match self.small {
-            0 => self.client_large,
-            _ => self.client_large.min(self.client_small),
-        }
-    }
 }
 
 /// What a plan was asked for, what its owner runs at and what the front of the record's rows ran at, for the caller's
@@ -189,6 +206,9 @@ pub(super) struct Stated {
     pub(super) open_writes: Option<u32>,
     /// The commands that the command table holds.
     pub(super) depth: u16,
+    /// Over which table the seat of the owner, of its helpers and of its checks was taken, and `None` on a tree whose host
+    /// seats no owner.
+    pub(super) table: Option<Table>,
 }
 
 /// The bounds of the journal that a tenure handed its duties, for the caller's record. The blocks of one journal command are
@@ -230,9 +250,11 @@ impl Journal {
     }
 }
 
-/// The host's side of a plan: what the owner that the module's tree deploys for the kind gives a shape.
+/// What the form's constructor keeps of the owner that the module's tree deploys for the kind: each member is the answer of
+/// a function of that deployment, and the form's doc names the function. A member that no such function gives is a choice
+/// of the fixture, which that doc lists.
 #[derive(Debug, Clone)]
-pub(super) struct Host {
+pub(super) struct Answers {
     /// The shape under the record of the attach that this owner runs, which the rig is built from too.
     pub(super) shape: Shape,
     /// The pools of this owner's arena. In this tree it stands on the node of the shape's owner CPU. In the start commit's
@@ -245,8 +267,13 @@ pub(super) struct Host {
     pub(super) owner: OwnerConfig,
     /// The endpoint's places for live PUTs.
     pub(super) places: Places,
-    /// The most units that a PUT of a small place asks of the payload, and none where the owner has no such place.
-    pub(super) small_units: u64,
+    /// The most requests that the one client keeps in flight with none of its fills refused for want of a place, over the
+    /// classes of the shape: the client's share of the places that a fill of each class goes to, and the lesser one where
+    /// the shape has fills of both.
+    pub(super) flights: u32,
+    /// The marks that the storage of a tenure maintains under: the low units, the free slots, the retired allowance, the
+    /// units apart, the units of a read and the spare rights.
+    pub(super) marks: VolumeWatermarks,
     /// The packets of the arena's receive pool that the endpoint keeps from data use.
     pub(super) reserve: u32,
     /// The live requests that the storage holds leases and object rights for.
@@ -267,20 +294,60 @@ pub(super) struct Host {
     pub(super) poll: TickConfig,
     pub(super) write_share: u32,
     pub(super) open_writes: Option<u32>,
+    /// Over which table the seat was taken, and `None` on a tree whose host seats no owner.
+    pub(super) table: Option<Table>,
+    /// What the form holds for as long as the plan lives: the owner's entry in a table that the caller stated.
+    pub(super) entry: Option<Arc<dyn Debug + Send + Sync>>,
+}
+
+/// The host's side of a plan, closed (HOST-CLOSED). It reads as its [`Answers`] and no member of it can be set: the one
+/// way to a value is the form's constructor, which alone can make the seal that [`Host::sealed`] asks for.
+#[derive(Debug, Clone)]
+pub(super) struct Host(Answers);
+
+impl Host {
+    /// The host's side that holds `answers`, for the form's constructor, which proves itself by its seal.
+    pub(super) fn sealed(_: &host_form::Seal, answers: Answers) -> Self {
+        Self(answers)
+    }
+}
+
+impl Deref for Host {
+    type Target = Answers;
+
+    fn deref(&self) -> &Answers {
+        &self.0
+    }
+}
+
+/// A member that a case gives a plan where the host's side has another, or where no plan makes it ([`Plan::cased`]). Each
+/// is one case's need, by name and with no value of the caller's.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cased {
+    /// A longest wait of a request at the endpoint of 7 s, for the case of a request held to its own owner's wait.
+    WaitOfSevenSeconds,
+    /// A longest wait of 9 ms, for the same case, under which a fill is sent again.
+    WaitOfNineMillis,
+    /// A get's window of 16 fragments at the most, for the case of eight flights that stand at the owner together.
+    GetWindowOfSixteen,
+    /// An endpoint of no datagram a poll, for the case of what a tenure's checks refuse.
+    BatchOfNone,
+    /// A prefix of 32 units, which leaves the journal fewer blocks than one step, for the case of duties whose open stops.
+    PrefixOfThirtyTwo,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct Plan {
-    pub(super) host: Host,
+    host: Host,
+    /// The endpoint that the tenure's owner starts with: the host's, but for what a case gave it.
+    endpoint: OwnerConfig,
     /// The limits of the driver that the host's side was planned for.
-    pub(super) limits: ReservationLimits,
+    limits: ReservationLimits,
     /// The volume record's layout. Its entries are the pool's slots.
-    pub(super) layout: Layout,
-    /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT that the owner
-    /// admits at once, a small one's place among them.
-    retired_units: u64,
-    /// The storage's low watermark, in units ([`low_units`]).
-    low_units: u64,
+    layout: Layout,
+    /// Whether a case gave the plan a member of its own. No record of a run states such a plan ([`Plan::stated`]).
+    cased: bool,
 }
 
 impl Plan {
@@ -296,25 +363,26 @@ impl Plan {
     /// counts the tape.
     ///
     /// The pool holds a slot for each key, one for each PUT in flight, one for each smallest object that the retired
-    /// allowance admits, since a replaced object keeps its slot until its removal is durable, and a spare. The journal
-    /// holds one block for each fill, since the log may seal a block behind every record, and the margins of the
-    /// suffix bounds.
+    /// allowance of the host's marks admits, since a replaced object keeps its slot until its removal is durable, and the
+    /// free slots that those marks keep. The journal holds one block for each fill, since the log may seal a block behind
+    /// every record, and the margins of the suffix bounds.
     ///
     /// The host's side of the plan comes from the tree that the module is built in ([`host_form::host`]), for the shape and
-    /// what its caller states in `asked`.
+    /// what its caller states in `asked`. The marks are that side's, whole: this function works out none of them, and the
+    /// layout is made for them.
     ///
     /// # Errors
     ///
     /// The text names the shape's member or the count that no layout holds, a class that no request of a front can name, a
     /// load of no request, resident counts that are not the shape's, the host's refusal of the shape at the rates of `asked`,
-    /// a load that passes either of the client's shares of the owner's places for live PUTs, whose fills the owner would
-    /// refuse for want of one, or the payload that the residents fill past the low watermark.
+    /// a load that passes the flights that the client has places for, whose fills the owner would
+    /// refuse for want of one, or the payload that the residents fill past the low mark.
     pub(super) fn over(
         shape: &Shape,
         residents: &[u64],
         fills: u64,
         passes: u32,
-        asked: &Asked,
+        asked: &Asked<'_>,
     ) -> Result<Self, String> {
         let largest = shape.largest()? as u64;
         if largest > EXTENT_PAYLOAD {
@@ -340,16 +408,16 @@ impl Plan {
         }
         let host = host_form::host(shape, asked)?;
         let (load, places) = (shape.concurrency, host.places);
-        if places.flights() < load {
-            let (most, large, small) = (places.flights(), places.client_large, places.client_small);
+        if host.flights < load {
+            let (most, large, small) = (host.flights, places.client_large, places.client_small);
             return Err(format!(
                 "rates: a load of {load} passes the {most} requests that the client has places for, {large} large and {small} small"
             ));
         }
-        let puts = u64::from(host.owner.put.puts);
-        let retired_units = puts * charges.capped;
-        let entries = (shape.keys)
-            .checked_add(puts + retired_units / charges.least + 1)
+        let (puts, marks) = (u64::from(host.owner.put.puts), host.marks);
+        let kept = (marks.retired_units / charges.least).checked_add(marks.min_free_slots as u64);
+        let entries = kept
+            .and_then(|kept| shape.keys.checked_add(puts)?.checked_add(kept))
             .and_then(|slots| u32::try_from(slots).ok())
             .ok_or("keys: the pool's slots")?;
         let slots = passes.max(MIN_SLOTS as u32);
@@ -369,21 +437,66 @@ impl Plan {
         let resident = (residents.iter().zip(&charges.classes))
             .map(|(&keys, &units)| u128::from(keys) * u128::from(units))
             .sum::<u128>();
-        let low = low_units(retired_units, places, (charges.capped, host.small_units));
+        let low = marks.low_units;
         let free = u128::from(payload).saturating_sub(resident);
         let placeable = free - free % u128::from(charges.first);
         if placeable < u128::from(low) {
             return Err(format!(
-                "keys: beside the population's {resident} units the payload's {payload} leave {placeable} placeable, under the watermark's {low}"
+                "keys: beside the population's {resident} units the payload's {payload} leave {placeable} placeable, under the low mark's {low}"
             ));
         }
         Ok(Self {
+            endpoint: host.owner,
             host,
             limits: asked.limits,
             layout,
-            retired_units,
-            low_units: low,
+            cased: false,
         })
+    }
+
+    /// The host's side of the plan, which reads as its [`Answers`].
+    pub(super) fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// The endpoint that the tenure's owner starts with: the host's, but for a member that a case gave the plan.
+    pub(super) fn endpoint(&self) -> OwnerConfig {
+        self.endpoint
+    }
+
+    /// The most requests that the one client keeps in flight over this plan ([`Answers::flights`]).
+    pub(super) fn flights(&self) -> u32 {
+        self.host.flights
+    }
+
+    /// The limits of the driver that the plan was asked at.
+    pub(super) fn limits(&self) -> ReservationLimits {
+        self.limits
+    }
+
+    /// The volume record's layout.
+    pub(super) fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// This plan with `member` as a case gives it, for the cases alone: it compiles in a test's build and in no other, and no
+    /// command of a measure calls it. The host's side stays what the form answered, and the plan is marked, so
+    /// [`Plan::stated`] refuses it: no record of a run states an owner or a layout that a case made. A get's window is only
+    /// ever narrowed, since the arena holds the packets of the host's own.
+    #[cfg(test)]
+    pub(super) fn cased(&self, member: Cased) -> Self {
+        let mut plan = self.clone();
+        match member {
+            Cased::WaitOfSevenSeconds => plan.endpoint.serve.max_wait_us = 7_000_000,
+            Cased::WaitOfNineMillis => plan.endpoint.serve.max_wait_us = 9_000,
+            Cased::GetWindowOfSixteen => {
+                plan.endpoint.caps.window = plan.endpoint.caps.window.min(16);
+            }
+            Cased::BatchOfNone => plan.endpoint.batch = 0,
+            Cased::PrefixOfThirtyTwo => plan.layout.units = 32,
+        }
+        plan.cased = true;
+        plan
     }
 
     /// The shape that the plan runs, which its rig is built from.
@@ -394,10 +507,21 @@ impl Plan {
     /// What a record of the rows of `front` states, where `front` is the one that played them. The load is the limit that
     /// `front` runs under, and no call gives a load without a front. The rest is what the plan was asked for and what the
     /// tenure's owner runs at: the endpoint, the pool and the attach that [`tenure`](super::tenure::tenure) starts from this
-    /// plan, so it holds ahead of the tenure and while it serves.
-    pub(super) fn stated(&self, front: &Front<'_>) -> Stated {
-        let (host, owner) = (&self.host, &self.host.owner);
-        Stated {
+    /// plan, so it holds ahead of the tenure and while it serves. A caller that publishes the samples of a run or writes its
+    /// record asks this ahead of either, so that a refusal here leaves nothing published.
+    ///
+    /// # Errors
+    ///
+    /// A plan that a case gave a member of its own: its owner or its layout is no host's, and no record of a run states it.
+    pub(super) fn stated(&self, front: &Front<'_>) -> Result<Stated, String> {
+        if self.cased {
+            return Err(
+                "plan: a case made a member of this plan, and no record of a run states it"
+                    .to_owned(),
+            );
+        }
+        let (host, owner) = (&self.host, &self.endpoint);
+        Ok(Stated {
             rates: host.rates,
             load: front.flights(),
             places: host.places,
@@ -412,7 +536,8 @@ impl Plan {
             write_share: host.write_share,
             open_writes: host.open_writes,
             depth: host.shape.values().table_depth,
-        }
+            table: host.table,
+        })
     }
 
     /// The arena of a rig for this plan, on `platform`: a case's on a heap and a device's on huge pages. The plan asks for
@@ -563,9 +688,8 @@ impl Plan {
             .map_err(|error| format!("attach: {error:?}"))
     }
 
-    /// The storage of one tenure. Its watermarks keep the free units that the owner's start asks for the PUTs in flight
-    /// beside the retired allowance. Its recovery helpers take the CPUs that the host's side of the plan leaves them, and its
-    /// recovery that side's share of the volume's bytes.
+    /// The storage of one tenure. Its marks are those of the host's side of the plan, as they stand there. Its recovery
+    /// helpers take the CPUs that the host's side leaves them, and its recovery that side's share of the volume's bytes.
     ///
     /// # Errors
     ///
@@ -578,8 +702,7 @@ impl Plan {
         let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots, &values);
         volume.record.chunk_len = CHUNK_LEN;
         volume.reserve_units = RESERVE_UNITS;
-        let (low, retired) = (self.low_units, self.retired_units);
-        volume.maintenance = Some(host_form::watermarks(low, retired));
+        volume.maintenance = Some(self.host.marks);
         if let Some(share) = self.host.recovery_io {
             volume.recovery.io = share;
         }
@@ -587,10 +710,7 @@ impl Plan {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        let (puts, requests) = (
-            self.host.owner.put.puts as usize,
-            self.host.requests as usize,
-        );
+        let (puts, requests) = (self.endpoint.put.puts as usize, self.host.requests as usize);
         let (metadata_cap, body_cap) = caps(&shape.classes);
         let config = StorageConfig {
             page_size: 4096,

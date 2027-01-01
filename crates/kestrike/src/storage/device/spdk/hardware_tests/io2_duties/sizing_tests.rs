@@ -1,14 +1,16 @@
 //! The plan of a duties' tenure: at the workload's sizes, at the bounds of what it takes, and against a rig.
 
-use super::super::TICK;
 use super::super::cell::binding::filtered;
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{CellRig, Shape, cpus_of};
 use super::super::cell::shape::{Planner, Record, Values};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::{BOUNDS, WINDOW_US};
+use super::client::Objects;
+use super::client_tests::SEED;
+use super::front::Front;
 use super::host_form;
-use super::sizing::{Asked, Journal, Places, Plan, RECORD};
+use super::sizing::{Asked, Cased, Journal, Plan, RECORD, Seats};
 use super::tenure::{capturing, timed};
 use super::tenure_tests::limits;
 use crate::failover::records::delta_blocks;
@@ -17,16 +19,73 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{
-    BufferConfig, CpuSet, Decision, HugepageSize, IO_UNIT, NodeMask, PoolKind, PoolSpec,
-    ReservationLimits, TickConfig, WorkBudget, test_volume_with,
+    BufferArena, BufferConfig, CpuSet, Decision, EngineBudget, HugepageSize, IO_UNIT, NodeMask,
+    PoolKind, PoolSpec, ReservationLimits, TickConfig, WorkBudget, test_volume_with,
 };
 
 /// What the module's cases state of their volume and driver: the two rates that a volume of the kind is provisioned at,
-/// 16,000 operations and 4,000 MiB a second, and the double's limits.
-pub(super) fn asked() -> Asked {
+/// 16,000 operations and 4,000 MiB a second, and the double's limits. They state no table of the host's, so a plan is
+/// seated as on a host that runs no other owner.
+pub(super) fn asked() -> Asked<'static> {
     Asked {
         rates: (16_000, 4_000 << 20),
         limits: limits(),
+        seats: None,
+    }
+}
+
+/// A host of a case's own: the kernel's state of its CPUs' memory nodes and of its memory, and a lock directory that no
+/// owner has entered, in a directory that goes with the value. A case that states a CPU pair seats it here, so that the
+/// pair's CPUs and nodes are the case's whatever the machine that runs it holds.
+pub(super) struct Tabled {
+    root: std::path::PathBuf,
+    pub(super) host: crate::bind::Host,
+    pub(super) locks: std::path::PathBuf,
+}
+
+impl Tabled {
+    /// A host that states the node of each CPU of `nodes` and 128 GiB of memory.
+    pub(super) fn on(nodes: &[(u32, &[u32])]) -> Self {
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("kestrike-io2-duties-case-{}-{made}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        for (node, cpus) in nodes {
+            for cpu in *cpus {
+                let entry = format!("sys/devices/system/cpu/cpu{cpu}/node{node}");
+                std::fs::create_dir_all(root.join(entry)).unwrap();
+            }
+        }
+        std::fs::create_dir_all(root.join("proc")).unwrap();
+        std::fs::write(root.join("proc/meminfo"), "MemTotal:       134217728 kB\n").unwrap();
+        let host = crate::bind::Host {
+            sys: root.join("sys"),
+            proc: root.join("proc"),
+            ..crate::bind::Host::system()
+        };
+        Self {
+            locks: root.join("locks"),
+            root,
+            host,
+        }
+    }
+
+    /// What [`asked`] states, over this host's table.
+    pub(super) fn asked(&self) -> Asked<'_> {
+        Asked {
+            seats: Some(Seats {
+                host: &self.host,
+                locks: &self.locks,
+                controller: None,
+            }),
+            ..asked()
+        }
+    }
+}
+
+impl Drop for Tabled {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -40,47 +99,35 @@ impl Plan {
     ) -> Result<Self, String> {
         Self::over(shape, residents, fills, passes, &asked())
     }
+}
 
-    /// This plan with `member` of its shape's record at `value`, whatever the host's side of it states there. A rig of the
-    /// shape then polls as the cell does for a record that no host planned, and the plan states that poll.
-    pub(super) fn restated(&self, member: &str, value: u32) -> Self {
-        let mut record = self.shape().record.as_ref().unwrap().json();
-        record[member] = value.into();
-        // The record's own digest and the pools' counts, which the arena states, are no members of the form that is read.
-        let members = record.as_object_mut().unwrap();
-        members.retain(|name, _| name != "sha256" && !name.ends_with("_buffers"));
-        let mut plan = self.clone();
-        plan.host.shape.record = Some(Record::parse(record.to_string().as_bytes()).unwrap());
-        plan.host.poll = TICK;
-        plan
-    }
+/// The arena of a rig that differs from the one that `plan` asks: each pool of the plan as `change` gives it, on the memory
+/// nodes and the huge pages that the plan has. A case cannot give a plan other pools, so it builds the rig that differs.
+pub(super) fn repooled(
+    plan: &Plan,
+    change: impl Fn(PoolSpec) -> PoolSpec,
+) -> BufferArena<TestPlatform> {
+    let nodes: Vec<usize> = plan.host().arena.nodes().nodes().collect();
+    relaid(plan, &nodes, plan.host().arena.hugepage(), change)
+}
 
-    /// This plan with each pool of its arena as `change` gives it, where the plan has such a pool, on the memory nodes and the
-    /// huge pages that it has.
-    pub(super) fn repooled(&self, change: impl Fn(PoolSpec) -> PoolSpec) -> Self {
-        let nodes: Vec<usize> = self.host.arena.nodes().nodes().collect();
-        self.relaid(&nodes, self.host.arena.hugepage(), change)
-    }
-
-    /// This plan with its arena on the memory nodes `nodes`, on huge pages of the size `hugepage`, and with each pool as
-    /// `change` gives it.
-    pub(super) fn relaid(
-        &self,
-        nodes: &[usize],
-        hugepage: HugepageSize,
-        change: impl Fn(PoolSpec) -> PoolSpec,
-    ) -> Self {
-        let pools = PoolKind::ALL.map(|kind| self.host.arena.pool(kind));
-        let pools = pools.into_iter().filter(|pool| pool.count > 0).map(change);
-        let config = BufferConfig {
-            hugepage,
-            nodes: NodeMask::from_nodes(nodes).unwrap(),
-            pools: &pools.collect::<Vec<_>>(),
-        };
-        let mut plan = self.clone();
-        plan.host.arena = config.validate().unwrap();
-        plan
-    }
+/// The arena of a rig on the memory nodes `nodes`, on huge pages of the size `hugepage`, and with each pool of `plan` as
+/// `change` gives it.
+pub(super) fn relaid(
+    plan: &Plan,
+    nodes: &[usize],
+    hugepage: HugepageSize,
+    change: impl Fn(PoolSpec) -> PoolSpec,
+) -> BufferArena<TestPlatform> {
+    let pools = PoolKind::ALL.map(|kind| plan.host().arena.pool(kind));
+    let pools = pools.into_iter().filter(|pool| pool.count > 0).map(change);
+    let config = BufferConfig {
+        hugepage,
+        nodes: NodeMask::from_nodes(nodes).unwrap(),
+        pools: &pools.collect::<Vec<_>>(),
+    };
+    let (config, platform) = (config.validate().unwrap(), TestPlatform::heap(4096));
+    BufferArena::initialize(&config, platform, &mut EngineBudget::new(usize::MAX)).unwrap()
 }
 
 /// `shape` as the host's side of its plan runs it, for a rig that a case builds ahead of its plan.
@@ -104,10 +151,10 @@ pub(super) fn hosted(shape: &Shape, residents: &[u64]) -> Shape {
 /// refused: 11 large places and 116 small ones in this tree, and in the start commit's the eight of the load, with no small
 /// place apart.
 ///
-/// The low watermark is the floor that the owner asks for its places. This tree's 23 large places and 233 small ones charge
-/// a largest object of 59 units for each of the first and 4 units for each of the second, 1,357 and 932, beside an allowance
-/// of 256 largest objects, 15,104, and the reserve of one: 17,394. The start commit's eight charge 472 and an allowance of
-/// as much: 945.
+/// The storage maintains under the marks of the host's side of the plan, all of them as they stand there, and the pool
+/// holds the slots that those marks ask beside the keys. Which marks a tree's host gives is its form's to show: the start
+/// commit's eight PUTs charge a largest object of 59 units each, 472, beside an allowance of as much and the reserve of
+/// one, 945, and this tree's form has a case of the host's own marks.
 #[test]
 fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_the_duties_admit() {
     const POPULATION: u64 = 600_000;
@@ -129,27 +176,31 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     };
     let fills = shape.keys + MISSES;
     let plan = Plan::new(&shape, &[shape.keys / 4; 4], fills, PASSES).unwrap();
-    assert_eq!(plan.layout.check_floor(), Ok(()));
-    assert_eq!(plan.layout.slots, PASSES);
+    let layout = plan.layout();
+    assert_eq!(layout.check_floor(), Ok(()));
+    assert_eq!(layout.slots, PASSES);
     // Two reserved steps of 64 blocks with a margin of 32 each, and 64 uncertified blocks.
-    assert!(delta_blocks(&plan.layout) >= fills + 256);
+    assert!(delta_blocks(&layout) >= fills + 256);
     // The classes' mean of 68,291.5 bytes, and two units an object for its header and its last unit's rest.
-    let payload = shape.payload(&plan.layout).unwrap() as u64;
+    let payload = shape.payload(&layout).unwrap() as u64;
     assert!(payload / shape.keys >= 68_292 + 2 * IO_UNIT as u64);
-    let config = plan.host.owner;
-    let places = plan.host.places;
-    let (shares, mark) = match places.small {
-        0 => ((8, 0), 945),
-        _ => ((11, 116), 17_394),
+    let config = plan.endpoint();
+    let places = plan.host().places;
+    let (shares, fixture) = match places.small {
+        0 => ((8, 0), Some(945)),
+        _ => ((11, 116), None),
     };
     let held = (places.client_large, places.client_small);
     assert_eq!(held, shares, "the client's large and small places");
-    assert_eq!((shape.concurrency, places.flights()), (8, shares.0));
+    assert_eq!((shape.concurrency, plan.flights()), (8, shares.0));
     assert!(config.caps.slots > config.put.peer_puts, "{config:?}");
 
     let storage = plan.storage().unwrap();
     let marks = storage.floor_terms().unwrap().marks.unwrap();
-    assert_eq!(marks.low_units, mark, "the low watermark");
+    assert_eq!(marks, plan.host().marks, "the marks of the host's side");
+    if let Some(low) = fixture {
+        assert_eq!(marks.low_units, low, "the start commit's low mark");
+    }
     let (reads, values) = (
         (storage.read_ops, storage.read_commands),
         plan.shape().values(),
@@ -162,14 +213,12 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
             "{class:?}: {decision:?}"
         );
     }
-    // The largest object charges 59 units and the smallest 2, and the allowance holds a largest one for each PUT.
+    // The smallest object charges 2 units, and the pool holds one of them for each 2 units of the retired allowance beside
+    // the keys, the PUTs and the free slots that the marks keep.
     let slots = storage.pool().records().len();
     let puts = u64::from(config.put.puts);
-    let retired = puts * 59 / 2;
-    assert!(
-        slots as u64 > shape.keys + puts + retired,
-        "{slots} pool slots"
-    );
+    let kept = marks.retired_units / 2 + marks.min_free_slots as u64;
+    assert_eq!(slots as u64, shape.keys + puts + kept, "the pool's slots");
     let policy = plan.policy(0).unwrap();
     let admitted = policy.n_max().min(policy.slot_bound());
     let admitted = admitted.min(policy.side_cap().entries);
@@ -256,22 +305,31 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
         statement(libc::BPF_RET, 0, invalid),
     ];
     let pair = cpus_of(Ok(CpuSet::from_cpus(&[3, 7, 11]).unwrap()), Ok(7)).unwrap();
-    let recovery = |cpus| {
+    // The pair's three CPUs stand on node 0 of the case's own host, whatever the machine holds.
+    let tabled = Tabled::on(&[(0, &[3, 7, 11])]);
+    let recovery = |cpus: Option<_>| {
         let shape = small(24, &[(48, 241_011)], RECORD)?;
-        let plan = Plan::new(&Shape { cpus, ..shape }, &[24], 24, 8)?;
+        let asked = match cpus {
+            Some(_) => tabled.asked(),
+            None => asked(),
+        };
+        let plan = Plan::over(&Shape { cpus, ..shape }, &[24], 24, 8, &asked)?;
         let mut beside = plan.storage()?.recovery.cpus;
-        for &cpu in &plan.host.checks {
+        for &cpu in &plan.host().checks {
             assert!(!beside.contains(cpu), "a helper on the CPU of the checks");
             beside.insert(cpu);
         }
         Ok::<_, String>(beside)
     };
-    let filtered = std::thread::spawn(move || {
-        filtered(&filter);
-        let read = CpuSet::current().map_err(|error| error.raw_os_error());
-        (read, recovery(Some(pair)), recovery(None))
+    let filtered = std::thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            filtered(&filter);
+            let read = CpuSet::current().map_err(|error| error.raw_os_error());
+            (read, recovery(Some(pair)), recovery(None))
+        });
+        filtered.join().unwrap()
     });
-    let (read, paired, unpaired) = filtered.join().unwrap();
+    let (read, paired, unpaired) = filtered;
     assert_eq!(read, Err(Some(libc::EINVAL)), "premise: the filter answers");
     assert_eq!(paired, Ok(CpuSet::from_cpus(&[3, 11]).unwrap()));
     let why = unpaired.expect_err("a shape with no pair needs the affinity");
@@ -288,21 +346,20 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
 ///
 /// The case states a volume of 6,000 operations and 1,500 MiB a second, for which the host plans 8 PUTs, 4 of them the
 /// client's. The start commit's form plans as many as the load has. So the case takes a load of 4 on the one tree and of 8
-/// on the other, and its figures are one set for both.
+/// on the other.
 ///
 /// - One extent takes 253,952 bytes of an object, metadata and body together, and one byte more is refused.
 /// - Resident counts that do not sum to the shape's keys, or are not one for each class, are refused.
 /// - An object of 241,059 bytes charges 59 units: 58 full ones hold 237,568 bytes, and the rest and the header take one
-///   more. 260 of them charge 15,340, and the journal takes 516: a block for each of the 260 fills and margins of 256.
-///   Those fit. The low watermark, one unit and twice the 8 PUTs' 472, takes 945 beside them and passes the volume.
+///   more. 260 of them charge 15,340 of the volume's 16,384 units, and what the prefix leaves beside them holds no low mark
+///   of either tree.
 /// - The prefix of the largest pass count passes the volume.
-/// - Two classes take 59 units and 2 an object, and the watermark stands at 945 as above. The prefix takes the slots'
-///   161 units, a block for each fill and margins of 256, rounded up to four: 892 of the volume's 16,384 at 475 keys,
-///   which leave 15,492, and 888 at 470, which leave 15,496. At 475 keys, 237 large and 238 small objects charge 14,459
-///   and leave 1,033 free, 17 whole charges of 59, 1,003 units. One key moved to the large class charges 14,516 and
-///   leaves 976, which pass the watermark as they stand and hold 16 whole charges, 944 units, one under it. At 470 keys
-///   two even halves charge 14,335 and fit, and 260 large objects beside 210 small ones charge 15,760, past the payload.
-///   The classes' mean would take both mixes of 475 keys, and both of 470.
+/// - Two classes take 59 units and 2 an object. Over 475 keys the layout is one for every mix of the two, so the payload is
+///   one figure, and each key that moves to the large class charges 57 units more. The free units count in whole charges of
+///   59. A plan takes a mix where they reach the low mark that its storage maintains under, which is the mark of the host's
+///   side, and refuses the next mix with both figures. The case works the last mix out itself from the payload and that
+///   mark, so a plan that held its population to another mark than its storage's, or counted the free units otherwise,
+///   has another last mix and fails here.
 #[test]
 fn a_plan_refuses_what_it_cannot_hold() {
     let asked = Asked {
@@ -318,7 +375,7 @@ fn a_plan_refuses_what_it_cannot_hold() {
     };
     let puts = |load| {
         let shape = shaped(load, 24, &[(64, 253_888)])?;
-        Plan::over(&shape, &[24], 24, 8, &asked).map(|plan| plan.host.owner.put.puts)
+        Plan::over(&shape, &[24], 24, 8, &asked).map(|plan| plan.endpoint().put.puts)
     };
     let load = [4, 8].into_iter().find(|&load| puts(load) == Ok(8));
     let load = load.expect("premise: 8 PUTs");
@@ -334,21 +391,33 @@ fn a_plan_refuses_what_it_cannot_hold() {
         let why = refused.expect_err(named);
         assert!(why.contains(named), "{why}");
     }
-    let mixed = |keys, residents: &[u64]| {
-        let shape = shaped(load, keys, &[(48, 241_011), (0, 8076)])?;
-        Plan::over(&shape, residents, keys, 8, &asked).map(drop)
+    let mixed = |residents: &[u64]| {
+        let shape = shaped(load, 475, &[(48, 241_011), (0, 8076)])?;
+        Plan::over(&shape, residents, 475, 8, &asked)
     };
-    let filled = |resident, payload, placeable| {
-        Err(format!(
-            "keys: beside the population's {resident} units the payload's {payload} leave {placeable} placeable, under the watermark's 945"
-        ))
+    let small_alone = mixed(&[0, 475]).expect("premise: 475 small objects fit");
+    let marks = small_alone.storage().unwrap().floor_terms().unwrap();
+    let low = marks.marks.unwrap().low_units;
+    let layout = small_alone.layout();
+    let payload = (small_alone.shape().payload(&layout).unwrap() / IO_UNIT) as u64;
+    let resident = |large: u64| 59 * large + 2 * (475 - large);
+    let placeable = |large: u64| {
+        let free = payload.saturating_sub(resident(large));
+        free - free % 59
     };
-    assert_eq!(mixed(475, &[237, 238]), Ok(()));
-    assert_eq!(mixed(475, &[238, 237]), filled(14_516, 15_492, 944));
-    assert_eq!(mixed(470, &[235, 235]), Ok(()));
-    assert_eq!(mixed(470, &[260, 210]), filled(15_760, 15_496, 0));
-    for residents in [&[470][..], &[235, 234]] {
-        let why = mixed(470, residents).expect_err("counts that are not the shape's");
+    let last = (0..475).rev().find(|&large| placeable(large) >= low);
+    let last = last.expect("premise: a mix fits");
+    assert!(placeable(last + 1) < low, "premise: the next mix does not");
+    assert_eq!(mixed(&[last, 475 - last]).map(drop), Ok(()), "{last} large");
+    let why = format!(
+        "keys: beside the population's {} units the payload's {payload} leave {} placeable, under the low mark's {low}",
+        resident(last + 1),
+        placeable(last + 1)
+    );
+    assert_eq!(mixed(&[last + 1, 474 - last]).map(drop), Err(why));
+    for residents in [&[475][..], &[237, 237]] {
+        let why = mixed(residents).map(drop);
+        let why = why.expect_err("counts that are not the shape's");
         assert!(why.starts_with("residents: "), "{why}");
     }
 }
@@ -377,39 +446,30 @@ fn a_plan_refuses_a_shape_over_which_no_front_plays_a_row() {
     }
 }
 
-/// The requests that the one client keeps in flight are held to the lesser of its two shares, with each figure of the case's
-/// own. An owner that sets no small place apart has one share. A small share of none beside small places holds the client to
-/// none.
+/// A plan's storage takes the members of its record that the fixture's volume and the rows above hold at one value, the
+/// read-ahead and the metadata commands. The record is the one that the plan runs: the host's, where the tree's host plans
+/// an owner, and the shape's own otherwise, which the case gives one read-ahead buffer and two metadata commands. A plan of
+/// zero passes holds the least three checkpoint slots.
 #[test]
-fn a_client_s_flights_are_held_to_the_lesser_of_its_two_shares() {
-    for (small, client_small, flights) in [(0, 0, 11), (233, 116, 11), (8, 4, 4), (1, 0, 0)] {
-        let places = Places {
-            large: 23,
-            small,
-            client_large: 11,
-            client_small,
-        };
-        assert_eq!(places.flights(), flights, "{places:?}");
+fn a_plan_s_storage_takes_its_record_s_members_and_its_layout_the_least_slots() {
+    let record = RECORD.replace(r#""read_ahead":0"#, r#""read_ahead":1"#);
+    let record = record.replace(r#""metadata_commands":1"#, r#""metadata_commands":2"#);
+    let shape = small(24, &[(48, 241_011)], &record).unwrap();
+    assert_eq!(shape.values().read_ahead, 1, "premise: the case's record");
+    let plan = Plan::new(&shape, &[24], 24, 0).unwrap();
+    assert_eq!(plan.layout().slots, 3);
+    let (storage, values) = (plan.storage().unwrap(), plan.shape().values());
+    let taken = (storage.read_ahead, storage.metadata_commands);
+    assert_eq!(taken, (values.read_ahead, values.metadata_commands));
+    if plan.host().rates.is_none() {
+        assert_eq!(taken, (1, 2), "the shape's own record");
     }
 }
 
-/// A plan's storage takes the members of its record that the fixture's volume and the rows above hold at one value, here
-/// one read-ahead buffer and two metadata commands. A plan of zero passes holds the least three checkpoint slots.
-#[test]
-fn a_plan_s_storage_takes_its_record_s_members_and_its_layout_the_least_slots() {
-    let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
-    let planned = Plan::new(&shape, &[24], 24, 0).unwrap();
-    assert_eq!(planned.layout.slots, 3);
-    let plan = planned.restated("read_ahead", 1);
-    let plan = plan.restated("metadata_commands", 2);
-    let storage = plan.storage().unwrap();
-    assert_eq!((storage.read_ahead, storage.metadata_commands), (1, 2));
-}
-
-/// A rig is held to the plan in each figure by itself, ahead of any store or driver. A plan of 4 reads and 1 metadata
-/// command leaves a write one slot of a table of 8 beside 2 reservation commands, and the burst of a record that no host
-/// plans is 8. So a record of that depth is carried by a rig of it, and one that states the plan's own depth is not. A
-/// Report of 63 registrants takes 64 bytes and 64 for each, 4,160, past the reservation buffer's 4,096.
+/// A rig is held to the plan in each figure by itself, ahead of any store or driver: a command table of another depth than
+/// the record's, response buffers of half the length, and a driver whose Report passes the reservation buffer. A Report of
+/// 63 registrants takes 64 bytes and 64 for each, 4,160, past the buffer's 4,096. A case cannot give a plan another record
+/// or other pools, so each arm builds the rig that differs.
 ///
 /// Buffers that another holder has refuse the rig where a step of the open needs them. One response buffer or one packet
 /// refuses it at the plan's own check: the owner's start asks for every response buffer, and the owner would receive into
@@ -423,50 +483,35 @@ fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs(
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let planner = Sim::shaped(&arena, plan.shape()).planner();
-    let carried = |plan: &Plan, planner: &Planner, arena, limits| {
-        plan.carried((shape.bytes, planner), arena, limits)
+    let carried =
+        |planner: &Planner, arena, limits| plan.carried((shape.bytes, planner), arena, limits);
+    assert_eq!(carried(&planner, &arena, limits()), Ok(()));
+    let shallow = Planner {
+        table_depth: planner.table_depth - 1,
+        ..Sim::shaped(&arena, plan.shape()).planner()
     };
-    assert_eq!(carried(&plan, &planner, &arena, limits()), Ok(()));
-    let few = plan.restated("read_commands", 4);
-    let eight = few.restated("table_depth", 8);
-    let shallow = Sim::shaped(&arena, eight.shape()).planner();
-    assert_eq!(carried(&eight, &shallow, &arena, limits()), Ok(()));
-
     let halved = |pool: PoolSpec| PoolSpec {
         buffer_len: pool.buffer_len / 2,
         ..pool
     };
-    let halves = plan.repooled(|pool| match pool.kind {
+    let halves = repooled(&plan, |pool| match pool.kind {
         PoolKind::ReadResponse => halved(pool),
         _ => pool,
     });
-    let halves = halves.arena(TestPlatform::heap(4096)).unwrap();
-    let half = halved(plan.host.arena.pool(PoolKind::ReadResponse));
-    let cells = plan.repooled(|pool| match pool.kind {
-        PoolKind::Maintenance => PoolSpec {
-            count: pool.count + 1,
-            ..pool
-        },
-        _ => pool,
-    });
-    let cell = cells.host.arena.pool(PoolKind::Maintenance);
+    let half = halved(plan.host().arena.pool(PoolKind::ReadResponse));
     let crowd = ReservationLimits::new(63, 2, WINDOW_US / 2, WINDOW_US / 2).unwrap();
     let depth = plan.shape().values().table_depth;
     for (refused, named) in [
         (
-            carried(&few, &shallow, &arena, limits()),
-            format!("table depth: 8 where the shape's record states {depth}"),
+            carried(&shallow, &arena, limits()),
+            format!("table depth: {} ", depth - 1),
         ),
         (
-            carried(&plan, &planner, &halves, limits()),
+            carried(&planner, &halves, limits()),
             format!("the rig holds {half:?}"),
         ),
         (
-            carried(&cells, &planner, &arena, limits()),
-            format!("the plan asks {cell:?}"),
-        ),
-        (
-            carried(&plan, &planner, &arena, crowd),
+            carried(&planner, &arena, crowd),
             "a Report of 4160 bytes".to_owned(),
         ),
     ] {
@@ -475,10 +520,10 @@ fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs(
     }
     let storage = plan.storage().unwrap();
     let taken = || {
-        carried(&plan, &planner, &arena, limits())?;
+        carried(&planner, &arena, limits())?;
         plan.attachable(&storage, &arena, (&planner, limits()))
     };
-    let count = |kind| plan.host.arena.pool(kind).count as usize;
+    let count = |kind| plan.host().arena.pool(kind).count as usize;
     let responses = count(PoolKind::ReadResponse);
     let short = format!("arena: {} of {responses} response ", responses - 1);
     let packets = count(PoolKind::PacketReceive);
@@ -525,7 +570,7 @@ fn a_rig_that_polls_otherwise_than_the_plan_states_is_refused() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let (storage, planned) = (plan.storage().unwrap(), plan.host.poll);
+    let (storage, planned) = (plan.storage().unwrap(), plan.host().poll);
     let changes: [fn(&mut TickConfig); 3] = [
         |poll| poll.submit_burst -= 1,
         |poll| poll.terminal_burst -= 1,
@@ -553,16 +598,15 @@ fn a_rig_that_polls_otherwise_than_the_plan_states_is_refused() {
 fn a_rig_with_one_buffer_more_than_the_plan_in_a_pool_is_refused() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let pools = PoolKind::ALL.map(|kind| plan.host.arena.pool(kind));
-    let packets = plan.host.arena.pool(PoolKind::PacketReceive).count;
+    let pools = PoolKind::ALL.map(|kind| plan.host().arena.pool(kind));
+    let packets = plan.host().arena.pool(PoolKind::PacketReceive).count;
     assert!(packets > 0, "premise: the plan states its packets");
     for asked in pools.into_iter().filter(|pool| pool.count > 0) {
         let held = PoolSpec {
             count: asked.count + 1,
             ..asked
         };
-        let more = plan.repooled(|pool| if pool == asked { held } else { pool });
-        let arena = more.arena(TestPlatform::heap(4096)).unwrap();
+        let arena = repooled(&plan, |pool| if pool == asked { held } else { pool });
         let planner = Sim::shaped(&arena, plan.shape()).planner();
         let carried = plan.carried((shape.bytes, &planner), &arena, limits());
         let why = format!("arena: the plan asks {asked:?}, and the rig holds {held:?}");
@@ -573,35 +617,28 @@ fn a_rig_with_one_buffer_more_than_the_plan_in_a_pool_is_refused() {
 /// A rig whose arena lies on other memory nodes than the plan's is refused with both sets of nodes, and so is one on huge
 /// pages of another size, where every pool of the arena is the plan's in count and length. The owner takes its buffers from
 /// the rig's arena, so on other nodes it would run at another distance from its memory than the plan's owner does, and no
-/// member of a record would show it. For the pages the case gives the plan the other size and keeps the rig's arena, since
-/// an arena on pages of 1 GiB takes a whole one. Each arena here is a heap, which takes the nodes and the page size as they
-/// are asked and places nothing by them, so the case is of the configuration alone.
-///
-/// A plan that a case gives other pools keeps the nodes that it had.
+/// member of a record would show it. Each arena here is a heap, which takes the nodes and the page size as they are asked
+/// and places nothing by them, so the case is of the configuration alone.
 #[test]
 fn a_rig_whose_arena_lies_elsewhere_or_on_other_pages_than_the_plan_s_is_refused() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let pages = plan.host.arena.hugepage();
+    let pages = plan.host().arena.hugepage();
     let others = match pages {
         HugepageSize::TwoMiB => HugepageSize::OneGiB,
         HugepageSize::OneGiB => HugepageSize::TwoMiB,
     };
-    let apart = plan.relaid(&[0, 1], pages, |pool| pool);
-    let resized = plan.relaid(&[0], others, |pool| pool);
-    let repooled = apart.repooled(|pool| pool).host.arena;
-    assert_eq!(repooled, apart.host.arena, "another place for other pools");
-    let [own, apart] = [&plan, &apart].map(|plan| plan.arena(TestPlatform::heap(4096)).unwrap());
+    let own = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let apart = relaid(&plan, &[0, 1], pages, |pool| pool);
+    let resized = relaid(&plan, &[0], others, |pool| pool);
     let planner = Sim::shaped(&own, plan.shape()).planner();
-    for (plan, arena, asked, held) in [
-        (&plan, &apart, (vec![0], pages), (vec![0, 1], pages)),
-        (&resized, &own, (vec![0], others), (vec![0], pages)),
-    ] {
+    for (arena, held) in [(&apart, (vec![0, 1], pages)), (&resized, (vec![0], others))] {
         for kind in PoolKind::ALL {
-            let pools = (arena.config().pool(kind), plan.host.arena.pool(kind));
+            let pools = (arena.config().pool(kind), plan.host().arena.pool(kind));
             assert_eq!(pools.0, pools.1, "premise: one set of pools");
         }
         let carried = plan.carried((shape.bytes, &planner), arena, limits());
+        let asked = (vec![0], pages);
         let why = format!(
             "arena: the plan asks nodes and pages of {asked:?}, and the rig holds {held:?}"
         );
@@ -609,51 +646,61 @@ fn a_rig_whose_arena_lies_elsewhere_or_on_other_pages_than_the_plan_s_is_refused
     }
 }
 
-/// Figures that every other check of the plan takes and that no attach does: a record with no read command, one that
-/// reads eight buffers ahead where the product's bound is seven, one whose buffers of 4,096 bytes hold no whole chunk of
-/// 8,192, in an arena of the same length, a tick with a zero field, which the plan states as well, and a budget of one byte.
-/// A driver whose Report has another deadline than the plan was asked at is refused too: the host's table was planned for
-/// the other one.
+/// Figures that every other check of the plan takes and that no attach does: a tick with a zero field and a budget of one
+/// byte. A driver whose Report has another deadline than the plan was asked at is refused too: the host's table was planned
+/// for the other one. A record that no attach takes, one with no read command or with eight buffers of read-ahead, is no
+/// plan's any more: the record is the host's side's, and no case gives a plan another.
 #[test]
 fn a_plan_s_dry_attach_refuses_what_no_attach_takes() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
-    let planned = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let dry = |plan: &Plan, change: fn(&mut Planner)| {
-        let arena = plan.arena(TestPlatform::heap(4096))?;
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let storage = plan.storage().unwrap();
+    let dry = |change: fn(&mut Planner), limits| {
         let mut planner = Sim::shaped(&arena, plan.shape()).planner();
-        change(&mut planner);
-        plan.carried((shape.bytes, &planner), &arena, limits())
+        plan.carried((shape.bytes, &planner), &arena, limits)
             .map_err(|why| format!("premise: {why}"))?;
-        plan.attachable(&plan.storage()?, &arena, (&planner, limits()))
+        change(&mut planner);
+        plan.attachable(&storage, &arena, (&planner, limits))
     };
-    assert_eq!(dry(&planned, |_| {}), Ok(()));
-    let short = planned.restated("buffer_bytes", 4096);
-    let short = short.repooled(|pool| match PoolKind::STORAGE.contains(&pool.kind) {
-        true => PoolSpec {
-            buffer_len: 4096,
-            ..pool
-        },
-        false => pool,
-    });
-    let mut other = planned.clone();
-    other.limits = ReservationLimits::new(8, 2, WINDOW_US / 4, WINDOW_US / 2).unwrap();
-    let mut idle = planned.clone();
-    idle.host.poll.validate_bytes = 0;
+    assert_eq!(dry(|_| {}, limits()), Ok(()));
+    let other = ReservationLimits::new(8, 2, WINDOW_US / 4, WINDOW_US / 2).unwrap();
     for (refused, named) in [
-        (dry(&other, |_| {}), "the plan was asked at "),
+        (dry(|_| {}, other), "the plan was asked at "),
         (
-            dry(&planned.restated("read_commands", 0), |_| {}),
-            "ReadCommands",
-        ),
-        (dry(&planned.restated("read_ahead", 8), |_| {}), "ReadAhead"),
-        (dry(&short, |_| {}), "ChunkLen"),
-        (
-            dry(&idle, |planner| planner.tick.validate_bytes = 0),
+            dry(|planner| planner.tick.validate_bytes = 0, limits()),
             "ZeroTickField",
         ),
-        (dry(&planned, |planner| planner.budget = 1), "attach: "),
+        (dry(|planner| planner.budget = 1, limits()), "attach: "),
     ] {
         let why = refused.expect_err(named);
         assert!(why.starts_with("attach: ") && why.contains(named), "{why}");
+    }
+}
+
+/// No record of a run states a plan that a case gave a member of its own. `Plan::stated` is the one call that gives what a
+/// record states, and it answers the plan that `over` made and refuses that plan behind each of the five members that a
+/// case can give it. A door that marked nothing, or a call that stated a marked plan, would let a record name an owner or
+/// a layout that no host plans as the host's.
+#[test]
+fn a_plan_that_a_case_gave_a_member_is_stated_by_no_record() {
+    let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let objects = Objects {
+        seed: SEED,
+        classes: &[],
+    };
+    let stated = |plan: &Plan| plan.stated(&Front::load(&[], objects, plan)).map(drop);
+    assert_eq!(stated(&plan), Ok(()));
+    for member in [
+        Cased::WaitOfSevenSeconds,
+        Cased::WaitOfNineMillis,
+        Cased::GetWindowOfSixteen,
+        Cased::BatchOfNone,
+        Cased::PrefixOfThirtyTwo,
+    ] {
+        let why = stated(&plan.cased(member)).expect_err("a case's plan");
+        let named = "plan: a case made a member of this plan, and no record of a run states it";
+        assert_eq!(why, named, "{member:?}");
     }
 }

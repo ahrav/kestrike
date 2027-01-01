@@ -542,7 +542,7 @@ where
     // the module is built in.
     let suffix = BOUNDS;
     let (arena, planner) = (rig.arena(), rig.planner());
-    let config = plan.host.owner;
+    let config = plan.endpoint();
     let storage = plan.storage().map_err(Cut::new)?;
     plan.attachable(&storage, arena, (&planner, limits))
         .map_err(Cut::new)?;
@@ -550,7 +550,7 @@ where
     let volume = VolumeId::new(&local.binding.volume).ok_or_else(|| Cut::new("binding: volume"))?;
     let instance =
         InstanceId::new(&local.binding.instance).ok_or_else(|| Cut::new("binding: instance"))?;
-    let receive = PacketPool::new(arena, PoolKind::PacketReceive, plan.host.reserve)
+    let receive = PacketPool::new(arena, PoolKind::PacketReceive, plan.host().reserve)
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
@@ -612,7 +612,7 @@ where
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout)?;
+    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout())?;
     let started = turns.own()?;
     turns.opened.set(Some(started));
     let recovered = crate::host::recover(
@@ -686,7 +686,7 @@ where
                         put: principals,
                     },
                 ),
-                &plan.host.checks,
+                &plan.host().checks,
                 transport,
                 &receive,
             ),
@@ -707,7 +707,7 @@ where
         // nothing until a serving turn shows it to the watch. It holds the payload writes, and a write of the journal or of a
         // checkpoint stands beside them.
         brought.map(|mut owner| {
-            host_form::bound_writes(&mut owner, plan.host.open_writes);
+            host_form::bound_writes(&mut owner, plan.host().open_writes);
             owner
         })
     };

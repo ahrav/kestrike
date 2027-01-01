@@ -16,7 +16,7 @@ use super::client_tests::{
 };
 use super::front::{Front, Tape, answered};
 use super::host_form;
-use super::sizing::{Plan, Stated};
+use super::sizing::{Cased, Plan, Stated};
 use crate::net::link::Net;
 use crate::net::{Header, KIND_AT, Kind, Status};
 
@@ -651,7 +651,7 @@ pub(super) fn stated(plan: &Plan) -> Stated {
         seed: SEED,
         classes: &[],
     };
-    plan.stated(&Front::load(&[], objects, plan))
+    plan.stated(&Front::load(&[], objects, plan)).unwrap()
 }
 
 /// A step of `front` whose readings all stand at `at`, and in which no request of a tape ends.
@@ -707,15 +707,12 @@ fn a_row_that_comes_due_while_a_step_sends_starts_in_that_step() {
 /// has a slot for each of them. None and one past that count are each a cut that starts nothing. The count is the plan's: in
 /// this tree the host gives the client half of the owner's large places, 11 of 23 at the case's rates, so a front bounded by
 /// the owner's own count would start more than its client may have there. In the start commit's tree both are the shape's
-/// concurrency. Where a plan states small places too and gives the client two of them, two is the count,
-/// however many large ones it has: a third flight could be a small fill with no place. A record of each front's rows states
+/// concurrency. A record of each front's rows states
 /// the limit that the front ran at, and not the plan's load of eight.
 #[test]
 fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
     let own = planned(&mixed(4));
-    let mut narrow = own.clone();
-    (narrow.host.places.small, narrow.host.places.client_small) = (4, 2);
-    for (plan, places) in [(&own, own.host.places.client_large), (&narrow, 2)] {
+    for (plan, places) in [(&own, own.host().places.client_large)] {
         standing_over(plan, &mut |client, mut at, objects| {
             let due = |flights: u32| (0..=u64::from(flights)).map(|key| get(0, key));
             for flights in [0, places + 1] {
@@ -737,7 +734,8 @@ fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
                 assert_eq!(step(&mut front, client, at), Ok(false));
                 let stands = (client.in_flight(), client.admitted());
                 assert_eq!(stands, (flights as usize, flights as usize));
-                assert_eq!(plan.stated(&front).load, flights, "the stated load");
+                let stated = plan.stated(&front).unwrap();
+                assert_eq!(stated.load, flights, "the stated load");
                 at += WAIT_US;
                 let end = &mut |_, _, _| Ok(());
                 client.turn(&mut || Some(at), end).unwrap();
@@ -1059,9 +1057,7 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);
     let rows: Vec<Row> = keys.map(|key| get(0, key)).collect();
-    let mut plan = planned(&mixed(36));
-    let window = &mut plan.host.owner.caps.window;
-    *window = 16.min(*window);
+    let plan = planned(&mixed(36)).cased(Cased::GetWindowOfSixteen);
     let left = played_over(&plan, LOAD, 36, std::slice::from_ref(&rows));
     let Stretch {
         begin_us, samples, ..

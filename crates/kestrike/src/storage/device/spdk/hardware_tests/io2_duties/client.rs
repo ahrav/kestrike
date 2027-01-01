@@ -161,7 +161,7 @@ impl Memory {
     ///
     /// The cut is that of [`config`], or it names an arena that does not map or the refused release board.
     pub(super) fn new(plan: &Plan) -> Result<Self, Cut> {
-        let (owner, places) = (&plan.host.owner, plan.host.places.flights());
+        let (owner, places) = (&plan.endpoint(), plan.flights());
         let config = config(owner, places)?;
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;

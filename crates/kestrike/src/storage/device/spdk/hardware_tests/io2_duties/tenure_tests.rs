@@ -16,8 +16,8 @@ use super::super::cell::sim::Sim;
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::client::{Flight, Objects};
 use super::client_tests::{SEED, frames, mixed, now_us, planned, request, watched_within};
-use super::sizing::{Plan, RECORD};
-use super::sizing_tests::{hosted, small};
+use super::sizing::{Cased, Plan, RECORD};
+use super::sizing_tests::{hosted, relaid, repooled, small};
 use super::tenure::{Adapter, LINKED, OWN, TICKS, journal, tenure, timed};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
@@ -299,7 +299,7 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
         let setup = owner_setup();
         let plan = Plan::new(&shape, &[24], 24, slots).unwrap();
         let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-        assert_eq!(plan.layout.slots, slots);
+        assert_eq!(plan.layout().slots, slots);
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(false);
         let (mut captures, mut bound) = (None, Bound::of(WAIT));
@@ -336,8 +336,8 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
 #[test]
 fn a_tenure_whose_duties_open_stopped_ends_as_a_fault() {
     let shape = shape();
-    let mut plan = Plan::new(&shape, &[24], 24, 3).unwrap();
-    plan.layout.units = 32;
+    let plan = Plan::new(&shape, &[24], 24, 3).unwrap();
+    let plan = plan.cased(Cased::PrefixOfThirtyTwo);
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     for (within, late) in [(WAIT, false), (Duration::ZERO, true)] {
         let setup = owner_setup();
@@ -640,8 +640,8 @@ fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
 /// - a thread that runs the lane itself, and one that runs a helper's job itself;
 /// - a cap of 32 MiB under a plan of 64 MiB;
 /// - a command table of 7, which the plan's reads, its metadata command and 2 reservation commands fill, a table of 8 that
-///   a third reservation command fills as well, and a table of 7 under the poll's burst, where a plan of 2 reads leaves a
-///   write 2 slots of it;
+///   a third reservation command fills as well, and a table one under the burst of the plan's poll, where a write has a
+///   slot of it;
 /// - the arena that the cell gives a shape with no record, whose pools are short of the plan's, the plan's arena with
 ///   response buffers of half the length, the plan's arena on one memory node more, and the plan's arena with one buffer
 ///   held;
@@ -674,8 +674,8 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let stop = AtomicBool::new(true);
-    let refused_by = |plan: &Plan, doubled: Doubled, arena, change: fn(&mut Sim<'_>)| {
-        let mut rig = Sim::shaped(arena, &shape);
+    let refused_by = |plan: &Plan, doubled: Doubled, arena, change: &dyn Fn(&mut Sim<'_>)| {
+        let mut rig = Sim::shaped(arena, plan.shape());
         change(&mut rig);
         let stood = (rig.contained, rig.attached());
         let records = owner_records(&setup);
@@ -687,7 +687,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
         cut
     };
     let refused = |doubled: Doubled, arena, change: fn(&mut Sim<'_>), named: &str| {
-        let cut = refused_by(&plan, doubled, arena, change);
+        let cut = refused_by(&plan, doubled, arena, &change);
         assert!(cut.what.starts_with(named), "{cut:?} for {named}");
     };
     let paired = Doubled {
@@ -753,7 +753,7 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     };
     refused(hasty, &arena, |_| {}, "limits: timeouts of ");
     refused(doubled(), &arena, |rig| rig.cap = Some(32 << 20), "bytes: ");
-    let (values, tick) = (shape.values(), Sim::shaped(&arena, &shape).planner().tick);
+    let values = shape.values();
     let beside = values.read_commands + values.metadata_commands;
     let filled = format!("table depth: 7 for {} commands ", beside + 2);
     refused(doubled(), &arena, |rig| rig.depth = 7, &filled);
@@ -763,10 +763,20 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     };
     let filled = format!("table depth: 8 for {} commands ", beside + 3);
     refused(three(), &arena, |rig| rig.depth = 8, &filled);
-    let few = plan.restated("read_commands", 2);
-    let burst = tick.submit_burst.max(tick.terminal_burst);
-    let burst = format!("table depth: 7 for 5 commands beside a write and a burst of {burst}");
-    let cut = refused_by(&few, doubled(), &arena, |rig| rig.depth = 7);
+    // A shape whose own record states 2 read commands. Where the tree's host plans the attach, its record takes that one's
+    // place, so the case reads the figures of the record that the plan runs and states none of them.
+    let few = RECORD.replace(r#""read_commands":4"#, r#""read_commands":2"#);
+    let few = small(24, &[(48, 241_011)], &few).unwrap();
+    let few = Plan::new(&few, &[24], 24, 8).unwrap();
+    let scant = few.arena(TestPlatform::heap(4096)).unwrap();
+    let (ran, poll) = (few.shape().values(), few.host().poll);
+    let burst = poll.submit_burst.max(poll.terminal_burst);
+    let under = u16::try_from(burst.min(u32::from(ran.table_depth)) - 1).unwrap();
+    let beside = ran.read_commands + ran.metadata_commands + 2;
+    assert!(beside < u32::from(under), "premise: a write has a slot");
+    let burst =
+        format!("table depth: {under} for {beside} commands beside a write and a burst of {burst}");
+    let cut = refused_by(&few, doubled(), &scant, &|rig| rig.depth = under);
     assert_eq!(cut, Cut::new(burst));
     let thin = Shape {
         record: None,
@@ -774,17 +784,15 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     };
     let thin = thin.arena(TestPlatform::heap(4096));
     refused(doubled(), &thin, |_| {}, "arena: the plan asks ");
-    let asked = plan.host.arena.pool(PoolKind::ReadResponse);
+    let asked = plan.host().arena.pool(PoolKind::ReadResponse);
     let held = PoolSpec {
         buffer_len: asked.buffer_len / 2,
         ..asked
     };
-    let short = plan.repooled(|pool| if pool == asked { held } else { pool });
-    let short = short.arena(TestPlatform::heap(4096)).unwrap();
+    let short = repooled(&plan, |pool| if pool == asked { held } else { pool });
     let lengths = format!("arena: the plan asks {asked:?}, and the rig holds {held:?}");
     refused(doubled(), &short, |_| {}, &lengths);
-    let apart = plan.relaid(&[0, 1], plan.host.arena.hugepage(), |pool| pool);
-    let apart = apart.arena(TestPlatform::heap(4096)).unwrap();
+    let apart = relaid(&plan, &[0, 1], plan.host().arena.hugepage(), |pool| pool);
     refused(doubled(), &apart, |_| {}, "arena: the plan asks nodes ");
     refused(three(), &arena, |_| {}, "arena: 3 commands ");
     let held = arena.pools().acquire(PoolKind::ReadResponse).unwrap();
@@ -793,9 +801,8 @@ fn a_tenure_refused_by_its_checks_makes_no_store_and_starts_no_driver() {
     refused(doubled(), &arena, |_| {}, &one);
     drop(held);
     refused(doubled(), &arena, |rig| rig.budget = 1, "attach: ");
-    let mut idle = plan.clone();
-    idle.host.owner.batch = 0;
-    let cut = refused_by(&idle, doubled(), &arena, |_| {});
+    let idle = plan.cased(Cased::BatchOfNone);
+    let cut = refused_by(&idle, doubled(), &arena, &|_| {});
     assert_eq!(cut, Cut::new("client: the initialization panicked"));
     let held = "the rig holds an earlier driver";
     refused(doubled(), &arena, |rig| rig.contained = 1, held);
@@ -1138,7 +1145,7 @@ fn a_tenure_s_volume_has_room_for_no_more_open_writes_than_the_plan_s_bound() {
         stop.store(calls >= 200, Ordering::Release);
     });
     assert_eq!(ended, Ok(Exit::Stopped));
-    let bound = plan.host.open_writes.map(|most| most as usize);
+    let bound = plan.host().open_writes.map(|most| most as usize);
     assert_eq!(most, bound, "the largest room of an idle volume");
 }
 
@@ -1159,7 +1166,7 @@ fn a_reading_of_the_journal_is_the_log_s_own_and_not_what_a_tenure_hands_over() 
         end: 2,
     };
     let identity = (Crc32c::detect(), Shard::new(1).unwrap());
-    let opened = storage.with_suffix(|log| log.open(identity, (limits, &plan.layout), suffix, 0));
+    let opened = storage.with_suffix(|log| log.open(identity, (limits, &plan.layout()), suffix, 0));
     assert_eq!(opened, Ok(true), "premise: the log opens");
     assert_eq!(journal(&storage), Some((7, 5)));
 }
