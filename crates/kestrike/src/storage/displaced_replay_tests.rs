@@ -897,9 +897,13 @@ impl Driver {
             if of.place.area != "block" || of.data.kind == "torn" {
                 continue;
             }
-            let (_, bytes) = self.attempt(of).ok_or("send")?;
+            let (unit, bytes) = self.attempt(of).ok_or("send")?;
             let first = &self.attempts[&(of.data.session, of.data.n)][0].1;
             named(&[
+                (
+                    "destination",
+                    *unit == self.layout.units - J + of.place.at as u64,
+                ),
                 ("attempt", bytes == first),
                 ("block", reads(&bytes[..], &of.data)),
             ])?;
@@ -1274,7 +1278,8 @@ fn a_driver_that_breaks_one_rule_fails_at_the_state_that_shows_it() {
 fn an_altered_displaced_trace_fails_at_the_state_and_the_quantity_it_changes() {
     let (room, slot) = ("room-at-the-late-success", "slot-behind-a-bad-end");
     let shut = "no-resend-behind-a-made-up-end";
-    let rows: [(&str, usize, &str, Edit); 24] = [
+    let over = "block-again-behind-a-takeover";
+    let rows: [(&str, usize, &str, Edit); 25] = [
         (room, 8, "capacity", |v| v["log"]["given"] = json!(2)),
         (room, 0, "room", |v| v["owner"]["phase"] = "closed".into()),
         (room, 16, "capacity", |v| {
@@ -1291,6 +1296,9 @@ fn an_altered_displaced_trace_fails_at_the_state_and_the_quantity_it_changes() {
         }),
         (room, 3, "block", |v| {
             v["disk"]["flying"]["#set"][0]["of"]["data"]["entry"]["version"] = json!(2);
+        }),
+        (over, 3, "destination", |v| {
+            v["disk"]["flying"]["#set"][0]["of"]["place"]["at"] = json!(1);
         }),
         (room, 3, "possible", |v| {
             v["work"]["possible"] = json!({ "#set": [2] });

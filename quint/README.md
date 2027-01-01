@@ -17864,8 +17864,9 @@ Behind each step the replay compares:
   `roomFor`, and whether the tenure still gains room with `turns`;
 - the head, the durable end, the count of queued blocks, and whether a block
   waits for a write;
-- the unit that each `take_within` gave: its LSN, session and record, and that
-  every attempt of one block holds the same bytes. A landing of the first
+- the unit that each `take_within` gave: its LSN, session and record, the journal
+  unit that its write goes to while the block is out, and that every attempt of one
+  block holds the same bytes. A landing of the first
   attempt behind the resend's success then changes no byte, and the model has
   no step for it;
 - the slots that the record can name, the slot that a pass would take

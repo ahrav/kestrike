@@ -3,8 +3,9 @@
 //!
 //! The step's read of the shard, its first page read and the write-back of its receipt are three steps of the model, and
 //! with its seal they are one call of `Reconciler::seal`; the first owner's attempt is one `Fresh::run`. The replay
-//! compares fence, entries, page version, generation, attempts and flips, and no boundary between the calls. That holds
-//! for the two compared histories alone.
+//! compares the page's fence, its count of entries and its version, the generation, the attempts and the flips, and no
+//! boundary between the calls. An owner's acquisition is compared at the end of its `Fresh::run`. That holds for the two
+//! compared histories alone.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
