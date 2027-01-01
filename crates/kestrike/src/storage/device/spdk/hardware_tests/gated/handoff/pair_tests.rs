@@ -3,6 +3,9 @@
 //!
 //! The simulated device belongs to one thread, so the two tenures run on it one behind the other, as they do on the pair.
 
+use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -15,7 +18,7 @@ use super::super::super::cell::channel::{Call, Replied, Reply};
 use super::super::super::cell::commands::{PATTERN, admitted_workload, own_euid};
 use super::super::super::cell::exercise::{
     Ended, Exercise, caused_end_record, end_record, ending, last_start, opening,
-    pending_end_record, record_name,
+    pending_end_record, record_name, start_record,
 };
 use super::super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
@@ -23,6 +26,7 @@ use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::rules::{Arm, Event};
+use super::super::super::cell::said::{Deferred, waiting};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
 use super::super::super::cell::units::{Live, Stopped as Ceased, Units, stop_exit, unit_name};
@@ -205,15 +209,9 @@ fn unlocked(read: Result<ShardRecord, String>) -> Result<Stored, String> {
     Ok((read?, Box::new(())))
 }
 
-/// `handoff` asked once more over the records of `cycle`, whose unit is gone, with `end` as the end record: its exit, and
-/// whether it printed. The owner's record states no end of the handoff ahead of it. Every record is final, so the command
-/// waits for none.
-pub(super) fn again(
-    cycle: &Cycle,
-    end: Option<&str>,
-    fault: Option<Instant>,
-    store: &dyn Fn(&Path) -> Result<Stored, String>,
-) -> (i32, bool) {
+/// Puts `end` at the name of the end record of `cycle`, or takes that record away, and the owner's record of the handoff
+/// back to one that states no end of it.
+fn unended(cycle: &Cycle, end: Option<&str>) {
     let name = record_name("end", 1);
     match end {
         Some(end) => state::publish(cycle.dir(), &name, end.as_bytes()).unwrap(),
@@ -224,6 +222,35 @@ pub(super) fn again(
         let own = line(&Handoff { left: None, ..own });
         state::publish(cycle.dir(), &record_name(HANDOFF, 1), own.as_bytes()).unwrap();
     }
+}
+
+/// `handoff` asked over the records of `cycle` as they stand, with the ask taken away: its exit, and whether it printed.
+/// The unit is listed until `gone`.
+fn asked_by(
+    cycle: &Cycle,
+    (fault, gone): (Option<Instant>, &AtomicBool),
+    store: &dyn Fn(&Path) -> Result<Stored, String>,
+    timing: Timing<'_>,
+) -> (i32, bool) {
+    let _ = std::fs::remove_file(cycle.dir().join(record_name(ASK, 1)));
+    let mut unit = Unit(unit_name(cycle.base(), 1), gone);
+    let by = (own_euid(), STANDBY, fault);
+    let mut out = Vec::new();
+    let seams: Seams<'_> = (&mut unit, store, &|_| ());
+    let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
+    (exit, !out.is_empty())
+}
+
+/// `handoff` asked once more over the records of `cycle`, whose unit is gone, with `end` as the end record: its exit, and
+/// whether it printed. The owner's record states no end of the handoff ahead of it. Every record is final, so the command
+/// waits for none.
+pub(super) fn again(
+    cycle: &Cycle,
+    end: Option<&str>,
+    fault: Option<Instant>,
+    store: &dyn Fn(&Path) -> Result<Stored, String>,
+) -> (i32, bool) {
+    unended(cycle, end);
     repeated(cycle, fault, store)
 }
 
@@ -233,51 +260,135 @@ pub(super) fn repeated(
     fault: Option<Instant>,
     store: &dyn Fn(&Path) -> Result<Stored, String>,
 ) -> (i32, bool) {
-    let _ = std::fs::remove_file(cycle.dir().join(record_name(ASK, 1)));
-    let gone = AtomicBool::new(true);
-    let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
     let timing: Timing<'_> = (&mut clock_us, &mut |_| panic!("a wait behind a gone unit"));
-    let by = (own_euid(), STANDBY, fault);
-    let mut out = Vec::new();
-    let seams: Seams<'_> = (&mut unit, store, &|_| ());
-    let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
-    (exit, !out.is_empty())
+    asked_by(cycle, (fault, &AtomicBool::new(true)), store, timing)
 }
 
-/// `handoff` of a landed transfer asked once more while the unit of `cycle` lives, with the ask taken away. No end record
-/// stands at its first look. The record `other` then takes the name, and the owner's own `clean` one replaces it ahead of
-/// the second look, at which the unit is gone.
+/// `handoff` asked once more while the unit of `cycle` lives. No end record stands at its first look. `other` stands at the
+/// second, and the owner's own end, `own`, at the third, at which the unit is gone.
 fn overwritten(
     cycle: &Cycle,
-    (other, clean): (&str, &str),
+    fault: Option<Instant>,
+    (other, own): (&str, &str),
     store: &dyn Fn(&Path) -> Result<Stored, String>,
 ) -> (i32, bool) {
-    std::fs::remove_file(cycle.dir().join(record_name(ASK, 1))).unwrap();
-    let ends = |end: &str| {
-        state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
-    };
-    let (gone, stood) = (AtomicBool::new(false), AtomicBool::new(false));
-    let look = |_: bool| {
-        if stood.load(Ordering::Acquire) {
-            ends(clean);
-            gone.store(true, Ordering::Release);
-        }
-    };
+    unended(cycle, None);
+    let (gone, mut ends) = (AtomicBool::new(false), [other, own].into_iter());
     let mut pause = |_: Duration| {
-        assert!(!stood.swap(true, Ordering::AcqRel), "one wait");
-        ends(other);
+        let end = ends.next().expect("a wait behind the owner's own end");
+        state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
+        gone.store(ends.len() == 0, Ordering::Release);
     };
-    let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
-    let mut out = Vec::new();
-    let exit = transfer(
-        &cycle.exercise,
-        (own_euid(), STANDBY, None),
-        (&mut unit, store, &look),
-        (&mut clock_us, &mut pause),
-        &mut out,
+    let ran = asked_by(cycle, (fault, &gone), store, (&mut clock_us, &mut pause));
+    assert_eq!(ends.len(), 0, "the looks at {other} and at {own}: {ran:?}");
+    ran
+}
+
+/// `handoff` asked again behind the transfer's end, or behind that of its fault, as the start's own launch, another one and
+/// none write it. An open record that names no launch takes the end of none alone, and one that names `a` takes that of `a`
+/// alone. Each other end is refused behind the unit's stop, by its words and by whose it is. While the unit runs it is no
+/// end of the start: the command waits behind it and takes the end of `a`.
+pub(super) fn ends_by_launch(
+    cycle: &Cycle,
+    fault: Option<Instant>,
+    store: &dyn Fn(&Path) -> Result<Stored, String>,
+) {
+    let under = |id: &str| Base {
+        launch: (!id.is_empty()).then(|| Launch {
+            id: id.repeat(32),
+            state: (1, 1),
+        }),
+        ..cycle.base().clone()
+    };
+    let end = |id: &str| match fault {
+        None => end_record(&under(id), 1, Ended::Clean),
+        Some(fault) => caused_end_record(&under(id), 1, fault.cause()).unwrap(),
+    };
+    let asks = |id: &str| {
+        let _said = Deferred::begin();
+        let ran = again(cycle, Some(&end(id)), fault, store);
+        (ran, waiting())
+    };
+    let taken = || ((0, true), Vec::new());
+    let refused = |whose: &str| {
+        let said = fault.map_or("status 0", |fault| fault.cause());
+        let road = "ended by another road than its transfer's";
+        let why = format!("cell: start 1 {road}: {said}, stated by {whose}");
+        ((1, false), vec![why])
+    };
+    let another = |id: &str| {
+        refused(&format!(
+            "another launch than the start's: {}",
+            id.repeat(32)
+        ))
+    };
+    assert_eq!(
+        ["", "a", "b"].map(asks),
+        [taken(), another("a"), another("b")],
+        "beside an open of no launch"
     );
-    assert!(stood.load(Ordering::Acquire), "the other end stood");
-    (exit, !out.is_empty())
+    let open = cycle.dir().join(record_name("open", 1));
+    let kept = std::fs::read_to_string(&open).unwrap();
+    let mut named: Value = serde_json::from_str(&kept).unwrap();
+    named["launch"] = "a".repeat(32).into();
+    std::fs::write(&open, format!("{named}\n")).unwrap();
+    let none = refused("no launch, and the start's open names one");
+    assert_eq!(
+        ["", "a", "b"].map(asks),
+        [none, taken(), another("b")],
+        "beside an open of `a`"
+    );
+    // A failed end with the cause that a fault asks for, and with one that no transfer leaves.
+    let cause = fault.map_or("Exit::Rerun(Unwound)", |fault| fault.cause());
+    for id in ["", "b"] {
+        let other = caused_end_record(&under(id), 1, cause).unwrap();
+        let ran = overwritten(cycle, fault, (&other, &end("a")), store);
+        assert_eq!(ran, (0, true), "{other}");
+    }
+    std::fs::write(open, kept).unwrap();
+}
+
+/// How often the file at `path` is opened for its data while `act` runs. An `O_PATH` pin is no such open.
+fn opens(path: &Path, act: impl FnOnce()) -> usize {
+    // SAFETY: `inotify_init1` takes flags alone.
+    let watch = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    assert!(watch >= 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: a nonnegative result is a new descriptor that no other value owns.
+    let watch = unsafe { OwnedFd::from_raw_fd(watch) };
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // The kernel joins equal events that follow each other, so the close between two opens is watched as well.
+    let events = libc::IN_OPEN | libc::IN_CLOSE;
+    // SAFETY: `name` is a NUL-terminated path that outlives the call, and `watch` is an open inotify descriptor.
+    let added = unsafe { libc::inotify_add_watch(watch.as_raw_fd(), name.as_ptr(), events) };
+    assert!(added >= 0, "{}", std::io::Error::last_os_error());
+    act();
+    let mut read = [0; 4096];
+    let length = std::io::Read::read(&mut std::fs::File::from(watch), &mut read);
+    // An event of a watched file carries no name, so each has the header's length. Its mask follows the watch's number.
+    let (events, _) = read[..length.unwrap()].as_chunks::<{ size_of::<libc::inotify_event>() }>();
+    let masks = (events.iter()).map(|event| u32::from_ne_bytes(event[4..8].try_into().unwrap()));
+    masks.filter(|mask| mask & libc::IN_OPEN != 0).count()
+}
+
+/// `handoff` asked once more, with the start record replaced by another start's behind the open that the command accepted,
+/// where it first reads its clock: its exit, whether it printed, and the start that it asked.
+fn restarted(cycle: &Cycle, store: &dyn Fn(&Path) -> Result<Stored, String>) -> ((i32, bool), Of) {
+    let start = cycle.dir().join(record_name("start", 1));
+    let kept = std::fs::read_to_string(&start).unwrap();
+    let other = start_record(cycle.base(), 1, BOOT, (7, None, None), true);
+    assert_ne!(other, kept);
+    let mut replaced = false;
+    let mut clock = || {
+        if !std::mem::replace(&mut replaced, true) {
+            std::fs::write(&start, &other).unwrap();
+        }
+        clock_us()
+    };
+    let timing: Timing<'_> = (&mut clock, &mut |_| panic!("a wait behind a gone unit"));
+    let ran = asked_by(cycle, (None, &AtomicBool::new(true)), store, timing);
+    let ask = recorded::<Ask>(cycle.dir(), ASK, 1, cycle.base()).unwrap();
+    std::fs::write(&start, kept).unwrap();
+    (ran, ask.expect("an ask").of)
 }
 
 /// The second host starts over a copy of the former's store and medium, and `asks` runs beside its tenure.
@@ -493,21 +604,24 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         }
         let clean = end_record(base, 1, Ended::Clean);
         let left = |_: &Path| unlocked(Ok(handed));
-        let launch = Some(Launch {
-            id: "b".repeat(32),
-            state: (1, 1),
+        ends_by_launch(&former.cycle, None, &left);
+        unended(&former.cycle, Some(&clean));
+        let end = former.cycle.dir().join(record_name("end", 1));
+        let looks = opens(&end, || {
+            assert_eq!(repeated(&former.cycle, None, &left), (0, true));
         });
-        let elsewhere = Base {
-            launch,
-            ..base.clone()
-        };
-        let other = caused_end_record(&elsewhere, 1, "Exit::Rerun(Unwound)").unwrap();
         assert_eq!(
-            overwritten(&former.cycle, (&other, &clean), &left),
-            (0, true),
-            "another launch's end stood at the name during the wait"
+            looks, 1,
+            "one look at the end record gives all that a turn judges"
         );
-        assert_eq!(again(&former.cycle, Some(&clean), None, &left), (0, true));
+        unended(&former.cycle, Some(&clean));
+        let asked = Of::own(base, 1, session).unwrap();
+        let ran = restarted(&former.cycle, &left);
+        assert_eq!(
+            ran,
+            ((0, true), asked),
+            "the ask names the accepted open's start"
+        );
         let twice = repeated(&former.cycle, None, &unread);
         assert_eq!(twice, (1, false), "a handoff that ended is asked no more");
 

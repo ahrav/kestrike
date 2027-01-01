@@ -277,7 +277,7 @@ Required variables:
                              inode of that directory. The owner refuses its entry unless the directory
                              at its state path has that identity, reads and writes its records in the
                              directory it opened there, and states the identifier as the member launch
-                             of its open record and its ready record. start's wait refuses a ready or
+                             of its open, its ready and its end record. start's wait refuses a ready or
                              an open record of another launch or of none; fill, check and stop read the
                              records of any launch. The owner's entry holds the owner lock through its
                              tenure record, and takes the one step that its command gave it ahead of that
@@ -1243,21 +1243,25 @@ pub(crate) enum Ended {
     Failed,
 }
 
+/// The launch that an end record of `base`'s owner names as `launch`, as its open record does, or none where `base` holds none.
+fn launch_of(base: &Base) -> Option<&str> {
+    base.launch.as_ref().map(|launch| launch.id.as_str())
+}
+
 pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
-    format!("{}\n", end_value(base, ordinal, ended))
+    format!("{}\n", end_value(base, ordinal, (ended, launch_of(base))))
 }
 
 pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
-    pending(end_value(base, ordinal, Ended::Clean))
+    pending(end_value(base, ordinal, (Ended::Clean, launch_of(base))))
 }
 
 /// The longest `cause` an end record states, in bytes.
 pub(crate) const CAUSE_LIMIT: usize = 256;
 
-/// `caused_end_record` is the failed end line with one more member, `cause`: the words the gated owner states of a tenure that ended by another road than a stop request. Where `base` holds the owner's launch the line states its identifier as `launch`, as the open record does. It is `None` for an empty cause and for one longer than `CAUSE_LIMIT`.
+/// `caused_end_record` is the failed end line with one more member, `cause`: the words the gated owner states of a tenure that ended by another road than a stop request. It is `None` for an empty cause and for one longer than `CAUSE_LIMIT`.
 pub(crate) fn caused_end_record(base: &Base, ordinal: u64, cause: &str) -> Option<String> {
-    let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
-    caused_end_line(base, ordinal, (cause, launch))
+    caused_end_line(base, ordinal, (cause, launch_of(base)))
 }
 
 fn caused_end_line(
@@ -1265,11 +1269,8 @@ fn caused_end_line(
     ordinal: u64,
     (cause, launch): (&str, Option<&str>),
 ) -> Option<String> {
-    let mut value = end_value(base, ordinal, Ended::Failed);
+    let mut value = end_value(base, ordinal, (Ended::Failed, launch));
     value["cause"] = cause.into();
-    if let Some(launch) = launch {
-        value["launch"] = launch.into();
-    }
     (!cause.is_empty() && cause.len() <= CAUSE_LIMIT).then(|| format!("{value}\n"))
 }
 
@@ -1278,18 +1279,22 @@ pub(crate) fn pending(mut value: Value) -> String {
     format!("{value}\n")
 }
 
-fn end_value(base: &Base, ordinal: u64, ended: Ended) -> Value {
+fn end_value(base: &Base, ordinal: u64, (ended, launch): (Ended, Option<&str>)) -> Value {
     let status = match ended {
         Ended::Clean => 0,
         Ended::Failed => 1,
     };
-    json!({
+    let mut value = json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "status": status,
-    })
+    });
+    if let Some(launch) = launch {
+        value["launch"] = launch.into();
+    }
+    value
 }
 
 pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
@@ -1344,24 +1349,26 @@ fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Opti
 }
 
 /// What an end record states of its tenure's end: the status, whether it claims a clean stop, the cause, and the launch of a line that states one.
-type EndStated = (i64, bool, Option<String>, Option<String>);
+pub(crate) type EndStated = (i64, bool, Option<String>, Option<String>);
 
-/// `end_stated` reads `text` as an end record of `base` and `ordinal`. It takes the three lines `end_record` and `pending_end_record` write, which state no cause, and the line `caused_end_record` writes under any launch or under none, byte for byte. The pending clean text reads as status 1.
+/// `end_stated` reads `text` as an end record of `base` and `ordinal`. It takes the three lines `end_record` and `pending_end_record` write, which state no cause, and the line `caused_end_record` writes, each under any launch or under none, byte for byte. The launch that `base` holds decides nothing. The pending clean text reads as status 1.
 fn end_stated(text: &str, base: &Base, ordinal: u64) -> Option<EndStated> {
-    let plain = [
-        (end_record(base, ordinal, Ended::Clean), (0, true)),
-        (end_record(base, ordinal, Ended::Failed), (1, false)),
-        (pending_end_record(base, ordinal), (1, true)),
-    ];
-    if let Some((_, (status, claimed))) = plain.iter().find(|(line, _)| line == text) {
-        return Some((*status, *claimed, None, None));
-    }
     let value: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
-    let cause = value.get("cause")?.as_str()?;
     let launch = value.get("launch").and_then(Value::as_str);
     let launch = launch.filter(|id| Launch::formed(id));
+    let named = launch.map(str::to_owned);
+    let plain = |ended| end_value(base, ordinal, (ended, launch));
+    let plain = [
+        (format!("{}\n", plain(Ended::Clean)), (0, true)),
+        (format!("{}\n", plain(Ended::Failed)), (1, false)),
+        (pending(plain(Ended::Clean)), (1, true)),
+    ];
+    if let Some((_, (status, claimed))) = plain.iter().find(|(line, _)| line == text) {
+        return Some((*status, *claimed, None, named));
+    }
+    let cause = value.get("cause")?.as_str()?;
     let caused = caused_end_line(base, ordinal, (cause, launch))?;
-    (caused == text).then(|| (1, false, Some(cause.to_owned()), launch.map(str::to_owned)))
+    (caused == text).then(|| (1, false, Some(cause.to_owned()), named))
 }
 
 /// `end_status` accepts only the lines `end_stated` takes for `base` and `ordinal`, so an end record of another run, cycle or ordinal is an error.
@@ -1371,12 +1378,22 @@ pub(crate) fn end_status(dir: &Path, ordinal: u64, base: &Base) -> Result<Option
 
 /// The boolean indicates whether the record claims a clean stop. A pending end record claims a clean stop but yields status 1. An end record that states a cause reads as the failed line does.
 pub(crate) fn ending(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<(i64, bool)>, String> {
+    let end = ending_stated(dir, ordinal, base)?;
+    Ok(end.map(|(status, claimed, ..)| (status, claimed)))
+}
+
+/// [`ending`] with the cause and the launch of the same record, by one read of it.
+pub(crate) fn ending_stated(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<Option<EndStated>, String> {
     let name = record_name("end", ordinal);
     let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
     let Some(text) = read else {
         return Ok(None);
     };
-    let stated = end_stated(&text, base, ordinal).map(|(status, claimed, ..)| (status, claimed));
+    let stated = end_stated(&text, base, ordinal);
     stated.map(Some).ok_or(format!(
         "{name} is no record of this run, cycle and ordinal"
     ))
@@ -1696,12 +1713,21 @@ pub(crate) fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
 }
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
+    started_line(dir, ordinal, base).map(|(started, _)| started)
+}
+
+/// [`started`] with the line of the start record that it read.
+pub(crate) fn started_line(
+    dir: &Path,
+    ordinal: u64,
+    base: &Base,
+) -> Result<(Started, String), String> {
     let value = held(dir, "start", ordinal, base)?.ok_or("no start record stands")?;
     let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
     if !reading("boottime_us") || !reading("wall_us") {
         return Err("the start record's clocks".to_owned());
     }
-    Ok(Started {
+    let started = Started {
         boot_id: (value["boot_id"].as_str())
             .ok_or("the start record's boot id")?
             .to_owned(),
@@ -1712,7 +1738,8 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
                 .as_bool()
                 .ok_or("the start record's time namespace")?,
         },
-    })
+    };
+    Ok((started, format!("{value}\n")))
 }
 
 /// A span subtracts readings only when `boot` matches the start record's boot id and both `host_time` flags are `true`, placing both readings in the same boot and the host's time namespace.

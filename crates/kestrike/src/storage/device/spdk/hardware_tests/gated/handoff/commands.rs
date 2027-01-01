@@ -22,7 +22,9 @@ use serde_json::{Value, json};
 
 use super::super::super::cell::binding::{Host, OwnerLock};
 use super::super::super::cell::commands::{self, Var, last_open_line, own_euid, pinned, told};
-use super::super::super::cell::exercise::{Exercise, ended, ending, record_name, reserved};
+use super::super::super::cell::exercise::{
+    EndStated, Exercise, ending_stated, record_name, reserved,
+};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::{clock_us, inside, tagged};
@@ -123,15 +125,15 @@ fn asked(
     let mut exercise = exercise.clone();
     exercise.base.state = pinned(&held);
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let limit_us = window(clock, base.limit_s).map_err(unmet)?;
     let workload = commands::admitted_workload(&exercise).map_err(refused)?;
-    let (ordinal, open, opened) = last_open_line(&exercise, &workload).map_err(refused)?;
+    let (ordinal, open, [started, opened]) =
+        last_open_line(&exercise, &workload).map_err(refused)?;
+    let limit_us = window(clock, base.limit_s).map_err(unmet)?;
     let opened: Option<Value> = serde_json::from_str(&opened).ok();
     let launch = opened.and_then(|open| Some(open.get("launch")?.as_str()?.to_owned()));
     let accepted = || unmet(format!("the open of start {ordinal} was refused"));
     let session = open.session.ok_or_else(accepted)?;
-    let unread = || refused(format!("{} does not read", record_name("start", ordinal)));
-    let of = Of::own(base, ordinal, session).ok_or_else(unread)?;
+    let of = Of::of_record(base, ordinal, (sha256_of(started.as_bytes()), session));
     reserved(dir, "handoff", RESERVE).map_err(refused)?;
 
     let opened = Book::open(dir, &exercise.header()).map_err(unmet)?;
@@ -169,15 +171,19 @@ fn asked(
             return Err(unmet(format!("the owner sent no request: {why}")));
         }
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
-        let end = ending(dir, ordinal, base).map_err(unmet)?;
-        let stated = ended(dir, ordinal, base).map_err(unmet)?;
-        let (caused, of) = stated.map_or((None, None), |(cause, launch, _)| (cause, launch));
-        // The record of an end that names no launch, as an earlier build wrote it, is taken by its number alone.
-        let other = of.filter(|of| launch.as_ref() != Some(of));
-        let own = match transfer {
-            None => end == Some((0, true)),
-            Some(fault) => other.is_none() && caused.as_deref() == Some(fault.cause()),
+        let end = ending_stated(dir, ordinal, base).map_err(unmet)?;
+        // An end that names another launch than the accepted open does, or none beside an open that names one, is no end of
+        // this start. The owner's own can still take its place while the unit runs.
+        let (end, other) = match end {
+            Some(end) if end.3 != launch => (None, Some(end)),
+            end => (end, None),
         };
+        let own = end
+            .as_ref()
+            .is_some_and(|(status, clean, caused, _)| match transfer {
+                None => (*status, *clean) == (0, true),
+                Some(fault) => caused.as_deref() == Some(fault.cause()),
+            });
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
                 "start {ordinal} was not seen ended behind its transfer inside the limit"
@@ -190,17 +196,20 @@ fn asked(
         // owner has still to confirm reads as status 1, and is no fault's end.
         let pending = match end {
             None => true,
-            Some((1, true)) => transfer.is_none(),
+            Some((1, true, ..)) => transfer.is_none(),
             Some(_) => own,
         };
         if live.is_empty() || !pending {
-            let status = end.map(|(status, _)| format!("status {status}"));
-            let caused = caused.or(status).unwrap_or("no end record".to_owned());
-            let other =
-                other.map(|id| format!(", stated by another launch than the start's: {id}"));
+            let whose = other.as_ref().map(|(.., of)| match of {
+                Some(id) => format!(", stated by another launch than the start's: {id}"),
+                None => ", stated by no launch, and the start's open names one".to_owned(),
+            });
+            let said =
+                |(status, _, caused, _): EndStated| caused.unwrap_or(format!("status {status}"));
+            let said = end.or(other).map_or("no end record".to_owned(), said);
             return Err(unmet(format!(
-                "start {ordinal} ended by another road than its transfer's: {caused}{}",
-                other.unwrap_or_default()
+                "start {ordinal} ended by another road than its transfer's: {said}{}",
+                whose.unwrap_or_default()
             )));
         }
         pause(ASK_AGAIN);
