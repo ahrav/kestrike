@@ -7695,7 +7695,7 @@ fn a_writes_record_whose_open_fails_refuses_a_later_tenure_that_owes_a_reading()
     std::fs::remove_file(&record).unwrap();
     std::fs::rename(&aside, &record).unwrap();
     assert_eq!(selected(&dir), Ok(Ran::Owed), "the stated record");
-    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
     match std::fs::File::open(&record) {
         Ok(_) => eprintln!("not run: this account reads a file without its read bit"),
         Err(_) => assert_eq!(selected(&dir), refused, "no read bit"),
