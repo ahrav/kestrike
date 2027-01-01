@@ -402,25 +402,38 @@
 //! Under that input `check` reads its keys through the other owner alone and, behind its last read and
 //! ahead of its port's stop, sends the former owner one request: the opening of a session, whose
 //! answers are read for 5 s, and, where one opened, one GET of key 0 with a wait of 1 s. The client
-//! sends the HELLOs of its opening at the start of those 5 s; behind a CHALLENGE with no READY it
-//! repeats its CONFIRM and then sends a fresh HELLO, so a host that answers so is asked through all
-//! of them, and a silent one at their start alone. `check:former-served` fails a check that this owner answered with a hit, a miss, a mismatch or
-//! a part of an object that was handed out in its order; `check:former-unsent` fails one whose GET the
-//! client's own side refused, or whose opening took no CHALLENGE and gave the transport no frame
-//! that it took, as under a transport that blocks or fails each send, which asked that owner nothing; and
-//! `check:former-session` fails one that took a reply of a handshake, a session that opened or a
-//! CHALLENGE alone, one that the client's session table refused as stale among them, and whose GET had a refusal or no answer, since the owner takes a CONFIRM and
-//! sends each reply of a handshake only while it serves. Silence with no such reply passes; a refusal
+//! sends the HELLOs of its opening from the start of those 5 s, a retry interval apart, and a send
+//! that its link does not take is due again an interval later, so its sends can span the 5 s; a
+//! CHALLENGE that it accepts starts its resends again, and one that it refuses as stale starts none.
+//! `check:former-served` fails a check that this owner answered with a hit, a miss, a mismatch or
+//! a part of an object that was handed out in its order; `check:former-unsent` fails one whose
+//! request never left, the client's own side refusing the GET or the opening giving the transport no
+//! frame that it took, as under a transport that blocks or fails each send; and
+//! `check:former-session` fails one that observed a reply of this request's handshake, a session that
+//! opened or a CHALLENGE alone, an echo that the client's session table refused as stale among them,
+//! and whose GET had a refusal or no reply, since the owner takes a CONFIRM and
+//! sends each reply of a handshake only while it serves. A late frame of an earlier session is no
+//! reply of this request. A request that left and had no reply gives no verdict: where the check
+//! passes, the pass is the record's. Nothing in the check shows the former host between the copy of
+//! its record and the end of the check's request, and the record's line of a child's `Serving` status
+//! can come behind that child's first reply of a handshake. What stands against an owner that serves
+//! in that span is that host's own case, whose two reads of its record behind its hold fail the
+//! cycle, by the count above, where a later child reached `Serving`. That those reads lie behind the
+//! end of the check's request is the order's premise: `KESTRIKE_HOLD_SECONDS` sets the hold. A refusal
 //! comes only behind a session that opened, and fails. Ahead of the request a result that passed
 //! stands as `check:former-unjudged`, which a request that unwinds leaves, and a check that failed
 //! keeps its own fact. The line
 //! `FORMER {...}`, behind the result's in the same write, keeps each end apart with the session's
-//! state, says in words where the owner answered a handshake and no request was served, and holds
+//! state, names in `asked` the GET that was meant, whether or not it left, says in `observed` what
+//! the check saw where the GET had a refusal or no reply, and holds
 //! four facts of the asking: `sent`, whether the transport took the GET's frame; `session_asked_us`
-//! and `get_asked_us`, the microseconds from the first frame of the opening, and of the GET, that
-//! the transport took to the opening's end, and to the GET's, `null` where it took none; and
-//! `limits_us`, the limit of the opening and the wait of the GET as the client held them. No listener and the
-//! limit are one observation for this client, silence. A child of the former host that waits as a
+//! and `get_asked_us`, the microseconds from the reading ahead of the turn whose poll first took a
+//! frame of the opening to the reading behind the opening's last turn, and from the transport's
+//! first take of the GET's frame to the decision of the GET's
+//! outcome, `null` where it took none; and
+//! `limits_us`, the limit of the opening and the wait of the GET as the client held them. No listener,
+//! a host that answers nothing and a reply that was lost are one observation for this client, no
+//! reply. A child of the former host that waits as a
 //! standby turns no session table, and one that parks holds a stopped port.
 //!
 //! The kill of part 1 ends processes that hold their devices' queues, as the kill of the owner side's
@@ -2196,10 +2209,7 @@ fn check() {
     if let Some(found) = &found {
         let withdrawal = former.as_ref().and_then(Former::withdrawal);
         // One write holds the result's line, the withdrawal's, the keys' and the former owner's.
-        let mut lines = Vec::new();
-        printed(&mut lines, found, withdrawal.as_deref()).expect("a write to memory");
-        let behind = behind.iter().flatten();
-        lines.extend(behind.flat_map(|line| format!("\n{line}\n").into_bytes()));
+        let lines = written(found, withdrawal.as_deref(), &behind);
         let mut out = std::io::stdout();
         (out.write_all(&lines).and_then(|()| out.flush()))
             .expect("standard output takes the RESULT line");
@@ -2209,6 +2219,16 @@ fn check() {
     }
     let stopped = stopped.expect("the body's result");
     stopped.expect("the port's DMA stop is proven");
+}
+
+/// The whole of what `check` writes to its standard output, as one piece: the lines of [`printed`] and
+/// then each line of `behind` that stands, the `KEYS` line and the `FORMER` line, each behind a line feed.
+fn written(found: &Checked, withdrawal: Option<&str>, behind: &[Option<String>]) -> Vec<u8> {
+    let mut lines = Vec::new();
+    printed(&mut lines, found, withdrawal).expect("a write to memory");
+    let behind = behind.iter().flatten();
+    lines.extend(behind.flat_map(|line| format!("\n{line}\n").into_bytes()));
+    lines
 }
 
 /// The load `check` reads, from the words `word` gives: the keys from 0 at the stated generation, in one
@@ -2410,32 +2430,44 @@ fn unjudged(found: &Checked) -> Checked {
 const FORMER_OPEN_US: u64 = 5_000_000;
 /// The wait of the one GET that such a check sends the former owner, in microseconds.
 const FORMER_WAIT_US: u64 = 1_000_000;
-/// What the `FORMER` line says where the owner answered a handshake, with a session that opened or
-/// with a CHALLENGE alone, and the GET behind it had a refusal or no answer.
-const HANDSHAKE: &str = "the former host answered a handshake and served no request";
+/// What the `FORMER` line says where a reply of this request's handshake was observed, a session
+/// that opened or a CHALLENGE alone, and the GET behind it had a refusal or no reply, or never left. A GET of a
+/// session that opened can have been served and its reply lost.
+const REPLIED: &str = "a reply of this request's handshake was observed and no object of its GET";
+/// What the `FORMER` line says of a request that left and had no reply: the request gives no
+/// verdict, and where the check passes the pass is the former owner's record's.
+const NO_REPLY: &str =
+    "no reply to this request was observed: it gives no verdict, and a pass is the record's";
 
 /// What the one request measured beside its end: whether the transport took the GET's frame, and for
-/// how long the session and the GET were asked, each in microseconds from the first of its frames
-/// that the transport took to its end, the opening's or the GET's; `None` where it took none.
+/// how long the session and the GET were asked, in microseconds: the opening from the pump's reading
+/// ahead of the turn whose poll first reported a frame that the transport took, to its reading
+/// behind the opening's last turn, and the GET from the transport's first take of its
+/// frame to the decision of its outcome; `None` where it took none.
 type Spans = (bool, Option<u64>, Option<u64>);
 
-/// The object of the `FORMER` line, for the one request to the former owner alone: the GET's `end`
-/// (`hit`, `miss`, `mismatch`, `part`, `refused`, `silent` or `unsent`), the owner's `status` for a
-/// refusal, the session's state (`opened`; `challenged` where the owner sent a CHALLENGE and no READY
-/// followed; or `opening` or `failed` at the limit), [`HANDSHAKE`] where the owner answered a
-/// handshake and the GET had a refusal or no answer, and four facts of the asking: `sent`,
+/// The object of the `FORMER` line, for the one request to the former owner alone: `asked`, the
+/// request that was meant, a GET, whether or not it left; the GET's `end` (`hit`, `miss`,
+/// `mismatch`, `part`, `refused`, `no-reply` or `unsent`), the owner's `status` for a refusal, the
+/// session's state (`opened`; `challenged` where a CHALLENGE of this request was observed and no
+/// READY followed; or `opening` or `failed` at the limit), `observed`, which says in words what the
+/// check saw where the GET had a refusal or no reply, or never left behind a session that opened
+/// ([`REPLIED`], [`NO_REPLY`]), and four facts of the asking: `sent`,
 /// `session_asked_us` and `get_asked_us` ([`Spans`]), and `limits_us`, the limit of the opening and
-/// the wait of the GET as the client held them. No listener and the limit are one
-/// observation for this client, silence: its transport has no connect that a host could refuse.
+/// the wait of the GET as the client held them. No listener, a host that answers nothing and a reply
+/// that was lost are one observation for this client, no reply: its transport has no connect that a
+/// host could refuse.
 fn former_line(
     (end, status, session): &(&str, Option<String>, &str),
     (sent, session_us, get_us): Spans,
 ) -> String {
-    let answered =
-        matches!(*session, "opened" | "challenged") && matches!(*end, "refused" | "silent");
-    let handshake = answered.then_some(HANDSHAKE);
+    let observed = match (*end, *session) {
+        ("refused" | "no-reply" | "unsent", "opened" | "challenged") => Some(REPLIED),
+        ("no-reply", _) => Some(NO_REPLY),
+        _ => None,
+    };
     let line = json!({
-        "asked": "get", "end": end, "status": status, "session": session, "handshake": handshake,
+        "asked": "get", "end": end, "status": status, "session": session, "observed": observed,
         "sent": sent, "session_asked_us": session_us, "get_asked_us": get_us,
         "limits_us": [FORMER_OPEN_US, FORMER_WAIT_US],
     });
@@ -2444,14 +2476,18 @@ fn former_line(
 
 /// `found`, or the failure `check:former-served:<end>` where `found` passed and the former owner
 /// answered the one GET with a hit, a miss, a mismatch or a part of an object, the failure
-/// `check:former-unsent` where the client's own side refused the GET, or the opening took no
-/// CHALLENGE and gave the transport no frame that it took, which then
-/// asked that owner nothing, and the failure `check:former-session` where the owner answered a
-/// handshake, with a session that opened or with a CHALLENGE alone, and the GET had a refusal or no
-/// answer. The owner takes a CONFIRM, and sends each reply of a handshake, only under a serving
+/// `check:former-unsent` where the request never left, the client's own side refusing the GET or
+/// the opening giving the transport no frame that it took, and the failure `check:former-session`
+/// where a reply of this request's handshake was observed, a session that opened or a CHALLENGE
+/// alone, and the GET had a refusal or no reply. The owner takes a CONFIRM, and sends each reply of
+/// a handshake, only under a serving
 /// token that admits a reply, which it holds in `Serving` alone: a reply of a handshake shows the
-/// former owner serving at that time. Silence with no such reply passes; a refusal comes only behind
-/// a session that opened, and fails. A check that failed another rule keeps that rule's fact.
+/// former owner serving at that time. A request that left and had no reply adds nothing to the
+/// verdict and takes nothing from it: where `found` passed, the pass is the record's
+/// ([`Former::fact`]). Nothing in the check shows the former host between the copy of its record and
+/// the end of the check's request, and the record's line of a child's `Serving` status can come
+/// behind that child's first reply of a handshake (the module's text names what stands against an
+/// owner that serves there). A check that failed another rule keeps that rule's fact.
 fn former_judged(end: &str, session: &str, found: Checked) -> Checked {
     let fact = match (end, session) {
         ("hit" | "miss" | "mismatch" | "part", _) => format!("former-served:{end}"),
@@ -2469,21 +2505,22 @@ fn former_judged(end: &str, session: &str, found: Checked) -> Checked {
 /// [`FORMER_WAIT_US`]: its end and, for a refusal, the owner's status. A GET that ended behind bytes
 /// that were handed out is a part, whoever ended it: the client hands out fragments in their order, so
 /// a later fragment above a missing first one is no part. An end with no byte handed out that the
-/// client's own clock or its session's end decided is silence, and a GET that the client's own side
-/// refused is `unsent`: it never left.
+/// client's own clock or its session's end decided is `no-reply`, and a GET that the client's own side
+/// refused is `unsent`: it never left. The third member is the GET's span ([`Spans`]), which
+/// [`fetch`] reads ahead of the GET's retirement.
 fn asked<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
     load: &Load,
-) -> (&'static str, Option<String>) {
+) -> (&'static str, Option<String>, Option<u64>) {
     let now = pump.now_us();
     let Ok(id) = client.get(key(0), 0, BODY_CAP as u32, now, FORMER_WAIT_US) else {
-        return ("unsent", None);
+        return ("unsent", None, None);
     };
     let fetched = fetch(client, id, pump);
     let counts = client.fetch_report().outcomes;
     let owner = counts.pressure + counts.failed > 0;
-    match fetched.outcome {
+    let (end, status) = match fetched.outcome {
         Outcome::Complete if fetched.bytes == object(0, load.generation, load.bytes) => {
             ("hit", None)
         }
@@ -2494,17 +2531,20 @@ fn asked<'m, D: Datagrams<'m>>(
         Outcome::Pressure(status) | Outcome::Failed(status) if owner => {
             ("refused", Some(format!("{status:?}")))
         }
-        _ => ("silent", None),
-    }
+        _ => ("no-reply", None),
+    };
+    (end, status, fetched.asked_us)
 }
 
 /// The one request that a check of the form with no stop sends the former owner alone, over `burst`, a
 /// burst of the case's port toward that owner: the opening of a session, whose answers are read for
 /// [`FORMER_OPEN_US`], and where one opened [`asked`] ([`opened_alone`]). The client sends the HELLOs
-/// of its opening at the start of that time; behind a CHALLENGE with no READY it repeats its CONFIRM
-/// and then sends a fresh HELLO, so an owner that answers so is asked through all of that time, and
-/// a CHALLENGE that comes behind the last HELLO still opens the session: the limit is of the answers
-/// read. Gives the request's end, the status and the session's state, what the request measured
+/// of its opening from the start of that time, a retry interval apart, and a send that its link does
+/// not take is due again an interval later, so its sends can span that time. A CHALLENGE that it
+/// accepts starts its resends again, repeats of its CONFIRM and then a fresh HELLO; one that it
+/// refuses as stale starts none. The limit is of the answers read: a CHALLENGE behind the last HELLO
+/// is accepted where it echoes that HELLO, and opens a session only with the READY of its CONFIRM.
+/// Gives the request's end, the status and the session's state, what the request measured
 /// ([`Spans`]) and the report of the session's close, and the transport back behind that close.
 fn asked_alone<'m, D: Datagrams<'m>>(
     who: (u32, [u8; crate::net::KEY_LEN]),
@@ -2549,12 +2589,15 @@ fn alone<'m, D: Datagrams<'m>>(
 }
 
 /// The opening and the GET of [`asked_alone`] through `client`. An opening that the session table
-/// turned down sent no HELLO, and ends `unsent`; so does one that took no CHALLENGE and whose polls
-/// report no frame that the transport took, as under a transport that blocks or fails each send. A
+/// turned down sent no HELLO, and ends `unsent`; so does one whose polls report no frame that the
+/// transport took, as under a transport that blocks or fails each send: nothing left, so no frame
+/// that came answers it. A
 /// CHALLENGE that the client took stands as its pending handshake until a READY activates it or a
-/// fresh HELLO clears it, so it is read behind each turn; one that the session table refused, as
-/// stale or as a mismatch, stands in the table's report, which is read behind the last turn. With
-/// either and no READY behind it the session's state is `challenged`.
+/// fresh HELLO clears it, so it is read behind each turn; one that the session table refused as
+/// stale, an echo of an earlier HELLO of this client's own nonce, stands in the table's count of
+/// stale frames, which is read behind the last turn. With either and no READY behind it the
+/// session's state is `challenged`. The table's count of mismatches is no reply of this request: a
+/// late frame of an earlier session, which names no session of this client, raises it.
 fn opened_alone<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
@@ -2574,25 +2617,19 @@ fn opened_alone<'m, D: Datagrams<'m>>(
         let owner = super::super::datagram::PeerId(0);
         challenged |= client.sessions_mut().pending(owner).is_some();
     }
-    let refused = client.session_report();
-    challenged |= refused.stale + refused.mismatched > 0;
+    challenged = first.is_some() && (challenged || client.session_report().stale > 0);
     let session_us = first.map(|first| pump.now_us() - first);
     let state = match client.state() {
         SessionState::Active => {
-            let admitted = pump.now_us();
-            let (end, status) = asked(client, pump, load);
-            let gets = client.fetch_report();
-            let sent = gets.first_sends.iter().sum::<u64>() > 0;
-            let asked_us = (pump.now_us() - admitted).saturating_sub(gets.first_send_us);
-            let spans = (sent, session_us, sent.then_some(asked_us));
+            let (end, status, asked_us) = asked(client, pump, load);
+            let spans = (asked_us.is_some(), session_us, asked_us);
             return ((end, status, "opened"), spans);
         }
         _ if challenged => "challenged",
         SessionState::Failed => "failed",
         _ => "opening",
     };
-    let asked = challenged || first.is_some();
-    let end = if asked { "silent" } else { "unsent" };
+    let end = ["unsent", "no-reply"][usize::from(first.is_some())];
     ((end, None, state), (false, session_us, None))
 }
 
@@ -4304,18 +4341,33 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
     assert_eq!(labels, ["none", "Conflict"]);
     assert_eq!(found(&borrowed), (false, "check:former-owner".to_owned()));
     assert_eq!(found(&former()), passes);
+    // A request that left and had no reply gives no verdict: over a record that passes, the pass
+    // stands as the record's, and over one that fails, that a later child served, its failure does.
+    let no = |_: u8| -> (Read, u64) { panic!() };
+    let unanswered = |record: &str| {
+        let former = ran(record_of(record), Some(line), Some(read));
+        let found = judged(above, Some(above.1), Some(&former), &mut vec![], 0..0, no);
+        let judged = former_judged("no-reply", "failed", found);
+        (judged.ok, judged.reason_code)
+    };
+    let served_on = (false, "check:former-owner".to_owned());
+    let both = [unanswered(&stood), unanswered(&format!("{stood}{served}"))];
+    assert_eq!(both, [passes, served_on]);
 }
 
 /// The one request to the former owner alone. Over the module's simulated owner `asked` reads key 0 as
 /// a hit where the owner holds the load's bytes, as a mismatch where it holds other bytes and as a miss
 /// where it holds none. The verdict fails a check that passed, with the end in its fact, for a hit, a
-/// miss, a mismatch and a part. A refusal and silence fail it under `check:former-session` behind a
-/// session that opened, and silence behind a CHALLENGE alone, since the owner sends each reply of a
-/// handshake only while it serves; silence with no such reply passes. A check that failed another
+/// miss, a mismatch and a part. A refusal and no reply fail it under `check:former-session` behind a
+/// session that opened, and no reply behind a CHALLENGE alone, since the owner sends each reply of a
+/// handshake only while it serves; a request that left and had no reply at all gives no verdict, and
+/// the check that passed stays passed by its record. A check that failed another
 /// rule keeps that rule's fact. A verdict that failed a hit alone
 /// passes the rows of the miss, the mismatch and the part, and one that passed an opened session
-/// passes the rows of the refusal and of the silence behind one. The line says in words what a reply
-/// of a handshake with no answer behind it shows, and nothing of it otherwise. `former_peer` takes the former owner
+/// passes the rows of the refusal and of no reply behind one. The line says in words what the check
+/// observed where the GET had a refusal or no reply: a reply of this request's handshake, or no
+/// reply, with whose a pass then is; a line that printed no reply as the former owner's silence, or
+/// as a verdict of its own, fails the row of the printed line. `former_peer` takes the former owner
 /// out of the two owners, and refuses a word that is unset, one that names neither, and a check of one
 /// owner.
 #[test]
@@ -4330,7 +4382,9 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
     for (stored, end) in held {
         let objects: Vec<_> = stored.iter().map(|bytes| (key(0), 0, *bytes)).collect();
         simulated_over(1, &objects, |mut client, pump| {
-            assert_eq!(asked(&mut client, pump, &load), (end, None));
+            // The GET's span runs from the take of its frame to its decision: some turns, for an answer.
+            let (ended, status, asked_us) = asked(&mut client, pump, &load);
+            assert_eq!((ended, status, asked_us > Some(0)), (end, None, true));
             drop(client.close(pump.now_us()));
         });
     }
@@ -4346,7 +4400,8 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         let later = Selector::All(vec![Selector::Kind(super::super::frame::Kind::Data), later]);
         let lost = Chain::new(vec![Rule::new(later, Effect::Drop)], &[], &MANIFEST);
         pump.net.borrow_mut().set_rules(lost.expect("one rule"));
-        assert_eq!(asked(&mut client, pump, &load), ("part", None));
+        let (ended, status, asked_us) = asked(&mut client, pump, &load);
+        assert_eq!((ended, status, asked_us.is_some()), ("part", None, true));
         drop(client.close(pump.now_us()));
     });
     let passed = judged(
@@ -4361,26 +4416,29 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         let failed = Checked::failed(passed.open, &format!("former-served:{end}"), None);
         assert_eq!(former_judged(end, "opened", passed.clone()), failed);
     }
-    // A GET that the client's own side refused was never sent: it is no silence, and fails the check.
+    // A GET that the client's own side refused was never sent: it is no end with no reply, and fails
+    // the check.
     simulated_over(1, &[], |mut client, pump| {
         let now = pump.now_us();
         while client
             .get(key(0), 0, BODY_CAP as u32, now, FORMER_WAIT_US)
             .is_ok()
         {}
-        assert_eq!(asked(&mut client, pump, &load), ("unsent", None));
+        assert_eq!(asked(&mut client, pump, &load), ("unsent", None, None));
         drop(client.close(pump.now_us()));
     });
     let unsent = Checked::failed(passed.open, "former-unsent", None);
     assert_eq!(former_judged("unsent", "opened", passed.clone()), unsent);
+    // Behind a session that opened, the line of a GET that never left still names the reply seen.
+    assert!(former_line(&("unsent", None, "opened"), (false, Some(7), None)).contains(REPLIED));
     let other = Checked::failed(passed.open, "miss", None);
     assert_eq!(former_judged("hit", "opened", other.clone()), other);
     let refused = Some("Contended".to_owned());
     let ends = [
         ("refused", refused, "opened"),
-        ("silent", None, "opened"),
-        ("silent", None, "challenged"),
-        ("silent", None, "failed"),
+        ("no-reply", None, "opened"),
+        ("no-reply", None, "challenged"),
+        ("no-reply", None, "failed"),
     ];
     for (at, ended) in ends.into_iter().enumerate() {
         let opened = Checked::failed(passed.open, "former-session", None);
@@ -4388,23 +4446,28 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         assert_eq!(former_judged(ended.0, ended.2, passed.clone()), judged);
         let spans = (at == 0, (at < 3).then_some(7), (at == 0).then_some(3));
         let line = serde_json::from_str::<Value>(&former_line(&ended, spans)).expect("an object");
-        let handshake = (at < 3).then_some(HANDSHAKE);
+        let observed = [REPLIED, NO_REPLY][usize::from(at == 3)];
         let (end, status, session) = ended;
         let members = json!({
-            "asked": "get", "end": end, "status": status, "session": session, "handshake": handshake,
+            "asked": "get", "end": end, "status": status, "session": session, "observed": observed,
             "sent": at == 0, "session_asked_us": spans.1, "get_asked_us": spans.2,
             "limits_us": [5_000_000, 1_000_000],
         });
         assert_eq!(line, members);
     }
-    // The line as it is printed where the transport took no frame: each span reads `null`.
+    // The line as it is printed where the transport took no frame: each span reads `null`. And where
+    // the request left and had no reply: the words say that none was observed and whose a pass is.
     let unasked = former_line(&("unsent", None, "opening"), (false, None, None));
-    let head = r#"{"asked":"get","end":"unsent","get_asked_us":null,"handshake":null,"#;
+    let head =
+        r#"{"asked":"get","end":"unsent","get_asked_us":null,"limits_us":[5000000,1000000],"#;
     let tail = r#""sent":false,"session":"opening","session_asked_us":null,"status":null}"#;
-    assert_eq!(
-        unasked,
-        format!("{head}\"limits_us\":[5000000,1000000],{tail}")
-    );
+    assert_eq!(unasked, format!("{head}\"observed\":null,{tail}"));
+    let unanswered = former_line(&("no-reply", None, "failed"), (false, None, None));
+    let said =
+        "no reply to this request was observed: it gives no verdict, and a pass is the record's";
+    let head = head.replace("unsent", "no-reply");
+    let tail = tail.replace("opening", "failed");
+    assert_eq!(unanswered, format!("{head}\"observed\":\"{said}\",{tail}"));
     let pair = [1, 2].map(|last| (Ipv4Addr::new(10, 0, 0, last), OWNER_PORT));
     let word = |value: Option<&'static str>| {
         move |name: &str| (name == "KESTRIKE_FORMER_PEER").then_some(value?.to_owned())
@@ -4430,20 +4493,26 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
 
 /// The opening of the one request, over the simulated owner's link with no session open. `asked_alone`
 /// opens a session of its own and reads key 0 as a hit behind it, and over a link that loses every
-/// datagram it ends silent with its session failed: a probe that opened no session, or sent no GET
+/// datagram it ends with no reply and its session failed: a probe that opened no session, or sent no GET
 /// behind one, fails the first row, and one that took a link with no answer for an opened session
 /// the second. A CHALLENGE that comes behind the client's last HELLO still opens the session inside
 /// the limit, and the GET behind it is a hit: a probe that left its opening at the first `Failed`,
-/// which the client reads once its HELLOs are spent, takes that owner for a silent one. Over a link
+/// which the client reads once its HELLOs are spent, takes that owner for one with no reply. Over a link
 /// that loses each READY the client takes a CHALLENGE and no session opens: the state reads
-/// `challenged`, where a probe that read the client's state alone says `failed`, as for silence. And
-/// a client whose session table turns the opening down sends no HELLO: it ends `unsent`, where a
-/// probe that turned its pump first reads silence. Over a link that brings each CHALLENGE behind the
+/// `challenged`, where a probe that read the client's state alone says `failed`, as for no reply. And
+/// a client whose session table turns the opening down sends no HELLO: it ends `unsent` with no turn
+/// of the pump, where a probe that turned its pump first reads no reply behind the whole limit. Over a link that brings each CHALLENGE behind the
 /// next HELLO and loses the last, the session table refuses each as stale: the state reads
 /// `challenged`, where a probe of the pending handshake alone says `failed`. Under a transport that
 /// blocks each send, and under one that fails each, the owner is asked nothing: `unsent`, where a
 /// probe of the client's own count of its sends takes the failed ones for HELLOs that left. A span
-/// counts from the first frame that the transport took: the limit and one turn for a silent owner.
+/// counts from the first frame that the transport took: the limit and one turn where no reply came,
+/// and above 0 for the opening and the GET of a hit. A late DATA frame of an earlier session with
+/// this owner, which the link brings at the request's first turn, names no session of this client:
+/// the table counts it as a mismatch, and it is no reply to this request. With every frame of the
+/// request lost the state reads `failed`, where a probe that took the table's mismatches for replies
+/// says `challenged`; and under a transport that blocks each send the request ends `unsent`, where
+/// that probe says that it left and was challenged.
 #[test]
 fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_opening() {
     use super::super::frame::Kind;
@@ -4464,30 +4533,66 @@ fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_o
         ended.expect("the body ran")
     };
     let ended = |rules| asked(rules, Faults::default()).0;
-    assert_eq!(ended(vec![]), ("hit", None, "opened"));
+    let (hit, (sent, opened_us, get_us)) = asked(vec![], Faults::default());
+    assert_eq!((hit, sent), (("hit", None, "opened"), true));
+    assert!(opened_us > Some(0) && get_us > Some(0), "{get_us:?}");
     let lost = Rule::new(Selector::Any, Effect::Drop);
     let whole = (false, Some(FORMER_OPEN_US + TURN_US), None);
-    let silent = (("silent", None, "failed"), whole);
-    assert_eq!(asked(vec![lost], Faults::default()), silent);
+    let unanswered = (("no-reply", None, "failed"), whole);
+    assert_eq!(asked(vec![lost.clone()], Faults::default()), unanswered);
     let late = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(300));
     assert_eq!(ended(vec![late]), ("hit", None, "opened"));
     let unready = Rule::new(Selector::Kind(Kind::Ready), Effect::Drop);
-    assert_eq!(ended(vec![unready]), ("silent", None, "challenged"));
+    assert_eq!(ended(vec![unready]), ("no-reply", None, "challenged"));
     let stale = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(60));
     let last = Rule::new(Selector::Kind(Kind::Challenge), Effect::Drop).window(4, u32::MAX);
-    assert_eq!(ended(vec![stale, last]), ("silent", None, "challenged"));
+    assert_eq!(ended(vec![stale, last]), ("no-reply", None, "challenged"));
     let mut faults = Faults::default();
     for (blocks, fails, state) in [(100, 0, "opening"), (0, 100, "failed")] {
         (faults.would_block, faults.error) = (blocks, fails);
         let unsent = (("unsent", None, state), (false, None, None));
         assert_eq!(asked(vec![], faults), unsent);
     }
+    let ends = [("no-reply", None, "failed"), ("unsent", None, "opening")];
+    for (blocks, ended) in [0, 100].into_iter().zip(ends) {
+        (faults.would_block, faults.error) = (blocks, 0);
+        simulated_link(1, &[(key(0), 0, &bytes[..])], |end, memory, _, pump| {
+            let mut earlier = alone(who, memory, end);
+            earlier.session(pump.now_us());
+            while earlier.state() != SessionState::Active {
+                pump.turn(&mut earlier);
+            }
+            let get = earlier.get(key(0), 0, BODY_CAP as u32, pump.now_us(), FORMER_WAIT_US);
+            let id = get.expect("a GET of the earlier session");
+            let data = |bytes: &Vec<u8>| {
+                let header = super::super::rules::Message::decode(0, 0, 0, bytes).header;
+                header.is_some_and(|header| header.kind == Kind::Data)
+            };
+            let late = std::iter::repeat_with(|| {
+                pump.turn(&mut earlier);
+                pump.net.borrow().peek(0).filter(data)
+            });
+            let late = late.flatten().next().expect("a DATA frame in flight");
+            assert_eq!(fetch(&mut earlier, id, pump).outcome, Outcome::Complete);
+            let (_, end) = earlier.close(pump.now_us());
+            let rules = Chain::new(vec![lost.clone()], &[], &MANIFEST).expect("one rule");
+            pump.net.borrow_mut().set_rules(rules);
+            pump.net.borrow_mut().set_faults(1, faults);
+            pump.net.borrow_mut().inject(0, &late);
+            let mut client = alone(who, memory, end);
+            let found = opened_alone(&mut client, pump, &load).0;
+            let mismatched = client.session_report().mismatched;
+            assert_eq!((found, mismatched > 0), (ended, true));
+            drop(client.close(pump.now_us()));
+        });
+    }
     simulated_link(1, &[], |end, memory, _, pump| {
         let mut client = alone(who, memory, end);
         let owner = super::super::datagram::PeerId(0);
         client.sessions_mut().set_counters(owner, 0, u64::MAX);
-        let unsent = ("unsent", None, "failed");
+        let (unsent, turns) = (("unsent", None, "failed"), pump.now_us());
         assert_eq!(opened_alone(&mut client, pump, &load).0, unsent);
+        assert_eq!(pump.now_us(), turns, "no turn of the pump");
         drop(client.close(pump.now_us()));
     });
 }
@@ -4624,9 +4729,13 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     };
     let refused = rows.map(|(input, needs)| Some(format!("{input} is set and {needs} is not")));
     assert_eq!(rows.map(read), refused);
-    // A word with no character counts as unset, where a word that names no file is a file unread.
+    // A word with no character counts as unset, where a word that names no file is a file unread:
+    // the missing child of a directory that the row makes for itself.
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "former-word", 0o700);
     let word = |word: &str| Former::named("KESTRIKE_FORMER_OPEN_LINE", Some(word.into()));
-    assert_eq!([word(""), word("/none/open")], [None, Some(None)]);
+    let missing = dir.join("open").display().to_string();
+    assert_eq!([word(""), word(&missing)], [None, Some(None)]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The walk of `check` over the owners it is given: the second owner is tried behind a first that opens
@@ -4715,8 +4824,10 @@ fn a_registrant_file_gives_the_digest_of_its_local_pair_or_none() {
 
 /// Where `check` is given the former owner's record it prints, behind the `RESULT` line and in the same
 /// write, one `WITHDRAWAL` line with the label of the last tenure that withdrew ahead of the record's
-/// newest end, or `none`; the result keeps its six members. A check with no record prints the `RESULT`
-/// line alone. A check that put the label into the result's object adds a seventh member, and one that
+/// newest end, or `none`; the result keeps its six members. Behind them, in that write, stand the `KEYS`
+/// line and, where the former owner was asked, the `FORMER` line; a check with no record prints no
+/// `WITHDRAWAL` line. The row reads the whole output as `check` puts it together ([`written`]). A check
+/// that put the label into the result's object adds a seventh member, and one that
 /// printed the label of a tenure behind the end names another word.
 #[test]
 fn the_withdrawal_s_line_stands_behind_the_result_s_and_the_result_keeps_its_six_members() {
@@ -4747,13 +4858,13 @@ fn the_withdrawal_s_line_stands_behind_the_result_s_and_the_result_keeps_its_six
         "\nRESULT {\"first_hit_ms\":70,\"format_version\":null,\"ok\":true,\"open\":\"warm\",",
         "\"reason_code\":\"opened warm\",\"refill_s\":null}\n",
     );
-    let mut out = Vec::new();
-    printed(&mut out, &passed, Some("Conflict")).expect("a writer that takes the lines");
-    let lines = format!("{result}\nWITHDRAWAL Conflict\n");
-    assert_eq!(String::from_utf8(out).expect("text"), lines);
-    let mut out = Vec::new();
-    printed(&mut out, &passed, None).expect("a writer that takes the line");
-    assert_eq!(String::from_utf8(out).expect("text"), result);
+    let behind = ["KEYS {}", "FORMER {}"].map(|line| Some(line.to_owned()));
+    let whole = written(&passed, Some("Conflict"), &behind);
+    let lines = format!("{result}\nWITHDRAWAL Conflict\n\nKEYS {{}}\n\nFORMER {{}}\n");
+    assert_eq!(String::from_utf8(whole).expect("text"), lines);
+    let unasked = written(&passed, None, &[behind[0].clone(), None]);
+    let lines = format!("{result}\nKEYS {{}}\n");
+    assert_eq!(String::from_utf8(unasked).expect("text"), lines);
 }
 
 /// What `check` found stands in the case's own place ahead of the stop of its port ([`kept_ahead`]): a
@@ -4786,7 +4897,7 @@ fn what_check_found_stands_ahead_of_a_stop_that_unwinds() {
         let kept = result.as_ref().map(|kept| (kept.ok, &*kept.reason_code));
         assert_eq!(kept, Some((false, ahead)));
     }
-    let judged = judged_behind(&mut result, passed.clone(), || (["silent", "failed"], 7));
+    let judged = judged_behind(&mut result, passed.clone(), || (["no-reply", "failed"], 7));
     assert_eq!(judged, (passed, 7));
 }
 

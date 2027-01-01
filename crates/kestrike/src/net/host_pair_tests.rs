@@ -964,6 +964,9 @@ struct Fetched<'m> {
     outcome: Outcome,
     bytes: Vec<u8>,
     first: Option<FragmentLease<'m>>,
+    /// A GET's microseconds from the transport's first take of a frame of it to the decision of its
+    /// outcome, both read ahead of its retirement; `None` where the transport took none.
+    asked_us: Option<u64>,
 }
 
 fn fetch<'m, D: Datagrams<'m>>(
@@ -982,6 +985,9 @@ fn fetch<'m, D: Datagrams<'m>>(
             first.get_or_insert(fragment);
         }
         if let Some(outcome) = client.outcome(id) {
+            let decided = client.terminal(id).map(|terminal| terminal.decided_us);
+            let taken = client.first_taken_us(id).zip(decided);
+            let asked_us = taken.map(|(taken, decided)| decided.saturating_sub(taken));
             while !client.retire(id) {
                 pump.turn(client);
             }
@@ -989,6 +995,7 @@ fn fetch<'m, D: Datagrams<'m>>(
                 outcome,
                 bytes,
                 first,
+                asked_us,
             };
         }
     }
