@@ -2632,16 +2632,19 @@ fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_the_silent_o
 }
 
 /// Three hosts whose healthy heartbeats arrive in every window with flat counters are stalled and heard, so they say
-/// nothing of the observer's own link: the observer raises no repair demand, and it nominates none of them on the
-/// gray votes of one observer class.
+/// nothing of the observer's own link: none of them counts as a suspect at the closes at 40 and 50, the observer
+/// raises no repair demand, and it nominates none of them on the gray votes of one observer class.
 #[test]
 fn three_stalled_hosts_that_are_heard_raise_no_repair_demand() {
     let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
-    let mut w = watch(&records);
     let three = |n: u64| vec![stalled(11, n), stalled(12, n), stalled(14, n)];
-    let (shards, repair) = run_one_class(&mut w, 5, &three, &|_| GRAY);
-    assert!(shards.is_empty(), "gray needs a second class: {shards:?}");
-    assert_eq!(repair, None, "each host was heard in every window");
+    for windows in [4, 5] {
+        let mut w = watch(&records);
+        let (shards, repair) = run_one_class(&mut w, windows, &three, &|_| GRAY);
+        assert!(shards.is_empty(), "gray needs a second class: {shards:?}");
+        assert_eq!(repair, None, "each host was heard in every window");
+        assert_eq!(w.census().suspected, 0, "the close at {}", windows * H);
+    }
 }
 
 /// Two stalled hosts that are heard do not keep the observer from nominating a third that fell silent.
@@ -3178,36 +3181,61 @@ fn hosts_that_leave_a_hold_together_progressing_raise_no_repair_demand() {
     assert_eq!(ticks[0].2, [4], "the silent owner");
 }
 
-/// Three hosts that declare for three windows and through an observer pause, and then each send a healthy heartbeat
-/// with progress. Returns the repair demand of a tick at 66, ahead of the next close: behind the unobserved close at
-/// 60 no observed window shows that the hosts were heard, so their recovery alone keeps them out of the count.
-fn recovering_behind_a_pause() -> Option<RepairDemand> {
-    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+/// Four owners declare for three windows and through an observer pause. Then 11, 12 and 23 each send a healthy
+/// heartbeat with progress, and 14 declares on. Returns the repair demand and the published shards of the ticks at 66
+/// and 68, ahead of the next close, and of the close at 70. Behind the unobserved close at 60 no observed window
+/// shows that the three were heard, so at 66 and 68 their recovery alone keeps them out of the count. Owner 14
+/// counts at no tick, and its votes reach the quorum at 70.
+fn recovering_behind_a_pause() -> [(Option<RepairDemand>, Vec<u32>); 3] {
+    let records = [
+        record(1, 11, 2),
+        record(2, 12, 2),
+        record(3, 23, 2),
+        record(4, 14, 2),
+    ];
     let mut w = watch(&records);
-    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
-    assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
-    for bytes in three(4) {
+    let four = |n: u64| vec![held(11, n), held(12, n), held(23, n), held(14, n)];
+    assert_eq!(run_one_class(&mut w, 3, &four, &|_| SILENT).1, None);
+    for bytes in four(4) {
         w.heartbeat(&bytes, key, 35).unwrap();
     }
     assert_eq!(tick(&mut w, 60), None, "the unobserved close at 60");
     for owner in [11, 12, 23] {
         w.heartbeat(&beat(owner, 7, 5, &[]), key, 65).unwrap();
     }
-    tick(&mut w, 66)
+    w.heartbeat(&held(14, 5), key, 65).unwrap();
+    answer_one_class(&mut w, 65, &|_| SILENT);
+    [66, 68, 70].map(|t| {
+        let repair = tick(&mut w, t);
+        (
+            repair,
+            w.published().iter().map(|n| n.shard.get()).collect(),
+        )
+    })
 }
 
-/// The control that counts a recovering declaration raises a repair demand of all three hosts behind the pause,
-/// where the exemption of a recovering host raises none.
+/// The control that counts a recovering declaration raises a repair demand of all three hosts behind the pause, renews
+/// it at the next tick and publishes nothing while it lasts. The exemption of a recovering host raises none, and the
+/// owner that still declares is nominated.
 #[test]
 fn the_control_that_counts_recovering_declarations_raises_a_repair_demand() {
-    assert_eq!(recovering_behind_a_pause(), None, "each host recovers");
     assert_eq!(
-        planted("recovering-counts", recovering_behind_a_pause),
-        Some(RepairDemand {
-            suspects: 3,
-            until: 86
-        }),
+        recovering_behind_a_pause(),
+        [(None, vec![]), (None, vec![]), (None, vec![4])],
+        "each host recovers"
+    );
+    let demand = |suspects, until| Some(RepairDemand { suspects, until });
+    let [first, second, close] = planted("recovering-counts", recovering_behind_a_pause);
+    assert_eq!(
+        first,
+        (demand(3, 86), vec![]),
         "the control raises a repair demand"
+    );
+    assert_eq!(second, (demand(3, 88), vec![]), "the next tick renews it");
+    assert_eq!(
+        close,
+        (demand(0, 88), vec![]),
+        "the control publishes nothing under the demand"
     );
 }
 
@@ -3217,9 +3245,13 @@ fn the_control_that_counts_recovering_declarations_raises_a_repair_demand() {
 #[test]
 fn a_recovering_declaration_counts_again_without_a_heartbeat() {
     let flat = recovering(&|owner, n| Some(stalled(owner, n)));
-    let then_stalled = recovering(&|owner, n| match n {
-        4 => healthy(owner, n),
-        _ => Some(stalled(owner, n)),
+    // The totals of one boot accumulate, so each later heartbeat repeats the ones that window 4 reached.
+    let then_stalled = recovering(&|owner, n| {
+        let reached = Header {
+            sequence: n,
+            ..header(owner, 7, 4)
+        };
+        Some(sealed(&reached, &[], OWN))
     });
     for (run, ticks) in [("flat", flat), ("then stalled", then_stalled)] {
         for (n, (repair, suspected, _, _)) in (4..).zip(&ticks) {
