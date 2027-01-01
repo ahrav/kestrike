@@ -210,6 +210,12 @@ impl KeyState {
         self.revoked.dedup();
     }
 
+    /// This state once its tenure's clock is known to stand at `second` or later.
+    pub(super) fn past(mut self, second: u64) -> Self {
+        self.clock = self.clock.max(second);
+        self
+    }
+
     /// The tenure that `label` was published in.
     pub(super) fn published_in(&self, label: Option<Label>) -> Option<Tenure> {
         self.entry(label?).map(|entry| entry.tenure)

@@ -13,11 +13,10 @@ use super::checker::check;
 use super::golden::{J, K};
 use super::history::History;
 use super::ids::Tenure;
-use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
     COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LIVE_ONLY, LOST,
-    NO_ORDER, REVIVED, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT, UNSAMPLED, judged,
+    NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT, UNSAMPLED, judged,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
@@ -61,6 +60,18 @@ struct Counts {
     orders_differ: usize,
 }
 
+/// The rules of a retained set and of a tenure's start. Any other rule that the check names
+/// is one of the key model, also where its search of the retained sets names it.
+const OF_A_RETAINED_SET: [&str; 7] = [
+    LOST,
+    STALE,
+    LIVE_ONLY,
+    UNCAPTURED,
+    REVIVED,
+    UNRECORDED_CUT,
+    COLD_START,
+];
+
 impl Counts {
     /// Counts the history of `rows`, stored in each of the four orders.
     fn take(&mut self, rows: &[Row]) {
@@ -76,7 +87,7 @@ impl Counts {
             self.wrong_failures += usize::from(!failures.is_empty());
             return;
         };
-        let kept = |said: &&&Violation| said.obligation == Obligation::Restart;
+        let kept = |said: &&&Violation| OF_A_RETAINED_SET.contains(&said.rule.text());
         let (sets, model): (Vec<&Violation>, Vec<_>) = failures.iter().partition(kept);
         let text = |said: &&Violation| said.rule.text() != due.text;
         if failures.is_empty() {
@@ -238,12 +249,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_909,
+        histories: 5_984,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 182,
+        other_key_rule: 194,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -614,8 +625,13 @@ const NAMED: &[Named] = &[
     ("A1<5 0<A (1nxA 0'C3@9 T<0 )1", PASS, 0),
     ("A1<5 0<A (1nxA m@9 )1 T<0", PASS, 0),
     ("A1<5 0<A (1nxA nxA m@9 )1", EARLY_END, 4),
-    // The other key's sample, open beside the end.
+    // The other key's sample: one that is open beside an end, and one that alone orders a
+    // row against the capture or the restore that it is open across.
     ("A1<5 0<A (1C3@9 nxA )1 T<0", PASS, 0),
+    ("A1<5 (1dA@9 C3@10 0<A )1 T<0", LOST, 4),
+    ("A1<5 (1eA C3@10 0<A )1 T<0", PASS, 0),
+    ("A1 0<A T<0 eA (1hA C3@9 rA )1", REMOVED_HIT, 5),
+    ("A1<5 0<A T<0 nxA (1hA C3@9 rA )1", REMOVED_HIT, 5),
     // A counted drop, and one that does not count since the tenure used its cut. A later
     // start from the cut fails, and one from no cut stands until the next capture.
     ("A1 0<A T<0 D0", PASS, 0),

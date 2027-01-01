@@ -78,10 +78,11 @@
 //! that sample and with it. It passes or fails where both readings do, and where they
 //! part that sample is the reason.
 //!
-//! Two keys are judged apart, each by an order of its own rows. Where a row of one key
-//! is open across a capture of its entry and only a sample of the other key orders the
-//! two, the check can pass wrongly, so a pass says nothing for such a history. An end by
-//! expiry can have read a sample of the other key that is open beside it. An
+//! Two keys are judged apart, each by an order of its own rows. An order reads the other
+//! key's clock samples alone. The seconds of one tenure are read from one clock that does
+//! not go back, so an operation that is requested behind a reply stands at no less than the
+//! second which that reply read. Each tenure has a clock of its own, so a sample of another
+//! tenure binds nothing. An end by expiry can have read a sample that is open beside it. An
 //! acknowledged publication is held to its deadline by the samples whose tenure their own
 //! rows record. A key that no capture and no recovered cut reaches is judged by the key
 //! search alone. That search gives an end by expiry no sample that is open beside it, so

@@ -261,6 +261,9 @@ pub(super) struct Orders<'r, 'l> {
     readings: Vec<Vec<Reading>>,
     /// The entry that a fact row says was left alone, where the orders are read for it.
     spared: Option<Spared>,
+    /// For each operation, the latest second that a row of its tenure, of whichever key,
+    /// read and answered ahead of it.
+    read_ahead: Vec<u64>,
     /// For each operation, the later activations that it stands behind, itself among
     /// them where it is one.
     passed: Vec<u128>,
@@ -330,6 +333,8 @@ impl<'r, 'l> Orders<'r, 'l> {
             refused(&from, failure);
             None
         })?;
+        let read = self.read_ahead[step.i];
+        let key = key.map(&from.key, |key| key.past(read));
         self.take(&from, step, key, all).ok_or(None)
     }
 
@@ -1077,6 +1082,16 @@ pub(super) fn orders<'r, 'l>(
             placements: Vec::new(),
         });
     }
+    let read_ahead = ops.iter().zip(&constraints).map(|(row, constraint)| {
+        let Place::In(tenure) = constraint.place else {
+            return 0;
+        };
+        let read = live.iter().filter(|read| {
+            log.clock_domain(read) == Some(tenure) && read.interval().1 < row.interval().0
+        });
+        read.filter_map(|read| read.sample()).max().unwrap_or(0)
+    });
+    let read_ahead = read_ahead.collect();
     let mask = |picked: &dyn Fn(&Row) -> bool| {
         let ops = ops.iter().enumerate().take(WIDTH);
         let picked = ops.filter(|(_, row)| picked(row));
@@ -1152,6 +1167,7 @@ pub(super) fn orders<'r, 'l>(
         given_up,
         readings: Vec::new(),
         spared: None,
+        read_ahead,
         passed,
         bounds,
         idle,
