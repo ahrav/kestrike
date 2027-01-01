@@ -74,4 +74,33 @@ What we set aside, and why:
 `Coverage::add`, which asks a key's page, is compiled for the test build
 alone, since the hold and the write no longer call it.
 
+What carries a placed entry, and what it cannot cross. The page and the
+page count of a placed entry are memory of one owner: its held list and
+the entries of a write it starts. They are written to no store and no
+checkpoint, and a page holds plain entries.
+
+- Within one owner the hold places its entry under the page count of the
+  fencing the owner installed (`Fencing::pages`), and the held list hands
+  it to that fencing at the page write. An owner installs one fencing
+  and never another (`Owner::install_coverage`), and a fencing takes its
+  page count once, from the shard record it is made for (`Fencing::new`).
+  The two counts that the write and the hold compare are that one word.
+- The step to page format 2 changes the function that places a key and
+  not the count of pages it places it among. `Placed::new` asks the
+  function of format 2, by which a tenure places every key. A tenure
+  takes a read page of format 1 only where the page means the same under
+  both formats (`keeps_meaning`) and withdraws on any other, and an owner
+  installs a fencing only once every page is fenced. So no entry is
+  placed under format 1, and nothing placed is converted: what crosses
+  the conversion is the plain entries of a page, which the tenure that
+  reads them checks against the page of each key (`entries_on`).
+- A restore of the store's table brings back no placed entry and changes
+  none, since none is stored. A process that runs across the restore
+  keeps its fencing and its held entries, and a fencing reads no page
+  count from the store behind `Fencing::new`. A process that starts
+  behind it, as one that starts behind a restart or a takeover, holds no
+  entry and makes its fencing from the shard record it then reads; what
+  an earlier tenure committed reaches it as the plain entries of the
+  pages its fence reads.
+
 This replaces no earlier decision.
