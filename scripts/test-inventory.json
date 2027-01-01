@@ -443,6 +443,7 @@
             "storage::device::spdk::hardware_tests::gated::commands_tests::a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes",
             "storage::device::spdk::hardware_tests::gated::commands_tests::check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal",
             "storage::device::spdk::hardware_tests::gated::commands_tests::the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused",
+            "storage::device::spdk::hardware_tests::gated::hold_tests::a_loss_word_taken_ahead_reads_the_latch_of_a_line_that_did_not_sync",
             "storage::device::spdk::hardware_tests::gated::hold_tests::a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind",
             "storage::device::spdk::hardware_tests::gated::hold_tests::an_arming_that_ends_with_no_hold_leaves_its_line_and_no_trip_record",
             "storage::device::spdk::hardware_tests::gated::hold_tests::each_state_holds_its_own_write_among_a_tenure_s_writes",
