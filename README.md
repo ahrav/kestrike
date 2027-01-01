@@ -69,8 +69,9 @@ later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
 `pyelftools`): ahead of its clone `build` looks for it in the usual places of a
-Python and in the host's package database, without an import, and where it
-finds none the command ends there with a line that names the module. Run the
+Python and in the host's package database, without an import. Where one of
+these answers and none holds the module, the command ends there with a line
+that names it; where none answers, the build goes on. Run the
 command as the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
@@ -207,7 +208,8 @@ target/release/kestrike-client check --state "$DIR"
 
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory. A start publishes that record there as it ends, with its own
-verdict; one that is refused early, or whose publication fails, leaves none.
+verdict; one that is refused early, or whose publication fails, publishes none,
+and the record of an earlier start can still stand there.
 Two steps are starts: `kestrike-client serve` and
 `kestrike-client start-fail`. `check` prints `"ok": true` only where it
 admitted the directory and found its lock free, the host's free hugepage

@@ -380,7 +380,7 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
         )),
         Some((member, true)) => Err(std::format!(
             "{}'s member {member} defines spdk_env_init and names ERR_print_errors_fp, so the init \
-             writes OpenSSL's errors past SPDK's log; rebuild with crates/spdk-sys/native/install.sh",
+             writes OpenSSL's errors past SPDK's log; {ANOTHER_INSTALL}",
             archive.display()
         )),
         Some((_, false)) => Ok(()),
@@ -471,11 +471,12 @@ pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
     MARKED_PATCHES.iter().filter(absent).map(patch).collect()
 }
 
-/// What makes a whole install beside one that lacks a patch: `install.sh build` takes an absent or
-/// an empty prefix alone, so the prefix of the lacking install is no argument for it.
-const ANOTHER_INSTALL: &str = "build the install from this checkout with \
-                               crates/spdk-sys/native/install.sh build PREFIX, and name it by \
-                               SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+/// What makes a whole install beside one that a check refuses: `install.sh build` takes an absent or
+/// an empty prefix alone, so the prefix of the refused install is no argument for it.
+pub const ANOTHER_INSTALL: &str = "build the install from this checkout with \
+                                   crates/spdk-sys/native/install.sh build PREFIX, where PREFIX is \
+                                   another absolute path, absent or an empty directory, and name it \
+                                   by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
 
 /// Cargo's `PROFILE` value for the profile `dev` and for each profile that inherits `dev`.
 const DEBUG: &str = "debug";
@@ -634,8 +635,8 @@ pub fn check_ena_queue_release(archive: &Path, listing: &str) -> Result<(), Stri
                 return Err(std::format!(
                     "{}'s {function} holds no branch on a 64-bit zero test, the null test of a \
                      queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close \
-                     of a port that holds a null slot reads through a null pointer; rebuild \
-                     with crates/spdk-sys/native/install.sh",
+                     of a port that holds a null slot reads through a null pointer; \
+                     {ANOTHER_INSTALL}",
                     archive.display()
                 ));
             }
