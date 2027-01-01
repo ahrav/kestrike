@@ -9,9 +9,9 @@ This replaces, for a pressed pass on `nvme`, the 400 MB a second of the entry of
 2026-12-28 in `docs/DECISIONS.md` that opens "A capture pass takes the recovery
 I/O share of its device kind".
 
-Reason: under a steady load of uploads the journal asks a pass with half of the
-delta region left. One that the time ceiling, a roll or a restart asks begins with
-more room or with less. Over 15.1 million
+Reason: where the journal's room asks a pass, half of the delta region is left. One
+that the time ceiling, a roll or a restart asks begins with more room or with less.
+Over 15.1 million
 slots it took longer than an owner at its full rate takes to fill that half, and
 every upload then waited until the pass ended. Both forms were run on one drive,
 two lives of each build, under uploads of 1,000 bytes flat out, each evicting one

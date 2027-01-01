@@ -257,8 +257,8 @@ tens of millions of objects than under a million. The start's line
 A checkpoint pass takes longer the more slots the owner holds. Once an owner on
 `nvme` or `ebs` has published a checkpoint and while changes go on, the journal's
 room asks the next pass when half of the region is left, 131,073 blocks of a
-region of 262,147, where no pass runs. A steady load of uploads starts its passes
-so. A pass with another trigger begins with more room or with less: the capture
+region of 262,147, where no pass runs. Another trigger can come first under a steady
+load as well, and its pass begins with more room or with less: the capture
 ceiling of 60 seconds asks one over more than a quarter of the region, a pass that
 lets in more than the half can be due earlier, and a roll or a restart asks one
 when it comes ([How a tenure ends](#how-a-tenure-ends)). A start with no
@@ -2652,8 +2652,8 @@ the region that a new volume took by one block a command and over the rule's:
 | 12,000,000 | 65,539 | a part of them |
 | 12,000,000 | 262,147 | none |
 
-A pass that the journal's room asks begins with half of the region left and is
-pressed later in a longer one, so it takes longer there.
+The journal's room asks a pass with half of the region left and presses it
+later in a longer one, so such a pass takes longer there.
 
 <!-- figures: input -->
 On a rotating disk the longer region carries more fills over the same objects, and

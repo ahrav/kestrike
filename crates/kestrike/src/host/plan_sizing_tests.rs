@@ -2750,8 +2750,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
     page.states(&format!(
         "Once an owner on `nvme` or `ebs` has published a checkpoint and while changes go on, the journal's room asks the \
-         next pass when half of the region is left, {} blocks of a region of 262,147, where no pass runs. A steady load of \
-         uploads starts its passes so. A pass with another trigger begins with more room or with less: the capture \
+         next pass when half of the region is left, {} blocks of a region of 262,147, where no pass runs. Another trigger \
+         can come first under a steady load as well, and its pass begins with more room or with less: the capture \
          ceiling of {} seconds asks one over more than a quarter of the region, a pass that lets in more than the half \
          can be due earlier, and a roll or a restart asks one when it comes ([How a tenure ends](#how-a-tenure-ends)). A \
          start with no checkpoint owes its first pass at once. On `nvme` a pass goes at up to \
