@@ -514,14 +514,16 @@ enum Opens {
 
 /// A fill span opens only behind the second capture that the owner's report names and behind the log's opening, both as the
 /// case reads them itself in the same turns. The case holds it back up to the order of events that the run asks: until
-/// then the span reads each naming under a held capture mutex and takes no other call behind the duties' turn.
+/// then the span reads each view under a held capture mutex and takes no other call behind the duties' turn.
 ///
 /// - Opened while a pass flies, it counts each Publish that is named inside it.
 /// - Opened between the end of a pass and the view that names it, it counts one fewer, since that Publish was adopted ahead
 ///   of the opening.
 ///
-/// The case tells the two apart by the storage's own answers: it saw the pass of each capture that counts in flight in a
-/// turn of the span that adopted a view.
+/// The case tells the two apart by the storage's own answers. In the first order it saw the pass of the first capture named
+/// inside the span in flight at a turn behind the opening that adopted a view. In the second one the storage called that
+/// pass ended at the very turn of the opening. Each later capture named inside counts, since the naming ahead of it is a
+/// view inside the span. A run in which neither stands shows no order, and the case plays again.
 ///
 /// Each of the 60 gets misses and is answered by one acknowledged fill of its key at its own intended time. The samples
 /// file holds that pair for each key once, and the log took one record for each fill. The certified end passed the opening
@@ -544,17 +546,20 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
         samples: 1 << 20,
     };
     for opens in [Opens::InFlight, Opens::Unnamed] {
-        // A try of the lane can take the mutex at the very turn that the order asks. The case then plays the span again.
-        let reached = (0..5).any(|_| opened(&play, opens));
+        // A try of the lane can take the mutex at the very turn that the order asks, and a loaded host can hold the watch
+        // back over it. The case then plays the span again.
+        let reached = (0..10).any(|_| opened(&play, opens));
         assert!(reached, "{opens:?}");
     }
 }
 
-/// One run of the case above. It answers whether the span opened in the order that `opens` asks.
+/// One run of the case above. It answers whether the span opened in the order that `opens` asks, and holds the count of
+/// the span's Publishes to that order where it did.
 fn opened(play: &Play<'_>, opens: Opens) -> bool {
     let (mut namings, mut named, mut age) = (Vec::new(), None, None);
     let (mut flown, mut log_us) = (BTreeMap::new(), None);
-    let (mut records, mut free) = (Vec::new(), false);
+    let (mut records, mut ended) = (Vec::new(), Vec::new());
+    let (mut free, mut unread) = (false, false);
     let left = played(play, &mut |(turn, at_us), _, span| {
         if !turn.behind {
             return span();
@@ -571,6 +576,9 @@ fn opened(play: &Play<'_>, opens: Opens) -> bool {
         if fell && answer == Ok(()) {
             flown.insert(next, at_us);
         }
+        if answer == Err(CaptureError::Idle) {
+            ended.push(at_us);
+        }
         let log = turn
             .storage
             .with_suffix(|log| (log.is_open(), log.next_seq()));
@@ -582,28 +590,38 @@ fn opened(play: &Play<'_>, opens: Opens) -> bool {
             Opens::InFlight => Ok(()),
             Opens::Unnamed => Err(CaptureError::Idle),
         };
-        free = free || (namings.len() >= 2 && answer == asked);
-        match (free, naming) {
-            (true, _) => span(),
-            // The span reads each naming and takes no call between two of them, so its sample keeps its tries. A step of the
-            // log can hold the mutex at this instant. The span then reads the naming in no turn, and opens behind a later one.
-            (false, true) => turn.storage.with_suffix(|_| span()).unwrap_or(false),
-            (false, false) => false,
+        unread |= naming || fell;
+        // The span reads each view in the turn that adopts it, and a naming with it, and takes no call between two of them, so
+        // its sample keeps its tries. A step of the log can hold the mutex at this instant, and the span then reads the view
+        // in a later turn. It has to read each naming, since it owes the duties the next pass there, and it credits a view to
+        // the turn that it reads it in. So it is let go at none of these.
+        if unread && !free {
+            let over = turn.storage.with_suffix(|_| span());
+            unread = over.is_err();
+            return over.unwrap_or(false);
         }
+        free = free || (namings.len() >= 2 && answer == asked);
+        free && span()
     });
     let span = &left.span;
-    let opened_us = span.opened_us.unwrap();
+    let Some(opened_us) = span.opened_us else {
+        panic!("{opens:?}, free {free}: {namings:?}, the log {log_us:?}, {span:?}");
+    };
     let flight = span.span.flight.as_ref().unwrap();
     let inside = |at_us: u64| at_us > opened_us && at_us <= opened_us + flight.length_us;
     let inside: Vec<u32> = (namings.iter().filter(|(at_us, _)| inside(*at_us)))
         .map(|(_, capture)| *capture)
         .collect();
-    let held = |capture: &&u32| flown.get(capture).is_some_and(|at_us| *at_us >= opened_us);
-    let held = inside.iter().filter(held).count();
-    assert_eq!(
-        flight.adopted, held as u64,
-        "{opens:?}: {inside:?} {span:?}"
-    );
+    let behind = |capture: &u32| flown.get(capture).is_some_and(|at_us| *at_us > opened_us);
+    let ahead = ended.contains(&opened_us);
+    let reached = match opens {
+        Opens::InFlight => inside.first().is_some_and(behind),
+        Opens::Unnamed => ahead && !inside.is_empty(),
+    };
+    if reached {
+        let held = (inside.len() - usize::from(ahead)) as u64;
+        assert_eq!(flight.adopted, held, "{opens:?}: {inside:?} {span:?}");
+    }
     assert!(opened_us >= namings[1].0 && opened_us >= log_us.unwrap());
     let counts = &span.span.counts;
     assert_eq!((counts.completed, counts.hits), (120, 0), "{span:?}");
@@ -637,8 +655,7 @@ fn opened(play: &Play<'_>, opens: Opens) -> bool {
     assert_eq!(sampled, asked);
     // A pass of the case lasts a few view periods, so the gaps take more than a twentieth of the span.
     assert_eq!(span.withheld(), Some("share"));
-    let ahead = inside.len() - held;
-    held > 0 && ahead == usize::from(opens == Opens::Unnamed)
+    reached
 }
 
 /// A span whose samples file refuses a row at its bound counts no loaded key's miss that the file does not hold. Eight gets
