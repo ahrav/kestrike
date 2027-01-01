@@ -1314,7 +1314,8 @@ fn a_command_of_the_fixture_forks_this_process_only_for_a_umask_of_its_own() {
     let unhooked = forks(&mut || assert!(plain.status().expect("true starts").success()));
     executable(&fx.bin.join("masked"), "#!/bin/sh\necho masked\numask\n");
     std::os::unix::fs::symlink("/bin/sh", fx.bin.join("named")).expect("the link is made");
-    for (umask, hooks) in [(own, 0), (other, 1)] {
+    // The hook moves a start onto `fork` and adds no second fork to a start that forks without it.
+    for (umask, forked) in [(own, unhooked), (other, 1)] {
         fx.umask = umask;
         let mut output = None;
         let added = forks(&mut || output = fx.command("masked").output().ok());
@@ -1324,7 +1325,7 @@ fn a_command_of_the_fixture_forks_this_process_only_for_a_umask_of_its_own() {
             format!("masked\n{umask:04o}\n"),
             "{umask:o}: {output:?}"
         );
-        assert_eq!(added, unhooked + hooks, "{umask:o}");
+        assert_eq!(added, forked, "{umask:o}");
         let mut reader = fx
             .command("named")
             .args(["-c", "read line"])
