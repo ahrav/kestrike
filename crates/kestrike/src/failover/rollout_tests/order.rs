@@ -1,5 +1,6 @@
 use super::baseline::rollback_of;
 use super::complete::{DONE, run};
+use super::decision::{Kind, Statement};
 use super::handover::successor;
 use super::*;
 
@@ -40,11 +41,19 @@ fn rolled(start: &Command) -> Command {
     }
 }
 
-fn repoliced(release: Release) -> Release {
-    Release {
-        policy: release.policy + 1,
-        ..release
-    }
+/// `start` with the one change that `alter` makes.
+fn altered(start: &Command, alter: impl FnOnce(&mut Release, &mut Authorization)) -> Command {
+    let mut second = start.clone();
+    let Command::Start {
+        release,
+        authorization,
+        ..
+    } = &mut second
+    else {
+        unreachable!("the command is a start");
+    };
+    alter(release, authorization);
+    second
 }
 
 fn held() -> World {
@@ -175,12 +184,23 @@ fn a_second_command_under_a_decided_order_is_refused_and_changes_nothing() {
         ("a start of another release", command(Sent::Start, 2)),
         (
             "the start under another end",
-            renewal(A, release(1, NEW), 1),
+            altered(&taken, |_, held| *held = held.ending(held.until_us() + 1)),
         ),
         ("the start's release and end as a rollback", rolled(&taken)),
         (
             "the start under another policy",
-            start(A, repoliced(release(1, NEW))),
+            altered(&taken, |release, _| release.policy += 1),
+        ),
+        (
+            "the start under a decision of another author",
+            altered(&taken, |release, held| {
+                let (wave, issued_s) = (held.wave(), held.issued_s());
+                let decision = Statement {
+                    change_author: "another",
+                    ..Statement::of(Kind::Start, release, wave, issued_s)
+                };
+                *held = decision.taken(wave, held.until_us());
+            }),
         ),
     ];
     for (name, second) in seconds {

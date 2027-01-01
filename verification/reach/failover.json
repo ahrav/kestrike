@@ -184,7 +184,7 @@
 {"enum":"failover::report::SecondOwnerRefusal","variant":"Shard","sites":[["failover/report.rs","take_second_owners","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::decision::DecisionRefusal","variant":"Length","sites":[["failover/rollout/decision.rs","Statement::read","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::decision::DecisionRefusal","variant":"Version","sites":[["failover/rollout/decision.rs","Statement::read","call"]],"state":"unmeasured"},
-{"enum":"failover::rollout::decision::DecisionRefusal","variant":"Line","sites":[["failover/rollout/decision.rs","Lines::next","call"],["failover/rollout/decision.rs","Statement::read","call"],["failover/rollout/decision.rs","Statement::read","call"]],"state":"unmeasured"},
+{"enum":"failover::rollout::decision::DecisionRefusal","variant":"Line","sites":[["failover/rollout/decision.rs","Lines::next","call"],["failover/rollout/decision.rs","Statement::read","call"]],"state":"unmeasured"},
 {"enum":"failover::rollout::decision::DecisionRefusal","variant":"Wave","sites":[["failover/rollout/decision.rs","Authorization::read","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::decision::DecisionRefusal","variant":"Early","sites":[["failover/rollout/decision.rs","Authorization::read","path"]],"state":"unmeasured"},
 {"enum":"failover::rollout::decision::DecisionRefusal","variant":"Ended","sites":[["failover/rollout/decision.rs","Authorization::read","path"]],"state":"unmeasured"},

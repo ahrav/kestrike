@@ -5211,6 +5211,8 @@ const AUTHORIZED: [&str; 9] = [
 /// The findings on the deploy gate's `Authorization` in `files`, read over what a build without `test` compiles of its
 /// file: a field that is not private, a function that [`AUTHORIZED`] does not list, a construction outside
 /// `Authorization::read` or another count of them than one, and a module, which could construct the type below it.
+/// A `type` alias of `Authorization` counts as a construction where it stands ([`constructs`]), since a literal under
+/// the other name does not state the type.
 fn authorization_findings(files: &Files) -> Vec<String> {
     let source = &files[DECISION];
     let shipped = without(source, |_, predicate| *predicate == ["test"]);
@@ -5232,14 +5234,13 @@ fn authorization_findings(files: &Files) -> Vec<String> {
             ));
         }
     }
-    let named = |at: usize, name: &str| shipped[at] == name && shipped.get(at + 1) == Some(&"{");
-    let made: Vec<String> = (1..shipped.len())
-        .filter(|&at| !["struct", "impl", "for", ">"].contains(&shipped[at - 1]))
+    let made: Vec<String> = (0..shipped.len())
         .filter_map(|at| {
             let holder = enclosing(&functions, at).map(|function| function.qualified());
             let holder = holder.unwrap_or_default();
-            let own = holder.starts_with("Authorization::") && named(at, "Self");
-            (own || named(at, "Authorization")).then_some(holder)
+            let own = shipped[at] == "Self" && holder.starts_with("Authorization::");
+            let named = own || shipped[at] == "Authorization";
+            (named && constructs(&shipped, at, false, false)).then_some(holder)
         })
         .collect();
     if made != ["Authorization::read"] {
@@ -5253,7 +5254,8 @@ fn authorization_findings(files: &Files) -> Vec<String> {
 
 /// The gate takes its authorization from a decision file alone: [`authorization_findings`] finds nothing over the
 /// tree, and each plant of a second way to make one is found: a lab constructor, the tests' constructor outside
-/// `#[cfg(test)]`, a field that any module can state, and a function of another type of the file that constructs one.
+/// `#[cfg(test)]`, a field that any module can state, a function of another type of the file that constructs one, and
+/// such a function that names the type by an alias of its own.
 #[test]
 fn the_gate_s_authorization_is_made_by_the_reader_of_a_decision_file_alone() {
     let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -5263,6 +5265,7 @@ fn the_gate_s_authorization_is_made_by_the_reader_of_a_decision_file_alone() {
     let lab = "#[cfg(kestrike_lab)]\nimpl Authorization {\n    pub fn lab(read: Self) -> Self {\n        Self { ..read }\n    }\n}\n";
     let other =
         "fn forged(read: Authorization) -> Authorization {\n    Authorization { ..read }\n}\n";
+    let renamed = "fn renamed(read: Authorization) -> Authorization {\n    type Local = Authorization;\n    Local { ..read }\n}\n";
     let at = "#[cfg(test)]\nimpl Authorization {\n";
     let unlisted =
         |name: &str| format!("{DECISION}: Authorization::{name} stands in a build without `test`");
@@ -5292,6 +5295,11 @@ fn the_gate_s_authorization_is_made_by_the_reader_of_a_decision_file_alone() {
             at,
             format!("{other}{at}"),
             vec![constructs(r#"["Authorization::read", "forged"]"#)],
+        ),
+        (
+            at,
+            format!("{renamed}{at}"),
+            vec![constructs(r#"["Authorization::read", "renamed"]"#)],
         ),
     ];
     for (stands, plant, findings) in plants {
