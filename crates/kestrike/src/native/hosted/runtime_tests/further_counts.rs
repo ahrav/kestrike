@@ -682,3 +682,74 @@ fn stands_behind_the_stop(written: Recoveries, link: Link) {
     );
     assert_eq!(read(), stands, "behind the stop");
 }
+
+/// The calling thread's own CPU time in microseconds, by a call of the case's own on the calling thread's clock.
+fn own_cpu_us() -> u64 {
+    let mut read = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes one `timespec` through the pointer, which names a live local of that type, and keeps no pointer.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut read) };
+    assert_eq!(failed, 0, "the calling thread's clock reads");
+    u64::try_from(read.tv_sec).expect("seconds") * 1_000_000
+        + u64::try_from(read.tv_nsec).expect("nanoseconds") / 1_000
+}
+
+/// THE NAMED CLOCK IS A LIVE THREAD'S, over a polling thread that works until the case tells it and then waits parked. A handle reads no CPU time ahead of the start. While the polling thread works and the case's thread pauses between its reads, the reading rises by 20 milliseconds. Then the polling thread waits parked and the case's own thread works for 20 milliseconds of its own CPU time, and over that stretch the reading rises by under 10. Behind the stop, which joins the thread, the handle reads no CPU time again, and no reading is a zero in the place of a missing one.
+///
+/// The second stretch rejects each other clock: the calling thread's own rises by the 20 milliseconds the case's thread works, and so do the process's, which adds every thread's time, and the wall's. The first stretch rejects a reading that stands.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "reads the thread CPU-time clock, which Miri does not provide"
+)]
+fn the_cpu_time_read_is_of_the_polling_thread_s_own_clock_while_that_thread_runs() {
+    /// The most pauses of a millisecond the case waits for the working thread's clock: half a minute.
+    const PAUSES: u32 = 30_000;
+    let shell = Shell::new(Table::new(1, WORD_ONLY), 1);
+    let handle = shell.handle();
+    assert_eq!(handle.poll_cpu_us(), None, "ahead of the start");
+    let (rest, rests) = mpsc::channel::<()>();
+    let (end, ends) = mpsc::channel::<()>();
+    let started = spawn(shell, move |_, tell| {
+        tell.send(Ok(Vec::new()));
+        // A sender that is dropped ends the work and the wait alike.
+        while matches!(rests.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            std::hint::spin_loop();
+        }
+        let _ = ends.recv();
+        Ok(ReleaseReport {
+            stages: vec![ReleaseStage::PortStop],
+        })
+    });
+    let runtime = started.expect("a polling thread that tells its starter starts");
+    // The senders stand behind the runtime, so a failed assertion drops them first: the polling thread then ends, and the runtime's drop, which joins it, returns.
+    let (rest, end) = (rest, end);
+    let read = || {
+        handle
+            .poll_cpu_us()
+            .expect("the polling thread runs its body")
+    };
+    let from_us = read();
+    let worked = (0..PAUSES).any(|_| {
+        thread::sleep(std::time::Duration::from_millis(1));
+        read() - from_us >= 20_000
+    });
+    assert!(
+        worked,
+        "the working thread's clock rises by 20 milliseconds"
+    );
+
+    rest.send(()).expect("the polling thread works");
+    let (from_us, own_us) = (read(), own_cpu_us());
+    while own_cpu_us() - own_us < 20_000 {
+        std::hint::spin_loop();
+    }
+    let parked_us = read() - from_us;
+    assert!(parked_us < 10_000, "{parked_us} while the thread parks");
+
+    end.send(()).expect("the polling thread waits");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    assert_eq!(handle.poll_cpu_us(), None, "behind the stop");
+}

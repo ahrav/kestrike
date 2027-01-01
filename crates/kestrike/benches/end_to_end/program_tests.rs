@@ -317,14 +317,19 @@ fn driven(client: &mut impl Client) -> String {
     String::from_utf8(file).expect("a samples file is text")
 }
 
+/// The whole number that the phase line `line` states under `name`, and `None` where the line
+/// holds no such member. A member that states anything but a whole number fails the case.
+fn numbered(line: &str, name: &str) -> Option<u64> {
+    let (_, behind) = line.split_once(&format!(",\"{name}\":"))?;
+    let end = behind.find([',', '}']).expect("a member ends");
+    let number = behind[..end].parse();
+    Some(number.unwrap_or_else(|_| panic!("{name} states {:?}", &behind[..end])))
+}
+
 /// The count of the poll's turns that each phase line of `file` states.
 fn turned(file: &str) -> Vec<Option<u64>> {
-    let turns = |line: &str| -> Option<u64> {
-        let (_, count) = line.split_once(",\"poll_turns\":")?;
-        count.strip_suffix('}')?.parse().ok()
-    };
     let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
-    bounds.map(turns).collect()
+    bounds.map(|line| numbered(line, "poll_turns")).collect()
 }
 
 /// An adapter over a double that serves the fixture's tape.
@@ -433,6 +438,73 @@ fn a_phase_line_states_the_runtime_s_count_of_the_poll_s_turns() {
             .all(|(kept, counted)| kept != counted),
         "{kept:?}"
     );
+}
+
+/// The polling thread's CPU time and its longest turn that each phase line of `file` states,
+/// each `None` where the line holds no such member.
+fn timed(file: &str) -> Vec<(Option<u64>, Option<u64>)> {
+    let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
+    let both = |line| {
+        (
+            numbered(line, "poll_cpu_us"),
+            numbered(line, "poll_longest_us"),
+        )
+    };
+    bounds.map(both).collect()
+}
+
+/// A double that serves the fixture's tape and gives the polling thread's two readings: a
+/// CPU time of 5,000 microseconds at the first read of the thread's clock and 70 more at
+/// each later one, and at each bound one turn of 100 microseconds and one more for each
+/// bound ahead of it, which the bound's snapshot counts and returns ahead of its own read.
+fn timing() -> Double {
+    let double = serving(&[Some(true)]);
+    {
+        let mut table = double.0.borrow_mut();
+        table.cpu_us = Some(|read, _| Some(5_000 + 70 * read));
+        table.turn_us = Some(|bound| 100 + bound);
+    }
+    double
+}
+
+/// A phase line states the polling thread's CPU time as the seam read it from that thread's
+/// clock at that bound, and a closing line the longest turn that the bound's snapshot states
+/// of the span the phase's opening snapshot began, here the one turn counted at the closing
+/// bound; an opening line states no longest turn. A
+/// run asks eight bounds of [`timing`], so the eight lines state 5,000 to 5,490 and the four
+/// closing lines 101, 103, 105 and 107. Each line states its time behind the count of the
+/// poll's turns, which stands as the double counts it.
+///
+/// Two controls: a double that gives neither reading leaves both members off every line,
+/// and never a zero in their place; and an adapter that keeps the interface's provided body
+/// states neither on any line of a double that gives both.
+#[test]
+fn a_phase_line_states_the_polling_thread_s_cpu_time_and_a_closing_line_its_longest_turn() {
+    let file = driven(&mut adapter(&timing()));
+    let made: Vec<(Option<u64>, Option<u64>)> = (0..8)
+        .map(|bound| {
+            let longest = (bound % 2 == 1).then_some(100 + bound);
+            (Some(5_000 + 70 * bound), longest)
+        })
+        .collect();
+    assert_eq!(timed(&file), made);
+    let counted: Vec<Option<u64>> = (0..8).map(|call| Some(1_000_000 + 3 * call)).collect();
+    assert_eq!(
+        turned(&file),
+        counted,
+        "the count stands beside the two times"
+    );
+    let opening = file.lines().find(|line| line.starts_with("{\"phase\":"));
+    let opening = opening.expect("the load opens");
+    assert!(
+        opening.ends_with(",\"poll_turns\":1000000,\"poll_cpu_us\":5000}"),
+        "{opening}"
+    );
+
+    let unread = timed(&driven(&mut adapter(&serving(&[Some(true)]))));
+    assert_eq!(unread, [(None, None); 8]);
+    let kept = timed(&driven(&mut Unbound(adapter(&timing()))));
+    assert_eq!(kept, [(None, None); 8]);
 }
 
 /// The control of the whole path: the first steady GET of key 7, a key of the load, ends

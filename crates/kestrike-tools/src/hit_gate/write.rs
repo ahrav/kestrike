@@ -1,5 +1,5 @@
 //! `write_receipt` checks the path three times, creates a sibling file exclusively in the path's
-//! directory, sets its mode, writes the text, syncs and closes the sibling, and renames the sibling over
+//! directory, writes the text, sets its mode, syncs and closes the sibling, and renames the sibling over
 //! the path.
 //!
 //! When the path's last component names an entry other than a regular file, or the path's directory
@@ -15,7 +15,7 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::refusal::Refusal;
 use crate::fixtures::{close, fits};
@@ -34,8 +34,9 @@ type Failed = (&'static str, io::Error);
 ///
 /// The checks act on `path` as a pure POSIX path: `write_receipt` ignores empty and `.` components and
 /// a trailing slash, and treats an empty path as `.`. The sibling's name is `.`, the last component,
-/// `.` and eight letters drawn from the kernel's random bytes; `write_receipt` draws again while the
-/// name is taken, at most 10,000 times, and leaves a taken name's file as it is.
+/// `.` and eight letters drawn from the kernel's random bytes, with the last component cut where the
+/// whole would pass the 255 bytes that a name can hold; `write_receipt` draws again while the
+/// name is taken or is the path's own, at most 10,000 times, and leaves a taken name's file as it is.
 ///
 /// The link check, the entry check, the sibling's create, the rename and the removal each resolve the
 /// path by name, so each refusal describes the path as its check found it. The caller trusts the path's
@@ -59,12 +60,27 @@ type Failed = (&'static str, io::Error);
 /// readable `Umask:` line, and `no free name was found` when every drawn sibling name is taken. `<step>`
 /// names the failed operation:
 /// `the directory's status`, `the entry's status`, `the sibling's create`, `the mask's read`, `the
-/// mode`, `the write`, `the sync`, `the close` or `the rename`. A text longer than the soft file size
+/// write`, `the mode`, `the sync`, `the close` or `the rename`. A text longer than the soft file size
 /// limit fails `the write` with `EFBIG` before `write_receipt` writes any bytes, and a failed query of
 /// that limit fails `the write` with the query's system text. On a failure after
 /// creating the sibling, `write_receipt` attempts to remove it; if the removal fails, the sentence ends
 /// in `; the sibling <sibling> is not removed: <error>`.
 pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
+    replaced(path, text, None)
+}
+
+/// `write_at_mode` is [`write_receipt`] with `mode` as the file's mode, which the open sibling takes
+/// ahead of the rename: the file at `path` has at no time another one than it had or than `mode`.
+///
+/// # Errors
+///
+/// The errors of [`write_receipt`], with no read of the mask.
+pub(crate) fn write_at_mode(path: &Path, text: &str, mode: Permissions) -> Result<(), Refusal> {
+    replaced(path, text, Some(mode))
+}
+
+/// The writer of [`write_receipt`], and of [`write_at_mode`] where it is given a mode.
+fn replaced(path: &Path, text: &str, mode: Option<Permissions>) -> Result<(), Refusal> {
     let bytes = path.as_os_str().as_bytes();
     // A successful lookup of a parent that ends in `..` finds a directory and misses a link crossed on
     // the way to it, so the `..` refusal precedes every lookup.
@@ -108,9 +124,15 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
             return Err(Refusal::fault(faulted(path, ("the entry's status", error))));
         }
     }
-    staged(path, target, text, fits, File::sync_all, |from, to| {
-        fs::rename(from, to)
-    })
+    staged(
+        path,
+        target,
+        text,
+        mode,
+        fits,
+        File::sync_all,
+        |from, to| fs::rename(from, to),
+    )
 }
 
 fn repr(path: &Path) -> String {
@@ -128,23 +150,32 @@ fn faulted(path: &Path, (step, error): Failed) -> Text {
     )
 }
 
-/// `staged` writes `text` to a new sibling of `target`, the pure POSIX form of `path`, and renames the
-/// sibling over `target`. `fits` checks the length of `text`. A fault's sentence names `path`.
-fn staged(
-    path: &Path,
+/// The most bytes of the last component that a sibling's name repeats: a name holds 255 bytes, and two
+/// dots and eight letters stand around the component.
+const REPEATED: usize = 255 - 10;
+
+/// `sibling` creates a file of mode 0600 beside `target`, under a dot, the target's name within
+/// [`REPEATED`], a dot and eight letters that `letters` draws. It draws again where the name is taken
+/// and where it is `target`'s own, as the cut can make it: a text that a crash cuts short would stand
+/// at the target's name.
+///
+/// # Errors
+///
+/// The errors of [`fresh`].
+fn sibling(
     target: &Path,
-    text: &str,
-    fits: impl FnOnce(usize) -> io::Result<()>,
-    sync: impl FnOnce(&File) -> io::Result<()>,
-    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> Result<(), Refusal> {
-    let target_bytes = target.as_os_str().as_bytes();
-    let parent_bytes = parent_os(target_bytes);
+    letters: impl FnMut(&mut [u8]) -> io::Result<()>,
+) -> Result<(PathBuf, File), TempDirError> {
+    let parent_bytes = parent_os(target.as_os_str().as_bytes());
     let parent = Path::new(OsStr::from_bytes(&parent_bytes));
+    let name = target.file_name().map_or(&[][..], OsStrExt::as_bytes);
     let mut prefix = b".".to_vec();
-    prefix.extend_from_slice(target.file_name().map_or(&[][..], OsStrExt::as_bytes));
+    prefix.extend_from_slice(&name[..name.len().min(REPEATED)]);
     prefix.push(b'.');
-    let create = |sibling: &Path| {
+    fresh(&prefix, parent, letters, |sibling| {
+        if sibling.file_name() == target.file_name() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         OpenOptions::new()
             .read(true)
             .write(true)
@@ -152,8 +183,21 @@ fn staged(
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(sibling)
-    };
-    let (sibling, file) = fresh(&prefix, parent, random_letters, create).map_err(|error| {
+    })
+}
+
+/// `staged` writes `text` to a new sibling of `target`, the pure POSIX form of `path`, and renames the
+/// sibling over `target`. `fits` checks the length of `text`. A fault's sentence names `path`.
+fn staged(
+    path: &Path,
+    target: &Path,
+    text: &str,
+    mode: Option<Permissions>,
+    fits: impl FnOnce(usize) -> io::Result<()>,
+    sync: impl FnOnce(&File) -> io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), Refusal> {
+    let (sibling, file) = sibling(target, random_letters).map_err(|error| {
         let error = match error {
             TempDirError::Random(error) => error,
             TempDirError::Create(error) => error.into_error(),
@@ -161,7 +205,7 @@ fn staged(
         };
         Refusal::fault(faulted(path, ("the sibling's create", error)))
     })?;
-    let written = filled(file, text, fits, sync)
+    let written = filled(file, text, mode, fits, sync)
         .and_then(|()| rename(&sibling, target).map_err(|error| ("the rename", error)));
     written.map_err(|failed| {
         let removal = fs::remove_file(&sibling);
@@ -176,21 +220,32 @@ fn staged(
     })
 }
 
-/// `filled` sets `file`'s mode to 0666 less the calling thread's umask, writes `text` once `fits`
-/// accepts its byte length, then calls `sync` on `file`. `filled` closes `file` before returning, even
-/// on error, and a failed close takes precedence over a failed write or sync.
+/// `filled` writes `text` to `file` once `fits` accepts its byte length, sets the file's mode to
+/// `mode`, or without one to 0666 less the calling thread's umask, then calls `sync` on `file`. The mode
+/// follows the bytes, since a write can clear a file's set-user-ID and set-group-ID bits. `filled`
+/// closes `file` before returning, even on error, and a failed close takes precedence over a failed
+/// write, mode or sync.
 fn filled(
     mut file: File,
     text: &str,
+    mode: Option<Permissions>,
     fits: impl FnOnce(usize) -> io::Result<()>,
     sync: impl FnOnce(&File) -> io::Result<()>,
 ) -> Result<(), Failed> {
-    let mask = umask().map_err(|error| ("the mask's read", error))?;
-    file.set_permissions(Permissions::from_mode(0o666 & !mask))
-        .map_err(|error| ("the mode", error))?;
+    let mode = match mode {
+        Some(mode) => mode,
+        None => {
+            let mask = umask().map_err(|error| ("the mask's read", error))?;
+            Permissions::from_mode(0o666 & !mask)
+        }
+    };
     let written = fits(text.len())
         .and_then(|()| file.write_all(text.as_bytes()))
         .map_err(|error| ("the write", error))
+        .and_then(|()| {
+            let set = file.set_permissions(mode);
+            set.map_err(|error| ("the mode", error))
+        })
         .and_then(|()| sync(&file).map_err(|error| ("the sync", error)));
     close(file).map_err(|error| ("the close", error))?;
     written

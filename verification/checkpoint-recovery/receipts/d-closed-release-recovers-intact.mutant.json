@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-closed-release-recovers-intact",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-closed-release-recovers-intact",
+      "--job",
+      "workspace",
+      "--record",
+      "return-under-closed-admission-recovers-intact"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/suffix_sim_tests.rs": "578768f753556859bc557dc073f01c24513dee202cb1e23310f3f8309547422e",
+      "crates/kestrike/src/storage/release.rs": "1da16f0f7b55d6a6d3c57cdc71a10f5e8c23f28e70936bebea93fe153a10c644"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::volume::warm::suffix_sim_tests::a_slot_kept_under_open_admission_gives_a_refill_other_units_and_its_entry_loads_intact FAILED: the successor's read of the entry is complete with its published bytes"
+  },
+  "run": {
+    "started": "2026-12-31T17:49:01Z",
+    "seconds": 315.029,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}
