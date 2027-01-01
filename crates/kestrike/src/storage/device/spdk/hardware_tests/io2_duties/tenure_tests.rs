@@ -1275,3 +1275,72 @@ fn a_device_that_grants_fewer_commands_than_the_plan_asks_refuses_the_tenure_beh
         "the store's first records"
     );
 }
+
+/// An owner that stays with the rig while a fill's body is out with the thread of its checks takes that verdict back and
+/// ends the thread. The case sends one fill of the largest class. The first call of a turn stands behind the owner's poll:
+/// where that poll took the fill's last fragment out of the link, the body is with the thread, and no poll behind it has
+/// taken the verdict. There the case fails the clock for good and stops the tenure, so the teardown turns the owner no more
+/// and it stays with the rig. The owner refuses to end its threads while a job is out, whether the thread is done with it
+/// or not, and a turn alone takes a job back. A tenure that asks once and gives up says in its cut that the threads run on
+/// and leaves the thread on its CPU for as long as the process lives. The thread is known by its name, which the owner's
+/// thread gives it.
+#[test]
+fn a_kept_owner_with_a_body_out_takes_the_verdict_and_ends_the_thread_of_its_checks() {
+    let kept = std::thread::Builder::new().name("owner-out".to_owned());
+    let run = || {
+        let sized = mixed(4);
+        let plan = planned(&sized);
+        let objects = Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        };
+        let setup = owner_setup();
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+        let mut rig = Sim::shaped(&arena, plan.shape());
+        let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
+        let _clocked = Clocked::by(None);
+        let (mut started, mut last, mut out) = (false, false, false);
+        let mut bound = Bound::of(WAIT);
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+            let mut client = turn.client.borrow_mut();
+            assert!(!bound.passed(), "no stop inside the case's bound");
+            if out {
+                return;
+            }
+            let data = |frame: &crate::net::Header| frame.kind == Kind::PutData;
+            let toward: Vec<_> = frames(&client.net, 1).into_iter().filter(data).collect();
+            if !turn.behind && last && toward.is_empty() {
+                let threads = turn.check_threads().unwrap_or(0);
+                assert_eq!(checkers("out"), threads, "the checks' threads");
+                out = true;
+                PLANT.set(Some((0, Plant::StaysFailed)));
+                stop.store(true, Ordering::Release);
+                return;
+            }
+            let now = now_us();
+            if client.ready() && !started {
+                client
+                    .start((now, now), request(Op::Fill, 2), objects)
+                    .unwrap();
+                started = true;
+            }
+            client
+                .turn(&mut || Some(now), &mut |_, _, _| Ok(()))
+                .unwrap();
+            // The fragment that ends at the object's last byte. Its offset stands in the low 48 bits.
+            let ends = |frame: &crate::net::Header| {
+                data(frame)
+                    && (frame.offset & ((1 << 48) - 1)) + u64::from(frame.datagram_len)
+                        == frame.total
+            };
+            last |= frames(&client.net, 1).iter().any(ends);
+        });
+        let cut = ended.expect_err("a teardown with no clock");
+        assert!(out, "premise: the fill's last fragment was taken: {cut:?}");
+        assert!(cut.what.starts_with("shutdown: "), "{cut:?}");
+        assert!(!cut.what.contains("run on"), "{cut:?}");
+        assert_eq!((cut.unproven, rig.stops, rig.contained), (true, 0, 1));
+        assert!(unchecked("out"), "a thread of the checks behind the tenure");
+    };
+    kept.spawn(run).unwrap().join().unwrap();
+}

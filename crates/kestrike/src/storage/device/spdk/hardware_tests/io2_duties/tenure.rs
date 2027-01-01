@@ -51,7 +51,8 @@
 //!   calls refuses the next tenure over it. Where the rig's own refusal of a start reads unproven, the cut takes that
 //!   word and the rig keeps the record. The caller of a tenure whose cut reads unproven keeps the arena mapped.
 //! - CHECKS-ENDED: no thread that the owner checked bodies on outlives the tenure, also where the owner stays with the
-//!   rig. A kept owner that has a job out with such a thread cannot end it, and the cut then says that it runs on.
+//!   rig. A kept owner that has a job out with such a thread is turned at the tenure's last reading until it took the job
+//!   back, a bounded count of turns, and a cut whose owner still has one out then says that the threads run on.
 //!
 //! The tenure starts its driver by `CellRig::driver`, the one start that both trees the module is built in hold. Over
 //! a bound volume that start reads the canary ahead of the fence, so a volume that another pair holds reserved
@@ -417,20 +418,38 @@ fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Cu
     Cut::unproven(what)
 }
 
+/// The turns that a kept owner is given to take back what its checks have out, and the wait ahead of each of them.
+const VERDICT_TURNS: u32 = 200;
+const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+
 /// [`kept`] for an owner. The threads that it checks bodies on are no part of what stays: each turns on its CPU until its
-/// owner ends it, which a kept owner does no more. So they end here, and a cut whose owner has a job out with one of them
-/// says that it runs on. Nothing of the owner's driver, its commands or their buffers is given up for it.
+/// owner ends it, which a kept owner does no more. So they end here. The owner refuses that while a check has a job out,
+/// whether the thread is done with it or not, and a turn of the owner alone takes a job back. Nobody turns a kept owner
+/// again, so the tenure turns it here, at `last`, its last reading of the turn clock and no later one, for a bounded count
+/// of turns with a bounded wait ahead of each, until the threads end. A cut whose owner still has a job out behind them
+/// says that the threads run on. Nothing of the owner's driver, its commands or their buffers is given up for it.
 fn kept_owner<'a, 'r, R, D, T>(
     rig: &RefCell<&mut R>,
     mut owner: Owner<'_, 'r, '_, TestPlatform, D, T>,
-    what: String,
+    (what, last): (String, u64),
 ) -> Cut
 where
     R: CellRig<'a>,
     D: Disk,
     T: Datagrams<'r>,
 {
-    let ended = contain(|| host_form::end_checks(&mut owner));
+    let ended = contain(|| {
+        let mut ended = host_form::end_checks(&mut owner);
+        for _ in 0..VERDICT_TURNS {
+            if ended.is_ok() {
+                break;
+            }
+            std::thread::sleep(VERDICT_WAIT);
+            owner.poll(last);
+            ended = host_form::end_checks(&mut owner);
+        }
+        ended
+    });
     let what = match ended.unwrap_or_else(|_| Err("their end unwound".to_owned())) {
         Ok(()) => what,
         Err(why) => format!("{what}; the threads of its checks run on: {why}"),
@@ -738,7 +757,7 @@ where
                 Custody::Volume { volume, .. } => Err(kept(&rig, volume, "the volume")),
                 Custody::Owner(owner) => {
                     let what = format!("the owner, {:?}", owner.open_reason());
-                    Err(kept_owner(&rig, *owner, what))
+                    Err(kept_owner(&rig, *owner, (what, turns.last.get())))
                 }
             };
             return Err(Cut::new(what).behind(released));
@@ -828,13 +847,14 @@ where
         });
         // A teardown that lost its clock ahead of that reading has left the link as it was. Neither end takes anything from
         // it behind the loop, so what stands in it goes here, with the references to the owner's buffers.
-        {
+        let drained = || {
             let mut link = link.borrow_mut();
             link.kill(0);
             link.kill(1);
             link.release_tx();
             LINKED.set(link.nic_held());
-        }
+        };
+        drained();
         // The driver stops ahead of the lane's end, which waits for the running job and joins the thread.
         let ended = match served {
             Ok(Served::Ended { exit, shutdown }) => match stopped(shutdown.disk) {
@@ -844,7 +864,11 @@ where
             Ok(Served::Kept { ending, kept: held }) => {
                 let (owner, blockers) = *held;
                 let what = format!("shutdown: {ending:?} {blockers:?}");
-                Err(kept_owner(&rig, owner, what))
+                let cut = kept_owner(&rig, owner, (what, turns.last.get()));
+                // The turns that took the checks' jobs back can have sent the client an end, which nobody takes out of the
+                // link any more.
+                drained();
+                Err(cut)
             }
             Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
         };
