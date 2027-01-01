@@ -2370,23 +2370,31 @@ fn a_rule_that_ends_a_command_ends_each_part_of_a_split_one_and_no_byte_moves() 
 
 /// A write that a rule of the table ended lands no byte where a power cut comes ahead of its completion, whole or in
 /// two parts, and ahead of its ring where the doorbell is held back. With no rule on, some of the same cuts land the
-/// same write. A rule that leaves the command a fault for its execution leaves the write to the cut, which reads no
-/// fault.
+/// same write, and as many of them land it where a scripted error status waits on it: a cut reads no fault. A rule that
+/// leaves the command such a fault alone leaves the write to the cut.
 #[test]
 fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completion() {
+    use super::super::device::sim::Fault;
     for sent in Sent::each().into_iter().filter(|sent| sent.write) {
-        let landed = |on| {
+        let landed = |on, scripted: Option<Fault>| {
             let lands = |seed: &u64| {
                 let mut bytes = [0; RULED];
                 let ruling = Ruling::over(on, sent, &mut bytes);
+                if let Some(fault) = scripted {
+                    let parts = ruling.control.held().into_iter();
+                    parts.for_each(|part| ruling.control.fault(part.token, fault));
+                }
                 ruling.control.cut(*seed);
                 ruling.medium() != Some(0x11)
             };
             (0..16).filter(lands).count()
         };
-        assert!(landed(None) > 0, "control: no rule, {sent:?}");
+        let (bare, status) = (landed(None, None), Fault::Status(Rule::Abort.status()));
+        assert!(bare > 0, "control: no rule, {sent:?}");
+        let scripted = landed(None, Some(status));
+        assert_eq!(scripted, bare, "control: a scripted status, {sent:?}");
         for rule in [Rule::Exclusion, Rule::Abort] {
-            assert_eq!(landed(Some(rule)), 0, "{rule:?}, {sent:?}");
+            assert_eq!(landed(Some(rule), None), 0, "{rule:?}, {sent:?}");
         }
     }
 }
