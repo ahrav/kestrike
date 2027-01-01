@@ -423,8 +423,8 @@ pub(crate) fn begun(shared: &Shared) -> bool {
 
 /// One watchdog worker that every recovery episode reuses by rearming its
 /// deadline. It runs [`Watchdog`]'s worker loop and contains at most once.
-/// Dropping it ends the worker after any containment the worker entered
-/// returns.
+/// Dropping it ends the worker, and a `contain` the worker entered has
+/// returned or unwound before the drop returns.
 pub(crate) struct Rearmable(Watchdog);
 
 impl Rearmable {
@@ -581,7 +581,7 @@ impl Drop for Watchdog {
     /// Dropping `Watchdog` ends the deadline under the lock with no clock
     /// reading, wakes the worker and joins it. A worker that decided expiry,
     /// or that finds an expiry one of the owner's checks latched, contains before
-    /// it ends, so that containment runs to its return before the drop
+    /// it ends, so `contain` has returned or unwound before the drop
     /// returns. The payload of a panic that ended the worker is forgotten and
     /// never dropped: its destructor is the supervisor's own code, which could
     /// panic or block inside this drop.

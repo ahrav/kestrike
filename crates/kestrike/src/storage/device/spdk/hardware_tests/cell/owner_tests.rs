@@ -1664,7 +1664,9 @@ super::binding::head_form! {
     }
 
     /// The crate's rule admits a private directory in a root of this fixture, and the selection returns that
-    /// directory's canonical form whether or not a home stands. So `selected`, handed a link to the directory and
+    /// directory's canonical form whether or not a home stands. Where the root stands directly below a sticky
+    /// directory that its group or others can write, the rule admits the two only where `statx` reports the mount
+    /// IDs of the root and that directory and they name one mount. So `selected`, handed a link to the directory and
     /// no home, makes its root under the directory itself, and so does `Scratch::new` in a child whose temporary
     /// directory is the link and whose environment holds no `HOME`. A fixture that kept the temporary directory as
     /// spelled, always or where `HOME` is unset, would make its root under the link.

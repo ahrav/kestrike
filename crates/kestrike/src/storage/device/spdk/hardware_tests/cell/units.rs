@@ -1075,8 +1075,25 @@ pub(crate) fn beside_refused(last: u64) -> String {
     format!("a clean end record, {end}, stands beside a refused open, {open}")
 }
 
+/// A gated command's rule over the status that [`stop_exit`] read off the start history, and over whether the stop itself
+/// ended a unit.
+#[cfg(test)]
+pub(crate) type StopRule = fn(&Base, i32, bool) -> Result<i32, String>;
+
+#[cfg(test)]
+thread_local! {
+    /// It holds nothing unless a gated command gave its own rule to the stop that it runs on this thread.
+    pub(crate) static STOP_RULE: std::cell::Cell<Option<StopRule>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
-    stop_exit_by(dir, base, ended_now, &mut opening)
+    let exit = stop_exit_by(dir, base, ended_now, &mut opening)?;
+    #[cfg(test)]
+    if let Some(rule) = STOP_RULE.get() {
+        return rule(base, exit, ended_now);
+    }
+    Ok(exit)
 }
 
 pub(crate) type Opens<'o> =

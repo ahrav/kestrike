@@ -269,7 +269,8 @@ pub(super) struct Rule {
     oif: Option<String>,
     /// Whether the kernel marks each device the rule selects by as
     /// detached, which the tool prints as the member `iif_detached` or
-    /// `oif_detached` behind the device's name: no device holds the name.
+    /// `oif_detached` behind the device's name: the rule is attached to
+    /// no device by that selector.
     /// The member's value as it prints: `null`, as the tool prints it, or
     /// the value a case gives it.
     detached: Option<&'static str>,
@@ -476,6 +477,14 @@ const KERNEL_RULES: [&str; 3] = [
 /// name, and `proto`. Under `-N` a table, a protocol and an action print
 /// as their numbers in strings ([`TABLES`], [`PROTOCOLS`], [`ACTIONS`]),
 /// and under `-details` each rule prints its protocol.
+///
+/// The reader takes two states from a line that the line does not tell
+/// from another. A `[detached]` behind a name reads as the kernel's mark,
+/// and never as the end of a name that holds those words. A line that
+/// spells one of the kernel's own three rules reads as the kernel's, with
+/// the protocol 2, also where a caller added a rule of those words with
+/// the protocol 0. A case that means the other state of either pair
+/// scripts its JSON listing, [`READ4`]`[1]`, as well.
 ///
 /// # Panics
 ///
