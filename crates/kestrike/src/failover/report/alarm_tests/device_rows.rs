@@ -358,158 +358,40 @@ fn nonces(sealed: &[(u8, u64)]) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// A history with its name and the reports, counted from 0, on which the byte rows and the wide rows fire.
-type History<'a> = (&'a str, &'a [Told], &'a [usize], &'a [usize]);
+/// A history of one shard: its name, its steps, the writer boot and the sequence of each report that the monitor
+/// accepts, in the order in which it receives them, and the reports, counted from 0, on which the byte rows and
+/// the wide rows fire.
+type History<'a> = (
+    &'a str,
+    &'a [Told],
+    &'a [(u8, u64)],
+    &'a [usize],
+    &'a [usize],
+);
 
-/// What the pair of rows of one command keeps of a shard while the entries' form changes. Each history names the
-/// reports, counted from 0, on which the byte rows and the wide rows fire, worked by hand from the failed commands
-/// that it tells: one ticket for each failure, from the row of the count that first shows it, and none twice.
-///
-/// The first two are histories of one tenure under three boots of the agent and of three tenures under one boot.
-/// In the first the wide row tickets the second failure, a report then omits the entry, and the byte count that
-/// an agent of schema 12 reads behind it shows no new failure: a byte row that kept its own high-water at 1
-/// tickets that failure twice, on report 5. In the second a healthy tenure whose entries all state the wide
-/// count stands between two owners of link version 13: a byte row that kept a latch over those entries gives the
-/// third owner's first failure no ticket.
-///
-/// The six behind them change the agent's build under one tenure. A failure between the last report of one agent
-/// and the first of the next is ticketed by the row of the count that the next agent's entry states, over the
-/// mark that the other count left (the fourth and the sixth). A count that one row has raised is no rise for the
-/// other row on a later report (the seventh): two rows that each kept a memory of their own lost the fourth
-/// history's failure and ticketed the seventh's twice.
-#[test]
-fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise() {
-    use Told::{Boot, Entry, Omitted};
-    let histories: [History<'_>; 8] = [
-        (
-            "an omitted entry behind the wide row's ticket",
-            &[
-                Entry(12, 1, 0, None),
-                Entry(12, 1, 1, None),
-                Boot(2),
-                Entry(13, 1, 1, Some(1)),
-                Entry(13, 1, 2, Some(2)),
-                Omitted(13),
-                Boot(3),
-                Entry(12, 1, 2, None),
-            ],
-            &[1],
-            &[3],
-        ),
-        (
-            "a healthy tenure of this build between two of link version 13",
-            &[
-                Entry(SCHEMA, 1, 0, None),
-                Entry(SCHEMA, 1, 1, None),
-                Entry(SCHEMA, 3, 0, Some(0)),
-                Entry(SCHEMA, 3, 0, Some(0)),
-                Entry(SCHEMA, 3, 0, Some(0)),
-                Entry(SCHEMA, 5, 1, None),
-            ],
-            &[1, 5],
-            &[],
-        ),
-        (
-            "a later agent",
-            &[
-                Entry(12, 1, 0, None),
-                Entry(12, 1, 1, None),
-                Boot(2),
-                Entry(15, 1, 1, Some(1)),
-                Entry(15, 1, 2, Some(2)),
-            ],
-            &[1],
-            &[3],
-        ),
-        (
-            "a later agent, the failure between the two",
-            &[
-                Entry(12, 1, 0, None),
-                Boot(2),
-                Entry(15, 1, 1, Some(1)),
-                Entry(15, 1, 1, Some(1)),
-            ],
-            &[],
-            &[1],
-        ),
-        (
-            "an earlier agent",
-            &[
-                Entry(15, 1, 0, Some(0)),
-                Boot(2),
-                Entry(12, 1, 0, None),
-                Entry(12, 1, 1, None),
-            ],
-            &[2],
-            &[],
-        ),
-        (
-            "an earlier agent, the failure between the two",
-            &[
-                Entry(15, 1, 0, Some(0)),
-                Boot(2),
-                Entry(12, 1, 1, None),
-                Entry(12, 1, 1, None),
-            ],
-            &[1],
-            &[],
-        ),
-        (
-            "an earlier agent and a later one again",
-            &[
-                Entry(15, 1, 0, Some(0)),
-                Boot(2),
-                Entry(12, 1, 0, None),
-                Entry(12, 1, 1, None),
-                Boot(3),
-                Entry(15, 1, 1, Some(1)),
-            ],
-            &[2],
-            &[],
-        ),
-        (
-            "a later agent and an earlier one again",
-            &[
-                Entry(12, 1, 0, None),
-                Entry(12, 1, 1, None),
-                Boot(2),
-                Entry(15, 1, 1, Some(1)),
-                Boot(3),
-                Entry(12, 1, 2, None),
-            ],
-            &[1, 3],
-            &[],
-        ),
-    ];
-    let mut wrong = Vec::new();
-    for (name, history, byte_on, wide_on) in histories {
-        let inputs = told(history);
-        for (byte, wide) in [
-            ("read-failed-byte", "read-failed"),
-            ("write-failed-byte", "write-failed"),
-        ] {
-            for (id, on) in [(byte, byte_on), (wide, wide_on)] {
-                let fired = places(id, "ticket", &inputs);
-                if fired != on {
-                    wrong.push(format!("{name}: {id} fires on {fired:?}, not on {on:?}"));
-                }
-            }
-        }
-    }
-    assert_eq!(wrong, [""; 0], "each history tickets each failure once");
-}
-
-/// A history beside the writer boot and the sequence of each report that the monitor accepts, in the order in which
-/// it receives them.
-type Received<'a> = (History<'a>, &'a [(u8, u64)]);
-
-/// The six histories of one command's mark. A command of a tenure has one mark, which both rows of the command
+/// Fourteen histories of one command's mark. A command of a tenure has one mark, which both rows of the command
 /// read and advance: a report's reading of the command is the wide count where the entry states one and the byte
 /// count otherwise, a reading above the mark raises one ticket, from the row of that reading, and moves the mark
 /// there, and a byte count that is the report's reading and stands at 254 raises the byte row's ticket on each
-/// such report. Each history names the boot and the sequence of each report that the monitor accepts and the
-/// reports, counted from 0, on which the byte rows and the wide rows fire, worked by hand from the failed commands
-/// that it tells.
+/// such report. Each history names the writer boot and the sequence of each report that the monitor accepts, to
+/// which the fixture's reports are held ahead of the firings, and the reports, counted from 0, on which the byte
+/// rows and the wide rows fire, worked by hand from the failed commands that it tells. A fixture that sealed
+/// every report under one boot would tell no tenure that goes on over three boots of the agent, and fails at its
+/// boots before a firing is read. The case holds each row to the reports that its history lists, and says nothing
+/// of a count of failed commands beyond them.
+///
+/// C1 and C2 are one tenure under three boots of the agent and three tenures under one boot. In C1 the wide row
+/// tickets the second failure, a report then omits the entry, and the byte count that an agent of schema 12 reads
+/// behind it shows no new failure: a byte row that kept its own high-water at 1 tickets that failure twice, on
+/// report 5. In C2 a healthy tenure whose entries all state the wide count stands between two owners of link
+/// version 13: a byte row that kept a latch over those entries gives the third owner's first failure no ticket.
+///
+/// R1 to R6 change the agent's build under one tenure. A failure between the last report of one agent and the
+/// first of the next is ticketed by the row of the count that the next agent's entry states, over the mark that
+/// the other count left (R2 and R4). A count that one row has raised is no rise for the other row on a later
+/// report (R5): two rows that each kept a memory of their own lost R2's failure and ticketed R5's twice.
+///
+/// S1 to S6 mix reports that state the byte count alone, both counts and the wide count alone in one tenure.
 ///
 /// - S1, one failure that a later agent's wide count shows first, and an earlier agent behind it: the wide row
 ///   fires on report 1. Two rows that each keep a memory of their own fire nothing, since the wide row takes the
@@ -532,109 +414,204 @@ type Received<'a> = (History<'a>, &'a [(u8, u64)]);
 #[test]
 fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading() {
     use Told::{Boot, Entry, Lost, Omitted, Wide};
-    let histories: [Received<'_>; 6] = [
+    let histories: [History<'_>; 14] = [
         (
-            (
-                "S1, a later agent's wide count shows the failure first",
-                &[
-                    Entry(12, 1, 0, None),
-                    Boot(2),
-                    Entry(13, 1, 1, Some(1)),
-                    Entry(13, 1, 1, Some(1)),
-                    Boot(3),
-                    Entry(12, 1, 1, None),
-                ],
-                &[],
-                &[1],
-            ),
-            &[(1, 1), (2, 1), (2, 2), (3, 1)],
-        ),
-        (
-            (
-                "S2, the byte count shows the failure between two wide counts",
-                &[
-                    Entry(13, 1, 0, Some(0)),
-                    Boot(2),
-                    Entry(12, 1, 1, None),
-                    Boot(3),
-                    Entry(13, 1, 1, Some(1)),
-                ],
-                &[1],
-                &[],
-            ),
-            &[(1, 1), (2, 1), (3, 1)],
-        ),
-        (
-            (
-                "S3, the second failure stands in the wide count alone",
-                &[
-                    Entry(12, 1, 0, None),
-                    Entry(12, 1, 1, None),
-                    Boot(2),
-                    Entry(13, 1, 1, Some(1)),
-                    Wide(13, 1, 2),
-                    Omitted(13),
-                    Boot(3),
-                    Entry(12, 1, 2, None),
-                ],
-                &[1],
-                &[3],
-            ),
+            "C1, an omitted entry behind the wide row's ticket",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(13, 1, 1, Some(1)),
+                Entry(13, 1, 2, Some(2)),
+                Omitted(13),
+                Boot(3),
+                Entry(12, 1, 2, None),
+            ],
             &[(1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (3, 1)],
+            &[1],
+            &[3],
         ),
         (
-            (
-                "S4, a failure in the wide count and the next in the byte count",
-                &[
-                    Entry(13, 1, 0, Some(0)),
-                    Boot(2),
-                    Entry(12, 1, 0, None),
-                    Boot(3),
-                    Entry(13, 1, 1, Some(1)),
-                    Boot(4),
-                    Entry(12, 1, 2, None),
-                ],
-                &[3],
-                &[2],
-            ),
+            "C2, a healthy tenure of this build between two of link version 13",
+            &[
+                Entry(SCHEMA, 1, 0, None),
+                Entry(SCHEMA, 1, 1, None),
+                Entry(SCHEMA, 3, 0, Some(0)),
+                Entry(SCHEMA, 3, 0, Some(0)),
+                Entry(SCHEMA, 3, 0, Some(0)),
+                Entry(SCHEMA, 5, 1, None),
+            ],
+            &[(1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)],
+            &[1, 5],
+            &[],
+        ),
+        (
+            "R1, a later agent",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(15, 1, 1, Some(1)),
+                Entry(15, 1, 2, Some(2)),
+            ],
+            &[(1, 1), (1, 2), (2, 1), (2, 2)],
+            &[1],
+            &[3],
+        ),
+        (
+            "R2, a later agent, the failure between the two",
+            &[
+                Entry(12, 1, 0, None),
+                Boot(2),
+                Entry(15, 1, 1, Some(1)),
+                Entry(15, 1, 1, Some(1)),
+            ],
+            &[(1, 1), (2, 1), (2, 2)],
+            &[],
+            &[1],
+        ),
+        (
+            "R3, an earlier agent",
+            &[
+                Entry(15, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+            ],
+            &[(1, 1), (2, 1), (2, 2)],
+            &[2],
+            &[],
+        ),
+        (
+            "R4, an earlier agent, the failure between the two",
+            &[
+                Entry(15, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 1, None),
+                Entry(12, 1, 1, None),
+            ],
+            &[(1, 1), (2, 1), (2, 2)],
+            &[1],
+            &[],
+        ),
+        (
+            "R5, an earlier agent and a later one again",
+            &[
+                Entry(15, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(3),
+                Entry(15, 1, 1, Some(1)),
+            ],
+            &[(1, 1), (2, 1), (2, 2), (3, 1)],
+            &[2],
+            &[],
+        ),
+        (
+            "R6, a later agent and an earlier one again",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(15, 1, 1, Some(1)),
+                Boot(3),
+                Entry(12, 1, 2, None),
+            ],
+            &[(1, 1), (1, 2), (2, 1), (3, 1)],
+            &[1, 3],
+            &[],
+        ),
+        (
+            "S1, a later agent's wide count shows the failure first",
+            &[
+                Entry(12, 1, 0, None),
+                Boot(2),
+                Entry(13, 1, 1, Some(1)),
+                Entry(13, 1, 1, Some(1)),
+                Boot(3),
+                Entry(12, 1, 1, None),
+            ],
+            &[(1, 1), (2, 1), (2, 2), (3, 1)],
+            &[],
+            &[1],
+        ),
+        (
+            "S2, the byte count shows the failure between two wide counts",
+            &[
+                Entry(13, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 1, None),
+                Boot(3),
+                Entry(13, 1, 1, Some(1)),
+            ],
+            &[(1, 1), (2, 1), (3, 1)],
+            &[1],
+            &[],
+        ),
+        (
+            "S3, the second failure stands in the wide count alone",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(13, 1, 1, Some(1)),
+                Wide(13, 1, 2),
+                Omitted(13),
+                Boot(3),
+                Entry(12, 1, 2, None),
+            ],
+            &[(1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (3, 1)],
+            &[1],
+            &[3],
+        ),
+        (
+            "S4, a failure in the wide count and the next in the byte count",
+            &[
+                Entry(13, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 0, None),
+                Boot(3),
+                Entry(13, 1, 1, Some(1)),
+                Boot(4),
+                Entry(12, 1, 2, None),
+            ],
             &[(1, 1), (2, 1), (3, 1), (4, 1)],
+            &[3],
+            &[2],
         ),
         (
-            (
-                "S5, a byte count that stands at 254 and a wide count above it",
-                &[
-                    Entry(12, 1, 253, None),
-                    Entry(12, 1, 254, None),
-                    Lost,
-                    Entry(12, 1, 254, None),
-                    Boot(2),
-                    Entry(13, 1, 254, Some(255)),
-                    Entry(13, 1, 254, Some(255)),
-                ],
-                &[1, 2],
-                &[3],
-            ),
+            "S5, a byte count that stands at 254 and a wide count above it",
+            &[
+                Entry(12, 1, 253, None),
+                Entry(12, 1, 254, None),
+                Lost,
+                Entry(12, 1, 254, None),
+                Boot(2),
+                Entry(13, 1, 254, Some(255)),
+                Entry(13, 1, 254, Some(255)),
+            ],
             &[(1, 1), (1, 2), (1, 4), (2, 1), (2, 2)],
+            &[1, 2],
+            &[3],
         ),
         (
-            (
-                "S6, a late report of another boot that reads 0",
-                &[
-                    Entry(12, 1, 0, None),
-                    Entry(12, 1, 1, None),
-                    Boot(2),
-                    Entry(13, 1, 0, Some(0)),
-                    Boot(1),
-                    Entry(12, 1, 1, None),
-                ],
-                &[1],
-                &[],
-            ),
+            "S6, a late report of another boot that reads 0",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(13, 1, 0, Some(0)),
+                Boot(1),
+                Entry(12, 1, 1, None),
+            ],
             &[(1, 1), (1, 2), (2, 1), (1, 3)],
+            &[1],
+            &[],
         ),
     ];
     let mut wrong = Vec::new();
-    for ((name, history, byte_on, wide_on), sealed) in histories {
+    for (name, history, sealed, byte_on, wide_on) in histories {
         let inputs = told(history);
         assert_eq!(sealed_by(&inputs), nonces(sealed), "{name}");
         for (byte, wide) in [
@@ -649,7 +626,10 @@ fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading
             }
         }
     }
-    assert_eq!(wrong, [""; 0], "each history fires as its table says");
+    assert_eq!(
+        wrong, [""; 0],
+        "each history fires on the reports that it lists"
+    );
 }
 
 /// The three states of one command's mark, by what each reading shows: nothing for a first reading, which is the
