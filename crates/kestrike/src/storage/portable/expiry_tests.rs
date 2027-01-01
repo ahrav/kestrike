@@ -236,6 +236,7 @@ fn a_capped_stepped_pair_allows_a_leap_second_at_each_month_end_it_holds() {
 /// The span starts at the label 2017-01-31T23:59:58.5Z, 1,485,907,198.5 s, and ends at the label 2017-03-01T00:00:00Z, 1,488,326,400 s: the labels differ by 2,419,201.5 s.
 /// True time passes the half second left of 23:59:58, skips 23:59:59, and passes the 2,419,200 s of February less its skipped last second: 2,419,199.5 s, so the two removed seconds are the difference.
 /// A start one nanosecond ahead of the skipped label gives the shortest span that holds both, and a span one nanosecond under 28 days less one second holds one at most.
+/// Exactly 28 days less one second is the distance from one removal to the other, and the allowance counts both ends of a span.
 #[test]
 fn the_stepped_allowance_covers_a_second_removed_at_each_end_of_a_february_of_28_days() {
     let skipped = 1_485_907_199 * NANOS_PER_SECOND;
@@ -252,6 +253,11 @@ fn the_stepped_allowance_covers_a_second_removed_at_each_end_of_a_february_of_28
             "two removed seconds in {true_span} ns of true time"
         );
     }
+    assert_eq!(
+        allowance(2_419_199 * NANOS_PER_SECOND),
+        two,
+        "a span of exactly the distance between the two removals"
+    );
     assert_eq!(
         allowance(2_419_199 * NANOS_PER_SECOND - 1),
         u128::from(NANOS_PER_SECOND)

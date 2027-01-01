@@ -7,8 +7,8 @@ use super::super::owner::Storage;
 use super::super::portable::plant::{Plant, plant};
 use super::super::portable::scripted::{ClockScript, ScriptedClock, TEST_EARLIEST};
 use super::super::portable::{
-    Absent, ClockContract, ClockScale, Malformed, PhysicalClock, PortableExpiry, Reading,
-    SegmentV2, Trust, Untrusted,
+    Absent, ClockContract, ClockScale, ContractError, Malformed, PhysicalClock, PortableExpiry,
+    Reading, SegmentV2, Trust, Untrusted,
 };
 use super::super::publication_tests::filled;
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
@@ -692,21 +692,38 @@ fn the_golden_contract_decodes_and_each_malformed_field_refuses() {
 }
 
 /// A rate error of 1,000,000,000 parts per billion, `0x3B9A_CA00` at byte 12, and an uncertainty of zero at byte 16 each refuse by a name of their own, and a contract with both names the rate, whose bytes come first.
+/// The largest rate the field holds, 4,294,967,295, refuses by the rate's name too, and a contract with both faults and a provenance of zero at byte 8 names the provenance, from `decode` and from `validate`.
 #[test]
 fn a_contract_names_its_rate_error_and_its_uncertainty_in_byte_order() {
     let mut rate = GOLDEN_CONTRACT;
     rate[12..16].copy_from_slice(&[0x00, 0xCA, 0x9A, 0x3B]);
+    let mut largest_rate = GOLDEN_CONTRACT;
+    largest_rate[12..16].fill(0xFF);
     let mut uncertainty = GOLDEN_CONTRACT;
     uncertainty[16..24].fill(0);
     let mut both = rate;
     both[16..24].fill(0);
+    let mut all = both;
+    all[8..12].fill(0);
     assert_eq!(
-        [rate, uncertainty, both].map(|bytes| ClockContract::decode(&bytes)),
+        [rate, largest_rate, uncertainty, both, all].map(|bytes| ClockContract::decode(&bytes)),
         [
+            Err(Malformed::RateError),
             Err(Malformed::RateError),
             Err(Malformed::Uncertainty),
             Err(Malformed::RateError),
+            Err(Malformed::Provenance),
         ]
+    );
+    assert_eq!(
+        ClockContract {
+            provenance: 0,
+            rate_error_ppb: 1_000_000_000,
+            max_uncertainty_ns: 0,
+            ..TEST_CLOCK
+        }
+        .validate(),
+        Err(ContractError::ZeroProvenance)
     );
 }
 
