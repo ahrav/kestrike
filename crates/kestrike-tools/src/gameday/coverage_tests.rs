@@ -1180,16 +1180,20 @@ fn coverage_counts_every_file_and_a_short_span_leaves_its_rules_unobserved() {
     }
 }
 
-/// The entry of `origin-load` as its result, its guardrail, its flag and its detail.
-fn origin_entry(judging: &Judging, plants: &[Plant<'_>]) -> Entry {
+/// The entry of `rule` as its result, its guardrail, its flag and its detail.
+fn judged_entry(judging: &Judging, rule: &str, plants: &[Plant<'_>]) -> Entry {
     let (_, record) = judging.record(&planted(plants));
-    let entry = entry(&record, "origin-load");
+    let entry = entry(&record, rule);
     (
         field(entry, "result").clone(),
         field(entry, "guardrail").clone(),
         field(entry, "past_stop_condition").clone(),
-        detail(&record, "origin-load"),
+        detail(&record, rule),
     )
+}
+
+fn origin_entry(judging: &Judging, plants: &[Plant<'_>]) -> Entry {
+    judged_entry(judging, "origin-load", plants)
 }
 
 fn origin_disproven(rate: &str) -> Entry {
@@ -1198,7 +1202,7 @@ fn origin_disproven(rate: &str) -> Entry {
     (text("disproven"), named, past, vec![rate.to_owned()])
 }
 
-fn origin_unobserved(lines: &[&str]) -> Entry {
+fn unobserved_entry(lines: &[&str]) -> Entry {
     let lines = lines.iter().map(|line| (*line).to_owned()).collect();
     (text("unobserved"), Value::Null, Value::Bool(false), lines)
 }
@@ -1235,13 +1239,13 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
         (
             "collected from inside the baseline window, without its two requests",
             vec![&low_bound, &both, &from_50],
-            origin_unobserved(&[short, unverified]),
+            unobserved_entry(&[short, unverified]),
         ),
         (
             "collected from within the clock error behind the baseline window's start, without its two \
              requests",
             vec![&low_bound, &error, &two_early, &from_half],
-            origin_unobserved(&[
+            unobserved_entry(&[
                 "the collection of origin.jsonl spans [0.5, 400], short of [0, 400)",
                 "the collection of origin.jsonl covers 0.5 to 100 of the baseline window [0, 100), so the \
                  excess above the baseline's rate is unverified",
@@ -1257,12 +1261,12 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
         (
             "collected from inside the baseline window, with no interval above the bound",
             vec![&low_bound, &one_after, &from_50],
-            origin_unobserved(&[short]),
+            unobserved_entry(&[short]),
         ),
         (
             "collected from inside the baseline window under an unmet reach",
             vec![&stands_by_for_none, &low_bound, &both, &from_50],
-            origin_unobserved(&[UNMET]),
+            unobserved_entry(&[UNMET, short]),
         ),
         (
             "collected from the baseline window's start, behind the run window's",
@@ -1322,7 +1326,10 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
         (
             "to just inside the baseline window",
             [run_from_40.as_slice(), &[&to_99]].concat(),
-            origin_unobserved(&[UNMET]),
+            unobserved_entry(&[
+                UNMET,
+                "the collection of origin.jsonl spans [0, 99], short of [40, 400)",
+            ]),
         ),
         (
             "to within the clock error ahead of the baseline window's end, without its two requests",
@@ -1334,12 +1341,15 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
                 &two_late,
                 &to_99_and_a_half,
             ],
-            origin_unobserved(&[UNMET]),
+            unobserved_entry(&[
+                UNMET,
+                "the collection of origin.jsonl spans [0, 99.5], short of [40, 400)",
+            ]),
         ),
         (
             "from behind the baseline window",
             vec![&low_bound, &after, &from_110],
-            origin_unobserved(&[
+            unobserved_entry(&[
                 "the collection of origin.jsonl spans [110, 400], short of [0, 400)",
                 "the collection of origin.jsonl covers no part of the baseline window [0, 100), so the \
                  excess above the baseline's rate is unverified",
@@ -1383,7 +1393,7 @@ fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_in
             vec![UNMET.to_owned(), rate.to_owned()],
         )
     };
-    let withheld = origin_unobserved(&[UNMET]);
+    let withheld = |gap: &str| unobserved_entry(&[UNMET, gap]);
     let (from_90, from_80) = (run_in(90, 10), run_in(80, 10));
     let (at_92, at_82) = (requested_at(&[92.0; 12]), requested_at(&[82.0; 12]));
     let to_95 = collected("origin.jsonl", "to", int(95));
@@ -1408,7 +1418,7 @@ fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_in
             // 8 requests in [90, 100) leave 12 / 10 - 20 / 100 and 8 / 10 - 20 / 100, both within 1.
             "the log lacks [85, 100), which reaches past the interval [80, 90)",
             vec![&from_80, &unstopped, &at_82, &to_85],
-            withheld.clone(),
+            withheld("the collection of origin.jsonl spans [0, 85], short of [0, 400)"),
         ),
         (
             // A bound of 0.05: 5 / 90 is above it, and a request at 75 leaves 6 / 90 - 1 / 30 below it.
@@ -1421,7 +1431,7 @@ fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_in
                 &behind,
                 &from_80_on,
             ],
-            withheld.clone(),
+            withheld("the collection of origin.jsonl spans [80, 400], short of [40, 400)"),
         ),
         (
             // A bound of 0.05: observation ends at 99 and counts neither request behind it, and with them
@@ -1436,7 +1446,7 @@ fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_in
                 &unsent_at_100,
                 &back_at_102,
             ],
-            withheld,
+            withheld("observation ends on the restoration at 99"),
         ),
         (
             // m requests in [98, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
@@ -1624,6 +1634,167 @@ fn the_tenure_rule_needs_its_collections_from_the_earlier_start_of_the_two_windo
     for (at, plant) in from_the_run_windows_start.into_iter().enumerate() {
         eprintln!("row {at}");
         judging.assert_pair(&with_early(&[plant]), "COMPLETED", "HELD");
+    }
+}
+
+/// h2 activates s4's tenure at 5, and here again at 200: two records that no other record undoes, whatever a log that
+/// starts late lacks ahead of its start. The reference of s4 is the roles read at 105. Two activations of one host
+/// meet no guardrail, and those of two hosts meet it.
+#[test]
+fn a_tenure_activated_more_than_once_stands_over_a_log_that_starts_late() {
+    let judging = Judging::blocked_alone();
+    let declared_from_100 = stale_span("activations.jsonl", "from", int(100));
+    let collected_from_100 = activations_from(100);
+    let again_at_210 = activation("h2", "s4", 3, 2, int(210));
+    let by_h4 = activation("h4", "s4", 3, 2, int(200));
+    let beside_the_read = activation("h2", "s4", 3, 2, float(104.5));
+    let error = error();
+    // Read at 120, behind the stop at 112, s4 is read from its last version surely before the stop. With a clock
+    // error of 1 the one at 111.5 is none, and the one at 50 is.
+    let read_behind_the_stop = |fixture: &mut Fixture| {
+        update(fixture.roles(), &[("time", int(120))]);
+    };
+    let reference_unread = |fixture: &mut Fixture| {
+        read_behind_the_stop(fixture);
+        fixture.version("s4", 50, &[("time", float(111.5))]);
+    };
+    let gap = "the collection of activations.jsonl spans [100, 400], short of [0, 400)";
+    let disproven = |guard: Value, lines: &[&str]| {
+        let past = Value::Bool(guard != Value::Null);
+        let lines = lines.iter().map(|line| (*line).to_owned()).collect();
+        (text("disproven"), guard, past, lines)
+    };
+    let by_h2 = |times: usize| {
+        let line = format!("s4 is activated {times} times at generation 3 epoch 2, by ['h2']");
+        disproven(Value::Null, &[&line])
+    };
+    let rows: [(&str, Plants<'_>, Entry); 9] = [
+        (
+            "the log declared from 100, both records in it",
+            vec![&activated_again, &declared_from_100],
+            by_h2(2),
+        ),
+        ("the whole log", vec![&activated_again], by_h2(2)),
+        (
+            "the log from 100, without the record at 5",
+            vec![&activated_again, &again_at_210, &collected_from_100],
+            by_h2(2),
+        ),
+        (
+            "the record at 5 put back",
+            vec![&activated_again, &again_at_210],
+            by_h2(3),
+        ),
+        (
+            "two hosts, in the log declared from 100",
+            vec![&by_h4, &declared_from_100],
+            disproven(
+                text(guardrail("one-owner-per-tenure")),
+                &[
+                    "h4 activates s4 at generation 3 epoch 2, but no version names it owner at attempts 1",
+                    "s4 is activated 2 times at generation 3 epoch 2, by ['h2', 'h4']",
+                ],
+            ),
+        ),
+        (
+            "one record alone behind the read",
+            vec![&activated_again, &collected_from_100],
+            unobserved_entry(&[gap]),
+        ),
+        (
+            "two records, neither surely behind the read",
+            vec![&error, &beside_the_read, &declared_from_100],
+            unobserved_entry(&[gap]),
+        ),
+        (
+            "the roles read behind the stop, and s4's reference read",
+            vec![
+                &error,
+                &read_behind_the_stop,
+                &activated_again,
+                &declared_from_100,
+            ],
+            by_h2(2),
+        ),
+        (
+            "the roles read behind the stop, and s4's reference unread",
+            vec![
+                &error,
+                &reference_unread,
+                &activated_again,
+                &declared_from_100,
+            ],
+            unobserved_entry(&[
+                gap,
+                "records/s4.jsonl covers no version of s4 surely before the stop, so the shard's state at the \
+                 stop is not read",
+            ]),
+        ),
+    ];
+    for (name, plants, expected) in &rows {
+        let found = judged_entry(&judging, "one-owner-per-tenure", plants);
+        assert_eq!(found, *expected, "{name}");
+    }
+}
+
+/// The rows that a log holds behind its declared end leave room for others ahead of them. So a hit there need not be
+/// the key's first, a takeover write there need not be the shard's first, and an origin request ahead of such a hit
+/// need not precede the first. Each pair ends the collection just ahead of the stamp that decides, and at it.
+#[test]
+fn a_first_hit_is_read_only_where_its_collection_would_hold_an_earlier_one() {
+    /// The name, the rule, the plant with the two ends of the collection, its file, the earlier end and the finding.
+    type Pair<'p> = (&'p str, &'p str, [Plant<'p>; 3], &'p str, i64, &'p str);
+    let judging = Judging::blocked_alone();
+    let on_h3 = witness_rows("img/k3", &[("h3", int(142), "hit")]);
+    let ahead_of_the_write = witness_rows("img/k1", &[("h2", int(124), "hit")]);
+    let requested = origin_request(int(135), "img/k3");
+    let log_to = |to: i64| stale_span("witness.jsonl", "to", int(to));
+    let s1_to = |to: i64| stale_span("records/s1.jsonl", "to", int(to));
+    let (log_to_141, log_to_142) = (log_to(141), log_to(142));
+    let (log_to_134, log_to_135) = (log_to(134), log_to(135));
+    let (s1_to_123, s1_to_124) = (s1_to(123), s1_to(124));
+    let pinned = "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4";
+    let (hit, origin) = WITNESS.into();
+    let wrong_host =
+        format!("img/k3 is first hit at 142 on h3 with {pinned}, not on h2 with {pinned}");
+    let rows: [Pair<'_>; 3] = [
+        (
+            "a hit on another host at 142",
+            hit,
+            [&on_h3, &log_to_141, &log_to_142],
+            "witness.jsonl",
+            141,
+            &wrong_host,
+        ),
+        (
+            "a hit at 124, ahead of s1's takeover write at 125",
+            hit,
+            [&ahead_of_the_write, &s1_to_123, &s1_to_124],
+            "records/s1.jsonl",
+            123,
+            "img/k1 is first hit at 124, before its shard's takeover write",
+        ),
+        (
+            "an origin request at 135, ahead of the first hit at 142",
+            origin,
+            [&requested, &log_to_134, &log_to_135],
+            "witness.jsonl",
+            134,
+            "img/k3 is requested from the origin at 135, before its first hit",
+        ),
+    ];
+    for (name, rule, [plant, short, reaching], rel, to, finding) in rows {
+        let gap = format!("the collection of {rel} spans [0, {to}], short of [100, 400)");
+        let found = judged_entry(&judging, rule, &[plant, short]);
+        assert_eq!(found, unobserved_entry(&[&gap]), "{name}: to {to}");
+        let found = judged_entry(&judging, rule, &[plant, reaching]);
+        let expected = (
+            text("disproven"),
+            Value::Null,
+            Value::Bool(false),
+            vec![finding.to_owned()],
+        );
+        assert_eq!(found, expected, "{name}: to {}", to + 1);
     }
 }
 
@@ -1892,38 +2063,51 @@ fn a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error
         s5_versions(vec![(float(111.5), 5), (float(113.5), 6)])(fixture);
         read_names_generation_6_at(120)(fixture);
     };
-    let may_precede: [(&str, Plant<'_>, Value, Value, &str); 3] = [
+    let may_precede: [(&str, Plant<'_>, Value, Value); 2] = [
         (
             "a version beside the read behind one at 50",
             &behind_50,
             float(104.8),
             int(104),
-            "COMPLETED",
         ),
         (
             "a version beside the read alone",
             &alone,
             float(104.8),
             int(104),
-            "COMPLETED",
-        ),
-        (
-            "a version beside the stop",
-            &beside_the_stop,
-            float(111.8),
-            int(110),
-            "HALTED",
         ),
     ];
-    for (name, plant, start, whole, twin) in may_precede {
+    for (name, plant, start, whole) in may_precede {
         eprintln!("row: {name:?}");
         let span = collected(s5, "from", start);
         let fixture = planted(&[&error, plant, &span]);
         let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
         assert_eq!(word(&record), unobserved, "{name}");
         let span = collected(s5, "from", whole);
-        judging.assert_disproven(&planted(&[&error, plant, &span]), &change, twin);
+        judging.assert_disproven(&planted(&[&error, plant, &span]), &change, "COMPLETED");
     }
+    // Neither version is surely before the stop at 112, so the generation at the stop is not read, from 110 on
+    // either. A version at 110.5 names it.
+    for start in [float(111.8), int(110)] {
+        eprintln!("row: {start:?}");
+        let span = collected(s5, "from", start);
+        let fixture = planted(&[&error, &beside_the_stop, &span]);
+        let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+        assert_eq!(word(&record), unobserved);
+        let lines = detail(&record, "no-generation-change");
+        assert_eq!(lines.last().map(String::as_str), Some(NONE_BEFORE_THE_STOP));
+    }
+    let named_before_the_stop = |fixture: &mut Fixture| {
+        s5_versions(vec![
+            (float(110.5), 5),
+            (float(111.5), 5),
+            (float(113.5), 6),
+        ])(fixture);
+        read_names_generation_6_at(120)(fixture);
+    };
+    let span = collected(s5, "from", int(110));
+    let fixture = planted(&[&error, &named_before_the_stop, &span]);
+    judging.assert_disproven(&fixture, &change, "HALTED");
     // The s5 version at 50 and the roles read at 105 both name generation 5. The version at 104.4,
     // before collection starts at 104.8, can precede a version of generation 5 that the read names.
     let behind_the_named = s5_versions(vec![(int(50), 5), (float(104.4), 6)]);
@@ -1933,22 +2117,27 @@ fn a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error
     assert_eq!(word(&record), unobserved);
 
     // A pre-span version can establish a generation change when its stamp falls more than the clock
-    // error after the roles read (107 versus 105) or the stop (113.5 versus 112). Either change
-    // disproves `no-generation-change`.
+    // error after the roles read (107 versus 105): the read names the generation it changes, whatever versions
+    // the file lacks ahead of it. Behind the stop at 112 a version at 113.5 and one at 115 show a change as well,
+    // and the file reads no version of the shard surely before the stop, so the rule reads unobserved.
     let behind_the_read = s5_versions(vec![(int(107), 6)]);
+    let span = collected(s5, "from", int(108));
+    let fixture = planted(&[&error, &behind_the_read, &span]);
+    judging.assert_disproven(&fixture, &change, "HALTED");
     let surely_behind_the_stop = |fixture: &mut Fixture| {
         s5_versions(vec![(float(113.5), 5), (int(115), 6)])(fixture);
         read_names_generation_6_at(120)(fixture);
     };
-    let surely: [(&str, Plant<'_>, i64); 2] = [
-        ("the read", &behind_the_read, 108),
-        ("the stop", &surely_behind_the_stop, 114),
-    ];
-    for (name, plant, start) in surely {
-        eprintln!("row: {name:?}");
-        let span = collected(s5, "from", int(start));
-        judging.assert_disproven(&planted(&[&error, plant, &span]), &change, "HALTED");
-    }
+    let span = collected(s5, "from", int(114));
+    let fixture = planted(&[&error, &surely_behind_the_stop, &span]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(
+        detail(&record, "no-generation-change"),
+        [
+            "the collection of records/s5.jsonl spans [114, 400], short of [100, 400)",
+            NONE_BEFORE_THE_STOP,
+        ]
+    );
 
     // With no clock error a version stamped at the roles read's own stamp precedes the read, and one
     // at 105.5 follows it.

@@ -8,12 +8,13 @@
 //! both. A row with a `difference` member shows a stated difference of the library from the reference.
 //! The library's `held` sentences of `origin-load` and `no-origin-before-hit` differ from the reference's
 //! in each row that holds one, and [`reworded`] states both differences once.
+//! [`DEPARTURES`] states each row that the library judges otherwise over a history that starts late.
 
 use std::collections::BTreeMap;
 
 use crate::gameday::test_support::{
-    Fixture, Judged, Judging, RECORDED, detail, encoded, field, field_mut, object, text, update,
-    watch_for,
+    Fixture, Judged, Judging, RECORDED, detail, encoded, field, field_mut, guardrail, object, text,
+    update, watch_for,
 };
 use crate::json::{Integer, Object, Value, line_sorted, parse_strict};
 use crate::python::{hexdigest, str_of};
@@ -178,6 +179,174 @@ fn reworded(record: &mut Value, at: usize) -> [bool; 2] {
     taken
 }
 
+/// A row that the library judges otherwise than the reference, which writes a finding of the collected rows
+/// whatever a collection lacks: the one rule whose entry differs with its result and its detail, whether the entry
+/// names the rule's guardrail as met past its stop condition, and the record's status, verdict and summary.
+struct Departure {
+    row: usize,
+    rule: &'static str,
+    result: &'static str,
+    guardrail: bool,
+    detail: &'static [&'static str],
+    status: &'static str,
+    verdict: &'static str,
+    summary: &'static str,
+}
+
+const UNMET: &str = "the reach oracle is unmet, so the phase grades none of its clauses";
+
+/// The summary of a day with an unmet reach on which a shard's versions are not read from its reference on.
+const VERSIONS_UNREAD: &str = "held on 2 rules; unobserved: takeover, others-keep-owner, no-generation-change, \
+     one-owner-per-tenure, standby-again, origin-load, witness-first-hit, no-origin-before-hit, \
+     changes-hands-once";
+
+/// The summary of the held fixture with an unmet reach.
+const NONE_GRADED: &str = "held on 5 rules; unobserved: takeover, others-keep-owner, standby-again, \
+     origin-load, witness-first-hit, no-origin-before-hit";
+
+const fn withheld(
+    row: usize,
+    rule: &'static str,
+    detail: &'static [&'static str],
+    summary: &'static str,
+) -> Departure {
+    Departure {
+        row,
+        rule,
+        result: "unobserved",
+        guardrail: false,
+        detail,
+        status: "FAILED_TO_INJECT",
+        verdict: "INCONCLUSIVE",
+        summary,
+    }
+}
+
+/// Each departure follows from the spans and the stamps of its row's evidence alone. Over a collection that starts
+/// late a finding stands where it stays true whatever rows stand ahead of the start, with its shard's reference
+/// read: an absence does not, and a finding that rests on collected rows does. A missed drain needs the shard's own
+/// versions and the blockers over the drain, and no other shard's.
+const DEPARTURES: [Departure; 9] = [
+    // The roles are read behind the stop at 112, and s5's first version is at 113.5, 115 or 113.
+    withheld(
+        119,
+        "no-generation-change",
+        &[
+            "the collection of records/s5.jsonl spans [110, 400], short of [100, 400)",
+            "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the stop \
+             is not read",
+        ],
+        VERSIONS_UNREAD,
+    ),
+    withheld(
+        122,
+        "no-generation-change",
+        &[
+            "the collection of records/s5.jsonl spans [114, 400], short of [100, 400)",
+            "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the stop \
+             is not read",
+        ],
+        VERSIONS_UNREAD,
+    ),
+    withheld(
+        151,
+        "changes-hands-once",
+        &[
+            "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the stop \
+             is not read",
+        ],
+        VERSIONS_UNREAD,
+    ),
+    // h2 activates s1, and the version that may name it owner can stand ahead of 50 or of 140, where the file starts.
+    Departure {
+        status: "COMPLETED",
+        verdict: "DISPROVEN",
+        ..withheld(
+            194,
+            "one-owner-per-tenure",
+            &["the collection of records/s1.jsonl spans [50, 400], short of [0, 400)"],
+            "held on 7 rules; disproven: takeover, witness-first-hit; unobserved: one-owner-per-tenure, \
+             standby-again",
+        )
+    },
+    // s1 is never enrolled again over its own whole file and the whole log of blockers; s5's file starts at 101.
+    Departure {
+        row: 204,
+        rule: "standby-again",
+        result: "disproven",
+        guardrail: true,
+        detail: &["s1 names no enrolled standby and no blocker in [125, 245]"],
+        status: "COMPLETED",
+        verdict: "DISPROVEN",
+        summary: "held on 4 rules; disproven: standby-again (guardrail \"a shard without a standby or a named \
+                  blocker past the re-enrollment drain\", past its stop condition); unobserved: takeover, \
+                  others-keep-owner, no-generation-change, one-owner-per-tenure, witness-first-hit, \
+                  changes-hands-once",
+    },
+    Departure {
+        status: "COMPLETED",
+        verdict: "DISPROVEN",
+        ..withheld(
+            221,
+            "one-owner-per-tenure",
+            &["the collection of records/s1.jsonl spans [50, 400], short of [0, 400)"],
+            "held on 7 rules; disproven: takeover, witness-first-hit; unobserved: one-owner-per-tenure, \
+             standby-again",
+        )
+    },
+    // The log of blockers starts at 140 and may lack one of s1 in its drain, which starts at 125.
+    withheld(
+        228,
+        "standby-again",
+        &[
+            UNMET,
+            "the collection of blockers.jsonl spans [140, 400], short of [100, 400)",
+        ],
+        NONE_GRADED,
+    ),
+    withheld(
+        229,
+        "standby-again",
+        &[
+            UNMET,
+            "the collection of blockers.jsonl spans [140, 400], short of [100, 400)",
+        ],
+        NONE_GRADED,
+    ),
+    withheld(
+        230,
+        "one-owner-per-tenure",
+        &["the collection of records/s1.jsonl spans [140, 400], short of [0, 400)"],
+        VERSIONS_UNREAD,
+    ),
+];
+
+/// `departed` writes a row's [`Departure`] into the reference's `record` of it and tells whether the row has one.
+fn departed(record: &mut Value, at: usize) -> bool {
+    let Some(departure) = DEPARTURES.iter().find(|departure| departure.row == at) else {
+        return false;
+    };
+    let guard = departure.guardrail.then(|| guardrail(departure.rule));
+    let detail = departure.detail.iter().map(|line| text(line)).collect();
+    let entry = [
+        ("result", text(departure.result)),
+        ("guardrail", guard.map_or(Value::Null, text)),
+        ("past_stop_condition", Value::Bool(departure.guardrail)),
+        ("detail", Value::Array(detail)),
+    ];
+    update(
+        field_mut(field_mut(record, "rules"), departure.rule),
+        &entry,
+    );
+    let head = [
+        ("run_status", text(departure.status)),
+        ("verdict", text(departure.verdict)),
+        ("result", text(departure.summary)),
+    ];
+    update(record, &head);
+    true
+}
+
 #[test]
 fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
     let [blocked, set] = Judging::both();
@@ -198,6 +367,7 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
     );
     let (mut differing, mut differences) = (Vec::new(), 0);
     let (mut highest, mut before_hit, mut either) = (0, 0, 0);
+    let mut departures = 0;
     for (at, row) in rows.iter().enumerate() {
         let judging = match str_of(field(row, "catalog")).to_string().as_str() {
             "blocked" => &blocked,
@@ -226,6 +396,7 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         }
         let judged = judging.judged_files(&files);
         if let Some(record @ Value::Object(_)) = expected.get_mut("record") {
+            departures += usize::from(departed(record, at));
             let [origin, witness] = reworded(record, at);
             highest += usize::from(origin);
             before_hit += usize::from(witness);
@@ -249,6 +420,11 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         }
     }
     assert_eq!(differences, 2, "the rows of the stated difference");
+    assert_eq!(
+        departures,
+        DEPARTURES.len(),
+        "the rows judged over a partial history"
+    );
     assert!(
         differing.is_empty(),
         "{} of {} rows differ:\n{}",

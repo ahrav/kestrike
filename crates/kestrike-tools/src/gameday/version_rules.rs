@@ -16,6 +16,11 @@
 //! a rule reads are the caller's to grade, so a rule's `Held` alone does not show that the evidence it
 //! needs was collected.
 //!
+//! Each rule but `takeover` stands in two forms. The public one trusts that no history lacks its start. The `_over`
+//! form reads an [`Extent`] and writes the findings that stay true whatever rows stand ahead of a collection's
+//! start, over the shards whose reference is read: one that rests on collected rows does, and one that says that a
+//! row is absent from a history that starts late does not.
+//!
 //! Details use Python's `str` for numbers and Python's `repr` for versions, in their lines' member
 //! order, and for lists of names. A quoted name in a version or in a list of names holds a code point
 //! that Unicode 13.0 leaves unassigned as itself, where Python 3.9 escapes it.
@@ -30,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::facts::{
     Facts, Observed, RuleResult, covered, found_or_held, placed, records, role, roles, stop_request,
 };
+use super::judge::Extent;
 use super::order::{later, time};
 use super::package::number;
 use super::refusal::said;
@@ -44,7 +50,10 @@ type Tenure<'v> = (&'v Text, &'v Integer, &'v Integer);
 
 type Activation<'v> = (&'v Text, &'v Integer, &'v Integer);
 
-fn records_rel(shard: &Text) -> Text {
+/// The host of each activation of one shard, generation and epoch, and whether it follows the reference.
+type Made<'v> = BTreeMap<Activation<'v>, Vec<(&'v Text, Option<bool>)>>;
+
+pub(super) fn records_rel(shard: &Text) -> Text {
     said!("records/", shard, ".jsonl")
 }
 
@@ -143,12 +152,21 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// reads `facts`
 /// alone. Several reference versions mean the roles read was at or after the stop, which the caller
 /// grades through the reach.
-pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+pub fn others_keep_owner(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+    others_keep_owner_over(observed, facts, &Extent::default())
+}
+
+/// [`others_keep_owner`] over evidence that reaches as `extent` says.
+pub(super) fn others_keep_owner_over(
+    _observed: &Observed<'_>,
+    facts: &Facts,
+    extent: &Extent,
+) -> RuleResult {
     let target = Value::String(facts.target().clone());
     let mut changed = Vec::new();
     for (s, history) in facts.history() {
         let refs = history.refs();
-        if refs.iter().any(|r| *checked_field(r, "owner") == target) {
+        if extent.unread(s) || refs.iter().any(|r| *checked_field(r, "owner") == target) {
             continue;
         }
         let roleless = refs.iter().all(|r| *checked_field(r, "standby") != target)
@@ -191,9 +209,19 @@ pub fn others_keep_owner(_observed: &Observed<'_>, facts: &Facts) -> RuleResult 
 /// `no_generation_change` checks that each version [`placed`] gives after a shard's reference version
 /// names the reference's generation; its unknowns are those [`placed`] gives. Any finding meets the
 /// guardrail. The rule reads `facts` alone.
-pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+pub fn no_generation_change(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+    no_generation_change_over(observed, facts, &Extent::default())
+}
+
+/// [`no_generation_change`] over evidence that reaches as `extent` says.
+pub(super) fn no_generation_change_over(
+    _observed: &Observed<'_>,
+    facts: &Facts,
+    extent: &Extent,
+) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
         let generation = checked_field(base, "generation");
+        let later = if extent.unread(s) { &[] } else { later };
         later
             .iter()
             .filter(|v| checked_field(v, "generation") != generation)
@@ -218,14 +246,23 @@ pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> RuleResu
 /// [`placed`] gives after it; more than one change is a finding, and any finding meets the guardrail.
 /// Its unknowns are those [`placed`] gives, where several reference versions lie within the clock error
 /// of the stop. The rule reads `facts` alone.
-pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+pub fn changes_hands_once(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+    changes_hands_once_over(observed, facts, &Extent::default())
+}
+
+/// [`changes_hands_once`] over evidence that reaches as `extent` says.
+pub(super) fn changes_hands_once_over(
+    _observed: &Observed<'_>,
+    facts: &Facts,
+    extent: &Extent,
+) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
         let owners: Vec<&Value> = std::iter::once(base)
             .chain(later)
             .map(|v| checked_field(v, "owner"))
             .collect();
         let changes = owners.windows(2).filter(|pair| pair[0] != pair[1]).count();
-        if changes > 1 {
+        if changes > 1 && !extent.unread(s) {
             vec![said!(s, " changes hands ", changes.to_string(), " times")]
         } else {
             Vec::new()
@@ -233,6 +270,30 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult
     });
     let held = said!("no shard changes hands more than once in the versions the rules read");
     found_or_held(found, held, true, unsure)
+}
+
+/// `activated_more_than_once` gives each key of `made` with more than one activation, one of them surely after the
+/// reference: the key's sentence, and whether two hosts share the key. Each rests on the collected activations,
+/// to which a longer collection can only add.
+fn activated_more_than_once(made: &Made<'_>) -> Vec<(Text, bool)> {
+    made.iter()
+        .filter(|(_, m)| m.len() > 1 && m.iter().any(|(_, now)| *now == Some(true)))
+        .map(|((s, g, epoch), m)| {
+            let hosts: BTreeSet<&Text> = m.iter().map(|(host, _)| *host).collect();
+            let detail = said!(
+                s,
+                " is activated ",
+                m.len().to_string(),
+                " times at generation ",
+                g,
+                " epoch ",
+                epoch,
+                ", by ",
+                sorted(hosts.iter().map(|host| (*host).clone()))
+            );
+            (detail, hosts.len() > 1)
+        })
+        .collect()
 }
 
 /// `one_owner_per_tenure` checks the tenures, each a shard, a generation and an attempt counter. A
@@ -267,6 +328,15 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult
 ///
 /// [`reading`]: super::reading
 pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+    one_owner_per_tenure_over(observed, facts, &Extent::default())
+}
+
+/// [`one_owner_per_tenure`] over evidence that reaches as `extent` says.
+pub(super) fn one_owner_per_tenure_over(
+    observed: &Observed<'_>,
+    facts: &Facts,
+    extent: &Extent,
+) -> RuleResult {
     let p = observed.package();
     let roles = roles(observed.evidence());
     let run_end = checked_field(checked_member(p, "run"), "end");
@@ -303,7 +373,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
     let (mut found, mut unsure) = (Vec::new(), Vec::new());
     let mut returned = Vec::new();
     for (tenure, names) in &owners {
-        if names.len() < 2 {
+        if names.len() < 2 || extent.unread(tenure.0) {
             continue;
         }
         let Some(&sure) = scored.get(tenure) else {
@@ -327,7 +397,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
     let activations = observed
         .file("activations.jsonl")
         .expect("the layout requires the activations");
-    let mut made: BTreeMap<Activation<'_>, Vec<(&Text, Option<bool>)>> = BTreeMap::new();
+    let mut made: Made<'_> = BTreeMap::new();
     // A report can show the effect of a stop request for its instance only if the report is read
     // at or after the request.
     let stop = facts.stop().filter(|stop| {
@@ -340,6 +410,9 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
                 checked_text(checked_field(a, "shard")),
                 count(checked_field(a, "generation")),
             );
+            if extent.unread(shard) {
+                continue;
+            }
             let epoch = count(checked_field(a, "attempt"));
             let now = facts.after_ref(checked_field(a, "time"));
             made.entry((shard, generation, epoch))
@@ -393,7 +466,10 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             {
                 continue;
             }
-            let read = !observed.cut() && observed.short().get_text(&records_rel(shard)).is_none();
+            let records = records_rel(shard);
+            let read = !observed.cut()
+                && observed.short().get_text(&records).is_none()
+                && !extent.late(&records);
             let before_observation_end = time(a) < *observed.end();
             let detail = said!(
                 host,
@@ -415,32 +491,12 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         }
     }
 
-    // The keys of shard, generation and epoch activated more than once.
-    let counted: BTreeMap<&Activation<'_>, BTreeSet<&Text>> = made
-        .iter()
-        .filter(|(_, m)| m.iter().any(|(_, now)| *now == Some(true)))
-        .map(|(key, m)| (key, m.iter().map(|(host, _)| *host).collect()))
-        .collect();
-    for (&key, hosts) in &counted {
-        let times = made[key].len();
-        if times > 1 {
-            let (s, g, epoch) = key;
-            let hosts = sorted(hosts.iter().map(|host| (*host).clone()));
-            found.push(said!(
-                s,
-                " is activated ",
-                times.to_string(),
-                " times at generation ",
-                g,
-                " epoch ",
-                epoch,
-                ", by ",
-                hosts
-            ));
-        }
-    }
+    let repeated = activated_more_than_once(&made);
+    let met = repeated.iter().any(|(_, shared)| *shared);
+    found.extend(repeated.into_iter().map(|(detail, _)| detail));
     for (key, m) in &made {
-        if m.len() > 1 && !counted.contains_key(key) && m.iter().any(|(_, now)| now.is_none()) {
+        let none_after = m.iter().all(|(_, now)| *now != Some(true));
+        if m.len() > 1 && none_after && m.iter().any(|(_, now)| now.is_none()) {
             let (s, g, epoch) = key;
             let times = m.len().to_string();
             unsure.push(said!(
@@ -473,7 +529,6 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         )
     }));
     unknown.extend(returned);
-    let met = counted.values().any(|hosts| hosts.len() > 1);
     let held = said!(
         "each tenure has one owner, and each activation is made once by its owner at twice its \
          attempt counter"

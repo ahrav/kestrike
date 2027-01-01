@@ -8,13 +8,12 @@
 //! as UTF-8 JSON with unique keys in each object.
 //!
 //! [`judge`] grades a rule `outside` where the package names the observation the rule needs outside its
-//! world. Under a met reach, and for a safety rule under any reach, the rule's evaluator gives the result,
-//! and a gap in the collections it reads turns any result but `disproven` into `unobserved`; a
-//! `disproven` becomes `unobserved` when any collection a `Span::Drain` rule reads starts late, or when
-//! `witness.jsonl` starts late for a `Said::Witness` rule. If `rule.standing` returns any findings,
-//! the result stays `disproven` with those findings as its detail. Under an
-//! unmet reach every other rule reads `unobserved`, and its evaluator runs only to show a guardrail its
-//! condition meets.
+//! world. Permission to grade a rule and evidence for its finding are two questions. The reach and the rule's
+//! row decide the first: a met reach, and for a safety rule any reach, lets the evaluator give the result, and
+//! under an unmet reach every other rule reads `unobserved` and its evaluator runs only to show a guardrail its
+//! condition meets. [`ReadSupport`] decides the second ahead of every evaluator that runs, and no finding and
+//! no guardrail is written that it does not support: a gap in the collections turns any result but a supported
+//! finding into `unobserved`.
 //!
 //! The caller reads the catalog, the profiles and the evidence, and writes the record.
 
@@ -30,11 +29,13 @@ use super::package::{number, shards};
 use super::refusal::{Refusal, said};
 use super::schema::{checked_field, checked_list, checked_member, checked_object, checked_text};
 use super::version_rules::{
-    changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
+    changes_hands_once, changes_hands_once_over, no_generation_change, no_generation_change_over,
+    one_owner_per_tenure, one_owner_per_tenure_over, others_keep_owner, others_keep_owner_over,
+    records_rel, takeover,
 };
 use super::window::{
-    answered_behind_stop, no_origin_before_hit, no_replacement_receipt, no_volume_created,
-    origin_load, standby_again, unverified_excess, witness_first_hit,
+    no_origin_before_hit, no_origin_before_hit_over, no_replacement_receipt, no_volume_created,
+    origin_load, standby_again, unverified_excess, witness_first_hit, witness_first_hit_over,
 };
 use crate::decimal::Decimal;
 use crate::json::{
@@ -72,29 +73,26 @@ pub(crate) enum Span {
 
 /// `Policy` is what a [`Span`] asks of the collections a rule reads: a window that starts at the
 /// earlier start of the baseline and run windows (`two_windows`); the start of a shard's records for
-/// every file (`throughout`); for a file of the rule's own, the clock error before the stop where that
-/// precedes the window's start (`from_stop`); and the withdrawal of a contradiction over any
-/// collection that starts late (`late`).
+/// every file (`throughout`); and, for a file of the rule's own, the clock error before the stop where that
+/// precedes the window's start (`from_stop`).
 struct Policy {
     two_windows: bool,
     throughout: bool,
     from_stop: bool,
-    late: bool,
 }
 
 impl Span {
     const fn policy(self) -> Policy {
-        let (two_windows, throughout, from_stop, late) = match self {
-            Self::Run => (false, false, false, false),
-            Self::Drain => (false, false, true, true),
-            Self::Baseline => (true, false, true, false),
-            Self::Throughout => (true, true, false, false),
+        let (two_windows, throughout, from_stop) = match self {
+            Self::Run => (false, false, false),
+            Self::Drain => (false, false, true),
+            Self::Baseline => (true, false, true),
+            Self::Throughout => (true, true, false),
         };
         Policy {
             two_windows,
             throughout,
             from_stop,
-            late,
         }
     }
 }
@@ -113,12 +111,57 @@ impl Evaluator {
     }
 }
 
+/// A finding that the collected evidence proves: its detail, and whether it meets the rule's guardrail. The two
+/// stand or fall together, so a finding that the evidence does not prove leaves no guardrail behind.
+struct SupportedFinding {
+    detail: Vec<Text>,
+    guardrail: bool,
+}
+
+impl SupportedFinding {
+    /// `None` where `result` is no finding.
+    fn of((word, detail, guardrail): RuleResult) -> Option<Self> {
+        (word == Word::Disproven).then_some(Self { detail, guardrail })
+    }
+}
+
+/// Where the collections a rule reads may lack rows its findings turn on: the files whose collection starts
+/// behind the start the rule requires, and the shards whose reference is not read.
+#[derive(Default)]
+pub(super) struct Extent {
+    late: BTreeSet<Text>,
+    unread: BTreeSet<Text>,
+}
+
+impl Extent {
+    pub(super) fn late(&self, rel: &Text) -> bool {
+        self.late.contains(rel)
+    }
+
+    pub(super) fn unread(&self, shard: &Text) -> bool {
+        self.unread.contains(shard)
+    }
+}
+
+/// How a rule's findings over evidence with a gap are proved.
+#[derive(Clone, Copy)]
+enum Proof {
+    /// The evaluator gives a finding only where the collections hold each row that could undo it, so each of
+    /// its findings stands over any gap.
+    Covered,
+    /// The callback gives the findings that stay true whatever rows stand ahead of a collection's start, over the
+    /// shards whose reference is read. It reads the evidence as the evaluator does where a collection ends early:
+    /// with observation ending at the earliest such end.
+    Over(fn(&Observed<'_>, &Facts, &Extent) -> RuleResult),
+}
+
 /// `Rule` is one row of the rule table.
 #[derive(Clone, Copy)]
 pub(crate) struct Rule {
     pub(crate) name: &'static str,
     said: Said,
     evaluator: Evaluator,
+    proof: Proof,
     /// The collected files the rule reads; `records` stands for each shard's records.
     reads: &'static [&'static str],
     /// The index of the GD-2 guardrail the rule's condition can meet.
@@ -130,17 +173,19 @@ pub(crate) struct Rule {
     unmet: Unmet,
     /// The rule's window can close before the run window's end.
     closes: bool,
-    /// The callback returns findings that still disprove the rule when a collection starts late.
-    standing: Option<fn(&Observed<'_>, &Facts) -> Vec<Text>>,
-    /// The callback returns the sentence that stands behind the gaps of an `unobserved` result, where the
-    /// collected rows show a finding that the rows a collection lacks can undo.
+    /// The callback returns the sentence that stands behind the gaps of an `unobserved` result, where the collected
+    /// rows show a finding that the rows a collection lacks can undo.
     unverified: Option<fn(&Observed<'_>, &Facts) -> Option<Text>>,
 }
 
 impl Rule {
     #[cfg(test)]
     pub(crate) fn graded_by(self, evaluator: Evaluator) -> Self {
-        Self { evaluator, ..self }
+        Self {
+            evaluator,
+            proof: Proof::Covered,
+            ..self
+        }
     }
 
     pub(crate) fn grade(&self, seen: &Observed<'_>, facts: &Facts) -> RuleResult {
@@ -154,6 +199,7 @@ const fn rule(
     name: &'static str,
     said: Said,
     evaluator: Evaluator,
+    proof: Proof,
     reads: &'static [&'static str],
 ) -> Rule {
     Rule {
@@ -166,7 +212,7 @@ const fn rule(
         safety: false,
         unmet: Unmet::Never,
         closes: false,
-        standing: None,
+        proof,
         unverified: None,
     }
 }
@@ -176,6 +222,9 @@ pub(crate) const RULES: [Rule; 11] = [
         "takeover",
         Said::Clause(0),
         Evaluator::new(takeover, Span::Run),
+        // A met reach, under which alone the rule is graded, has each shard's records from the roles read on, and
+        // the version the rule reads from is the entry of the roles mark.
+        Proof::Over(|observed, facts, _| takeover(observed, facts)),
         RECORDS,
     ),
     Rule {
@@ -185,6 +234,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "others-keep-owner",
             Said::Clause(1),
             Evaluator::new(others_keep_owner, Span::Run),
+            Proof::Over(others_keep_owner_over),
             RECORDS,
         )
     },
@@ -196,6 +246,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "no-volume-created",
             Said::Clause(2),
             Evaluator::new(no_volume_created, Span::Run),
+            Proof::Covered,
             &["provider.jsonl"],
         )
     },
@@ -206,6 +257,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "no-generation-change",
             Said::Clause(2),
             Evaluator::new(no_generation_change, Span::Run),
+            Proof::Over(no_generation_change_over),
             RECORDS,
         )
     },
@@ -216,6 +268,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "one-owner-per-tenure",
             Said::Clause(2),
             Evaluator::new(one_owner_per_tenure, Span::Throughout),
+            Proof::Over(one_owner_per_tenure_over),
             &["records", "activations.jsonl"],
         )
     },
@@ -228,6 +281,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "standby-again",
             Said::Clause(3),
             Evaluator::new(standby_again, Span::Drain),
+            Proof::Covered,
             &["records", "blockers.jsonl"],
         )
     },
@@ -240,16 +294,17 @@ pub(crate) const RULES: [Rule; 11] = [
             "origin-load",
             Said::Clause(4),
             Evaluator::new(origin_load, Span::Baseline),
+            Proof::Covered,
             &["origin.jsonl"],
         )
     },
     Rule {
         closes: true,
-        standing: Some(answered_behind_stop),
         ..rule(
             "witness-first-hit",
             Said::Witness,
             Evaluator::new(witness_first_hit, Span::Run),
+            Proof::Over(witness_first_hit_over),
             &["records", "witness.jsonl"],
         )
     },
@@ -260,6 +315,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "no-origin-before-hit",
             Said::Witness,
             Evaluator::new(no_origin_before_hit, Span::Run),
+            Proof::Over(no_origin_before_hit_over),
             &["witness.jsonl", "origin.jsonl"],
         )
     },
@@ -270,6 +326,7 @@ pub(crate) const RULES: [Rule; 11] = [
             "no-replacement-receipt",
             Said::Guardrail(2),
             Evaluator::new(no_replacement_receipt, Span::Run),
+            Proof::Covered,
             &["records/receipts.jsonl"],
         )
     },
@@ -280,12 +337,13 @@ pub(crate) const RULES: [Rule; 11] = [
             "changes-hands-once",
             Said::Guardrail(4),
             Evaluator::new(changes_hands_once, Span::Run),
+            Proof::Over(changes_hands_once_over),
             RECORDS,
         )
     },
 ];
 
-/// A rule's result word, its detail, and whether its condition meets its guardrail.
+/// A rule's result word, its detail, and whether a supported finding meets its guardrail.
 type Grade = (Outcome, Vec<Text>, bool);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,30 +405,165 @@ fn earlier<'v>(first: &'v Value, second: &'v Value) -> &'v Value {
     }
 }
 
+/// What the evidence supports of one rule. `gaps` holds the reasons for which it falls short of what the rule
+/// reads, and is empty where it covers that whole.
+struct ReadSupport<'a> {
+    gaps: Vec<Text>,
+    extent: Extent,
+    /// The evidence as it stands where observation ends at the earliest end of a collection, or where the
+    /// target is not read stopped to the end of observation; `None` where neither holds. The rows stay cut at
+    /// the end of observation itself.
+    cut: Option<Observed<'a>>,
+}
+
+impl<'a> ReadSupport<'a> {
+    /// `seen` and `facts` come from one reading.
+    ///
+    /// Each collection the rule reads requires coverage from its required start through the end of observation.
+    /// A shard's records, and every file under a `throughout` [`Policy`], start at the earliest of the window's
+    /// start, the roles read and [`Facts::mark`] less the clock error. Any other file starts at the window's
+    /// start, or, under a `from_stop` policy and for a `Said::Witness` rule, at the stop less the clock error
+    /// where a stop is reported and that is earlier. A read that falls short of the required coverage is a gap.
+    /// A restoration at the observation end also counts as a gap when `rule.closes` is false, and so does each
+    /// sentence of [`Facts::unread_reference`] for a rule that reads the records.
+    fn for_rule(seen: &Observed<'a>, facts: &Facts, rule: &Rule) -> Self {
+        let p = seen.package();
+        let policy = rule.evaluator.span.policy();
+        let run_start = checked_field(checked_member(p, "run"), "start");
+        let start = if policy.two_windows {
+            let baseline_start = checked_field(checked_member(p, "baseline"), "start");
+            earlier(baseline_start, run_start)
+        } else {
+            run_start
+        };
+        let read = checked_field(roles(seen.evidence()), "time");
+        // A version or an activation stamped within the clock error before the reference's stamp can follow
+        // the reference.
+        let ahead = &number(facts.mark()) - facts.error();
+        let since = Low::earliest(earlier(start, read), ahead);
+        // The witness rules, origin-load and standby-again read each row of their own files stamped from the
+        // clock error before the stop on.
+        let from_stop = policy.from_stop || rule.said == Said::Witness;
+        let own = match facts.stop().filter(|_| from_stop) {
+            Some(stop) => Low::earliest(start, &number(stop) - facts.error()),
+            None => Low::Stated(start),
+        };
+        let mut rels: Vec<(Text, Low<'_>)> = Vec::new();
+        for name in rule.reads {
+            if *name == "records" {
+                rels.extend(shards(p).map(|shard| (records_rel(shard), since.clone())));
+            } else if policy.throughout {
+                rels.push((Text::from(*name), since.clone()));
+            } else {
+                rels.push((Text::from(*name), own.clone()));
+            }
+        }
+        let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
+        let (end, short) = (seen.end(), seen.short());
+        let (mut gaps, mut extent) = (Vec::new(), Extent::default());
+        for (rel, low) in &rels {
+            let covered = coverage
+                .get_text(rel)
+                .expect("the layout covers each collected file");
+            let (from, to) = (checked_field(covered, "from"), checked_field(covered, "to"));
+            let late = number(from) > low.exact();
+            if late {
+                extent.late.insert(rel.clone());
+            }
+            if late || short.get_text(rel).is_some() {
+                gaps.push(said!(
+                    "the collection of ",
+                    rel,
+                    " spans [",
+                    str_of(from),
+                    ", ",
+                    str_of(to),
+                    "], short of [",
+                    low.written(),
+                    ", ",
+                    shown(end),
+                    ")"
+                ));
+            }
+        }
+        if seen.restored() && !rule.closes {
+            gaps.push(said!("observation ends on the restoration at ", shown(end)));
+        }
+        let unwatched = if seen.restored() || rule.closes {
+            None
+        } else {
+            unwatched(seen, facts)
+        };
+        let blind = unwatched.is_some();
+        gaps.extend(unwatched);
+        if rule.reads.contains(&"records") {
+            // Behind a read ahead of the stop the reference is the entry of the roles mark itself. A shard's
+            // records can then leave open whether a further version follows the read, which undoes no finding.
+            let at_the_stop = facts
+                .stop()
+                .is_some_and(|stop| number(read) >= number(stop));
+            for shard in shards(p) {
+                if let Some(reason) = facts.unread_reference(seen, shard) {
+                    gaps.push(reason);
+                    if at_the_stop {
+                        extent.unread.insert(shard.clone());
+                    }
+                }
+            }
+        }
+        let earliest = rels
+            .iter()
+            .filter_map(|(rel, _)| short.get_text(rel))
+            .map(number)
+            .min();
+        let cut = earliest
+            .or_else(|| blind.then(|| seen.end().clone()))
+            .map(|end| seen.ending_at(end));
+        Self { gaps, extent, cut }
+    }
+
+    /// The result of the rule's evaluator, and the finding that the evidence supports, if one stands.
+    fn evaluated(
+        &self,
+        seen: &Observed<'_>,
+        facts: &Facts,
+        rule: &Rule,
+    ) -> (RuleResult, Option<SupportedFinding>) {
+        let (seen, over) = match rule.proof {
+            Proof::Over(over) if !self.gaps.is_empty() => {
+                (self.cut.as_ref().unwrap_or(seen), Some(over))
+            }
+            _ => (seen, None),
+        };
+        let result = rule.grade(seen, facts);
+        let supported = over.map_or_else(|| result.clone(), |over| over(seen, facts, &self.extent));
+        (result, SupportedFinding::of(supported))
+    }
+
+    /// The detail of a rule that the gaps leave unobserved.
+    fn reasons(self, seen: &Observed<'_>, facts: &Facts, rule: &Rule) -> Vec<Text> {
+        let mut reasons = self.gaps;
+        reasons.extend(
+            rule.unverified
+                .and_then(|unverified| unverified(seen, facts)),
+        );
+        reasons
+    }
+}
+
 /// `seen` and `facts` come from one reading.
 ///
-/// After the `outside` check, `graded` evaluates a safety rule under any reach and every other rule under
-/// a met reach. Each collection the rule reads requires coverage from its required start
-/// through the end of observation. A shard's records, and every file under a `throughout` [`Policy`],
-/// start at the earliest of the window's start, the roles read and [`Facts::mark`] less the clock
-/// error. Any other file starts at the window's start, or at the stop less the clock error where that
-/// is earlier, under a `from_stop` policy and for a `Said::Witness` rule. Those rules read
-/// [`Facts::stop`], so grading them requires a met reach. A read that falls short of the required
-/// coverage is a gap. A restoration at the
-/// observation end also counts as a gap when `rule.closes` is false, and so does each sentence of
-/// [`Facts::unread_reference`] for a rule that reads the records. Where a read's coverage ends early,
-/// the evaluator sees the evidence restored and ending at the earliest such end. Under a gap any result
-/// but `disproven` turns `unobserved`, with the gaps as its detail and the sentence of `rule.unverified`
-/// behind them, and so does a `disproven` that
-/// comes from a `Span::Drain` rule when any collection it reads starts late, or from a `Said::Witness`
-/// rule when `witness.jsonl` starts late. If `rule.standing` returns any findings for such a
-/// `disproven`, the result stays `disproven` with those findings as its detail.
+/// After the `outside` check, `graded` evaluates a safety rule under any reach and every other rule under a met
+/// reach. A supported finding disproves the rule and brings its own guardrail decision. With none, a gap leaves
+/// the rule `unobserved` with the gaps as its detail and the sentence of `rule.unverified` behind them, and
+/// over evidence with no gap the evaluator's result stands.
 ///
-/// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`],
-/// or for [`Unmet::Shown`] under a shown stop, to add its detail where its condition meets its guardrail.
+/// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`], or for
+/// [`Unmet::Shown`] under a shown stop, for its guardrail alone. A supported finding that meets the guardrail
+/// adds its detail. Where none does, and the evaluator meets the guardrail or leaves the rule undecided, the gaps
+/// add theirs.
 fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Grade {
-    let p = seen.package();
-    let outside = checked_object(checked_member(p, "outside"));
+    let outside = checked_object(checked_member(seen.package(), "outside"));
     if let Some((needs, reason)) = rule
         .needs
         .and_then(|needs| Some((needs, outside.get(needs)?)))
@@ -383,125 +576,34 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         );
         return (Outcome::Outside, vec![detail], false);
     }
-    if !reach.unmet().is_empty() && !rule.safety {
-        let runs = match rule.unmet {
-            Unmet::Never => false,
-            Unmet::Any => true,
-            Unmet::Shown => reach.shown(),
-        };
-        let mut detail = vec![said!(
-            "the reach oracle is unmet, so the phase grades none of its clauses"
-        )];
-        let mut met = false;
-        if runs {
-            let (_, found, meets) = rule.grade(seen, facts);
-            if meets {
-                detail.extend(found);
+    let judged = rule.safety || reach.unmet().is_empty();
+    let runs = match rule.unmet {
+        Unmet::Never => false,
+        Unmet::Any => true,
+        Unmet::Shown => reach.shown(),
+    };
+    let mut detail = vec![said!(
+        "the reach oracle is unmet, so the phase grades none of its clauses"
+    )];
+    if !judged && !runs {
+        return (UNOBSERVED, detail, false);
+    }
+    let support = ReadSupport::for_rule(seen, facts, rule);
+    let ((word, evaluated, met), finding) = support.evaluated(seen, facts, rule);
+    match finding {
+        Some(finding) if judged => (DISPROVEN, finding.detail, finding.guardrail),
+        None if judged && support.gaps.is_empty() => (Outcome::Rule(word), evaluated, false),
+        None if judged => (UNOBSERVED, support.reasons(seen, facts, rule), false),
+        Some(finding) if finding.guardrail => {
+            detail.extend(finding.detail);
+            (UNOBSERVED, detail, true)
+        }
+        _ => {
+            if met || word == Word::Unobserved {
+                detail.extend(support.gaps);
             }
-            met = meets;
+            (UNOBSERVED, detail, false)
         }
-        return (UNOBSERVED, detail, met);
-    }
-    let policy = rule.evaluator.span.policy();
-    let witness = rule.said == Said::Witness;
-    let run_start = checked_field(checked_member(p, "run"), "start");
-    let start = if policy.two_windows {
-        let baseline_start = checked_field(checked_member(p, "baseline"), "start");
-        earlier(baseline_start, run_start)
-    } else {
-        run_start
-    };
-    let read = checked_field(roles(seen.evidence()), "time");
-    // A version or an activation stamped within the clock error before the reference's stamp can follow
-    // the reference.
-    let ahead = &number(facts.mark()) - facts.error();
-    let since = Low::earliest(earlier(start, read), ahead);
-    // The witness rules, origin-load and standby-again read each row of their own files stamped from the
-    // clock error before the stop on.
-    let own = if policy.from_stop || witness {
-        let stop = facts
-            .stop()
-            .expect("a rule that reads from the stop is graded under a shown stop");
-        Low::earliest(start, &number(stop) - facts.error())
-    } else {
-        Low::Stated(start)
-    };
-    let mut rels: Vec<(Text, Low<'_>)> = Vec::new();
-    for name in rule.reads {
-        if *name == "records" {
-            rels.extend(shards(p).map(|shard| (said!("records/", shard, ".jsonl"), since.clone())));
-        } else if policy.throughout {
-            rels.push((Text::from(*name), since.clone()));
-        } else {
-            rels.push((Text::from(*name), own.clone()));
-        }
-    }
-    let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
-    let (end, short) = (seen.end(), seen.short());
-    let (mut gaps, mut late) = (Vec::new(), false);
-    for (rel, low) in &rels {
-        let covered = coverage
-            .get_text(rel)
-            .expect("the layout covers each collected file");
-        let (from, to) = (checked_field(covered, "from"), checked_field(covered, "to"));
-        let starts_late = number(from) > low.exact();
-        // The absence of a row alone contradicts standby-again, and the witness rules take a key's
-        // first collected hit as its first: a collection that starts late can lack the row.
-        late |= starts_late && (policy.late || witness && *rel == "witness.jsonl");
-        if starts_late || short.get_text(rel).is_some() {
-            gaps.push(said!(
-                "the collection of ",
-                rel,
-                " spans [",
-                str_of(from),
-                ", ",
-                str_of(to),
-                "], short of [",
-                low.written(),
-                ", ",
-                shown(end),
-                ")"
-            ));
-        }
-    }
-    if seen.restored() && !rule.closes {
-        gaps.push(said!("observation ends on the restoration at ", shown(end)));
-    }
-    let unread_end = if seen.restored() || rule.closes {
-        None
-    } else {
-        unwatched(seen, facts)
-    };
-    let blind = unread_end.is_some();
-    gaps.extend(unread_end);
-    if rule.reads.contains(&"records") {
-        gaps.extend(shards(p).filter_map(|shard| facts.unread_reference(seen, shard)));
-    }
-    let earliest = rels
-        .iter()
-        .filter_map(|(rel, _)| short.get_text(rel))
-        .map(number)
-        .min();
-    let cut = earliest
-        .or_else(|| blind.then(|| seen.end().clone()))
-        .map(|end| seen.ending_at(end));
-    let seen = cut.as_ref().unwrap_or(seen);
-    let (word, detail, met) = rule.grade(seen, facts);
-    if (word == Word::Disproven && !late) || gaps.is_empty() {
-        return (Outcome::Rule(word), detail, met);
-    }
-    let standing = match rule.standing {
-        Some(standing) if word == Word::Disproven => standing(seen, facts),
-        _ => Vec::new(),
-    };
-    if standing.is_empty() {
-        gaps.extend(
-            rule.unverified
-                .and_then(|unverified| unverified(seen, facts)),
-        );
-        (UNOBSERVED, gaps, false)
-    } else {
-        (DISPROVEN, standing, met)
     }
 }
 

@@ -1180,7 +1180,19 @@ fn a_late_read_reads_from_the_last_version_before_the_stop_or_the_first_after_it
     judging.assert_pair(&planted(&[&one]), "FAILED_TO_INJECT", "INCONCLUSIVE");
     let mut three = first_two;
     three.push(vec![("time", int(118)), ("attempts", int(4))]);
-    let two = history_from(three);
+    let two = history_from(three.clone());
+    // None of the three versions is surely before the stop, so the shard's owner at the stop is not read. A version at
+    // 50 is, and from its owner on s5 changes hands at 115 and at 118.
+    let record = judging.assert_pair(&planted(&[&two]), "FAILED_TO_INJECT", "INCONCLUSIVE");
+    assert_eq!(
+        detail(&record, "changes-hands-once"),
+        [
+            "records/s5.jsonl covers no version of s5 surely before the stop, so the shard's state at the \
+             stop is not read"
+        ]
+    );
+    let before: Changes = vec![("time", int(50)), ("attempts", int(1))];
+    let two = history_from([vec![before], three].concat());
     judging.assert_disproven(&planted(&[&two]), &["changes-hands-once"], "HALTED");
     // A read at the stop over a file whose only version is committed at 115 has seen no version of the
     // file: the shard reads from the roles mark, and the version at 115 is a change after the stop.

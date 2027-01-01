@@ -14,12 +14,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::exact::shown;
 use super::facts::{
-    Facts, Observed, RuleResult, Word, found_or_held, in_run, inside, records, role,
+    Facts, Observed, RuleResult, Word, found_or_held, in_run, inside, records, role, roles,
 };
+use super::judge::Extent;
 use super::order::{later, later_exact, time};
 use super::package::number;
 use super::refusal::said;
 use super::schema::{checked_field, checked_list, checked_member, checked_object, checked_text};
+use super::version_rules::records_rel;
 use crate::decimal::Decimal;
 use crate::json::{Integer, Value};
 use crate::python::{equal, str_of};
@@ -34,6 +36,20 @@ fn rows<'v>(observed: &'v Observed<'_>, rel: &str) -> &'v [Value] {
 
 fn whole(count: usize) -> Decimal {
     Decimal::from_integer(&Integer::from(count))
+}
+
+fn span_of<'v>(observed: &'v Observed<'_>, rel: &Text) -> &'v Value {
+    let coverage = observed.file("coverage.json");
+    checked_object(coverage.expect("the layout requires it"))
+        .get_text(rel)
+        .expect("the layout covers each collected file")
+}
+
+/// `collected_to` tells whether the collection of `rel`, from its start on, holds each row stamped up to `t`
+/// inclusive, or up to the end of observation where that is earlier.
+fn collected_to(observed: &Observed<'_>, rel: &Text, t: &Decimal) -> bool {
+    let short = observed.short().get_text(rel);
+    short.is_none_or(|to| number(to) >= *t)
 }
 
 /// `no_volume_created` reads the rows of `provider.jsonl` inside the run window. A `volume` row is a
@@ -153,6 +169,11 @@ fn in_drain(
 /// observation, makes the shard an unknown, and any other shard is a finding. A
 /// finding meets the guardrail.
 ///
+/// The absence of a mark is the finding, so it needs collections that would hold one: the shard's records
+/// from the roles read on for an owned shard, whose first takeover write starts the drain, and from the clock
+/// error before the stop for another, and `blockers.jsonl` from the clock error before the drain's start, each
+/// to the last stamp that can lie inside the drain. A shard with a shorter collection is an unknown.
+///
 /// # Panics
 ///
 /// When a shard's drain starts and the facts hold no stop: a shard the target stood by for, or an owned
@@ -166,6 +187,11 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     };
     let (error, limit) = (facts.error(), number(bound));
     let target = Value::String(facts.target().clone());
+    let read = time(roles(observed.evidence()));
+    let blocker_log = Text::from("blockers.jsonl");
+    let holds = |rel: &Text, low: &Decimal, high: &Decimal| {
+        time_at(span_of(observed, rel), "from") <= *low && collected_to(observed, rel, high)
+    };
     let (mut late, mut unknown) = (Vec::new(), Vec::new());
     for shard in facts.owned().iter().chain(facts.stood()) {
         let tail = facts.write(shard);
@@ -220,7 +246,18 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         } else {
             drain_end >= *observed.end()
         };
-        if marked(false) || open {
+        // The last stamp of a version and of a blocker that can lie inside the drain.
+        let blocked_by = &drain_end + error;
+        let enrolled_by = match &write {
+            Some(write) => (write + &limit).max(&(&stop + &limit) + error),
+            None => blocked_by.clone(),
+        };
+        let versions_from = write
+            .as_ref()
+            .map_or_else(|| &stop - error, |_| read.clone());
+        let held = holds(&records_rel(shard), &versions_from, &enrolled_by)
+            && holds(&blocker_log, &(&start - error), &blocked_by);
+        if marked(false) || open || !held {
             unknown.push(said!(
                 shard,
                 " names no enrolled standby and no blocker surely inside [",
@@ -310,7 +347,7 @@ impl<'v> Baseline<'v> {
     fn of(observed: &'v Observed<'_>) -> Self {
         let window = checked_member(observed.package(), "baseline");
         let (start, end) = (time_at(window, "start"), time_at(window, "end"));
-        let span = origin_span(observed);
+        let span = span_of(observed, &Text::from("origin.jsonl"));
         let counted_to = time_at(span, "to").min(observed.end().clone());
         let ahead = (start.clone(), time_at(span, "from").min(end.clone()));
         let behind = (counted_to.max(start), end);
@@ -320,13 +357,6 @@ impl<'v> Baseline<'v> {
             uncounted: uncounted.collect(),
         }
     }
-}
-
-fn origin_span<'v>(observed: &'v Observed<'_>) -> &'v Value {
-    let coverage = observed.file("coverage.json");
-    checked_object(coverage.expect("the layout requires it"))
-        .get("origin.jsonl")
-        .expect("the layout covers each collected file")
 }
 
 /// `unverified_excess` names the part of the baseline window that the span of `origin.jsonl` covers, where the
@@ -350,7 +380,7 @@ pub fn unverified_excess(observed: &Observed<'_>, facts: &Facts) -> Option<Text>
     }
     let at = |span, key| checked_field(span, key);
     let (start, end) = (at(base.window, "start"), at(base.window, "end"));
-    let span = origin_span(observed);
+    let span = span_of(observed, &Text::from("origin.jsonl"));
     let (from, to) = (at(span, "from"), at(span, "to"));
     let low = if number(from) > number(start) {
         from
@@ -578,6 +608,7 @@ fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Tex
 /// key of another shard that the facts hold requested panics here.
 pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (mut wrong, mut unsure) = (Vec::new(), Vec::new());
+    let log = Text::from("witness.jsonl");
     for (key, w) in witness_keys(observed) {
         if !facts.requested().contains(key) {
             continue;
@@ -602,6 +633,15 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             checked_field(hit, "host"),
             checked_field(hit, "sha256"),
         );
+        if !collected_to(observed, &log, &number(at)) {
+            unsure.push(said!(
+                key,
+                " is first hit at ",
+                str_of(at),
+                " in a log collected to an earlier time"
+            ));
+            continue;
+        }
         let pinned = checked_field(w, "sha256");
         if !(equal(by, host) && equal(digest, pinned)) {
             wrong.push(said!(
@@ -623,7 +663,16 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             None => Some(false),
             Some(write) => later_exact(&number(at), write, facts.error()),
         };
+        let last = &number(at) + facts.error();
         match side {
+            Some(false) if !collected_to(observed, &records_rel(shard), &last) => {
+                unsure.push(said!(
+                    key,
+                    " is first hit at ",
+                    str_of(at),
+                    ", and its shard's versions are collected to an earlier time"
+                ))
+            }
             Some(false) => wrong.push(said!(
                 key,
                 " is first hit at ",
@@ -682,9 +731,24 @@ fn stopped_answers(observed: &Observed<'_>, facts: &Facts) -> (Vec<Text>, Vec<Te
     (served, returned)
 }
 
-pub fn answered_behind_stop(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
-    stopped_answers(observed, facts).0
+/// [`witness_first_hit`] over evidence that reaches as `extent` says. A log that starts late may lack a hit ahead
+/// of a key's first collected one, so over it the answers of the stopped host behind its stop stand alone.
+pub(super) fn witness_first_hit_over(
+    observed: &Observed<'_>,
+    facts: &Facts,
+    extent: &Extent,
+) -> RuleResult {
+    if !extent.late(&Text::from("witness.jsonl")) {
+        return witness_first_hit(observed, facts);
+    }
+    match stopped_answers(observed, facts) {
+        (served, _) if served.is_empty() => UNPROVED,
+        (served, _) => (Word::Disproven, served, false),
+    }
 }
+
+/// What a rule gives over a collection that leaves none of its findings proved.
+const UNPROVED: RuleResult = (Word::Unobserved, Vec::new(), false);
 
 /// `no_origin_before_hit` reads each row of `origin.jsonl` for a key the facts hold requested against the
 /// stop and the key's first hit, or the end of observation under `restored` when the key has none, as
@@ -702,6 +766,7 @@ pub fn answered_behind_stop(observed: &Observed<'_>, facts: &Facts) -> Vec<Text>
 pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let error = facts.error();
     let (mut early, mut unsure) = (Vec::new(), Vec::new());
+    let log = Text::from("witness.jsonl");
     for row in rows(observed, "origin.jsonl") {
         let key = checked_text(checked_field(row, "key"));
         if !facts.requested().contains(key) {
@@ -720,7 +785,8 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             later_exact(&at, &mark, error).map(|past| !past)
         });
         let stamp = str_of(checked_field(row, "time"));
-        if after == Some(true) && before == Some(true) {
+        let hits_read = collected_to(observed, &log, &(&at + error));
+        if after == Some(true) && before == Some(true) && hits_read {
             early.push(said!(
                 key,
                 " is requested from the origin at ",
@@ -732,7 +798,11 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
                 key,
                 " is requested from the origin at ",
                 stamp,
-                ", within the clock error of the stop or its first hit"
+                if hits_read {
+                    ", within the clock error of the stop or its first hit"
+                } else {
+                    ", and the log of its hits is collected to an earlier time"
+                }
             ));
         }
     }
@@ -745,6 +815,21 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
          unobserved"
     );
     found_or_held(early, held, false, unknown)
+}
+
+/// [`no_origin_before_hit`] over evidence that reaches as `extent` says. A `witness.jsonl` that starts late may
+/// lack an earlier first hit, which a request of the origin then follows. A late start of `origin.jsonl` undoes no
+/// finding, since each one is a collected request.
+pub(super) fn no_origin_before_hit_over(
+    observed: &Observed<'_>,
+    facts: &Facts,
+    extent: &Extent,
+) -> RuleResult {
+    if extent.late(&Text::from("witness.jsonl")) {
+        UNPROVED
+    } else {
+        no_origin_before_hit(observed, facts)
+    }
 }
 
 #[cfg(test)]

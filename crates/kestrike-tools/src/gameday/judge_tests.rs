@@ -7,8 +7,8 @@ use super::{RULES, Rule, Span, Unmet, judged_by, package_digest, parse_input};
 use crate::gameday::facts::{Facts, Observed, RuleResult, found_or_held};
 use crate::gameday::judge::Evaluator;
 use crate::gameday::test_support::{
-    Edit, Fixture, Judging, Plant, aborted, at, catalog, clock_error, control, controls, detail,
-    edits, entry, field, field_mut, flood, gd2, guardrail, int, names, object, origin_rows,
+    Edit, Fixture, Judging, Plant, aborted, at, catalog, clock_error, collected, control, controls,
+    detail, edits, entry, field, field_mut, flood, gd2, guardrail, int, names, object, origin_rows,
     planted, profiles, receipt, replaced, restored, results, simulation, text, unenrolled, update,
     value, witness_rows,
 };
@@ -1126,16 +1126,16 @@ fn edges(judging: &Judging) -> Vec<Judgment> {
         judgment(
             "blockers collected to the drain's end",
             &[&unenrolled, &span("blockers.jsonl", "to", 125 + drain)],
-            COMPLETED_INCONCLUSIVE,
-            &[],
-            &["standby-again"],
-        ),
-        judgment(
-            "blockers collected one second past the drain's end",
-            &[&unenrolled, &span("blockers.jsonl", "to", 126 + drain)],
             COMPLETED_DISPROVEN,
             &["standby-again"],
             &[],
+        ),
+        judgment(
+            "blockers collected to one second ahead of the drain's end",
+            &[&unenrolled, &span("blockers.jsonl", "to", 124 + drain)],
+            COMPLETED_INCONCLUSIVE,
+            &[],
+            &["standby-again"],
         ),
         judgment(
             "blockers collected to the drain's end and the clock error",
@@ -1144,20 +1144,20 @@ fn edges(judging: &Judging) -> Vec<Judgment> {
                 &unenrolled,
                 &span("blockers.jsonl", "to", 130 + drain),
             ],
-            COMPLETED_INCONCLUSIVE,
-            &[],
-            &["standby-again"],
-        ),
-        judgment(
-            "blockers collected one second past the drain's end and the clock error",
-            &[
-                &error,
-                &unenrolled,
-                &span("blockers.jsonl", "to", 131 + drain),
-            ],
             COMPLETED_DISPROVEN,
             &["standby-again"],
             &[],
+        ),
+        judgment(
+            "blockers collected to one second ahead of the drain's end and the clock error",
+            &[
+                &error,
+                &unenrolled,
+                &span("blockers.jsonl", "to", 129 + drain),
+            ],
+            COMPLETED_INCONCLUSIVE,
+            &[],
+            &["standby-again"],
         ),
         judgment(
             "an unowned activation a second before a short collection's end",
@@ -1689,12 +1689,13 @@ fn partial_collections() -> Vec<Judgment> {
         judgment(
             "a third attempt whose earlier versions precede the records' late start",
             &[&third_attempt, &late_records],
-            ("HALTED", "DISPROVEN"),
-            &["one-owner-per-tenure"],
+            UNMET_INCONCLUSIVE,
+            &[],
             &[
                 "takeover",
                 "others-keep-owner",
                 "no-generation-change",
+                "one-owner-per-tenure",
                 "standby-again",
                 "origin-load",
                 "witness-first-hit",
@@ -1773,12 +1774,13 @@ fn partial_collections() -> Vec<Judgment> {
         judgment(
             "a third attempt behind an unnamed version that precedes the records' late start",
             &[&third_attempt, &unnamed_first_version, &records_from_140],
-            ("HALTED", "DISPROVEN"),
-            &["one-owner-per-tenure"],
+            UNMET_INCONCLUSIVE,
+            &[],
             &[
                 "takeover",
                 "others-keep-owner",
                 "no-generation-change",
+                "one-owner-per-tenure",
                 "standby-again",
                 "origin-load",
                 "witness-first-hit",
@@ -1794,26 +1796,20 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
     for judging in Judging::both() {
         let records = assert_judgments(&judging, &partial_collections());
         let of = |name: &str| record_of(&records, name);
-        let drain = whole(&judging.bound("re-enrollment-drain"));
-        let absent = format!(
-            "s1 names no enrolled standby and no blocker in [125, {}]",
-            125 + drain
-        );
         let late_baseline = "the collection of origin.jsonl spans [75, 400], short of [0, 400)";
         let unverified = "the collection of origin.jsonl covers 75 to 100 of the baseline window \
                           [0, 100), so the excess above the baseline's rate is unverified";
-        let unowned =
-            "h2 activates s1 at generation 7 epoch 4, but no version names it owner at attempts 2";
+        let late_s1 = "the collection of records/s1.jsonl spans [140, 400], short of [0, 400)";
         let late_witness = "the collection of witness.jsonl spans [141, 400], short of [100, 400)";
         let late_blockers =
             "the collection of blockers.jsonl spans [140, 400], short of [100, 400)";
-        let standby = guardrail("standby-again");
+        let short_blockers = "the collection of blockers.jsonl spans [0, 200], short of [100, 400)";
         assert_eq!(
             detail(
                 of("a third attempt whose earlier versions precede the records' late start"),
                 "one-owner-per-tenure"
             ),
-            [unowned]
+            [late_s1]
         );
         assert_eq!(
             detail(
@@ -1856,7 +1852,7 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 of("a busy baseline collected from 75 under an unmet reach"),
                 "origin-load"
             ),
-            [UNMET]
+            [UNMET, late_baseline]
         );
         assert_eq!(
             named(
@@ -1872,7 +1868,7 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 ),
                 "standby-again"
             ),
-            [UNMET, absent.as_str()]
+            [UNMET, short_blockers]
         );
         assert_eq!(
             named(
@@ -1881,7 +1877,7 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 ),
                 "standby-again"
             ),
-            (text("unobserved"), text(standby), Value::Bool(true))
+            (text("unobserved"), Value::Null, Value::Bool(false))
         );
         assert_eq!(
             detail(
@@ -1892,14 +1888,14 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
         );
         let unmet =
             "a blocker before the blockers' late start under a reach unmet before a shown stop";
-        assert_eq!(detail(of(unmet), "standby-again"), [UNMET, absent.as_str()]);
+        assert_eq!(detail(of(unmet), "standby-again"), [UNMET, late_blockers]);
         assert_eq!(
             named(of(unmet), "standby-again"),
-            (text("unobserved"), text(standby), Value::Bool(true))
+            (text("unobserved"), Value::Null, Value::Bool(false))
         );
         let admitted =
             "a third attempt behind an unnamed version that precedes the records' late start";
-        assert_eq!(detail(of(admitted), "one-owner-per-tenure"), [unowned]);
+        assert_eq!(detail(of(admitted), "one-owner-per-tenure"), [late_s1]);
         assert_eq!(
             named(
                 of("a blocker inside the drain that precedes the blockers' late start"),
@@ -1907,6 +1903,301 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
             ),
             (text("unobserved"), Value::Null, Value::Bool(false))
         );
+    }
+}
+
+/// What the judge decides on the held fixture where the target stands by for no shard, each rule's text left
+/// out.
+const DECIDED_UNMET: &str = r#"{
+ "run_status": "FAILED_TO_INJECT",
+ "verdict": "INCONCLUSIVE",
+ "reach": {"met": false, "detail": ["the target stands by for 0 shards, fewer than 1"]},
+ "abort": null,
+ "result": null,
+ "rules": {
+  "takeover": {"result": "unobserved", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the reach oracle is unmet, so the phase grades none of its clauses"]},
+  "others-keep-owner": {"result": "unobserved", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the reach oracle is unmet, so the phase grades none of its clauses"]},
+  "no-volume-created": {"result": "held", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the provider lists no volume created and no CreateVolume by the reconciler principal in the run window"]},
+  "no-generation-change": {"result": "held", "guardrail": null, "past_stop_condition": false,
+   "detail": ["no shard's generation changes after its reference version"]},
+  "one-owner-per-tenure": {"result": "held", "guardrail": null, "past_stop_condition": false,
+   "detail": ["each tenure has one owner, and each activation is made once by its owner at twice its attempt counter"]},
+  "standby-again": {"result": "unobserved", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the reach oracle is unmet, so the phase grades none of its clauses"]},
+  "origin-load": {"result": "unobserved", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the reach oracle is unmet, so the phase grades none of its clauses"]},
+  "witness-first-hit": {"result": "unobserved", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the reach oracle is unmet, so the phase grades none of its clauses"]},
+  "no-origin-before-hit": {"result": "unobserved", "guardrail": null, "past_stop_condition": false,
+   "detail": ["the reach oracle is unmet, so the phase grades none of its clauses"]},
+  "no-replacement-receipt": {"result": "held", "guardrail": null, "past_stop_condition": false,
+   "detail": ["no replacement receipt by the reconciler principal in the run window"]},
+  "changes-hands-once": {"result": "held", "guardrail": null, "past_stop_condition": false,
+   "detail": ["no shard changes hands more than once in the versions the rules read"]}
+ }
+}"#;
+
+/// The members of `record` that [`DECIDED_UNMET`] holds.
+fn decided(record: &Value) -> Value {
+    let mut decided = Object::new();
+    for key in ["run_status", "verdict", "reach", "abort", "result"] {
+        decided.insert(key, field(record, key).clone());
+    }
+    let mut rules = Object::new();
+    for (name, rule) in object(field(record, "rules")).iter() {
+        rules.insert(name.clone(), Value::Object(object(rule).without("text")));
+    }
+    decided.insert("rules", Value::Object(rules));
+    Value::Object(decided)
+}
+
+/// The absence of an enrollment and a blocker is what contradicts `standby-again`. Where s1 is never enrolled
+/// again, its drain runs from its takeover write at 125, and a blocker of it at 130 satisfies the rule. A log
+/// that may lack one reads alike with and without it, so the guardrail is named only where the collections
+/// hold each stamp that can lie in the drain.
+#[test]
+fn a_drain_meets_its_guardrail_only_where_no_collection_may_lack_a_mark_inside_it() {
+    type Row<'p> = (&'p str, Vec<Plant<'p>>, Option<bool>, Vec<String>);
+    for judging in Judging::both() {
+        let end = 125 + whole(&judging.bound("re-enrollment-drain"));
+        let absent = format!("s1 names no enrolled standby and no blocker in [125, {end}]");
+        let error = clock_error(int(1));
+        let blockers_from = |from: i64| collected_from("blockers.jsonl", from);
+        let blockers_to = |to: i64| collected("blockers.jsonl", "to", int(to));
+        let (from_140, from_125, from_126) =
+            (blockers_from(140), blockers_from(125), blockers_from(126));
+        let (from_124, to_the_end, to_before, to_past) = (
+            blockers_from(124),
+            blockers_to(end),
+            blockers_to(end - 1),
+            blockers_to(end + 1),
+        );
+        let short = |from: i64, to: i64| {
+            vec![format!(
+                "the collection of blockers.jsonl spans [{from}, {to}], short of [100, 400)"
+            )]
+        };
+        let drain = aborted("guardrail", Some(guardrail("standby-again")), 390);
+        let generation = aborted("guardrail", Some(guardrail("no-generation-change")), 390);
+        let rows: Vec<Row<'_>> = vec![
+            (
+                "every blocker collected, and none of s1",
+                vec![],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "every blocker collected, one of s1 at 130 among them",
+                vec![&s1_blocker],
+                None,
+                vec![],
+            ),
+            (
+                "blockers collected from 140, without the one of s1 at 130",
+                vec![&s1_blocker, &from_140],
+                None,
+                short(140, 400),
+            ),
+            (
+                "blockers collected from the drain's start",
+                vec![&from_125],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "blockers collected from behind the drain's start",
+                vec![&from_126],
+                None,
+                short(126, 400),
+            ),
+            (
+                "blockers collected to the drain's end",
+                vec![&to_the_end],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "blockers collected to ahead of the drain's end",
+                vec![&to_before],
+                None,
+                short(0, end - 1),
+            ),
+            (
+                "under a clock error of 1, blockers collected from the drain's start",
+                vec![&error, &from_125],
+                None,
+                short(125, 400),
+            ),
+            (
+                "under a clock error of 1, blockers collected from 1 s ahead of the drain's start",
+                vec![&error, &from_124],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "under a clock error of 1, blockers collected to the drain's end",
+                vec![&error, &to_the_end],
+                None,
+                short(0, end),
+            ),
+            (
+                "under a clock error of 1, blockers collected to 1 s behind the drain's end",
+                vec![&error, &to_past],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "an abort mark that names this guardrail",
+                vec![&drain],
+                Some(false),
+                vec![absent.clone()],
+            ),
+            (
+                "an abort mark that names another guardrail",
+                vec![&generation],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "an abort mark that names this guardrail, and blockers collected from 140",
+                vec![&drain, &from_140],
+                None,
+                short(140, 400),
+            ),
+        ];
+        for (name, plants, past, lines) in rows {
+            let mut expected = value(DECIDED_UNMET);
+            let detail = [vec![UNMET.to_owned()], lines].concat();
+            let named = past.map(|_| guardrail("standby-again"));
+            let standby = [
+                ("guardrail", named.map_or(Value::Null, text)),
+                ("past_stop_condition", Value::Bool(past == Some(true))),
+                (
+                    "detail",
+                    Value::Array(detail.iter().map(|line| text(line)).collect()),
+                ),
+            ];
+            update(
+                field_mut(field_mut(&mut expected, "rules"), "standby-again"),
+                &standby,
+            );
+            let named = match (named, past) {
+                (Some(named), Some(true)) => {
+                    format!(" (guardrail \"{named}\", past its stop condition)")
+                }
+                (Some(named), _) => format!(" (guardrail \"{named}\")"),
+                (None, _) => String::new(),
+            };
+            let result = format!(
+                "held on 5 rules; unobserved: takeover, others-keep-owner, standby-again{named}, origin-load, \
+                 witness-first-hit, no-origin-before-hit"
+            );
+            let mut all: Vec<Plant<'_>> = vec![&stands_by_for_none, &unenrolled];
+            all.extend(plants);
+            let mut files = planted(&all).bytes();
+            let abort = files.remove(&Text::from("injection/abort.json"));
+            let abort = abort.map_or(Value::Null, |mark| {
+                let mark = value(std::str::from_utf8(&mark).expect("the mark is UTF-8"));
+                let mut mark = object(&mark).without("time").without("detail");
+                mark.insert("before_stop", Value::Bool(false));
+                Value::Object(mark)
+            });
+            update(
+                &mut expected,
+                &[("result", text(&result)), ("abort", abort)],
+            );
+            let (_, record) = judging.record(&planted(&all));
+            assert_eq!(
+                text_sorted(&decided(&record)),
+                text_sorted(&expected),
+                "{name}"
+            );
+        }
+        // A shard's own versions are read from the roles read on, and another shard's are no part of its drain. With
+        // no stop the rule grades no drain.
+        let (to_before, to_the_end, s2_to_170) = (
+            collected("records/s1.jsonl", "to", int(end - 1)),
+            collected("records/s1.jsonl", "to", int(end)),
+            collected("records/s2.jsonl", "to", int(170)),
+        );
+        let (no_request, no_report) = (
+            drop_rel("injection/stop.json"),
+            drop_rel("injection/stopped.json"),
+        );
+        let s1_short = format!(
+            "the collection of records/s1.jsonl spans [0, {}], short of [100, 400)",
+            end - 1
+        );
+        let rows: [Row<'_>; 3] = [
+            (
+                "s1's versions collected to ahead of the drain's end",
+                vec![&to_before],
+                None,
+                vec![s1_short],
+            ),
+            (
+                "s1's versions collected to the drain's end, and s2's to behind its enrollment at 160",
+                vec![&to_the_end, &s2_to_170],
+                Some(true),
+                vec![absent.clone()],
+            ),
+            (
+                "no stop, and blockers collected from 140",
+                vec![&no_request, &no_report, &from_140],
+                None,
+                vec![],
+            ),
+        ];
+        for (name, plants, past, lines) in rows {
+            let mut all: Vec<Plant<'_>> = vec![&stands_by_for_none, &unenrolled];
+            all.extend(plants);
+            let (_, record) = judging.record(&planted(&all));
+            let found = (
+                named(&record, "standby-again"),
+                detail(&record, "standby-again"),
+            );
+            let guard = past.map_or(Value::Null, |_| text(guardrail("standby-again")));
+            let flag = Value::Bool(past == Some(true));
+            let lines = [vec![UNMET.to_owned()], lines].concat();
+            assert_eq!(found, ((text("unobserved"), guard, flag), lines), "{name}");
+        }
+    }
+}
+
+/// One gap withholds the guardrail of the rule that reads it and no other: a receipt of the reconciler in the
+/// run window is one row that no missing row undoes, so it still disproves the day.
+#[test]
+fn a_gap_of_one_rule_leaves_the_witness_of_another_standing() {
+    let replaced = receipt(int(200), "reconciler", "s1");
+    for judging in Judging::both() {
+        let late = collected_from("blockers.jsonl", 140);
+        let drained: [Plant<'_>; 3] = [&stands_by_for_none, &unenrolled, &late];
+        let gap = "the collection of blockers.jsonl spans [140, 400], short of [100, 400)";
+        let standby = (text("unobserved"), Value::Null, Value::Bool(false));
+        let record = judging.assert_pair(
+            &planted(&[drained.as_slice(), &[&replaced]].concat()),
+            "HALTED",
+            "DISPROVEN",
+        );
+        assert_eq!(named(&record, "standby-again"), standby);
+        assert_eq!(detail(&record, "standby-again"), [UNMET, gap]);
+        assert_eq!(
+            named(&record, "no-replacement-receipt"),
+            (
+                text("disproven"),
+                text(guardrail("no-replacement-receipt")),
+                Value::Bool(true)
+            )
+        );
+        assert_eq!(
+            detail(&record, "no-replacement-receipt"),
+            ["a replacement receipt of s1 by reconciler at 200"]
+        );
+        let record = judging.assert_pair(&planted(&drained), "FAILED_TO_INJECT", "INCONCLUSIVE");
+        assert_eq!(named(&record, "standby-again"), standby);
     }
 }
 
