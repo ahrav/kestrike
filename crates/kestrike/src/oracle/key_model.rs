@@ -74,20 +74,20 @@ pub(crate) struct KeyState {
 /// cancelled or timed-out `Publish`, `Replace` or `Invalidate` row, `step`
 /// returns `Open { refused, landed }` when `effect` succeeds.
 #[derive(Debug)]
-pub(crate) enum Transition {
+pub(crate) enum Transition<S = KeyState> {
     Unchanged,
-    Next(KeyState),
-    Open { refused: KeyState, landed: KeyState },
+    Next(S),
+    Open { refused: S, landed: S },
 }
 
-impl Transition {
+impl<S: Clone> Transition<S> {
     /// This transition with `f` applied to every state it leaves from
     /// `from`, an unchanged state included.
-    pub(crate) fn map(self, from: &KeyState, f: impl Fn(KeyState) -> KeyState) -> Self {
+    pub(crate) fn map<T>(self, from: &S, f: impl Fn(S) -> T) -> Transition<T> {
         match self {
-            Self::Unchanged => Self::Next(f(from.clone())),
-            Self::Next(next) => Self::Next(f(next)),
-            Self::Open { refused, landed } => Self::Open {
+            Self::Unchanged => Transition::Next(f(from.clone())),
+            Self::Next(next) => Transition::Next(f(next)),
+            Self::Open { refused, landed } => Transition::Open {
                 refused: f(refused),
                 landed: f(landed),
             },

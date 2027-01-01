@@ -15,13 +15,16 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::ops::ControlFlow;
 
+use super::action::ActionKind;
 use super::bounds::SearchBudget;
 use super::ids::{ClientId, OpId, Ordinal, Tenure};
 use super::key_model::{KeyState, Transition};
 use super::memo_hash::MemoBuild;
 use super::obligation::Obligation;
+use super::outcome::Outcome;
 use super::row::Row;
 use super::tenure::Place;
 use super::verdict::{Inconclusive, Violation};
@@ -85,19 +88,32 @@ pub(crate) struct Ceiling {
     pub(crate) op: OpId,
 }
 
+/// The failure of an order that no clock admits: it bounds the orders and names no
+/// fault of one.
+pub(super) const REGRESSED: &str = "a clock sample regressed behind an earlier one";
+
 const _: () = assert!(super::bounds::HISTORY_BOUND <= 128);
 
 /// Interning gives each distinct `KeyState` an index, so the visited set
 /// hashes `(u128, usize)`; `successor` reuses `from` when the stepped state
 /// equals it, and `intern` hashes a `KeyState` once per distinct state.
-#[derive(Default)]
-struct States {
-    by_index: Vec<KeyState>,
-    by_state: HashMap<KeyState, usize, MemoBuild>,
+struct States<S> {
+    by_index: Vec<S>,
+    by_state: HashMap<S, usize, MemoBuild>,
 }
 
-impl States {
-    fn intern(&mut self, state: KeyState) -> usize {
+impl<S: Mapping> States<S> {
+    fn of(starts: &[S]) -> (Self, Vec<usize>) {
+        let mut states = Self {
+            by_index: Vec::new(),
+            by_state: HashMap::default(),
+        };
+        let starts = starts.iter().map(|state| states.intern(state.clone()));
+        let starts = starts.collect();
+        (states, starts)
+    }
+
+    fn intern(&mut self, state: S) -> usize {
         match self.by_state.entry(state) {
             Entry::Occupied(known) => *known.get(),
             Entry::Vacant(fresh) => {
@@ -109,7 +125,7 @@ impl States {
         }
     }
 
-    fn successor(&mut self, from: usize, next: KeyState) -> usize {
+    fn successor(&mut self, from: usize, next: S) -> usize {
         if self.by_index[from] == next {
             from
         } else {
@@ -148,14 +164,9 @@ pub(crate) fn ordered(
     first: OpId,
     budget: &mut SearchBudget,
 ) -> Result<Result<(), Violation>, Inconclusive> {
-    let mut states = States::default();
-    let starts: Vec<usize> = starts
-        .iter()
-        .map(|state| states.intern(state.clone()))
-        .collect();
-    let found = explore(ops, constraints, &mut states, &starts, budget, |_| {
-        Ok(ControlFlow::Break(()))
-    })?;
+    let step = mapped(ops, constraints);
+    let complete = |_: usize, _: &KeyState| Ok(ControlFlow::Break(()));
+    let (found, _) = explore(ops, constraints, starts, budget, step, complete)?;
     Ok(match found {
         Explored::Stopped => Ok(()),
         Explored::Exhausted(best) => Err(fallback(best, first)),
@@ -183,13 +194,8 @@ pub(crate) fn frontier(
     budget: &mut SearchBudget,
     limit: usize,
 ) -> Result<Result<Vec<KeyState>, Violation>, Inconclusive> {
-    let mut states = States::default();
-    let starts: Vec<usize> = starts
-        .iter()
-        .map(|state| states.intern(state.clone()))
-        .collect();
     let mut reached: Vec<usize> = Vec::new();
-    let found = explore(ops, constraints, &mut states, &starts, budget, |state| {
+    let complete = |state: usize, _: &KeyState| {
         if !reached.contains(&state) {
             if reached.len() == limit {
                 return Err(Inconclusive::ContinuationBound {
@@ -200,7 +206,9 @@ pub(crate) fn frontier(
             reached.push(state);
         }
         Ok(ControlFlow::Continue(()))
-    })?;
+    };
+    let step = mapped(ops, constraints);
+    let (found, states) = explore(ops, constraints, starts, budget, step, complete)?;
     if reached.is_empty() {
         let best = match found {
             Explored::Stopped => None,
@@ -210,14 +218,14 @@ pub(crate) fn frontier(
     }
     Ok(Ok(reached
         .into_iter()
-        .map(|state| states.by_index[state].clone())
+        .map(|state| states[state].clone())
         .collect()))
 }
 
 /// How an exploration ended: `complete` stopped it, or every order was
 /// explored, keeping the failure reached with the most operations
 /// linearized.
-enum Explored {
+pub(super) enum Explored {
     Stopped,
     Exhausted(Option<(u32, Violation)>),
 }
@@ -235,19 +243,58 @@ fn fallback(best: Option<(u32, Violation)>, first: OpId) -> Violation {
     )
 }
 
-/// Depth-first legal-order search over `ops` from the interned `starts`,
+/// What a search carries from one operation of a key to the next: the key's
+/// mapping, alone or beside what another judgment keeps of the order.
+pub(super) trait Mapping: Clone + Eq + Hash {
+    /// Whether the search takes a miss that changes nothing at once, and reads no
+    /// other order of it. Each other order of it gives the same states, and the key
+    /// search reads them all the same, since it names a failure by how many
+    /// operations stand ahead of it.
+    const IDLES: bool;
+
+    fn key(&self) -> &KeyState;
+    fn with_key(self, key: KeyState) -> Self;
+}
+
+impl Mapping for KeyState {
+    const IDLES: bool = false;
+
+    fn key(&self) -> &KeyState {
+        self
+    }
+
+    fn with_key(self, key: KeyState) -> Self {
+        key
+    }
+}
+
+/// The step of a search that carries the key's mapping alone.
+fn mapped<'s>(
+    ops: &'s [&Row],
+    constraints: &'s [Constraint],
+) -> impl Fn(&KeyState, usize, Tenure, u128) -> Result<Transition, Option<Violation>> + 's {
+    |state, i, at, _| {
+        let stepped = state.step(ops[i], at, constraints[i].published_later);
+        stepped.map_err(Some)
+    }
+}
+
+/// Depth-first legal-order search over `ops` from `starts`,
 /// the first start explored first, in the order the module states, with
-/// visited (linearized set, state) pairs memoized. `complete` sees
-/// each state reached with every operation linearized and decides whether
-/// the search goes on.
-fn explore(
+/// visited (linearized set, state) pairs memoized. `step` gives the
+/// transition of operation `i` in a segment, with the set linearized ahead of
+/// it. `complete` sees each state reached with every operation linearized, by
+/// its index among the states returned, and decides whether the search goes
+/// on. A step that fails with no violation is one that the order cannot take.
+pub(super) fn explore<S: Mapping>(
     ops: &[&Row],
     constraints: &[Constraint],
-    states: &mut States,
-    starts: &[usize],
+    starts: &[S],
     budget: &mut SearchBudget,
-    mut complete: impl FnMut(usize) -> Result<ControlFlow<()>, Inconclusive>,
-) -> Result<Explored, Inconclusive> {
+    step: impl Fn(&S, usize, Tenure, u128) -> Result<Transition<S>, Option<Violation>>,
+    mut complete: impl FnMut(usize, &S) -> Result<ControlFlow<()>, Inconclusive>,
+) -> Result<(Explored, Vec<S>), Inconclusive> {
+    let (mut states, starts) = States::of(starts);
     let intervals: Vec<(u32, u32)> = ops.iter().map(|row| row.interval()).collect();
     let all: u128 = if ops.len() == 128 {
         u128::MAX
@@ -257,7 +304,7 @@ fn explore(
     let mut visited: HashSet<(u128, usize), MemoBuild> = HashSet::default();
     // The stack pops the last push first, so the first start is pushed last.
     let mut stack: Vec<(u128, usize)> = Vec::new();
-    for &start in starts.iter().rev() {
+    for start in starts.into_iter().rev() {
         if visited.insert((0, start)) {
             stack.push((0, start));
         }
@@ -265,15 +312,37 @@ fn explore(
     let mut best: Option<(u32, Violation)> = None;
     while let Some((done, state)) = stack.pop() {
         if done == all {
-            if complete(state)?.is_break() {
-                return Ok(Explored::Stopped);
+            if complete(state, &states.by_index[state])?.is_break() {
+                return Ok((Explored::Stopped, states.by_index));
             }
             continue;
         }
         budget.expand()?;
-        let current = states.by_index[state].tenure();
+        let current = states.by_index[state].key().tenure();
         let segments = Segments::of(done, constraints, &intervals);
         let pending = (0..ops.len()).filter(|&i| done & (1 << i) == 0);
+        let idle = pending.clone().find(|&i| {
+            S::IDLES
+                && ops[i].kind == ActionKind::Lookup
+                && !matches!(ops[i].outcome, Some(Outcome::Hit | Outcome::Expired))
+                && constraints[i].place == Place::In(current)
+                && segments.admits(i, current, current, constraints, &intervals)
+                && ops[i].sample().is_none_or(|sample| {
+                    regression(i, current, sample, pending.clone(), ops, constraints).is_none()
+                })
+                && match step(&states.by_index[state], i, current, done) {
+                    Ok(Transition::Unchanged) => true,
+                    Ok(Transition::Next(next)) => next == states.by_index[state],
+                    _ => false,
+                }
+        });
+        if let Some(i) = idle {
+            let linearized = done | (1 << i);
+            if visited.insert((linearized, state)) {
+                stack.push((linearized, state));
+            }
+            continue;
+        }
         for i in pending.clone() {
             for at in placements(&constraints[i], current) {
                 if !segments.admits(i, at, current, constraints, &intervals) {
@@ -281,7 +350,11 @@ fn explore(
                 }
                 let unbound = matches!(constraints[i].place, Place::AtLeast(_));
                 if unbound
-                    && states.by_index[state].overtaken(at, constraints[i].timeline, intervals[i].1)
+                    && states.by_index[state].key().overtaken(
+                        at,
+                        constraints[i].timeline,
+                        intervals[i].1,
+                    )
                 {
                     continue;
                 }
@@ -289,19 +362,21 @@ fn explore(
                     regression(i, at, sample, pending.clone(), ops, constraints)
                 });
                 let stepped = match regressed {
-                    Some(later) => Err(Violation {
+                    Some(later) => Err(Some(Violation {
                         obligation: Obligation::History,
                         op: later,
-                        rule: rule!("a clock sample regressed behind an earlier one"),
-                    }),
-                    None => states.by_index[state].step(ops[i], at, constraints[i].published_later),
+                        rule: rule!(REGRESSED),
+                    })),
+                    None => step(&states.by_index[state], i, at, done),
                 };
                 let stepped = stepped.map(|transition| {
                     if !unbound {
                         return transition;
                     }
                     transition.map(&states.by_index[state], |next| {
-                        next.linearized_unbound(constraints[i].timeline, intervals[i].0)
+                        let (timeline, invoked) = (constraints[i].timeline, intervals[i].0);
+                        let key = next.key().clone().linearized_unbound(timeline, invoked);
+                        next.with_key(key)
                     })
                 });
                 match stepped {
@@ -325,7 +400,8 @@ fn explore(
                             }
                         }
                     }
-                    Err(failure) => {
+                    Err(None) => {}
+                    Err(Some(failure)) => {
                         let depth = done.count_ones();
                         if best.is_none_or(|(deepest, _)| depth > deepest) {
                             best = Some((depth, failure));
@@ -335,7 +411,7 @@ fn explore(
             }
         }
     }
-    Ok(Explored::Exhausted(best))
+    Ok((Explored::Exhausted(best), states.by_index))
 }
 
 /// What one search state's linearized set imposes on the next step: the
