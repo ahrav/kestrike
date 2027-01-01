@@ -2,14 +2,15 @@
 
 From 2027-01-01 `measure-raw-pair lines` gives a volume's file that
 holds no page line no line and no record unless the call states
-`--purpose pilot`. Such a file is one that a raw volume case wrote ahead
-of its readings of the volume's statistics page. Without the word the
-call ends at exit 1 with one sentence that names the file and the
-missing page lines and names no form. The refusal stands where the
-first unit's form is refused, behind the reads of both files and ahead
-of the derivation, so a pair that is refused for another cause keeps
-that cause's sentence. With the word the file gives the lines, the notes
-and the record that it gave before this decision.
+`--purpose pilot`. Such a file has the form of one that a raw volume
+case wrote ahead of its readings of the volume's statistics page.
+Without the word the call ends at exit 1 with one sentence that names
+the file and the missing page lines and names no form. The refusal
+stands where the first unit's form is refused, behind the reads of both
+files and ahead of the derivation, so a pair that a read of either file
+refuses, or that is refused as the first unit's form, keeps that cause's
+sentence. With the word the file gives the lines, the notes and the
+record that it gave before this decision.
 
 The record of such a pilot states each reading of the volume as failed
 with the reason "the file holds no page line", as it did before, and

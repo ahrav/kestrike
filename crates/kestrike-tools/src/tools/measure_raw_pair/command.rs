@@ -24,9 +24,9 @@
 //! of a failed page line, gives pilot lines alone: `lines` refuses it, behind both files' reads and with no
 //! line and no record, unless the call states `--purpose pilot`. The file shows the form where a failed
 //! page line holds no `state`, and the call names it with `--page-lines first-unit-form` where every page
-//! read returned. A volume's file that holds no page line, one written ahead of the case's readings of the
-//! statistics page, gives pilot lines alone as well: `lines` refuses it at the same place and under the same
-//! word, with one sentence that names the file and the missing page lines.
+//! read returned. A volume's file that holds no page line, the form of one written ahead of the case's
+//! readings of the statistics page, gives pilot lines alone as well: `lines` refuses it at the same place
+//! and under the same word, with one sentence that names the file and the missing page lines.
 //! A header's `commit_patches` is what the writer's build read: the digest of the patch directory of the
 //! checkout the writer was built in, which is the commit's only where that checkout held the commit's
 //! patches. So `lines` takes a reference, a file of one line that names a commit and the digest of that
@@ -709,8 +709,8 @@ fn samples(path: &Path) -> io::Result<File> {
 /// names the volume's file as the first unit's form, the reader holds the file to that form. A volume's
 /// file of that form, by its own failed page lines or by the call, gives its output only where `stated`
 /// holds a pilot, and so does a volume's file that holds no page line: either refusal stands behind both
-/// files' reads and ahead of the derivation, so a pair that is refused for another cause keeps that
-/// cause's sentence.
+/// files' reads and ahead of the derivation, so a pair that a read of either file refuses keeps that
+/// read's sentence.
 ///
 /// # Errors
 ///

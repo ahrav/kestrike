@@ -203,7 +203,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/command.rs",
-   "sha256": "30391500472d306abfa5e8acd791286d596fbd7018df112cf7865acfec3231dc"
+   "sha256": "a20cb45cc382a9c9f367f3983db0307c327ca84c97124138252e64c99a949b8b"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/derive.rs",
@@ -279,7 +279,7 @@
   },
   {
    "path": "verification/measurement/targets/value-rules-io2-served.md",
-   "sha256": "d90b38509f2a487c6098cfe600d4e985c85fe2ffff7237c9702f2a26091c9a0a"
+   "sha256": "a2d590a4a1f91c56c3627c5bf2a33ad1741ffc0dc038681297cf3b676c607bff"
   }
  ],
  "sizes": {

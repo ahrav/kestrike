@@ -377,10 +377,21 @@ mod on_files {
         let paths =
             ["workload.json", "volume.samples", "wire.samples"].map(|name| scratch.0.join(name));
         put(&paths[0], WORKLOAD);
-        put(&paths[1], &paged(&samples(Which::Volume, 3)));
-        put(&paths[2], &samples(Which::Wire, 3));
+        put(&paths[1], &laid(Which::Volume));
+        put(&paths[2], &laid(Which::Wire));
         put(&scratch.0.join("reference"), &stated(COMMIT, PATCHES));
         (scratch, paths)
+    }
+
+    /// The text that [`planted`] lays for the file of `which`: the volume's fixture with both readings of the
+    /// statistics page at every part, as [`paged`] writes them, and the wire's fixture, which holds no page
+    /// line. A wrong file that a case makes from this text with one member exchanged differs from the file
+    /// of the pair that is taken in that member alone.
+    fn laid(which: Which) -> String {
+        match which {
+            Which::Volume => paged(&samples(Which::Volume, 3)),
+            Which::Wire => samples(Which::Wire, 3),
+        }
     }
 
     /// Writes a case's own file `text` at `path`, and panics ahead of the write where the test process's
@@ -1069,7 +1080,7 @@ mod on_files {
         ];
         let tapes = [tape_sha256(&workload(), 3), tape_sha256(&asked, 3)];
         let renamed = |which| {
-            let text = samples(which, 3).replacen(workload().sha256(), asked.sha256(), 1);
+            let text = laid(which).replacen(workload().sha256(), asked.sha256(), 1);
             assert!(
                 text.contains(&plans[0]) && text.contains(&tapes[0]),
                 "the fixture's plan and tape"
@@ -1202,8 +1213,10 @@ mod on_files {
     /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
     /// the default run's word for word, and its first sentence is the default run's with the clause that the
     /// held read is no row, that each form is of the rows alone and that none says the volume was idle. The
-    /// default run's first sentence holds no such clause. The held run's file is the arm's own text, which
-    /// holds no page line, so its call states a pilot; the default run's is the fixture with its page lines.
+    /// default run's first sentence holds no such clause. Each run's file holds both readings of the statistics
+    /// page at every part, as [`paged`] writes them, the held run's over its arm's own text, and neither call
+    /// states a purpose: the two runs differ in the held read alone, so a command that told the held run by
+    /// a file with no page line fails the case.
     #[test]
     fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
         let (scratch, mut paths) = planted("raw-pair-held-arrival");
@@ -1218,14 +1231,14 @@ mod on_files {
         )
         .unwrap();
         paths[1] = scratch.0.join("held.samples");
-        put(&paths[1], &armed(Some((7, 2)), false));
+        put(&paths[1], &paged(&armed(Some((7, 2)), false)));
         let held = judged(
             &workload(),
             &paths[1],
             &paths[2],
             &reference(),
             &given(),
-            PILOTED,
+            Stated::default(),
             false,
         )
         .unwrap();
@@ -1561,7 +1574,7 @@ mod on_files {
         let record = scratch.0.join("record.json");
         let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
-            let text = samples(which, 3);
+            let text = laid(which);
             let header = text.lines().next().expect("the header");
             assert!(header.contains(&planned), "the workload's plan");
             let mut stale = paths.clone();
@@ -1594,7 +1607,7 @@ mod on_files {
         let record = scratch.0.join("record.json");
         let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
-            let text = samples(which, 3);
+            let text = laid(which);
             let header = text.lines().next().expect("the header");
             assert!(
                 header.contains(&taped),
@@ -1620,16 +1633,8 @@ mod on_files {
     /// A run of `lines` on `paths` that asks for the record at `record`: its status, what it wrote to standard
     /// output and what it wrote to standard error.
     fn recorded_run(paths: &[PathBuf; 3], record: &Path) -> (u8, String, String) {
-        stated_run(paths, record, &[])
-    }
-
-    /// [`recorded_run`] of a call that states `stated` behind its other words. A case whose own volume's
-    /// file holds no page line and gives its lines states [`PILOT`] there.
-    fn stated_run(paths: &[PathBuf; 3], record: &Path, stated: &[&str]) -> (u8, String, String) {
         let (mut out, mut err) = (String::new(), Vec::new());
-        let mut args = lines(paths, Some(record));
-        args.extend(words(stated));
-        let outcome = decided("linux", "aarch64", &args);
+        let outcome = decided("linux", "aarch64", &lines(paths, Some(record)));
         let written = |text: &str| {
             out.push_str(text);
             Ok(())
@@ -1766,7 +1771,7 @@ mod on_files {
             (Which::Wire, "the wire's datagram counts"),
         ];
         for (at, (which, form)) in [1, 2].into_iter().zip(forms) {
-            let whole = samples(which, 3);
+            let whole = laid(which);
             for (from, to, [first, second], cause) in &rows {
                 assert!(whole.contains(*from), "{from}");
                 let mut changed = paths.clone();
@@ -1799,7 +1804,7 @@ mod on_files {
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let mut pair = paths.clone();
             pair[at] = scratch.0.join(format!("other-patches-{at}.samples"));
-            fs::write(&pair[at], samples(which, 3).replace(PATCHES, digest)).unwrap();
+            fs::write(&pair[at], laid(which).replace(PATCHES, digest)).unwrap();
             let (volume, wire) = match at {
                 1 => (digest, PATCHES),
                 _ => (PATCHES, digest),
@@ -1877,7 +1882,7 @@ mod on_files {
         let mut pair = paths.clone();
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             pair[at] = scratch.0.join(format!("agreeing-{at}.samples"));
-            fs::write(&pair[at], samples(which, 3).replace(PATCHES, &other)).unwrap();
+            fs::write(&pair[at], laid(which).replace(PATCHES, &other)).unwrap();
         }
         let refused = |stated: &str, expected: &str, patches: &str| {
             format!(
@@ -1986,9 +1991,9 @@ mod on_files {
     /// the volume's 400 writes are 25 batches that start 40,000 microseconds apart, so the ten tenths of the
     /// part's second hold two and three batches in turn, where the fixture pair's hold 40 rows each: the
     /// line `fill-throughput` keeps its value, and its least tenth is 17,183,060 bytes a second and its
-    /// greatest 44,482,580. The six other lines are the fixture pair's. That pair's volume's file is the
-    /// case's own text, which holds no page line, so its call states a pilot. The usage
-    /// states the queue.
+    /// greatest 44,482,580. The six other lines are the fixture pair's. Each volume's file of the case holds
+    /// both readings of the statistics page at every part, as [`paged`] writes them, and no call states a
+    /// pilot. The usage states the queue.
     #[test]
     fn lines_ends_at_a_volume_s_file_of_more_commands_than_the_case_s_queue_holds() {
         let (scratch, paths) = planted("raw-pair-queue");
@@ -2010,7 +2015,7 @@ mod on_files {
         };
         let mut split = paths.clone();
         split[1] = scratch.0.join("split-volume.samples");
-        fs::write(&split[1], stated(samples(Which::Volume, 3), 4096, 59)).unwrap();
+        fs::write(&split[1], stated(laid(Which::Volume), 4096, 59)).unwrap();
         refused(
             &split,
             "gives 4 objects of the longest class 236 commands, more than the 64 the raw volume case asks \
@@ -2021,7 +2026,7 @@ mod on_files {
         let sixteen = WORKLOAD.replace("\"concurrency\":4", "\"concurrency\":16");
         fs::write(&deep[0], sixteen).unwrap();
         fs::write(&deep[2], samples_at(Which::Wire, 3, (16, 1))).unwrap();
-        let volume = samples_at(Which::Volume, 3, (16, 1));
+        let volume = paged(&samples_at(Which::Volume, 3, (16, 1)));
         fs::write(&deep[1], stated(volume.clone(), 65_536, 4)).unwrap();
         let mut above = deep.clone();
         above[1] = scratch.0.join("above-volume.samples");
@@ -2031,7 +2036,7 @@ mod on_files {
             "gives 16 objects of the longest class 80 commands, more than the 64 the raw volume case asks \
              its driver to hold",
         );
-        let (status, out, _) = stated_run(&deep, &record, &PILOT);
+        let (status, out, _) = recorded_run(&deep, &record);
         let (shallow, tenths) = (
             "\"low\": 22721330, \"high\": 41351490",
             "\"low\": 17183060, \"high\": 44482580",
@@ -2054,8 +2059,8 @@ mod on_files {
     /// holds the same span. A matching pair of the fixture workload with a span of 96 GiB is refused,
     /// and one with a span of 95 GiB gives the seven lines and the record. Each pair matches its workload in
     /// all else: each header names the workload's digest and the digests of its plan and of its tape. The
-    /// volume's file of each pair is the case's own text, which holds no page line, so the call on the pair
-    /// that is taken states a pilot. The usage states the span.
+    /// volume's file of each pair holds both readings of the statistics page at every part, as [`paged`]
+    /// writes them, and neither call states a pilot. The usage states the span.
     #[test]
     fn lines_ends_at_a_workload_file_of_a_span_above_the_case_s() {
         let (scratch, _) = planted("raw-pair-span");
@@ -2069,7 +2074,7 @@ mod on_files {
             let tapes = [tape_sha256(&workload(), 3), tape_sha256(&wide, 3)];
             assert_ne!(plans[0], plans[1], "the plan of the other span");
             let renamed = |which| {
-                let text = samples(which, 3).replacen(workload().sha256(), wide.sha256(), 1);
+                let text = laid(which).replacen(workload().sha256(), wide.sha256(), 1);
                 assert!(
                     text.contains(&plans[0]) && text.contains(&tapes[0]),
                     "the fixture's plan and tape"
@@ -2090,7 +2095,7 @@ mod on_files {
         let reason = "sizes.volume_gib: 96 is above the ceiling of 95";
         assert_eq!(err, format!("measure-raw-pair: {:?}: {reason}\n", above[0]));
         assert!(absent(&record), "no record for a refused pair");
-        let (status, out, _) = stated_run(&spanned(95), &record, &PILOT);
+        let (status, out, _) = recorded_run(&spanned(95), &record);
         assert_eq!((status, out), (0, printed()), "a span of 95 GiB");
         assert!(record.exists(), "the record of the pair that is taken");
         let span = format!("no span of the volume above {SPAN_GIB_MAX} GiB");
@@ -2101,10 +2106,12 @@ mod on_files {
     /// queue the raw volume case asks for holds commands, 64 at the fixture's concurrency, with the file's
     /// path, the row's line and the sentence on standard error, standard output unwritten and no record made.
     /// The volume's fixture file with every open row ended at the part's end is refused at its 65th open row,
-    /// at line 67, which starts with 64 rows in flight, and so is the file whose first 64 open rows end there.
+    /// at line 70, which starts with 64 rows in flight, and so is the file whose first 64 open rows end there.
     /// The file whose first 63 open rows end there, with each row behind them ended as the next starts, gives
-    /// seven lines and the record. Each of the three is the case's own text, which holds no page line, so
-    /// the call on the file that is taken states a pilot. The usage states the count.
+    /// seven lines and the record. Each of the three holds both readings of the statistics page at every
+    /// part, as [`paged`] writes them, and no call states a pilot. The header, the three lines of the open
+    /// part's open reading and the part's opening line stand ahead of its rows, so the 65th open row is line
+    /// 70. The usage states the count.
     #[test]
     fn lines_ends_at_a_volume_s_open_row_that_starts_with_the_case_s_queue_in_flight() {
         let (scratch, paths) = planted("raw-pair-flight");
@@ -2112,7 +2119,7 @@ mod on_files {
         let held = |rows: usize| {
             let mut held = paths.clone();
             held[1] = scratch.0.join(format!("held-{rows}-volume.samples"));
-            fs::write(&held[1], held_open(Which::Volume, 4, rows)).unwrap();
+            fs::write(&held[1], paged(&held_open(Which::Volume, 4, rows))).unwrap();
             held
         };
         for rows in [3000, 64] {
@@ -2122,11 +2129,11 @@ mod on_files {
             let reason = "starts with the 64 rows of the part open in flight";
             assert_eq!(
                 err,
-                format!("measure-raw-pair: {:?}: line 67: {reason}\n", flown[1])
+                format!("measure-raw-pair: {:?}: line 70: {reason}\n", flown[1])
             );
             assert!(absent(&record), "no record for a refused file");
         }
-        let (status, out, _) = stated_run(&held(63), &record, &PILOT);
+        let (status, out, _) = recorded_run(&held(63), &record);
         assert_eq!(
             (status, out.lines().count()),
             (0, 7),

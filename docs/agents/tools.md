@@ -6270,7 +6270,7 @@ volume's file that holds no page line gives pilot lines alone as well: without `
 prints no line and creates no record for it, at exit 1, with one sentence that names the file and the
 missing page lines and no form; with it, the lines are those of the file's rows and the record states
 each reading as failed and names no form. Either refusal stands behind the reads of both files, so a pair
-that is refused for another cause keeps that cause's sentence. A call
+that a read of either file refuses keeps that read's sentence. A call
 without `--page-lines first-unit-form` beside a first unit's file whose every page read returned reads it
 as a second unit's, also where it states `--purpose pilot`: the form of such a file is the order's to
 state, and its pilot states both words.
