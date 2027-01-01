@@ -1321,9 +1321,9 @@ fn a_failed_reinitialization_refuses_the_attach_time_start() {
 ///
 /// The premise is the capture's own: behind its first use it has asked the allocator for nothing when its callback runs, read as the thread's count of allocation calls at the capture's entry and inside the callback.
 ///
-/// The first row's step runs with the native driver, so its re-initialization is the native arm's own. The native layer refuses the port's ID, which names no port, with a line of its log and `ENODEV`. The step asks the allocator once, for the capture's copy of that line, and is refused: it returns `ENODEV`, its error names the reset and that code, and what it replays on standard error is the line of a lost log, whole and alone. The second row's port has a scripted re-initialization that returns 0 with no log, as one whose copy was refused. The step asks the allocator for nothing: it reads the line of a lost log as borrowed text, replays it, finds no placement in it and returns `ENOTSUP`. Behind either step the port does not start, its stop clears bus mastering and proves it, and no containment is asked.
+/// The first row's step runs with the native driver, so its re-initialization is the native arm's own. The native layer refuses the port's ID, which names no port, with a line of its log and `ENODEV`. The step asks the allocator once, for the capture's copy of that line, and is refused: it returns `ENODEV`, its error names the reset and that code, and what it replays on standard error is the line of a lost log, whole and alone. The second row's port has a scripted re-initialization that returns 0 with no log, as one whose copy was refused. The step asks the allocator for nothing: it reads the line of a lost log as borrowed text, replays it, finds no placement in it and returns `ENOTSUP`. Behind either step, and ahead of any stop, the port holds no stop proof and the function's command word is the one the reset left, with bus mastering on, read against the fixture's own value. The port then does not start, its stop clears bus mastering and proves it, and no containment is asked.
 ///
-/// The case rejects a native arm whose capture sets a string aside ahead of its call, as the capture of a start's initialization does: that allocation meets the refusal with bus mastering on, which ends the child. It rejects a capture that reserves ahead of its call by a request the allocator may refuse, which the count reads as a second request, a step that forms text for a refused copy, and one that takes a re-initialization with no log for one that wrote nothing, which reads the placement's check as passed or replays no line.
+/// The case rejects a native arm whose capture sets a string aside ahead of its call, as the capture of a start's initialization does: that allocation meets the refusal with bus mastering on, which ends the child. It rejects a capture that reserves ahead of its call by a request the allocator may refuse, which the count reads as a second request, a step that forms text for a refused copy, and one that takes a re-initialization with no log for one that wrote nothing, which reads the placement's check as passed or replays no line. It rejects a step that marks the port stopped where its log is missing: the port would then hold a stop proof with bus mastering on, which a release takes ahead of any stop.
 #[cfg(all(debug_assertions, not(loom)))]
 #[test]
 fn a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_its_port_stops() {
@@ -1340,7 +1340,8 @@ fn a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_it
             assert_eq!(inside, entered, "the premise: a warm capture's entry");
             // The line of a lost log, written out by hand.
             let lost = "kestrike: the native log's copy was refused its memory: the log is lost\n";
-            let mastering = super::pci::BUS_MASTER;
+            // The fixture's command word, written out by hand: memory space and a disabled interrupt line as the function stands stopped, and bus mastering beside them as a reset leaves it.
+            let (stopped, mastering) = (0x0402, 0x0406);
             let attached = Llq {
                 entry: 128,
                 push: 96,
@@ -1363,7 +1364,7 @@ fn a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_it
                 let mut port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor))
                     .driver_reset_uncopied(attached, 0);
                 assert_eq!(Port::reset(&mut port), Ok(()));
-                assert_eq!(dir.command() & mastering, mastering, "the premise");
+                assert_eq!(dir.command(), mastering, "the premise: the reset's word");
                 let mut error = Unread::standard_error();
                 let (calls, fired) = (allocations(), refusals());
                 refuse_every(true);
@@ -1385,9 +1386,15 @@ fn a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_it
                 assert_eq!(recorded, Some(refused), "native {native}: the step's error");
                 assert_eq!(replayed, lost, "native {native}: the replayed bytes");
                 assert_eq!(error.held(), 0, "native {native}: nothing behind the line");
+                // Ahead of the stop, which would clear both: the failed step proved no stop and left bus mastering on.
+                assert!(
+                    port.stop_proof().is_none(),
+                    "native {native}: no stop is proven"
+                );
+                assert_eq!(dir.command(), mastering, "native {native}: still mastering");
                 assert_eq!(Port::start(&mut port), Err(libc::EINVAL), "native {native}");
                 assert!(Port::stop(&mut port).is_ok(), "native {native}: the stop");
-                assert_eq!(dir.command() & mastering, 0, "bus mastering is off");
+                assert_eq!(dir.command(), stopped, "native {native}: the stop's word");
                 let proof = port.stop_proof().expect("the stop proves again");
                 registration.device_stopped(proof).unwrap();
                 let _undone = undone(registration);
