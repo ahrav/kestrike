@@ -3024,8 +3024,8 @@ fn a_view_sent_behind_a_port_s_recovery_judges_its_report_at_a_sample_taken_behi
 }
 
 /// LAPSE-UNVERIFIED behind a port's recovery: a machine withdrawn with `Cause::Unverified` retires a lapsed pair
-/// only on a Report that lay inside its window when the view's reads were sent, on a sample taken behind every
-/// hold of the thread that precedes that send. The tenure's reads fail until its deferral of a foreign pair lapses
+/// only on a Report that lay inside its window at the deadline sample of the view's submission, taken behind every
+/// hold of the thread ahead of that step. The tenure's reads fail until its deferral of a foreign pair lapses
 /// and it withdraws. Its next view is due on a turn whose reclaim recovers the port; the pair leaves the table
 /// inside the recovery's hold, and the store answers from that turn on. Behind a hold of no length the last
 /// Report stored ahead of the recovery, which lists the pair, and the volume record read behind it retire the

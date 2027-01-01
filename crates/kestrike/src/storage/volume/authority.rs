@@ -1608,9 +1608,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// A stored Report expires one serving window after submission, or at the first clock fault after it.
     /// `poll_report` returns `NotSole::Unreadable` when the latest deadline sample reaches or passes that boundary,
     /// or when the Report was submitted at or before the latest deadline sample of the last clock fault. It reads
-    /// no clock: the boundary is judged at the sample the volume took last. A caller that takes the Report as
-    /// evidence at a send therefore takes a deadline sample first ([`Self::serving_now`]), behind every hold of
-    /// its thread that precedes the send; an owner's turn that ended behind a recovery of its transport took none.
+    /// no clock: the boundary is judged at the sample the volume took last. A caller in this crate that takes the
+    /// Report as evidence for reads it is about to submit therefore takes a deadline sample first
+    /// ([`Self::serving_now`]), at its submission step and behind every hold of its thread ahead of that step; the
+    /// sample is a lower bound of the reads' send. An owner's turn that ended behind a recovery of its transport
+    /// took none.
     pub fn poll_report(&self) -> Result<PolledReport, PolledRefusal> {
         let a = &self.authority;
         let (submitted_at, parsed) = a.polled.ok_or(PolledRefusal::UNREADABLE)?;
@@ -1668,9 +1670,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     /// machine (`Cause::Planned`) and [`poll::poll`] yields [`Verdict::Retire`], `owner_poll` returns
     /// [`Verdict::Withdraw`], because the shard's next tenure takes over the same volume; every other verdict of
     /// [`poll::poll`], [`Verdict::Deposed`] included, passes through. LAPSE-UNVERIFIED: `sent_at` is the deadline
-    /// sample the caller took for the send of `reads` ([`Self::serving_now`]): behind every hold of its thread
-    /// that precedes the send, and ahead of `report`, which it took at that sample before it sent `reads`
-    /// (READ-ORDER). While the machine is withdrawn with `Cause::Unverified`, a Report counts as unread unless
+    /// sample the caller took at its submission of `reads` ([`Self::serving_now`]), behind every hold of its thread
+    /// ahead of that step: a lower bound of the send. The caller took `report` at that sample, before it submitted
+    /// `reads` (READ-ORDER). While the machine is withdrawn with `Cause::Unverified`, a Report counts as unread unless
     /// `sent_at` is at or after its submission and less than a serving window past it, for the admission refresh as
     /// for the verdict, so a lapsed pair retires only on a Report that lay inside its window when the reads were
     /// sent and the volume record the caller read after it, and a store that answers later than one window delays

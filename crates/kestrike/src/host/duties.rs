@@ -204,9 +204,9 @@
 //!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock. A
 //!   view's submission reads that clock by the same rule: it takes the authority's deadline sample at its own
 //!   step ([`Owner::serving_now`]), ahead of its snapshot, so the age of the stored Report is judged, and the
-//!   view's reads are stamped, behind every hold of the thread that precedes the submit. The owner's poll is no
-//!   such step: a turn whose poll ended behind a recovery of the owner's port took no sample, and the sample of
-//!   the turn before lies ahead of that recovery's hold.
+//!   view's reads are stamped, behind every hold of the thread that precedes that step; the sample is a lower
+//!   bound of the reads' send. The owner's poll is no such step: a turn whose poll ended behind a recovery of the
+//!   owner's port took no sample, and the sample of the turn before lies ahead of that recovery's hold.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
