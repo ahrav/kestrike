@@ -5306,6 +5306,14 @@ fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2
     }
 }
 
+/// Lodges the record on the instant of the directory's last start as the owner's entry of a start that was
+/// given `given` lodges it. The start's own look behind its launch reads that record and writes none.
+fn lodged_last(exercise: &super::super::cell::exercise::Exercise, given: &super::instants::Given) {
+    let dir = exercise.base.state.as_path();
+    let last = super::super::cell::exercise::last_start(dir).unwrap();
+    super::instants::Armed::lodged(dir, &exercise.base, last, given).unwrap();
+}
+
 #[test]
 fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
     use super::super::cell::commands::Owner;
@@ -5352,14 +5360,29 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     let refused = carried(&many).unwrap_err();
     assert!(refused.starts_with("the sizing: "), "{refused}");
     let read = || Armed::read(&cycle.state, &exercise.base, 1).unwrap();
-    let behind = |exit: i32, crash: &Given| super::commands::behind_launch(exit, &exercise, crash);
+    // The fixture's start is start 1: no start stood ahead of the launch.
+    let behind =
+        |exit: i32, crash: &Given| super::commands::behind_launch(exit, (&exercise, 0), crash);
     assert_eq!(
         (behind(1, &given), read()),
         (1, None),
         "a launch that failed"
     );
     assert_eq!((behind(0, &Given::default()), read()), (0, None));
-    assert_eq!(behind(0, &given), 0);
+    // The start writes no record of its own: it confirms the one that its owner's entry lodged. Behind a
+    // launch whose owner left none it exits 1, and none stands. A start that lodged the record itself wrote
+    // it at whatever start stood last when it looked.
+    assert_eq!(
+        (behind(0, &given), read()),
+        (1, None),
+        "the start lodges no armed record behind its launch"
+    );
+    Armed::lodged(&cycle.state, &exercise.base, 1, &given).unwrap();
+    assert_eq!(
+        behind(0, &given),
+        0,
+        "the record that the owner's entry lodged"
+    );
     let armed = read().unwrap();
     assert_eq!(
         (armed.instant, armed.rounds, armed.pace_ms),
@@ -5373,25 +5396,32 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     };
     let written = entry();
     assert_eq!(
-        super::commands::armed(&exercise, &given),
+        super::commands::armed(&exercise, &given, 1),
         0,
-        "the record that stands is the record this start writes"
+        "the record that stands is the record of this start"
     );
     assert_eq!(
         entry(),
         written,
-        "the second call leaves the entry that the first call wrote"
+        "the start's look leaves the entry that the owner's entry wrote"
     );
     assert_eq!(
-        (super::commands::armed(&exercise, &many), read()),
+        (super::commands::armed(&exercise, &many, 1), read()),
         (1, Some(armed)),
         "a record of another stream stands and stays"
     );
     assert_eq!(entry(), written);
-    // The writer holds a stream to the domain its readers admit, ahead of the publication.
+    // The start reads the record of the launch that it made, whatever start stands last by then: behind a
+    // later start of the directory it confirms its own record and writes nothing at the later one.
     drop(var);
     cycle.started(2);
     let state = cycle.state.clone();
+    assert_eq!(
+        (behind(0, &given), Armed::read(&state, &exercise.base, 2)),
+        (0, Ok(None)),
+        "the look of start 1 behind a later start: its own record, and none written at start 2"
+    );
+    // The writer holds a stream to the domain its readers admit, ahead of the publication.
     let longest = super::instants::MAX_PACE_MS;
     let outside = [
         Given { rounds: 0, ..given },
@@ -5401,7 +5431,8 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         },
     ];
     for unadmitted in outside {
-        assert_eq!(super::commands::armed(&exercise, &unadmitted), 1);
+        let lodged = Armed::lodged(&state, &exercise.base, 2, &unadmitted);
+        assert!(lodged.is_err(), "{unadmitted:?}: {lodged:?}");
         assert_eq!(
             Armed::read(&state, &exercise.base, 2),
             Ok(None),
@@ -5413,7 +5444,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         pace_ms: longest,
         ..given
     };
-    assert_eq!(super::commands::armed(&exercise, &inside), 0);
+    assert_eq!(Armed::lodged(&state, &exercise.base, 2, &inside), Ok(()));
     let bounds = Armed::read(&state, &exercise.base, 2).unwrap().unwrap();
     assert_eq!((bounds.rounds, bounds.pace_ms), (Some(1), Some(longest)));
 }
@@ -5453,7 +5484,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
-        "behind_launch(exit, exercise, &crash)",
+        "behind_launch(exit, (exercise, before), &crash)",
     ];
     let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
@@ -5576,7 +5607,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     cycle.started(3);
     opened(&cycle, 3, Opened::Cold);
-    assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
+    lodged_last(&exercise(&cycle), &stream(2));
     assert_eq!(
         admitted(&cycle),
         [false, false, true, false, false],
@@ -5597,7 +5628,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     cycle.started(4);
     opened(&cycle, 4, Opened::Cold);
-    assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
+    lodged_last(&exercise(&cycle), &held);
     let read_back = super::instants::Armed::read(&cycle.state, &cycle.base(), 4);
     let read_back = read_back
         .unwrap()
@@ -5622,7 +5653,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     cycle.started(6);
     opened(&cycle, 6, Opened::Cold);
-    assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
+    lodged_last(&exercise(&cycle), &late(200_000));
     let behind_late = [false, false, false, false, true];
     assert_eq!(
         admitted(&cycle),
@@ -5707,7 +5738,7 @@ fn streamed() -> custody::Cycle {
     let tenure = tenure_record(&cycle.base(), 1);
     std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
-    assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
+    lodged_last(&exercise, &stream_of(2));
     cycle
 }
 
@@ -5808,7 +5839,7 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     cycle.started(2);
     opened_at(&cycle, 2, true);
     let exercise = Exercise::read(&cycle.var()).unwrap();
-    assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
+    lodged_last(&exercise, &stream_of(2));
     assert_eq!(
         admitted(&cycle),
         same,

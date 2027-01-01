@@ -474,15 +474,24 @@ that is not this start's, or that stands for a start given the other one, the ow
 first custody step and the entry stays. `cell-given` shows no entered tenure and is no record of a crash
 exercise: a plain start leaves it, and the check of the reading exercise does not refuse a cycle for it.
 
-A command that holds an accepted open of an earlier gated start reads that start's one record: the stream
-check of `start`, the crash exercise's `reuse` and `check`, and the look of a refused open behind `late`. A
+A command that holds or can read the accepted open of a gated start, and that concludes something from what
+the start was given, asks for that start's one record: the stream check of `start`, the crash exercise's
+`reuse` and `check`, for the start they judge, for an interrupted start and for each earlier start that holds
+the reservation of a cut pass, the look of a refused open behind `late`, the check of the reading exercise,
+for each accepted start of its cycle, and the zone loop's bound of the tenure's log. A
 start that left neither record, or both, is refused there
 (`start N left neither cell-armed.N nor cell-given.N`), so a start whose record is gone does not read as a
 start that was given no instant. Behind an open of the fixture owner, which lodges neither record, no record
-is asked. The armed record of the form before this one stated no start; each reader refuses it as a record
+is required; the armed record's name is still read there, so an entry that a partial wipe left under another
+launch's digest is refused as another start's. The armed record of the form before this one stated no start;
+each reader refuses it as a record
 `of another form, run, cycle or ordinal`. The commands that read the last start's armed record with no open
-in hand (`fill`, `settle`, the zone loop's start and the crash exercise's `check` of its judged start) read
-as before, and refuse a record of the former form and of another launch as well.
+in hand (`fill` and `settle`) read as before, and refuse a record of the former form and of another launch
+as well. The owner's entry is the one writer of the two records: `start` reads the armed record of the
+start that its own launch made, behind that launch, and writes none. The refusal of a start ahead of its
+launch exits 2, and a record that is not confirmed behind the launch exits 1 with the owner's unit left
+active. `started` holds a record to the bytes of its start's record and to no more: two launches whose start
+records read alike to the byte are not told apart by it.
 
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
 end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
@@ -2129,10 +2138,14 @@ What a verdict of `check` rests on, beside the rules above:
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
   ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before.
 - **An act in flight that the cache never saw.** The owner's record names its act in flight with `offered`,
-  which states whether a frame of the act went to the client's engine by the record's turn: a hold's record
-  that names the pattern's first invalidation with no row in flight, counts as many acknowledged acts as its
-  session has rows and states `offered` false excuses no miss of that key, as a hold's record with no act in
-  flight excuses none, and the same record with `offered` true excuses the miss as before.
+  which states whether a frame of the act went to the client's engine by the record's turn: the record of a
+  write's hold, which parked the owner of the session that wrote the pattern's last row on that turn, that
+  names the pattern's first invalidation with no row in flight, counts as many acknowledged acts as its
+  session has rows and states `offered` false excuses no miss of that key, as such a record with no act in
+  flight excuses none, and the same record with `offered` true excuses the miss as before. The rule reads
+  the record of a write's hold alone: a hold at an instant of the capture pass parks nobody, its owner serves
+  on behind its record, and an interrupted start at such an instant keeps its cycle no result, as the next
+  item states.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant
   of the capture pass, rows that cannot be placed against a record's acknowledged acts, a clean start that

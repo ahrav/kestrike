@@ -25,7 +25,12 @@ pattern's last ledger row that names the pattern's first invalidation with no
 row in flight, counts as many acknowledged acts as that session has rows and
 states `offered` false rules the invalidation out, as an idle record does: a
 miss of that key's owed fill fails the cycle with `check:missed-fill`. With
-`offered` true the miss is excused as before. Every other branch of
+`offered` true the miss is excused as before. The rule names the session that
+parked: the record is that of a write's hold, behind which the owner served no
+further turn, so what it states of the act is what stood when the kill came. A
+hold at an instant of the capture pass parks nobody and its owner serves on
+behind its record; an interrupted start at such an instant keeps its cycle no
+result, by the rule that stood. Every other branch of
 `in_flight` stays: an answer to an ask, a record of another session and an
 absent record leave the invalidation in flight, a record that names another
 act in flight or counts that invalidation as acknowledged too is no result,
@@ -38,7 +43,10 @@ the wire cannot have been applied, and the owner's own record can say so.
 
 **Limits.** The word states what the wire handed to the client's engine, not
 what the cache received: a frame that was offered and lost on the link reads
-`offered` true, and its miss stays excused. The case that reads `offered`
+`offered` true, and its miss stays excused. The word dates no intake: it is
+false from the turn that took the act until a frame of it goes out, also where
+the client's engine had no room for the frame on a later turn. The case that
+reads `offered`
 false from a wire runs the wire's calls in the turn's order over a wire with
 no session and the tenure's hook by hand; the record of an invalidation whose
 frame was offered is read from an owner's own record in the pass's case of an

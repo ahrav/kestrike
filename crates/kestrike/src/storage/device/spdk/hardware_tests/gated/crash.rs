@@ -1744,7 +1744,9 @@ fn attempted(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// The failure of the listing of the reservations, and the refusal of an armed record that it reads.
+/// The failure of the listing of the reservations, and the refusal of a reserved start that its own open record
+/// and [`instants::given_to`] do not classify: one with no open record, and a gated start that left neither
+/// record on its instant or both.
 fn cut_short(dir: &Path, base: &Base, last: u64) -> Result<(Option<String>, Vec<u64>), String> {
     let unlisted = |error: std::io::Error| format!("the reservations of reuse: {:?}", error.kind());
     let mut reserved = ordinals(dir, ATTEMPT).map_err(unlisted)?;
@@ -1757,7 +1759,15 @@ fn cut_short(dir: &Path, base: &Base, last: u64) -> Result<(Option<String>, Vec<
     };
     let mut earlier = Vec::new();
     for start in reserved.into_iter().filter(|start| !recorded(*start)) {
-        let armed = Armed::read(dir, base, start)?;
+        // A pass of `reuse` runs behind its start's accepted open. The start is classified by that open and by
+        // the one record on its instant, so a start whose armed record is gone is not read as one that was
+        // given no `late`: where the two do not answer, the cycle is refused.
+        let Some((opening, _)) = opened(dir, start, base)? else {
+            return Err(format!(
+                "start {start} holds the reservation of a reuse and no open record"
+            ));
+        };
+        let armed = instants::given_to(dir, base, (start, &opening))?;
         let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
         if start == last || late {
             let why = match start == last {
@@ -4540,7 +4550,9 @@ pub(super) fn judged(
         false => 0,
     };
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
-    let armed = Armed::read(dir, base, last).and_then(|armed| {
+    // The judged start's open is in hand, so a gated start that left no record on its instant, or both, is
+    // refused here: its armed record can be gone, and it is no start that was given no instant.
+    let armed = instants::given_to(dir, base, (last, &opening)).and_then(|armed| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
         match passed && (armed.is_none() || !lone) {
             true => Err(format!("start {last} states a pass that no word armed")),

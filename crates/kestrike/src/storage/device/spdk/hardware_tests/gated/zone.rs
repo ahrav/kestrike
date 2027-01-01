@@ -24,7 +24,7 @@ use super::authority::{
     Assigned, held_by, relaid, rewritten, standing_key, stated_by, unlocked, zoned,
 };
 use super::commands::{carried, usage};
-use super::instants::{Armed, Given};
+use super::instants::{Given, given_to};
 use super::owner::{BOUNDS, REPORT_PERIOD_US, WINDOW_US, limits};
 use super::replace::{Root, at_rest, blank, bound, stored};
 use super::sizing;
@@ -572,8 +572,10 @@ struct Stated {
     other: Option<String>,
 }
 
-fn log_of(exercise: &Exercise, dir: &Path, last: u64) -> Result<u64, String> {
-    let armed = Armed::read(dir, &exercise.base, last)?;
+/// The bound of the tenure's log behind the last start, by what that start was given: its open is in the
+/// caller's hand, so a gated start whose armed record is gone is refused and sized as no plain start.
+fn log_of(exercise: &Exercise, dir: &Path, (last, open): (u64, &Opening)) -> Result<u64, String> {
+    let armed = given_to(dir, &exercise.base, (last, open))?;
     let crash = armed.map_or_else(Given::default, |armed| Given {
         instant: Some(armed.instant),
         rounds: armed.rounds.unwrap_or_default(),
@@ -792,7 +794,7 @@ fn admitted(
     }
     stored(dir)?;
     let key = standing_key(lock)?;
-    let log = log_of(&stated.exercise, dir, last)?;
+    let log = log_of(&stated.exercise, dir, (last, &open))?;
     let bounds = bounds(stated.signed.zone(), dir)?;
     let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
     let before = stood(&mut client, shard, (None, second))?;

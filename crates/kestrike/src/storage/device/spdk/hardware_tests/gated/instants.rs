@@ -878,6 +878,10 @@ impl Unarmed {
 /// record, and a refused open can stand for a start whose owner ended ahead of its entry: behind those the
 /// answer is the armed record where one stands, as [`Armed::read`] reads it, and else none.
 ///
+/// Limit: behind the fixture owner's accepted open the armed record's name is still read. An entry that a
+/// partial wipe left there under another launch's digest is refused as another start's, where the fixture
+/// owner itself opened beside it.
+///
 /// # Errors
 ///
 /// As [`Armed::worded`] behind an accepted open of a gated owner, and as [`Armed::read`] behind every other.
@@ -1026,7 +1030,8 @@ impl Armed {
     /// that stands at the record's name stays, and counts as written only where it reads as the record this
     /// start writes. The owner's entry lodges the record under the owner lock and ahead of its tenure record,
     /// so an accepted open of a gated start stands beside exactly one of the two, and an owner that is refused
-    /// ahead of that step leaves neither. The start lodges the armed record again behind its launch.
+    /// ahead of that step leaves neither. The owner's entry is the record's one writer: the start reads the
+    /// armed record behind its launch and writes none ([`super::commands::armed`]).
     ///
     /// # Errors
     ///
@@ -1109,21 +1114,27 @@ const CRASH_KINDS: [&str; 7] = [
     SECOND,
 ];
 
-/// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
-/// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a
+/// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`], and, where the caller hands it the
+/// cycle's `base`, each start of the cycle whose open record stands to what [`given_to`] reads of it. A
+/// record's name ends in a start's ordinal, which is above 0. The check of the reading exercise calls it: that
+/// check judges by the cell's rule and by a
 /// reading, and neither knows a miss that a recovery owes, so over a crash exercise's cycle it could print a
-/// passing result beside such a miss. `crashless` passes a directory that holds no such record, which states
-/// nothing of the cycle there: an exercise leaves these records only as far as it ran. The record of a start
-/// that was given no instant ([`GIVEN`]) is none of these kinds: each plain gated start leaves one, and the
-/// reading exercise's cycle is made of such starts.
+/// passing result beside such a miss. A directory that holds no record of those kinds states nothing of the
+/// cycle by that alone: an exercise leaves these records only as far as it ran, and a record can be gone. So
+/// with the cycle's base the check asks for what stands: an accepted start of the cache's own owner left the
+/// record of a start that was given no instant ([`GIVEN`]), which each plain gated start leaves and which is
+/// none of these kinds, and a start that left neither record, its armed record gone, is no plain start. The
+/// first look of that check, which holds no base yet, lists the kinds alone.
 ///
 /// # Errors
 ///
 /// `crashless` names the record of the first kind that stands, by its lowest ordinal, with
 /// [`CRASH_CHECK`]. For a listing that does not read it returns the kind with the words of [`ordinals`]'
 /// error: the listing's failure, an entry at such a name that is no regular file, and a name under the
-/// prefix with no ordinal, an ordinal of 0 among them.
-pub(crate) fn crashless(dir: &Path) -> Result<(), String> {
+/// prefix with no ordinal, an ordinal of 0 among them. With a base it returns the refusal of the start
+/// history, of an open record and of [`given_to`], which names an accepted gated start that left neither
+/// record or both.
+pub(crate) fn crashless(dir: &Path, cycle: Option<&Base>) -> Result<(), String> {
     for kind in CRASH_KINDS {
         let starts = ordinals(dir, kind);
         let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
@@ -1133,6 +1144,16 @@ pub(crate) fn crashless(dir: &Path) -> Result<(), String> {
                  verdict",
                 record_name(kind, start)
             ));
+        }
+    }
+    let Some(base) = cycle else {
+        return Ok(());
+    };
+    let last = last_start(dir).map_err(|error| format!("the starts: {:?}", error.kind()))?;
+    for ordinal in 1..=last {
+        // No armed record stands, so the answer of a start that reads is that it was given no instant.
+        if let Some((opening, _)) = opening(dir, ordinal, base)? {
+            given_to(dir, base, (ordinal, &opening))?;
         }
     }
     Ok(())

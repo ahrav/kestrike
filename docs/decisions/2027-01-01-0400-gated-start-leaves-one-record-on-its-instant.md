@@ -20,14 +20,30 @@ run, cycle and ordinal alone was then taken as the later start's.
 **A start that was given no instant says so.** The owner's entry of a gated
 start lodges exactly one record on the start's instant, under the owner lock
 and ahead of its tenure record: the armed record, or `cell-given.<ordinal>`,
-which states the start's digest and nothing else. A reader that holds an
-accepted open of an earlier gated start reads that one record and refuses a
-start that left neither or both: the stream check of `start`, the crash
-exercise's `reuse` and `check` over an interrupted start, and the look of a
-refused open behind `late`. Reason: an absent armed record read as "no
-stream", so a later start with no stream was accepted behind a start that
-streamed and had lost its record, and a later start with that start's own
-stream was refused.
+which states the start's digest and nothing else. The owner's entry is the
+one writer of the two: `start` reads the armed record of the start that its
+own launch made, behind that launch, and writes none. Reason: an absent armed
+record read as "no stream", so a later start with no stream was accepted
+behind a start that streamed and had lost its record, and a later start with
+that start's own stream was refused.
+
+**Each reader that concludes from the record asks for the one that stands.**
+A reader that holds or can read the accepted open of a gated start, and that
+concludes something from what the start was given, reads that start's one
+record (`given_to` of `gated/instants.rs`) and refuses a start that left
+neither or both. These are the stream check of `start`; the crash exercise's
+`reuse`; its `check`, for the start it judges, for an interrupted start and
+for each earlier start that holds the reservation of a cut pass; the look of a
+refused open behind `late`; the check of the reading exercise, for each
+accepted start of its cycle, beside its refusal of a crash exercise's records;
+and the zone loop's bound of the tenure's log. Reason: each of them took an
+absent armed record for "no instant". A stream that ended whole and lost its
+record was handed the standing verdict, an interrupted start that lost it was
+judged as a plain restart's, and a cut pass of a tenure of `late` that lost it
+withheld nothing. A record that is required and a record that is read are two
+things: `fill` and `settle` hold no open and read the armed record where it
+stands, and conclude nothing from its absence but that they were given no
+instant to serve.
 
 **What the new record is not.** `cell-given` is no mark of a crash exercise:
 a plain start leaves it, so it does not join `CRASH_KINDS`, and the reading
@@ -36,15 +52,35 @@ tenure record, so it shows no entered tenure: it joins neither the cell's
 `OWNED` nor the kinds that the lookup of an earlier start counts. No file
 under `cell/` changes, and no record that stood before carries the word.
 
-**Whose open asks for the record.** The reader asks only where the earlier
-start's open record names the cache's own owner. The fixture owner lodges
+**Whose open asks for the record.** The reader asks only where the start's
+open record names the cache's own owner. The fixture owner lodges
 neither record, and nothing holds the starts of one state directory to one
-owner, so behind its open no record is asked and the start reads as it did:
-given no instant. The owner of a returned host's start enters by another
-command and lodges neither record either. Its open is refused in every sound
-cycle, and a refused open is asked for no record; where such an open is
-accepted, a later start of that directory is refused for the absent record.
+owner, so behind its open no record is required and the start reads as it did:
+given no instant, or what an armed record at its name states. The owner of a
+returned host's start enters by another command and lodges neither record
+either. Its open is refused in every sound cycle, and a refused open is asked
+for no record; where such an open is accepted, a later start of that
+directory is refused for the absent record.
 
 What brings the question back: a step list in which a gated start stands
 behind an accepted open of a gated owner that entered by another command than
 `gated::commands::owner`.
+
+**Limits.**
+
+- `started` holds a record to the bytes of its start's record and to no more.
+  A start record states no identifier of its launch, so two launches whose
+  start records read alike to the byte, the same boot, ordinal, settings and
+  clock reading behind a partial wipe, are not told apart.
+- Behind the fixture owner's accepted open the armed record's name is still
+  read. A fixture owner's start beside an armed record of another launch is not
+  told from one that was given it, and the next gated start refuses the foreign
+  digest.
+- Two `start` commands that overlap ahead of the lifecycle's lock are not
+  held apart here: the stream check reads the start history ahead of the
+  launch's lock, so a start that another start overtakes there can launch
+  behind a stream that it did not read. The commands of a cycle are sent one
+  behind the other, and each run's log is held to that.
+- `start` reads the last start of the directory ahead of its launch and takes
+  the start behind it for its own. That holds where no other start is made
+  between that read and the launch's lock, as above.

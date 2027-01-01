@@ -122,7 +122,7 @@ impl Cycle {
         readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
         Armed::lodged(dir, base, ordinal, given).unwrap();
         if given.instant.is_some() {
-            assert_eq!(super::commands::armed(&self.exercise, given), 0);
+            assert_eq!(super::commands::armed(&self.exercise, given, ordinal), 0);
         }
         takeover::lodged(base, ordinal, given.takeover).unwrap();
     }
@@ -959,7 +959,25 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                 );
                 let ledger = Book::open(&exercise.base.state, &exercise.header());
                 let first = filled(&ledger.unwrap().unwrap().0)[0];
-                let unkilled = whole.then(|| check(exercise));
+                // A whole stream, unkilled: the check of its own start, and the same check with that start's
+                // armed record gone, each with what its report names.
+                let unkilled = whole.then(|| {
+                    let dir = exercise.base.state.as_path();
+                    let named = || {
+                        let report = state::read(dir, &record_name("check", 1)).unwrap();
+                        let report = report.expect("the check report");
+                        let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+                        report["no_result"].clone()
+                    };
+                    let checked = (check(exercise), named());
+                    let name = record_name("armed", 1);
+                    let armed = state::read(dir, &name).unwrap();
+                    let armed = armed.expect("the armed record of the stream");
+                    std::fs::remove_file(dir.join(&name)).unwrap();
+                    let lost = (check(exercise), named());
+                    state::publish(dir, &name, armed.as_bytes()).unwrap();
+                    (checked, lost)
+                });
                 let margin = whole.then(|| past(exercise, acts, first));
                 kill.store(true, Ordering::Release);
                 let out = String::from_utf8(out.text).unwrap();
@@ -1000,16 +1018,29 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
             true => assert_eq!(rows, sent + stream, "every round is sent"),
             false => assert!(rows >= sent + 3 && rows < sent + stream, "{rows} rows"),
         }
-        if let Some((checked, out)) = unkilled {
+        if let Some((((checked, out), why), (lost, unworded))) = unkilled {
             assert_eq!(
                 (checked, out.as_str()),
                 (1, ""),
                 "a start that was given an instant and stands behind no interrupted start"
             );
-            let why = cycle.report(1)["no_result"].clone();
             assert!(
                 why.as_str().unwrap().contains("no interrupted start"),
                 "{why}"
+            );
+            // The stream ended whole and was not killed, and its armed record is gone. The judgment holds the
+            // start's accepted open, so it asks for the one record on the start's instant: a judgment that
+            // read the absent armed record as no instant handed the standing verdict on, a pass of a cycle
+            // that exercised nothing.
+            assert_eq!(
+                (lost.0, lost.1.as_str()),
+                (1, ""),
+                "a whole stream whose armed record is gone is no result: {unworded}"
+            );
+            assert!(
+                (unworded.as_str().unwrap())
+                    .contains("start 1 left neither cell-armed.1 nor cell-given.1"),
+                "{unworded}"
             );
         }
         if let Some(margin) = margin {
@@ -3896,7 +3927,7 @@ fn armed_behind(exercise: &Exercise, given: &Given) {
     let dir = exercise.base.state.as_path();
     let last = super::super::cell::exercise::last_start(dir).unwrap();
     unworded(dir, last);
-    assert_eq!(super::commands::armed(exercise, given), 0);
+    Armed::lodged(dir, &exercise.base, last, given).unwrap();
 }
 
 /// `armed_over` lodges the armed record of start `ordinal` as a start that was given `given` leaves it, in the
@@ -4552,13 +4583,17 @@ fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_st
 
 /// The same at a judged start that stands behind no interrupted start, whose check passes the standing lines
 /// through. Start 1 fills and stops clean, and start 2 is judged. A reservation at start 1 beside no reuse
-/// record leaves the standing verdict as it reads, and the report, the standing one, names the start.
+/// record leaves the standing verdict as it reads, and the report, the standing one, names the start. Where
+/// start 1 was armed with `late` the same reservation is no result, and it stays no result where that armed
+/// record is gone: the start's open was accepted, so the start is classified by the one record on its instant,
+/// and a start that left none is not read as one that was given no `late`. A reader of the armed record alone
+/// passes that cycle and names the start as a cut pass that withholds nothing.
 #[test]
 fn a_reservation_at_an_earlier_start_behind_a_clean_stop_is_named_in_the_report_of_the_standing_verdict()
  {
     let given = Given::default();
     let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
@@ -4573,11 +4608,16 @@ fn a_reservation_at_an_earlier_start_behind_a_clean_stop_is_named_in_the_report_
     cycle.ended(1);
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
-    let (_, (plain, named), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
-        let plain = check_with(exercise, None, 2);
-        cut_pass(dir, 1);
-        (plain, check_with(exercise, None, 2))
-    });
+    let (_, (plain, named, late, gone), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let plain = check_with(exercise, None, 2);
+            cut_pass(dir, 1);
+            let named = check_with(exercise, None, 2);
+            arm(dir, base, 1, Instant::Late);
+            let late = check_with(exercise, None, 2);
+            std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
+            (plain, named, late, check_with(exercise, None, 2))
+        });
     let (exit, result, report) = &plain;
     assert_eq!(
         (*exit, result["ok"].as_bool(), report.get("reuse_cut")),
@@ -4590,6 +4630,22 @@ fn a_reservation_at_an_earlier_start_behind_a_clean_stop_is_named_in_the_report_
         (plain.0, &plain.1, &json!([1]), &plain.1),
         "the standing verdict reads as without the reservation, and the report names start 1: {report}"
     );
+    for (row, (exit, result, report), names) in [
+        ("armed with late", late, "given late"),
+        (
+            "with its armed record gone",
+            gone,
+            "start 1 left neither cell-armed.1 nor cell-given.1",
+        ),
+    ] {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (exit, &result, result_of(&report)),
+            (1, &Value::Null, &Value::Null),
+            "the same reservation at a start {row} is no result: {report}"
+        );
+        assert!(told.contains(names), "a start {row}: {report}");
+    }
 }
 
 #[test]

@@ -27,7 +27,7 @@ use super::crash::filled;
 use super::crash_tests::{
     Changing, Cycle, check_with, fill, later, refuse, second_session, tenure_over, untouched,
 };
-use super::instants::{Given, crashless};
+use super::instants::{Armed, Given, crashless};
 use super::owner_tests::{Doubled, rig, shape};
 use super::reading::{UNREAD, UNSTORED};
 use crate::storage::owner_fixture::TestPlatform;
@@ -509,7 +509,11 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
     let laid_rows = rows.len();
     for (row, (what, entries, refusal)) in rows.into_iter().enumerate() {
         let state = laid(&root, row, entries);
-        assert_eq!(crashless(&state).err(), refusal, "{what}: the refusal");
+        assert_eq!(
+            crashless(&state, None).err(),
+            refusal,
+            "{what}: the refusal"
+        );
         let ended = match refusal {
             Some(_) => (2, 0, true),
             None => (0, 1, false),
@@ -728,7 +732,7 @@ fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_t
     });
     assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
     assert!(
-        crashless(dir).is_err(),
+        crashless(dir, None).is_err(),
         "premise: the cycle holds a record of a crash exercise"
     );
     let (key, _) = filled(&cycle.ledger())[0];
@@ -769,6 +773,86 @@ fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_t
         [ended.clone(), ended],
         "behind the warm open of start 2, and behind the refused open of start 3 with no owner that listens: \
          the first look admits no directory, and the seams end the cell's check ahead of its socket"
+    );
+}
+
+/// NO-CRASH-CYCLE, by the record on each start's instant. Start 1 filled and was killed, and its ordinal
+/// holds no record on its instant and no record of a crash exercise: what a start that was given an instant
+/// leaves where its armed record is gone and it answered no ask. Start 2 was given no instant and serves,
+/// and the owner answers the read of a key whose fill start 1 owes with a miss. The first look lists no
+/// record of a crash exercise and admits the directory. The seams of the cell's check then ask each accepted
+/// start of the cache's own owner for the one record on its instant, ahead of the connection: start 1 left
+/// none, so the composition exits 2 with no line, nothing reaches the owner's socket and no report stands.
+/// With the record of a start that was given no instant at start 1 the cycle is one of plain starts, and
+/// the cell's check runs and judges it. A check that lists the crash exercise's kinds alone runs the cell's
+/// check over the first cycle, which refills the owed key and passes.
+#[test]
+fn the_case_exits_2_over_a_cycle_whose_interrupted_start_left_no_record_on_its_instant() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut rig, &mut doubled);
+    let (_, sent, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the fill of start 1");
+    for kind in ["given", "ask", "instant"] {
+        std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
+    }
+    assert_eq!(
+        crashless(dir, None),
+        Ok(()),
+        "premise: no record of a crash exercise stands"
+    );
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let rigs = (&mut rig, &mut doubled);
+    // The composition over the cell's check of start 2, with the first look's answer, what the cell's check
+    // entered and sent behind the seams, and whether a report of that start stands.
+    let checked = || {
+        let var = worded(exercise, dir, (None, None));
+        let first = Held::admitted(&var, own_euid()).map(|held| held.is_some());
+        let noted = Noted::default();
+        let (exit, lines, _, runs) = composed(exercise, &var, Some(key), Some(&noted));
+        let sent = noted.sent.into_inner().len();
+        let report = state::read(dir, &record_name("check", 2)).unwrap();
+        (
+            first,
+            (exit, lines, runs),
+            (noted.connects.get(), sent),
+            report.is_some(),
+        )
+    };
+    let commands = |_: &std::sync::atomic::AtomicBool| {
+        let unworded = checked();
+        Armed::lodged(dir, &exercise.base, 1, &given).unwrap();
+        (unworded, checked())
+    };
+    let (second, (unworded, plain), _) =
+        tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    assert_eq!(
+        unworded,
+        (Ok(true), (2, String::new(), 1), (0, 0), false),
+        "an accepted start of the cache's own owner with no record on its instant: the first look admits \
+         the directory, and the seams end the cell's check ahead of its connection, with no line and no \
+         report"
+    );
+    let (first, (exit, lines, runs), (connects, sent), reported) = plain;
+    assert_eq!(
+        (first, exit, runs, connects, reported),
+        (Ok(true), 0, 1, 1, true),
+        "a cycle of starts that were given no instant: the cell's check runs and leaves its report: {lines}"
+    );
+    assert!(
+        sent > 0 && lines.contains("RESULT {"),
+        "the cell's check judged the cycle: {lines}"
     );
 }
 

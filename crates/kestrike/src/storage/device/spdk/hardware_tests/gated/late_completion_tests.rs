@@ -5445,8 +5445,8 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                     // The start's records as a start that was given `streaming` leaves them.
                     let last = super::super::cell::exercise::last_start(dir).unwrap();
                     super::crash_tests::unworded(dir, last);
-                    let armed = super::commands::armed(exercise, &streaming);
-                    assert_eq!(armed, 0, "the armed record of another instant");
+                    let armed = Armed::lodged(dir, &exercise.base, last, &streaming);
+                    assert_eq!(armed, Ok(()), "the armed record of another instant");
                 }
                 let erring = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = super::crash_tests::Changing {
@@ -6189,7 +6189,10 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             let settled =
                 waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out));
             // The last start stands behind no interrupted start. With its armed record it is no result, as
-            // before. With that record gone, the counts of late in its owner's record make the cycle no result;
+            // before. With that record gone and no other on the start's instant it is no result either: the
+            // judgment holds the start's accepted open, and a gated start leaves one of the two records. With
+            // the record of a start that was given no instant in the armed record's place, the counts of late
+            // in its owner's record make the cycle no result;
             // a settle record alone is read by no command, since `settle` refuses a start that was not armed
             // with late, and with neither the standing verdict passes as before.
             let texts = [text(0), text(1), text(2)];
@@ -6197,6 +6200,8 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             uncounted.late = None;
             let armed = read(1, check(exercise));
             cut(0);
+            let gone = read(1, check(exercise));
+            Armed::lodged(dir, base, 1, &Given::default()).unwrap();
             let refusal =
                 waited(|waiting, out| settling(base, own_euid(), Form::Killed, waiting, out)).0;
             let kept = read(1, check(exercise));
@@ -6206,10 +6211,11 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
             let none = read(1, check(exercise));
             put(1, &texts[1]);
             let counted = read(1, check(exercise));
+            super::crash_tests::unworded(dir, 1);
             put(0, &texts[0]);
             put(2, &texts[2]);
             kill.store(true, Ordering::Release);
-            let lone = [armed, kept, settle, none, counted];
+            let lone = [armed, gone, kept, settle, none, counted];
             ((sent.0, reused, settled.0, refusal), lone)
         },
     );
@@ -6219,11 +6225,18 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
         (0, 0, 0, 2),
         "the cycle's commands pass, and settle refuses a start with no armed record of late"
     );
-    let [armed, kept_alone, settle_alone, none, counted] = lone;
+    let [armed, gone, kept_alone, settle_alone, none, counted] = lone;
     assert!(no_result(
         &armed,
         "was given late and stands behind no interrupted start"
     ));
+    // This row held that a judged start with no armed record read as one that was given no instant. The
+    // start's open is accepted and names the cache's own owner, so its owner left a record: with none the
+    // armed record is gone, and a stream or a tenure of late that lost it is no plain start.
+    assert!(
+        no_result(&gone, "start 1 left neither cell-armed.1 nor cell-given.1"),
+        "a judged start whose armed record is gone: {gone:?}"
+    );
     for marked in [&kept_alone, &counted] {
         assert!(
             no_result(
@@ -6237,8 +6250,8 @@ fn a_late_cycle_s_check_reads_each_round_holds_the_record_to_the_settle_s_digest
         assert_eq!(
             (unmarked.0, unmarked.1.is_some(), &unmarked.2["no_result"]),
             (0, true, &Value::Null),
-            "a last start with no armed record and no counts of late keeps the standing verdict, with a \
-             settle record that no command reads or with none: {unmarked:?}"
+            "a last start that was given no instant and keeps no counts of late keeps the standing verdict, \
+             with a settle record that no command reads or with none: {unmarked:?}"
         );
     }
     second_tenure_of_the_marks_case(&cycle, (&rig, &mut kept), (&given, &counts), &delay);

@@ -151,8 +151,10 @@ pub(crate) struct Witness {
 }
 
 impl Witness {
-    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]), and
-    /// to no record of a crash exercise ([`crashless`]). An
+    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]), to
+    /// no record of a crash exercise, and each accepted start of the cache's own owner to the record of a start that was
+    /// given no instant ([`crashless`]): a start whose armed record is gone left neither record, and its cycle is the
+    /// crash exercise's to judge. An
     /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
     /// that open's start stands. The directory is the one that the cell's own invocation holds, so the listing of the
     /// crash exercise's records reads there what the cell's check judges, also where the first look of
@@ -166,7 +168,7 @@ impl Witness {
             let start = last_start(&base.state);
             let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
             takeover::judges(&base, start, None)?;
-            crashless(&base.state)
+            crashless(&base.state, Some(&base))
         });
         judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
     }
@@ -288,7 +290,7 @@ impl Held {
             return Ok(None);
         };
         let within = pinned(&dir);
-        crashless(&within)?;
+        crashless(&within, None)?;
         let held = || {
             let (run, cycle) = (reader.run().ok()?, reader.number("CYCLE").ok()?);
             let sampled = sampled(dir).ok()?;
