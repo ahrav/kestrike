@@ -2100,10 +2100,15 @@ What a verdict of `check` rests on, beside the rules above:
   attribute them, and the report lists the keys under `missed_unattributed`, so a reader sees that a loss is
   not excluded. At a point of the crash exercise's kill the point's own rules still withhold a result ahead
   of a counted miss.
-- **One `reuse` for each start.** `reuse` reserves its attempt as `cell-reuse-attempt.<ordinal>`, under the
-  ledger's lock, behind its refusals that read the cycle's records and ahead of its first request. A second
-  `reuse` behind the same start exits 2, sends nothing and changes no entry, also behind a record of a hit
-  with other bytes. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
+- **One `reuse` for each start.** At its head, ahead of the ledger's opening, `reuse` exits 2 and changes
+  no entry where `cell-reuse-attempt.<ordinal>` or `cell-reuse.<ordinal>` of the last start stands. A
+  reuse record that stands ends the attempt in the reservation's words, whatever it names, a hit with other
+  bytes among them, and whether it reads: no pass runs over a standing record. `reuse` reserves its attempt
+  as `cell-reuse-attempt.<ordinal>` under the ledger's lock, behind its dial and its second look at the
+  last start and right ahead of its first request, so only a pass that sends spends the attempt. A `reuse`
+  that ends ahead of its reservation, at a refusal, at a dial that fails or at a later start that stands,
+  publishes no reuse record, exits 1 or 2 as its end has it, and can be started again behind the same
+  start. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
   signal cut leaves its reservation and no reuse record. `check` then gives no result (`start N holds the
   reservation of a reuse and no reuse record`), where the pass ran at the judged start and where it ran at
   a start below it, unless a failure stands, which reads with those words under `refused`. A pass at an
@@ -2268,7 +2273,8 @@ tenure's `reuse` runs the same pass and asks for the owner's record inside it:
   that owner behind the taken ask, so the printed record stays the owner's last one, which `check` reads.
 - A record that names neither is passed over, and the next refill asks again.
 
-The settle record is written at the pass's end, only behind a cut and only behind the reuse record:
+The settle record is written at the pass's end, only behind a cut and only behind the reuse record. A
+`reuse` that ended ahead of its reservation sent no request and is no pass: it publishes neither record.
 
 | How the pass ended | What `reuse` does |
 | --- | --- |

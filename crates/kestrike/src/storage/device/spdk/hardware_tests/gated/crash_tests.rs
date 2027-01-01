@@ -4058,10 +4058,12 @@ fn an_open_record_that_leaves_its_name_behind_the_listing_refuses_the_list_of_in
     );
 }
 
-/// `unreserved` takes away the reservation of the `reuse` of start `start`, as a case does that runs one more
-/// first attempt behind that start: `reuse` reserves one attempt for each start.
+/// `unreserved` takes away what the `reuse` of start `start` left, its reservation and its reuse record where
+/// one stands, as a case does that runs one more first attempt behind that start: a start takes one `reuse`,
+/// and a reservation or a reuse record that stands ends the next one at its head.
 pub(super) fn unreserved(dir: &Path, start: u64) {
     std::fs::remove_file(dir.join(record_name("reuse-attempt", start))).unwrap();
+    let _ = std::fs::remove_file(dir.join(record_name("reuse", start)));
 }
 
 /// Each entry of `dir` that is a regular file, by its name, with its bytes.
@@ -4079,10 +4081,11 @@ pub(super) fn entries(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>>
 /// One attempt of `reuse` for each start. The first `reuse` behind start 2 reserves its attempt and runs its
 /// pass. Each further `reuse` behind that start exits 2, connects to no owner, appends no row and leaves
 /// every entry of the state directory as it stands: behind a record of exact hits, behind a record of a hit
-/// with other bytes, and behind a record that it could not read. Where the case takes the reservation away,
-/// the next `reuse` is a first attempt again, and the record that stands decides as before: a record of a
-/// hit with other bytes stays with exit 0 and nothing sent, a record of another start or of a key outside
-/// the ledger's filled keys is replaced by the pass, and bytes that are no record refuse the reuse.
+/// with other bytes, and behind a record that it could not read. A reuse record that stands ends the attempt
+/// with no reservation beside it as well, whatever it names: a record of a hit with other bytes, a record of
+/// another start, a record of a key outside the ledger's filled keys and bytes that are no record each stay
+/// as they stand, and no pass runs over them. A reservation beside no record, which a pass leaves that a
+/// signal cut, ends the attempt too.
 #[test]
 fn a_second_reuse_behind_one_start_exits_2_sends_nothing_and_changes_no_entry() {
     let cycle = Cycle::new();
@@ -4114,31 +4117,33 @@ fn a_second_reuse_behind_one_start_exits_2_sends_nothing_and_changes_no_entry() 
             let grown = rows().lines.len() - before;
             (exit, made.get(), record, grown, entries(dir) == stood)
         };
+        // The reservation alone is taken away, and the record that stands beside it stays.
+        let unmarked = || std::fs::remove_file(dir.join(record_name("reuse-attempt", 2))).unwrap();
         let (first, again) = (run(None), run(None));
         unreserved(dir, 2);
         let (met, kept) = (run(Some(key)), run(None));
         let judged = check_with(exercise, None, 2);
-        // The record of the hit with no reservation beside it: the reuse is a first attempt, and the record
-        // stays as it stands.
-        unreserved(dir, 2);
+        // The record of the hit with no reservation beside it: the record ends the attempt.
+        unmarked();
         let standing = run(None);
-        // The same hit in a record of another interrupted start, which the reuse does not admit.
+        // The same hit in a record of another interrupted start.
         let mut foreign: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         foreign.earlier = Some(3);
         state::publish(dir, &name, line(&foreign).as_bytes()).unwrap();
-        unreserved(dir, 2);
         let replaced = run(None);
         // The hit of the earlier run at a key that is no filled key of the ledger, which no pass over that
-        // ledger reads: the reuse does not admit the record either.
+        // ledger reads.
         let stood = met.2.as_deref().expect("the record of the hit");
         let mut outside: Reused = serde_json::from_str(stood.trim_end()).unwrap();
         (outside.keys, outside.other) = (vec![99], vec![99]);
         state::publish(dir, &name, line(&outside).as_bytes()).unwrap();
-        unreserved(dir, 2);
         let unfilled = run(None);
         state::publish(dir, &name, b"{}\n").unwrap();
-        unreserved(dir, 2);
-        let (refused, unread) = (run(None), run(None));
+        let refused = run(None);
+        // A reservation beside no reuse record: what a pass leaves that a signal cut.
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        cut_pass(dir, 2);
+        let unread = run(None);
         (
             [
                 first, again, met, kept, standing, replaced, unfilled, refused, unread,
@@ -4192,44 +4197,119 @@ fn a_second_reuse_behind_one_start_exits_2_sends_nothing_and_changes_no_entry() 
         (0, Some(false), Some("check:1")),
         "the check behind both reuses fails the cycle on the record that stayed"
     );
-    let (exit, connected, stood, grown, _) = &standing;
     assert_eq!(
-        (*exit, *connected, stood, *grown),
-        (0, false, record, 0),
-        "a first attempt behind that record, which stands with no reservation, exits 0, connects to no owner, \
-         appends no row and leaves the record's bytes"
+        standing,
+        (2, false, record.clone(), 0, true),
+        "that record with no reservation beside it ends the attempt in the same way: the reuse exits 2, \
+         connects to no owner, appends no row and changes no entry"
     );
-    let (exit, connected, record, grown, _) = &replaced;
-    let rewritten = tally(record);
+    let (exit, connected, record, grown, same) = &replaced;
     assert_eq!(
-        (*exit, *connected, rewritten.earlier, rewritten.other.len()),
-        (0, true, Some(1), 0),
-        "a record of another interrupted start is no record of this reuse: the pass runs and replaces it"
+        (*exit, *connected, tally(record).earlier, *grown, *same),
+        (2, false, Some(3), 0, true),
+        "a record of another interrupted start stands under the name: no pass runs over it"
     );
-    assert_eq!(*grown as u64, rewritten.exact, "{rewritten:?}");
-    let (exit, connected, record, ..) = &unfilled;
-    let rewritten = tally(record);
+    let (exit, connected, record, grown, same) = &unfilled;
     assert_eq!(
-        (
-            *exit,
-            *connected,
-            rewritten.other.len(),
-            rewritten.keys.contains(&99)
-        ),
-        (0, true, 0, false),
-        "a record whose hit lies at a key outside the ledger's filled keys is no record of a pass: the pass \
-         runs and replaces it"
+        (*exit, *connected, &tally(record).keys, *grown, *same),
+        (2, false, &vec![99], 0, true),
+        "a record whose hit lies at a key outside the ledger's filled keys stands under the name: no pass \
+         runs over it"
     );
-    let (exit, connected, record, grown, _) = &refused;
     assert_eq!(
-        (*exit, *connected, record.as_deref(), *grown),
-        (2, false, Some("{}\n"), 0),
-        "a reuse record that cannot be read refuses the reuse ahead of its connection and stays"
+        refused,
+        (2, false, Some("{}\n".to_owned()), 0, true),
+        "bytes that are no reuse record stand under the name: the reuse exits 2 ahead of its connection, \
+         and they stay"
     );
     assert_eq!(
         unread,
-        (2, false, Some("{}\n".to_owned()), 0, true),
-        "and the reuse behind that refusal is a second attempt: it changes no entry"
+        (2, false, None, 0, true),
+        "a reservation beside no reuse record ends the attempt: the reuse behind a pass that was cut \
+         changes no entry"
+    );
+}
+
+/// Only a pass that sends spends the attempt. A `reuse` behind start 2 whose dial fails ends ahead of its
+/// reservation: it exits 1, leaves neither the reservation nor a reuse record and changes no entry. The same
+/// start is asked again, and that `reuse` runs its pass, reserves its attempt, writes its record and exits 0.
+#[test]
+fn a_reuse_whose_dial_fails_leaves_neither_record_and_a_second_reuse_behind_the_start_serves() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (undialed, served, judged) = behind_a_kill(&cycle, || {
+        let stood = entries(dir);
+        let refusing = Cell::new(true);
+        let dial = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            match refusing.get() {
+                true => Err("the owner's channel refused the dial".to_owned()),
+                false => Ok(call),
+            }
+        };
+        let undialed = reusing(exercise, own_euid(), dial, &mut clock_us);
+        let undialed = (undialed, entries(dir) == stood);
+        refusing.set(false);
+        let served = reusing(exercise, own_euid(), dial, &mut clock_us);
+        let reserved = entries(dir).contains_key(&record_name("reuse-attempt", 2));
+        let tally: Option<Reused> = recorded(dir, "reuse", 2, base).unwrap();
+        (
+            undialed,
+            (served, reserved, tally),
+            check_with(exercise, None, 2),
+        )
+    });
+    assert_eq!(
+        undialed,
+        (1, true),
+        "a reuse whose dial fails exits 1 and leaves no reservation, no reuse record and no other change"
+    );
+    let (exit, reserved, tally) = served;
+    let tally = tally.expect("the reuse record of the second reuse");
+    assert_eq!(
+        (exit, reserved, tally.exact > 0, tally.other.len()),
+        (0, true, true, 0),
+        "the same start asked again: the reuse runs its pass, reserves its attempt and writes its record: \
+         {tally:?}"
+    );
+    let (exit, result, report) = judged;
+    assert_eq!(
+        (exit, result["ok"].as_bool()),
+        (0, Some(true)),
+        "the check behind that pass reads its record: {report}"
+    );
+}
+
+/// A second `reuse` is refused at its head, ahead of the ledger's opening. The first `reuse` behind start 2
+/// runs its pass. Bytes with no line feed then stand behind the ledger's last row, a torn tail, which the
+/// opening of the ledger cuts. The second `reuse` exits 2 and changes no entry: the tail stays as it was.
+#[test]
+fn a_second_reuse_behind_a_torn_ledger_tail_exits_2_and_leaves_the_tail_as_it_was() {
+    use std::io::Write as _;
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (first, second, kept) = behind_a_kill(&cycle, || {
+        let first = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        let tail = b"{\"seq\"";
+        let mut ledger = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(LEDGER))
+            .unwrap();
+        ledger.write_all(tail).unwrap();
+        drop(ledger);
+        let stood = entries(dir);
+        assert!(
+            stood[LEDGER].ends_with(tail),
+            "premise: the torn tail stands behind the ledger's last row"
+        );
+        let second = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        (first, second, entries(dir) == stood)
+    });
+    assert_eq!(
+        (first, second, kept),
+        (0, 2, true),
+        "the second reuse exits 2 at its head: it opens no ledger, so the torn tail and every other entry \
+         stay as they were"
     );
 }
 
@@ -9077,11 +9157,14 @@ fn a_reuse_exits_1_with_no_row_behind_a_refill_not_acknowledged_under_the_open_s
     );
     cycle.ended(2);
     let before = rows();
+    let repeated = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+    unreserved(dir, 2);
     let ended = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
     assert_eq!(
-        (ended, rows() - before),
-        (1, 0),
-        "a reuse behind the end of the last start's owner sends nothing"
+        (repeated, ended, rows() - before),
+        (2, 1, 0),
+        "a reuse behind the end of the last start's owner sends nothing: a first attempt is told of that \
+         end with exit 1, and one behind the record of an earlier reuse of that start exits 2 at its head"
     );
 }
 
@@ -9409,7 +9492,9 @@ fn a_reuse_exits_2_ahead_of_its_connection_where_a_ledger_row_stands_under_a_ses
 /// `reuse` selects the cycle's last start once and dials under that start's open. It reads the last start's
 /// ordinal again ahead of the dial and behind it: a later start that stands at one of those reads is refused
 /// there, also where it opened under the session of the start before it, and the reuse sends no request. Neither
-/// read tells a start that opens behind the second one.
+/// read tells a start that opens behind the second one. A reuse that ends at one of the two reads ends ahead of
+/// its reservation: it leaves neither the reservation nor a reuse record, where the reuse that reads and
+/// refills leaves both.
 #[test]
 fn a_reuse_exits_1_with_no_request_where_a_later_start_opens_between_its_selection_and_its_first_read()
  {
@@ -9454,21 +9539,30 @@ fn a_reuse_exits_1_with_no_request_where_a_later_start_opens_between_its_selecti
             for name in planted.borrow().iter() {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
-            unreserved(dir, 2);
-            (exit, made.get(), sent.get(), rows() - before, last)
+            // What the reuse left of its attempt, the reservation and the reuse record, each taken away for
+            // the next run.
+            let left = ["reuse-attempt", "reuse"]
+                .map(|kind| std::fs::remove_file(dir.join(record_name(kind, 2))).is_ok());
+            (exit, made.get(), sent.get(), rows() - before, last, left)
         })
     });
     let [ahead, dialing, none] = runs;
+    let neither = [false, false];
     assert_eq!(
         (ahead, dialing),
-        ((1, false, 0, 0, Ok(3)), (1, true, 0, 0, Ok(3))),
+        (
+            (1, false, 0, 0, Ok(3), neither),
+            (1, true, 0, 0, Ok(3), neither)
+        ),
         "a start that opened under the same session behind the reuse's selection is another start: the reuse \
-         asks for a connection only where that start opened in the dial, sends no request and appends no row"
+         asks for a connection only where that start opened in the dial, sends no request, appends no row and \
+         leaves neither a reservation nor a reuse record"
     );
-    let (exit, made, sent, appended, last) = none;
+    let (exit, made, sent, appended, last, left) = none;
     assert!(
-        exit == 0 && made && sent > 0 && appended > 0 && last == Ok(2),
-        "behind no later start the same reuse reads and refills: exit {exit}, {sent} requests, {appended} rows"
+        exit == 0 && made && sent > 0 && appended > 0 && last == Ok(2) && left == [true, true],
+        "behind no later start the same reuse reads and refills and leaves its reservation and its record: \
+         exit {exit}, {sent} requests, {appended} rows, {left:?}"
     );
 }
 

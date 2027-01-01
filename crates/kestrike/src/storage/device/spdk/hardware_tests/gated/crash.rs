@@ -45,10 +45,13 @@
 //!   act of the pattern and the ledger lacks an act of the pattern: no refill is sent in the tenure of a fill
 //!   that did not end whole. A refill that the owner answers with no acknowledgment
 //!   takes no row, also where a `reuse` behind `late` goes on past it.
-//! - ONE-ATTEMPT: `reuse` runs once behind one start. It reserves its attempt on disk
-//!   (`cell-reuse-attempt.<ordinal>`, [`attempted`]) under the ledger's lock, behind its refusals that read the
-//!   cycle's records and ahead of its first request. A second `reuse` behind that start exits 2, sends nothing
-//!   and changes no entry. A pass that a signal cut leaves its reservation and no reuse record, and `check`
+//! - ONE-ATTEMPT: `reuse` runs once behind one start, and only a pass that sends spends the attempt. At its
+//!   head, ahead of the ledger's opening, `reuse` exits 2 and changes no entry where a reservation
+//!   (`cell-reuse-attempt.<ordinal>`) or a reuse record of the last start stands ([`spent`]): a record that
+//!   stands ends the attempt in the reservation's words, whatever it names. It reserves its attempt on disk
+//!   ([`attempted`]) under the ledger's lock, behind its dial and its second look at the last start and
+//!   right ahead of its first request. A pass that ends ahead of its reservation sent nothing: it publishes
+//!   no reuse record, and the same start can be asked again. A pass that a signal cut leaves its reservation and no reuse record, and `check`
 //!   says so ([`cut_short`]): at whichever start up to the judged one the pass ran, the cycle is no result
 //!   unless a failure stands, which then reads with those words under `refused`. A pass at an earlier start
 //!   can have read the one answer that showed a loss, which the next owner then serves right.
@@ -1566,26 +1569,54 @@ pub(super) fn stated(reuse: Option<instants::Reuse>, tally: &Reused) -> Result<u
     Ok(reuse.covered)
 }
 
-/// `attempted` reserves the one attempt of `reuse` behind start `last`: it lodges `cell-reuse-attempt.<last>`
-/// as a second `fill` lodges its claim under [`SECOND`], with that record's line and by the same writer, which
-/// leaves an entry that stands at the name as it is. [`reusing_with`] calls it under the ledger's lock, which
-/// its [`Book`] holds from its read of the ledger and under which the pass appends its first row, and ahead
-/// of its dial. So of two `reuse` commands behind one start the first reserves and each later one is refused
-/// ahead of any request, and a pass that a signal cut has left its reservation, which `check` reads
-/// ([`cut_short`]).
+/// `spent` refuses a `reuse` behind start `last` whose one attempt is made: an entry stands at the name of
+/// that start's reservation (`cell-reuse-attempt.<last>`) or of its reuse record (`cell-reuse.<last>`).
+/// [`reusing_with`] asks it at its head, behind the read that names the last start and ahead of the ledger's
+/// opening, so a refused repeat changes no entry, the ledger's tail among them. A reuse record that stands
+/// ends the attempt in the reservation's words, whatever it names and whether it reads: a pass never runs
+/// over a standing record, so no record of an earlier pass stands in for a later pass that a signal cut.
+/// The look reads the presence of the two names alone and opens neither entry.
 ///
 /// # Errors
 ///
-/// `attempted` names the record: with the words that it stands where an entry holds its name, a reservation
+/// The words of [`once`] with the name that stands, the reservation's first. A name whose lookup fails with
+/// another error than an absent entry is taken as standing.
+fn spent(dir: &Path, last: u64) -> Result<(), String> {
+    let stands = |kind: &str| {
+        let name = record_name(kind, last);
+        let entry = std::fs::symlink_metadata(dir.join(&name));
+        let absent = matches!(entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+        (!absent).then_some(name)
+    };
+    let stood = stands(ATTEMPT).or_else(|| stands("reuse"));
+    stood.map_or(Ok(()), |name| Err(once(&name, last)))
+}
+
+/// The refusal of a `reuse` behind start `last` beside `name`, the entry that shows its one attempt made.
+fn once(name: &str, last: u64) -> String {
+    format!(
+        "{name} stands: a reuse behind start {last} has made its attempt, and a start takes one reuse"
+    )
+}
+
+/// `attempted` reserves the one attempt of `reuse` behind start `last`: it lodges `cell-reuse-attempt.<last>`
+/// as a second `fill` lodges its claim under [`SECOND`], with that record's line and by the same writer, which
+/// leaves an entry that stands at the name as it is. [`reusing_with`] calls it under the ledger's lock, which
+/// its [`Book`] holds from its read of the ledger and under which the pass appends its first row, behind its
+/// dial and its second look at the last start and right ahead of its first request: only a pass that sends
+/// spends the attempt. A `reuse` that finds the reservation or a reuse record at its head is refused there
+/// ([`spent`]), and a pass that a signal cut has left its reservation, which `check` reads ([`cut_short`]).
+///
+/// # Errors
+///
+/// `attempted` names the record: with the words of [`once`] where an entry holds its name, a reservation
 /// or any other entry, and else with the kind of the write's error, an entry at the staging name among them.
 fn attempted(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
     let name = record_name(ATTEMPT, last);
     let line = json!({"form": FORM, "run": base.run, "cycle": base.cycle, "ordinal": last});
     let lodged = state::lodged_first(dir, &name, format!("{line}\n").as_bytes());
     lodged.map_err(|error| match state::replaced(&error) {
-        true => format!(
-            "{name} stands: a reuse behind start {last} has reserved its attempt, and a start takes one reuse"
-        ),
+        true => once(&name, last),
         false => format!("{name}: {:?}", error.kind()),
     })
 }
@@ -1784,24 +1815,18 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// lock, and that count behind the last refill that the owner acknowledged. The pass holds that lock to its
 /// end, so the rows between the two are its own, and `check` counts a refill's row between them alone.
 ///
-/// `reuse` runs once behind one start (ONE-ATTEMPT). Behind every refusal that reads the cycle's records, and
-/// ahead of its dial, it reserves its attempt with [`attempted`], under the ledger's lock that its first row is
-/// appended under. A second `reuse` behind the same start is refused there with exit 2: it sends nothing and
-/// changes no entry, whatever record the first one left, a record of a hit with other bytes among them. A pass
-/// that a signal cut between the reservation and its record leaves the reservation, and `check` reads it
+/// `reuse` runs once behind one start, and only a pass that sends spends the attempt (ONE-ATTEMPT). At its
+/// head, behind the read that names the last start and ahead of the ledger's opening, it exits 2 and changes
+/// no entry where a reservation or a reuse record of that start stands ([`spent`]), whatever the record
+/// names, a hit with other bytes among them, and whether it reads: no pass runs over a standing record. It
+/// reserves its attempt with [`attempted`] under the ledger's lock that its first row is appended under,
+/// behind its dial and its second look at the last start and right ahead of its first request. A pass that
+/// ends ahead of that reservation, at a refusal, at a dial that fails or at a later start that stands, sent
+/// nothing: it publishes no reuse record and exits as stated below, so the same start can be asked again. A
+/// pass that a signal cut between the reservation and its record leaves the reservation, and `check` reads it
 /// ([`cut_short`]). `check` places a session's ledger rows against its
 /// owner's count of acknowledged acts by position, so the rows of a second `reuse` behind a row that a kill cost
 /// the first could be bound to the wrong keys, and the rule on a refill's rows reads one pass behind one start.
-///
-/// Ahead of its connection it reads the reuse record that stands for the last start, which behind the
-/// reservation is one that no `reuse` of this start wrote. Where that record is the
-/// interrupted start's own, as [`admitted`] reads it against the ledger's filled keys, and names a hit with other bytes, `reusing` leaves the
-/// record as it stands, sends nothing, appends no row and exits 0: the observation is made, and a second pass
-/// would replace the record that `check` fails the cycle on. It exits 2 where that record does not read as a
-/// reuse record of the last start. A record that reads and that [`admitted`] refuses is taken as absent: the
-/// pass runs, and its tally is published over that record. A record of a last start that stands behind no
-/// interrupted start is taken so whatever it names, a hit with other bytes that `check` fails the cycle on
-/// among them: there the one run behind one start alone keeps the record.
 ///
 /// It asks the owner for the covered ranges only where the interrupted start's record is a hold's and names a
 /// range, as [`Interrupted::ranges`] counts them; else it tries each key once, also behind an answer that names
@@ -1809,7 +1834,7 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// on past a read that the owner answers with an error and past a refill that it answers with no
 /// acknowledgment under the open record's session, names those keys in its record and counts the refills the
 /// owner acknowledged; neither answer is then a cause of an exit of 1. It exits 2 for a state directory it cannot
-/// hold, for a refused input or record of the cycle and where the last start's attempt is reserved already: behind a serving owner also for an absent pattern
+/// hold, for a refused input or record of the cycle and where a reservation or a reuse record of the last start stands: behind a serving owner also for an absent pattern
 /// record, a ledger that cannot be opened, a ledger whose rows are not the pattern's acts and refills of them,
 /// a ledger that holds a row under a session above the last open's, a ledger that holds a row under a
 /// session that no accepted open of the cycle up to the last start names, as [`accepted_opens`] lists them and
@@ -1819,8 +1844,9 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// record holds for `check` to fail the cycle on. It exits 1 for what it could not judge: a last start whose
 /// open was refused, whose owner has ended or whose end record is refused, each decided ahead of an absent
 /// pattern record and the ledger, while a pattern record that stands and is refused exits 2 ahead of them; a
-/// later start that stands where `reusing` reads the last start again, ahead of its dial and behind it; a
-/// cycle with no ledger; a range that stays uncovered behind the pass; an owner that
+/// later start that stands where `reusing` reads the last start again, ahead of its dial and behind it, and
+/// a dial that fails, each of which ends the command ahead of its reservation and with no reuse record;
+/// a cycle with no ledger; a range that stays uncovered behind the pass; an owner that
 /// refuses, answers a refill with no acknowledgment or answers under another session than the open record's;
 /// an ask that cannot be published or that no record answers inside its limit; a clock that cannot be read; an
 /// owner's record that is refused; an answer that [`stated`] refuses; or a channel, an append to the ledger or
@@ -1888,6 +1914,9 @@ pub(super) fn reusing_with<C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        // One attempt: a reservation or a reuse record of the last start ends the command at its head,
+        // ahead of the ledger's opening, which can rewrite the ledger's tail.
+        spent(dir, last)?;
         clean(dir, last, &opening, base)?;
         let (_, stands) = commands::patterned(exercise, &workload)?;
         let interrupted = Interrupted::read(dir, base, last)?;
@@ -1960,10 +1989,6 @@ pub(super) fn reusing_with<C: Call>(
     let Some((ledger, mut book)) = ledger else {
         return failed("the cycle holds no ledger: reuse refills what a fill wrote");
     };
-    // One attempt of `reuse` for each start, reserved under the ledger's lock and ahead of the first request.
-    if let Err(why) = attempted(dir, base, last) {
-        return usage(&why);
-    }
     let mut tally = Reused {
         form: FORM,
         run: base.run.clone(),
@@ -1982,23 +2007,6 @@ pub(super) fn reusing_with<C: Call>(
         unacked: Vec::new(),
         acked: late.then_some(0),
     };
-    let standing: Option<Reused> = match Reused::read(exercise, last) {
-        Ok(standing) => standing,
-        Err(why) => return usage(&why),
-    };
-    let domain = domain(&ledger);
-    let met = (interrupted.as_ref())
-        .and_then(|interrupted| {
-            let admitted = admitted(interrupted, standing.as_ref(), Some(&domain));
-            admitted.ok().flatten()
-        })
-        .and_then(|standing| standing.other.first());
-    if let Some(key) = met {
-        told(format_args!(
-            "the reuse record of start {last} holds the hit of key {key} with other bytes: it stays as it stands"
-        ));
-        return 0;
-    }
     let held = (interrupted.as_ref())
         .is_some_and(|interrupted| interrupted.instant().is_some_and(Instant::held));
     // The pass of a first tenure in the form `killed`, which takes the owner's record itself.
@@ -2015,8 +2023,17 @@ pub(super) fn reusing_with<C: Call>(
         Err(error) => Err(format!("the state directory: {:?}", error.kind())),
     };
     let dialed = another().and_then(|()| connect(exercise, &pattern, &opening));
+    // The attempt is reserved under the ledger's lock, behind the dial and the second look at the last start
+    // and right ahead of the first request: only a pass that sends spends it. `twice` holds the refusal of
+    // an entry that took the reservation's name behind the command's first look.
+    let (mut reserved, mut twice) = (false, None);
     let passed = dialed.and_then(|mut call| {
         another()?;
+        if let Err(why) = attempted(dir, base, last) {
+            twice = Some(why.clone());
+            return Err(why);
+        }
+        reserved = true;
         let at: At<'_> = (dir, base, last);
         let (covering, taking): (_, Option<Asking<'_>>) = match writer {
             true => (None, Some((at, &mut *clock, &mut *out, &mut took))),
@@ -2036,6 +2053,15 @@ pub(super) fn reusing_with<C: Call>(
             taking,
         )
     });
+    // A pass that ended ahead of its reservation sent no request. It publishes no reuse record, so the same
+    // start can be asked again.
+    if !reserved {
+        let why = passed.err().unwrap_or_default();
+        return match twice {
+            Some(why) => usage(&why),
+            None => failed(&why),
+        };
+    }
     // The kill ends the channel, so the call that it cut ends with the channel's report of a channel that ended
     // or broke. A call that ended at its limit ended beside an owner that still held the channel.
     let cut = channel_ended;
