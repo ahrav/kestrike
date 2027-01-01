@@ -768,17 +768,14 @@ fn each_key<T>(
         });
         if recovered || captured {
             // As in the key search, a sample that two tenures could hold is no proof.
-            let mut at = Ordinal(0);
+            let mut first = None;
             let judged = derived.judged(&key_ops(&live, &derived, key), |ops| {
                 let read = (&*live, rows, &*restarts);
                 let judged = judge(&mut orders(read, log, key, ops, &claims, &drops))?;
-                Ok(judged.map_err(|(failed, violation)| {
-                    at = failed;
-                    violation
-                }))
+                Ok(judged.map_err(|failure| first.get_or_insert(failure).1))
             });
-            let judged = judged.map(|judged| judged.map_err(|violation| (at, violation)));
-            keys.push((key, judged));
+            let named = |violation| first.unwrap_or((Ordinal(0), violation));
+            keys.push((key, judged.map(|judged| judged.map_err(named))));
         }
     }
     keys

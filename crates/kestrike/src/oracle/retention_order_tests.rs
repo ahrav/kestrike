@@ -321,9 +321,15 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
         "{said:?}"
     );
     assert_eq!(failure(&steps("B1w 0<B T<0 A1<5 C2?@10 nxA")), Ok(None));
-    // Another failure of the key stands on no sample.
+    // Another failure of the key stands on no sample. It has the name that the earlier
+    // tenure's reading gives it, which is the definition's.
     let lost = "B1 0<B T<0 A1<5 C2?~@10 nxA";
     assert_eq!(word(&steps(lost)), Ok(Some(LOST)));
+    let twice = steps("A1w?<5 0<A T<0 B2?~@10 A3<5 nxA");
+    let defined = definition(&rows(&twice).expect("a history"), K);
+    let defined = defined.map(|fault| (fault.text, fault.op));
+    assert!(defined.is_some());
+    assert_eq!(failure(&twice), Ok(defined));
 }
 
 /// Damage of the whole volume behind the first capture still excuses it where a
