@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-takeover-history-preserves-the-retained-set-an-acknowledged-effect-of-some-orders-is-reported",
+  "kind": "contract-change",
+  "changed": "In the invariant of takeover-history-preserves-the-retained-set, the clause on unknown outcomes loses the limit that it named. An acknowledged effect that removes an entry in only some legal orders of its key took it out of the set unreported, and the judgment now reports it. The clause read: \"no captured entry leaves a retained set only through an unknown outcome (acknowledged effects that remove an entry in only some legal orders remove it from the set unreported, a limit of this judgment), and every member\" It now reads: \"no captured entry leaves a retained set in only some legal orders of its key, through an unknown outcome or an acknowledged effect, and every member\" The reference says how an object that a tenure evicts behind a restore of another key group is judged. The rest of the invariant and the control stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The rule by which the history oracle reads an order changes, and no property is added."
+  }
+}

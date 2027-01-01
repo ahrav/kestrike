@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-history-oracle-judges-positive-preservation-an-unknown-exclusion-is-an-entry-that-some-orders-keep",
+  "kind": "contract-change",
+  "changed": "In the invariant of history-oracle-judges-positive-preservation, the clause on an entry that leaves the set takes the rule of the history oracle's one order search: an effect that takes the entry out in only some legal orders of its key makes it an unknown exclusion, whether it timed out or was acknowledged. The clause read: \"a captured entry that leaves the set only through a timed-out invalidation or replacement makes the judgment Inconclusive UnknownExclusion, and an acknowledged one removes it;\" It now reads: \"a captured entry that some legal orders of its key keep and others take out, by a timed-out or an acknowledged invalidation or replacement, makes the judgment Inconclusive UnknownExclusion, and one that every legal order takes out leaves the set;\" The reference names where the account reads its members. The rest of the invariant and the control stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The rule by which the history oracle reads an order changes, and no property is added."
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-refused-warm-load-reopens-cold-one-order-of-the-key-holds-the-label-of-a-dropped-cut",
+  "kind": "contract-change",
+  "changed": "In the invariant of refused-warm-load-reopens-cold, the clause on what holds a key and label behind a counted drop asks it of one legal order of the key, together with everything else that the key's rows say. It asked it of each row by itself. The clause read: \"which it does where a publication of them may take hold in that tenure before the hit in a legal order, or where that tenure restored them before the hit from the cut its activation names and that cut's capture of them responded before the drop or was recorded in a tenure that held them behind the drop before the capture,\" It now reads: \"which it does where one legal order of the key, with everything else that the key's rows say, holds a publication of them that takes hold in that tenure before the hit, or that tenure's restore of them before the hit from the cut its activation names, with that cut's capture of them answered before the drop or recorded in a tenure that held them behind the drop before the capture,\" The reference states the one search and its bound, and the tests name two cases by their new names. The rest of the invariant and the control stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The rule by which the history oracle reads an order changes, and no property is added."
+  }
+}
