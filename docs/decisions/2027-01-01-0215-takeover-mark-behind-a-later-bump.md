@@ -3,14 +3,15 @@
 At the accepted sync that newly gives this host a role, the host agent
 (`Agent::sync` in `crates/kestrike/src/host/agent.rs`) marks the role where it
 holds a nomination it sent for the shard at a lower attempt of the record's
-generation, and where the last status of a served tenure that it keeps for the
-volume names no tenure of that shard, in that generation, above that attempt.
-The mark keeps the role out of the hold, silence and unreported checks of the
-host's health bit until a status of a served tenure of it arrives, an accepted
-sync names another owner or another active volume, or holds no record of the
-shard, or the agent restarts. For each volume the agent keeps the shard and
-tenure of the last status of a served tenure that it took. Before, it marked a
-role only where the record stood exactly one attempt above the nomination.
+generation, and where it took no status of a served tenure of that shard and
+volume, in that generation, above that attempt. The mark keeps the role out of
+the hold, silence and unreported checks of the host's health bit until a status
+of a served tenure of it arrives, an accepted sync names another owner or
+another active volume, or holds no record of the shard, or the agent restarts.
+For each volume, shard and generation the agent keeps the highest tenure of the
+statuses of a served tenure that it took. It drops those of a volume where its
+caller says that the volume's store was erased. Before, it marked a role only
+where the record stood exactly one attempt above the nomination.
 
 Reason: the takeover's write raises the attempt by one, and so does each later
 start that commits its bump. Where a bump came ahead of the agent's first read
@@ -26,11 +27,12 @@ no result of a write. The rule has these limits:
 - a third host's round trip between two syncs;
 - a planned transfer behind a nomination that this host had sent, with a bump on either side of it. Where the owner's bump came first, the loop reads the change as no takeover, and it still counts the move;
 - a serving status that never reached the agent;
+- a fence of the owner that this host had nominated, behind a bump of that owner, with no accepted sync between the sent nomination and the gain: this host's waiting standby can then take the shard at the fence's mark with no nomination for that attempt, and the older nomination marks the role;
 - the agent's memory of a sent nomination, which ends with the agent and at the first accepted sync that does not list this host as standby at that target, a sync with no record of the shard among them: a role gained behind that carries no mark;
 - another role of the host that carries no mark, and a fence that comes by another road;
 - the gap between two accepted syncs, which is no bound in seconds.
 
-In the first three the role is marked where the gain and the nomination hold
+In the first four the role is marked where the gain and the nomination hold
 and the agent took no such serving status.
 
 The evidence is a simulation result on fixtures: the cases of

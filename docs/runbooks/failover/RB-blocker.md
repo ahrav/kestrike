@@ -156,8 +156,9 @@ nomination leaves such a record, and a planned transfer to this host with the sa
 well. A restart's bump ahead of that sync by itself changes nothing in it. A role gained with no sent nomination of a
 lower attempt of that generation, as that of a planned transfer's target that sent none, and a role of which the
 agent took such a `Serving` status ahead of that sync take no mark: the agent judges each of them as any owner. The
-mark ends at a `Serving` status of the volume that names a tenure, at a sync that names another owner or another
-active volume for the shard, and with the agent, which keeps it in memory.
+mark ends at a `Serving` status that it takes of that shard and volume and that names a tenure, at an accepted sync
+that names another owner or another active volume for the shard or holds no record of it, and with the agent, which
+keeps it in memory.
 
 ### Step 1: Find the blocked shard
 
