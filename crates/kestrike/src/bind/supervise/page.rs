@@ -3,8 +3,10 @@
 //! which that owner hands its answer back. The module holds both sides and opens no device: the reading
 //! itself is the ask's (`storage::device::page_reading`), which the owner's serving turns run.
 //!
-//! The directory is [`DIRECTORY_NAME`] in the state directory, of mode `0o700` and of the state directory's
-//! user. A request is the file `request-ID` and its answer the file `answer-ID`. `ID` is the request's
+//! The directory is [`DIRECTORY_NAME`] in the state directory, of the permission bits `0o700` and of the
+//! state directory's user. The bits of its mode above `0o777` are not judged, as the admission of a state
+//! directory judges none of them: a directory that is made under a state directory of mode `0o2700`
+//! inherits the set-group-ID bit. A request is the file `request-ID` and its answer the file `answer-ID`. `ID` is the request's
 //! deadline and the asking process's ID, joined by a hyphen, so two words that ask at once place two names.
 //! A request holds five lines, `form 1`, `id ID`, `run NAME`, `at open` or `at close`, and `deadline_us N`:
 //! `NAME` is 1 to 64 lower-case letters, digits and hyphens, and `N` a reading of the boot clock in
@@ -155,6 +157,14 @@ fn private(meta: &std::fs::Metadata, user: u32) -> bool {
     meta.mode() & 0o7777 == 0o600 && meta.uid() == user
 }
 
+/// Whether a directory of the mode `mode` that `owner` owns is the exchange's under a state directory of
+/// `user`: its permission bits, the ones under `0o777`, are `0o700`, and `owner` is `user`. The admission
+/// of a state directory holds that directory to the same bits and judges none above them, so neither does
+/// this rule.
+fn private_directory(mode: u32, owner: u32, user: u32) -> bool {
+    mode & 0o777 == 0o700 && owner == user
+}
+
 /// Writes `bytes` as the file `name` of `directory` through the private record writer (WHOLE-FILES).
 ///
 /// # Errors
@@ -190,11 +200,12 @@ impl Exchange {
     /// # Errors
     ///
     /// The lookup's error, `NotFound` where no entry stands under the name, and `PermissionDenied` for a
-    /// directory of another mode than `0o700` or of another user than the state directory's.
+    /// directory whose permission bits are not `0o700` or of another user than the state directory's
+    /// ([`private_directory`]).
     fn held(state: &HeldDirectory) -> io::Result<Self> {
         let directory = state.subdirectory(OsStr::new(DIRECTORY_NAME))?;
         let (own, user) = (directory.metadata()?, state.metadata()?.uid());
-        if own.mode() & 0o7777 != 0o700 || own.uid() != user {
+        if !private_directory(own.mode(), own.uid(), user) {
             let refused = format!(
                 "the directory {DIRECTORY_NAME} is not of mode 0700 and of its state directory's user"
             );

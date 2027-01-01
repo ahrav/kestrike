@@ -1,4 +1,4 @@
-# 2027-01-01. An owner's start cleans the page exchange of the state directory that its lock holds, and the admission refuses a file that start would remove
+# 2027-01-01. An owner's start cleans the page exchange of the state directory that its lock holds, the admission refuses a file that start would remove, and the exchange judges a directory's permission bits alone
 
 ## Which directory an owner's start cleans
 
@@ -68,3 +68,47 @@ links nothing, a file and a link. No case shows the exchange under a
 second name of a real mount. An exchange that an owner's start makes
 behind the admission was compared with no path, as a store directory
 made behind it is not.
+
+## Which bits of the mode the exchange judges
+
+Both sides of the exchange hold its directory to the permission bits
+`0700`, the bits of its mode under `0777`, and to the state directory's
+user (`Exchange::held` of `crates/kestrike/src/bind/supervise/page.rs`).
+The bits above them, the set-user-ID, set-group-ID and sticky bits, are
+not judged. The rule is the one the admission of a state directory has
+for that directory's mode (`admitted_directory` of
+`crates/kestrike/src/bind/authority.rs`), so the state directory and its
+child are held to one rule. A request and an answer stay held to the
+whole mode `0600`, as before.
+
+Reason: the exchange compared the whole mode with `0700`. A state
+directory of mode `02700` passes its admission, and a directory made
+under it inherits the set-group-ID bit, so the owner's start refused the
+directory it had just made, and the word `page` refused it as well: no
+page was answered under such a state directory. The bit gives a group no
+access to the directory. It decides the group of what is made there, and
+each file of the exchange is made at mode `0600`.
+
+What it keeps: a directory that its group or others can access, one
+whose owner lacks a permission bit and one of another user than the
+state directory's are refused by both sides, as before, and the refusal's
+words are unchanged.
+
+Not shown: the case makes a state directory of mode `02700`, lets the
+start make the exchange, asks a word through it and sets the exchange to
+`02750` and `0750`. No case gives a directory to another user, which
+takes a capability over a second user; the rule's refusal of another
+user is asked by its numbers.
+
+## What this adds to
+
+The three parts add to the entry of 2026-12-30 in `docs/DECISIONS.md`
+that opens "A lab build of the owner's program answers
+`kestrike-owner page --config FILE --run NAME --at open|close`". That
+entry says that the exchange is files of the state directory's
+`page-requests`, of mode 0700 and the state directory's user, and that
+the owner's side removes every request and answer at its start. The
+directory's rule is now the third part's, the permission bits 0700 with
+the bits above them not judged, and the start's removals are in the
+directory of the first part, the one the owner lock holds. The rest of
+that entry stands.

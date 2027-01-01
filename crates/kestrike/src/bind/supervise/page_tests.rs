@@ -1,6 +1,7 @@
 //! The cases of the page exchange: a word's request taken once and its answer read back, two requests at
 //! once, the requests the owner's side removes with no answer, what its start removes, a word that no owner
-//! answers, a directory of another mode, and a start over a held state directory that was renamed away.
+//! answers, a directory of another mode, a start over a held state directory that was renamed away, and a
+//! state directory that carries the set-group-ID bit.
 //! Each case stands in a state directory of its own. A word's
 //! clock is the case's, and the case plays the other side inside the word's pause, between two of its
 //! looks, so no case waits on a thread or on real time.
@@ -14,7 +15,9 @@ use std::time::Duration;
 
 use super::super::super::fixture::temp_base;
 use super::super::super::held_directory::HeldDirectory;
-use super::{DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, Withdrawn, asked};
+use super::{
+    DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, Withdrawn, asked, private_directory,
+};
 
 /// A reading's three lines, as an answer holds them.
 const PAGE: &str = "{\"page\":\"open\",\"asked_us\":1,\"returned_us\":2,\"sequence\":1}\n{\"page_read_latency\":[]}\n{\"page_write_latency\":[]}\n";
@@ -416,4 +419,71 @@ fn the_owner_s_side_begins_in_the_directory_it_holds_and_not_in_the_one_under_it
     );
     assert_eq!(left, wanted, "under the path, and in the held directory");
     fs::remove_dir_all(base).expect("the case's directory is removed");
+}
+
+/// Both sides take the exchange of a state directory that carries the set-group-ID bit, which the admission
+/// of a state directory does not judge. Under a state directory of mode 02700 the directory that the
+/// owner's start makes inherits the bit and reads 02700; the start holds it, and a word placed by the
+/// command's side gets the answer the owner's side wrote. The bit opens the directory to no group: at the
+/// modes 02750 and 0750 the same directory refuses both sides. The rule is one over a mode and two users:
+/// the permission bits 0700 and the state directory's user, whatever bits stand above them, so a directory
+/// of another user is refused at each of those modes. The rule is asked by its numbers there, since a
+/// caller with no capability over a second user can give no directory away. A hold that judged the bits
+/// above the permission bits would refuse the directory its own start made, and one that dropped the
+/// group's bits or the user with them would take a directory that a group reads or that another user owns.
+#[test]
+fn both_sides_take_a_state_directory_of_mode_02700_and_refuse_a_group_s_access_and_another_user() {
+    let state = state("page-setgid");
+    let mode = |path: &Path| fs::metadata(path).expect("an entry").mode() & 0o7777;
+    let set = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("the directory's mode");
+    };
+    set(&state, 0o2700);
+    assert_eq!(mode(&state), 0o2700, "the state directory keeps the bit");
+    let owner = Exchange::begin(&held(&state));
+    let exchange = state.join(DIRECTORY_NAME);
+    assert_eq!(mode(&exchange), 0o2700, "the directory inherits the bit");
+    let serve = |_: Duration| {
+        let owner = owner.as_ref().expect("the owner's side");
+        if let Some(request) = owner.take() {
+            owner
+                .answer(&request.id, PAGE)
+                .expect("the answer is placed");
+        }
+    };
+    let answered = asked(&state, ("span-1", Edge::Open), || Some(40_000_000), serve);
+    let taken = (
+        owner.as_ref().map(drop).map_err(io::Error::kind),
+        answered.map_err(|unanswered| format!("{unanswered:?}")),
+    );
+    assert_eq!(taken, (Ok(()), Ok(PAGE.as_bytes().to_vec())));
+    for shared in [0o2750, 0o750] {
+        set(&exchange, shared);
+        let begun = Exchange::begin(&held(&state))
+            .map(drop)
+            .map_err(|error| error.kind());
+        assert_eq!(begun, Err(io::ErrorKind::PermissionDenied), "{shared:o}");
+        let word = asked(&state, ("span-1", Edge::Open), || Some(1), |_| ());
+        let refused = |error: &io::Error| error.kind() == io::ErrorKind::PermissionDenied;
+        assert!(
+            matches!(&word, Err(Unanswered::Refused(error)) if refused(error)),
+            "{shared:o}: {word:?}"
+        );
+    }
+    // The rule by its numbers, over a directory's mode with its file type, its owner and the state
+    // directory's user.
+    const USER: u32 = 1000;
+    for above in [0o040000, 0o042000, 0o041000, 0o044000] {
+        assert!(private_directory(above | 0o700, USER, USER), "{above:o}");
+        assert!(!private_directory(above | 0o750, USER, USER), "{above:o}");
+        assert!(!private_directory(above | 0o701, USER, USER), "{above:o}");
+        assert!(!private_directory(above | 0o500, USER, USER), "{above:o}");
+        for stranger in [0, USER + 1] {
+            assert!(
+                !private_directory(above | 0o700, stranger, USER),
+                "{above:o} of {stranger}"
+            );
+        }
+    }
+    fs::remove_dir_all(state).expect("the case's directory is removed");
 }
