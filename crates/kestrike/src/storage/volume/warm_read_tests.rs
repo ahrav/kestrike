@@ -8326,8 +8326,10 @@ struct Walk {
     /// given up where a clear follows, and under a hold they are not lost.
     shows: (MetadataOutcome, [usize; 4], Form),
     /// Whether the attach shows the row's class: by its recovery report and, for a block row, by the suffix's first
-    /// hole as a slot reader of the test decodes the medium the attach read. [`Written::attach`] holds that reader's
-    /// suffix counts to the report's.
+    /// hole as a slot reader of the test decodes the medium the attach read. The class of three rows also requires
+    /// that reader's verdict and the entries of its final set: a refusal by a final set of 51 for `attach-unreadable`,
+    /// and a passed guard with a final set of 3 for the unit rows `header-session` and `attach-stale-write`.
+    /// [`Written::attach`] holds that reader's suffix counts to the report's.
     class: fn(&Shown) -> bool,
 }
 
@@ -8745,7 +8747,8 @@ impl Given {
 /// The first reading that differs, in this order: a row that refuses leaves no resident entry; the outcome is the
 /// case's; an open attach installs exactly the untouched set, so no entry of the damage set; the four counts and
 /// the form are the case's; the attach's report and the medium's first hole, as the test's reader decodes it, show
-/// the row's class.
+/// the row's class, with that reader's verdict and the entries of its final set for `attach-unreadable`,
+/// `header-session` and `attach-stale-write`.
 fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], String> {
     let damage = written.damaged(walk);
     let clean = written.clean().into_iter();
@@ -8789,7 +8792,8 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     if !(walk.class)(shown) {
         return Err(format!(
             "the attach's report and the medium's first hole as the test's reader decodes it do not show the row's \
-             class: {:?} {:?} {:?}",
+             class: the report {:?}; the first hole {:?}; the reader's verdict, whether a rule of the final set \
+             decided its refusal and the entries of that set {:?}",
             shown.warm, shown.hole, shown.read
         ));
     }
