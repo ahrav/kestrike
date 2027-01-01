@@ -71,6 +71,12 @@
 //! could hold is the one sign of a later second, and the key fails without it and not
 //! with it, that sample is the reason, as in the key search.
 //!
+//! Two keys are judged apart, each by an order of its own rows. Where a row of one key
+//! is open across a capture of its entry and only a sample of the other key orders the
+//! two, the check can pass wrongly, so a pass says nothing for such a history. An end
+//! by expiry reads the samples that were answered ahead of its request alone, so one
+//! that is open while the other key takes a later sample can fail wrongly.
+//!
 //! # What a recorder has to keep
 //!
 //! In every tenure, an upload that can take hold behind a removal or a cover of the
