@@ -1754,7 +1754,8 @@ fn served_with<S: Store>(
 /// nomination: where the store gives no value to the read behind the end, and in a
 /// second run to the read at the service, the nomination returns with no version for that read, which
 /// the report prints as `none`. A nomination that ended on such a read ends short behind its fence.
-/// A read at the service that gives no record is another failure, and ends the nomination.
+/// A read at the service that gives no record, or bytes that do not decode, and a read behind the end
+/// that gives no record are other failures: each ends the nomination by its own variant.
 #[test]
 fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_ends_no_nomination() {
     use crate::failover::takeover::tests::taken;
@@ -1787,12 +1788,29 @@ fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_end
     let second = served_with(&late, over(&late, Err(Unavailable)), &takes);
     let second = second.expect("the nomination ran");
     assert_eq!((second.ended, second.owned), (Version::new(5), None));
-    // Every other failure of such a read ends the nomination: a store that holds no record at the
-    // read at the service ends it by `Records`, where a seam that gave no version for each error
-    // returns a nomination.
-    let gone = served();
+    // Every other failure of such a read ends the nomination by its own variant: a store that holds
+    // no record, which the client reads as a record below its mark, at the read at the service and
+    // at the read behind the end, where a seam that gave no version for each error, or took the
+    // read's `.ok()`, returns a nomination; and bytes that do not decode.
+    let (gone, torn, cut, fired) = (served(), served(), served(), Cell::new(false));
     let third = served_with(&gone, over(&gone, Ok(None)), &takes);
-    assert!(matches!(third, Err(Unnominated::Records(_))), "{third:?}");
+    let (version, value) = (Version::new(6).expect("a version"), b"no record".to_vec());
+    let fourth = served_with(
+        &torn,
+        over(&torn, Ok(Some(Item { version, value }))),
+        &takes,
+    );
+    let wrote = &|| unread.set(volume_now(&cut).ended(owner_host()) && !fired.replace(true));
+    let inner = over(&cut, Ok(None));
+    let fifth = served_with(&cut, Behind { inner, wrote }, &|record| {
+        taken(record, d_host())
+    });
+    for ended in [third, fifth] {
+        let fell = matches!(ended, Err(Unnominated::Records(StoreError::Regression(_))));
+        assert!(fell, "{ended:?}");
+    }
+    let codec = matches!(fourth, Err(Unnominated::Records(StoreError::Codec(_))));
+    assert!(codec, "{fourth:?}");
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

@@ -3180,6 +3180,12 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
     table.set_away(false, true);
     assert_eq!(nominate(&words), failed(SHUT));
     table.set_away(false, false);
+    // Over a table that is away the word made its one open and its one read, and over one that is
+    // shut its one open and no read, where a word that asked again sends more.
+    assert_eq!(
+        (table.opens(), table.calls()),
+        (opens + 7, (sent.0 + 4, sent.1 + 3))
+    );
     drop(held);
     let usage = format!("{}\n", crate::nominate::usage());
     for words in [
