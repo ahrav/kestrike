@@ -5861,7 +5861,9 @@ impl ServingClock for BehindFirst<'_> {
 /// One takeover by the host of `identity` through the production wait over `store` and `registry`, on a
 /// nomination of the stored record's `(g, owner, E)` in the first view period. The fencer's connect, behind the
 /// takeover's acknowledged compare-and-swap, returns the attach error `refused` where one is given. `behind` runs
-/// once, at the fencing clock's first reading behind the takeover's first reservation command.
+/// once, at the fencing clock's first reading behind the takeover's first reservation command. C's wait starts
+/// unsettled, as the first run of its supervisor does, and the former owner's settled, behind a tenure of its own that
+/// served.
 pub(super) fn takes_over(
     (store, registry): (&Shared, &Control),
     identity: super::recover_tests::Identity,
@@ -5878,6 +5880,7 @@ pub(super) fn takes_over(
     });
     let run = Standby {
         refused,
+        unsettled: identity.host == c_host(),
         clock: clock.as_ref().map(|clock| clock as &dyn ServingClock),
         ..standby(identity.host, (identity.local)(), registry, &now)
     };
