@@ -438,19 +438,42 @@ fn the_fixture_reads_the_locked_directorys_mappings_and_keeps_the_lock() {
     }
 }
 
+/// A private directory below the home directory for the cases that hold a path to the state directory's
+/// rule. The rule refuses a temporary directory that others can write ahead of the directory a case means,
+/// so such a case stands on a chain that the rule admits, holds that chain to the rule first, and opens
+/// one mode then.
+pub(super) fn private_base() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let base = home
+        .unwrap_or_else(|| std::env::current_dir().unwrap())
+        .join(".tmp/kestrike-net-fixture-tests");
+    // SAFETY: reads the effective user ID.
+    crate::bind::prepare_state_dir(&base, unsafe { libc::geteuid() }).unwrap();
+    base
+}
+
 /// The hardware cases' state directory is one that only root or the running
 /// user can write: a directory with a write bit for others is refused at
 /// that directory, and a bare `mappings` is checked as the working
-/// directory's entry, which the refusal names by its resolved path.
+/// directory's entry, which the refusal names by its resolved path. The
+/// control holds the same two paths to the rule while the directory is
+/// private, so the refusal is the one mode's.
 #[test]
 fn the_fixture_refuses_a_state_directory_another_user_can_write() {
     use crate::bind::fixture::in_own_working_directory;
     use std::os::unix::fs::PermissionsExt;
-    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let scratch = crate::scratch::own_dir(&private_base(), "ena-fixture", 0o700);
     let shared = scratch.join("shared");
     std::fs::create_dir(&shared).unwrap();
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let mode = |mode| std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode));
+    mode(0o700).unwrap();
     let resolved = std::fs::canonicalize(&shared).unwrap();
+    let mut control = vec![private_parent(&shared.join("mappings"))];
+    in_own_working_directory(|| {
+        std::env::set_current_dir(&shared).unwrap();
+        control.push(private_parent(Path::new("mappings")));
+    });
+    mode(0o777).unwrap();
     let named = private_parent(&shared.join("mappings"));
     let mut bare = None;
     in_own_working_directory(|| {
@@ -458,6 +481,12 @@ fn the_fixture_refuses_a_state_directory_another_user_can_write() {
         bare = Some(private_parent(Path::new("mappings")));
     });
     std::fs::remove_dir_all(&scratch).unwrap();
+    let passes: Result<(), std::path::PathBuf> = Ok(());
+    assert_eq!(
+        control,
+        [passes.clone(), passes],
+        "the control: the private directory passes under its name and as the working directory"
+    );
     assert_eq!(
         named,
         Err(shared),

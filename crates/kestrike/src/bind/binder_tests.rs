@@ -3712,33 +3712,52 @@ fn a_file_in_place_of_the_device_lock_directory_fails_with_its_creation_error() 
     assert!(!mappings_path(&fixture.state_dir()).exists());
 }
 
+/// The three cases below stand under a base that the rule admits, and each holds its path to the rule while
+/// its shared directory is private: the refusal is then that directory's one mode, on a host whose temporary
+/// directory others can write as on any other.
 #[test]
 fn a_state_dir_under_a_shared_directory_is_refused_at_that_directory() {
     use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new(4096);
+    let fixture = Fixture::under(&private_base(), 4096);
     let shared = fixture.root.join("shared");
     let state_dir = shared.join("run");
     fs::create_dir_all(&state_dir).unwrap();
     let shared = fs::canonicalize(&shared).unwrap();
     fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
     // SAFETY: reads the effective user ID.
     let owner = unsafe { libc::geteuid() };
+    assert_eq!(
+        private_state_dir(&state_dir, owner),
+        Ok(()),
+        "the control: the private chain passes"
+    );
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(private_state_dir(&state_dir, owner), Err(shared));
 }
 
 #[test]
 fn a_state_dir_reached_through_a_link_in_a_shared_directory_is_refused_there() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new(4096);
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let fixture = Fixture::under(&private_base(), 4096);
     let private = fixture.root.join("private").join("run");
-    fs::create_dir_all(&private).unwrap();
     let shared = fixture.root.join("shared");
-    fs::create_dir(&shared).unwrap();
+    for directory in [&private, &shared] {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+            .unwrap();
+    }
     symlink(&private, shared.join("run")).unwrap();
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     // SAFETY: reads the effective user ID.
     let owner = unsafe { libc::geteuid() };
+    assert_eq!(
+        private_state_dir(&shared.join("run"), owner),
+        Ok(()),
+        "the control: the private chain and its link pass"
+    );
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(
         private_state_dir(&shared.join("run"), owner),
         Err(fs::canonicalize(&shared).unwrap())
@@ -3828,17 +3847,23 @@ fn release_fails_when_the_restored_override_cannot_be_read_back() {
 
 #[test]
 fn preparing_a_state_dir_creates_nothing_through_a_shared_directory() {
-    use std::os::unix::fs::PermissionsExt;
-    let fixture = Fixture::new(4096);
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let fixture = Fixture::under(&private_base(), 4096);
     let private = fixture.root.join("private");
-    fs::create_dir(&private).unwrap();
     let shared = fixture.root.join("shared");
-    fs::create_dir(&shared).unwrap();
+    for directory in [&private, &shared] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
     // Another user plants a link where the operator's path has a missing component.
     symlink(&private, shared.join("state")).unwrap();
-    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     // SAFETY: reads the effective user ID.
     let owner = unsafe { libc::geteuid() };
+    assert_eq!(
+        private_state_dir(&shared.join("state"), owner),
+        Ok(()),
+        "the control: the private chain and its link pass"
+    );
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
     let error = prepare_state_dir(&shared.join("state").join("run"), owner).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     assert!(

@@ -1172,6 +1172,17 @@ fn a_line_on_the_error_stream_goes_out_in_one_write() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Whether `path` stands on sysfs, by the type `statfs` reports for it.
+fn on_sysfs(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: `name` is NUL-terminated and `found` is writable for one `statfs` record.
+    let answered = unsafe { libc::statfs(name.as_ptr(), found.as_mut_ptr()) } == 0;
+    // SAFETY: the record is zeroed at its start, which is a valid `statfs`, and a call that answers 0 filled it.
+    answered && unsafe { found.assume_init() }.f_type == libc::SYSFS_MAGIC
+}
+
 #[test]
 fn a_refused_state_directory_names_the_check_its_path_failed() {
     let root = scratch("state-slips");
@@ -1208,8 +1219,10 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
             ),
         ),
     ];
+    // The row holds on a host whose `/sys` stands on sysfs, which it reads from the host: another file system
+    // there is judged by its own type.
     let sysfs = Path::new("/sys/kernel");
-    if sysfs.is_dir() {
+    if sysfs.is_dir() && on_sysfs(sys) {
         let local = "is to stand on a local file system type: its file system's type reads";
         slips.push((sysfs.to_owned(), format!("{sys:?} {local} 0x62656572")));
     }

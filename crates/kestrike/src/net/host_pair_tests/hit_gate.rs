@@ -41,7 +41,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::net::ena_hardware_tests::{hex, private_parent};
+use crate::net::ena_hardware_tests::{hex, private_base, private_parent};
 use crate::storage::seeded::SplitMix64;
 
 /// The most GETs one run plans, which bounds the samples the cell reserves before it brings up a
@@ -558,11 +558,12 @@ fn every_outcome_maps_to_the_judges_stratum_name() {
 
 /// The samples file is created only where no entry exists: a second creation, a live link and
 /// a dangling link at the path are refused, and neither link's target is written or created.
-/// A directory another user can write is refused before the file is created.
+/// A directory another user can write is refused before the file is created. The case stands below a base
+/// that the state directory's rule admits and holds the directory to the rule while it is private, so the
+/// refusal is the one mode's.
 #[test]
 fn the_samples_file_is_created_new_and_never_through_a_link() {
-    let base = crate::bind::fixture::temp_base();
-    let dir = crate::scratch::own_dir(&base, "hit-gate-samples", 0o700);
+    let dir = crate::scratch::own_dir(&private_base(), "hit-gate-samples", 0o700);
     let path = dir.join("run.samples");
     drop(create_samples(&path).expect("a new path is created"));
     assert!(
@@ -589,7 +590,16 @@ fn the_samples_file_is_created_new_and_never_through_a_link() {
     );
     let shared = dir.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
-    std::fs::set_permissions(&shared, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&shared, std::os::unix::fs::PermissionsExt::from_mode(mode))
+    };
+    mode(0o700).unwrap();
+    assert_eq!(
+        private_parent(&shared.join("run.samples")),
+        Ok(()),
+        "the control: the private directory passes"
+    );
+    mode(0o777).unwrap();
     assert_eq!(
         private_parent(&shared.join("run.samples")),
         Err(shared),
