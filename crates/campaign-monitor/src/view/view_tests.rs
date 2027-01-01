@@ -561,6 +561,31 @@ fn a_panic_group_shows_its_reason_in_the_findings_row_and_in_its_search_text() {
     assert!(searched.contains(line), "{searched}");
 }
 
+/// The runs column takes 16 characters, and less on a narrow screen, where
+/// `10 runs 1000-1009` takes 17. Rejects `10 runs 1000-100`, which reads as
+/// a range that ends at run 100: a number on screen is whole or ends in a
+/// mark.
+#[test]
+fn group_run_range_keeps_both_whole_endpoints() {
+    for (runs, whole) in [
+        (100..110, " 10 runs 100-109 "),
+        (1000..1010, " 10 in 1000-1009 "),
+        (1000..2000, " 1000 runs "),
+    ] {
+        let group = json!({"kind": "violation", "identity": "02aa", "profiles": ["get"],
+                           "findings": [], "runs": runs.collect::<Vec<u64>>(),
+                           "unresolved": 0});
+        let mut app = app(Vec::new(), json!({"failure_groups": [group]}));
+        app.tab = Tab::Findings;
+        for width in (MIN_WIDTH..=80).chain([120, 200]) {
+            let shown = screen(&app, width, 24);
+            let row = shown.lines().find(|line| line.contains(" get ")).unwrap();
+            let cut = width < 80 && row.contains("… ");
+            assert!(cut || row.contains(whole), "{width}, {whole}: {row}");
+        }
+    }
+}
+
 #[test]
 fn the_findings_commands_compact_to_fit_a_long_id_at_the_minimum_size() {
     let id = format!("{}-0001", "f".repeat(64));

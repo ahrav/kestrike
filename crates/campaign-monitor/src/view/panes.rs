@@ -1,7 +1,7 @@
 //! Pieces every pane shares: titles that fit their border, table windows,
 //! row budgets for word-wrapped detail panes, and the selection marker.
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
@@ -46,6 +46,18 @@ pub(super) fn title(parts: impl IntoIterator<Item = String>, columns: u16) -> St
 
 pub(super) fn table_rows(area: Rect, header: u16) -> usize {
     usize::from(area.height.saturating_sub(2 + header))
+}
+
+/// The columns that a bordered table of `area` gives each of `widths`, where
+/// `selected` says whether it draws the selection marker. The table cuts a
+/// longer cell and does not say so, so a name or a number is clipped to its
+/// column first. The table has to take these widths as its own: where
+/// `widths` ask for more than there is, two layouts of them can differ.
+pub(super) fn columns(area: Rect, widths: &[Constraint], selected: bool) -> Vec<u16> {
+    let marker = if selected { SELECTED_WIDTH } else { 0 };
+    let row = Rect::new(0, 0, area.width.saturating_sub(2 + marker), 1);
+    let cells = Layout::horizontal(widths).spacing(1).split(row);
+    cells.iter().map(|cell| cell.width).collect()
 }
 
 /// How many of `len` items to list in `room` rows: all when they fit,

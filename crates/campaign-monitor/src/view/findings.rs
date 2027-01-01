@@ -7,7 +7,8 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::panes::{
-    SELECTED, bound, fill, paths_title, rows, rows_of, selection, table_rows, title, window_note,
+    SELECTED, bound, columns, fill, paths_title, rows, rows_of, selection, table_rows, title,
+    window_note,
 };
 use crate::snapshot::FailureGroup;
 use crate::source::shell_quote;
@@ -31,6 +32,19 @@ pub(super) fn findings(
     let (start, end) = app
         .view(Tab::Findings)
         .place(app.selected(), groups.len(), height);
+    let mut widths = vec![
+        Constraint::Length(10),
+        Constraint::Min(20),
+        Constraint::Length(20),
+        Constraint::Length(RUNS_WIDTH as u16),
+        Constraint::Length(5),
+    ];
+    let mut header = vec!["kind", "cause", "profiles", "runs", "open"];
+    if wide {
+        widths.push(Constraint::Length(16));
+        header.push("identity");
+    }
+    let room = columns(table, &widths, true);
     let rows = groups[start..end]
         .iter()
         .zip(&d.group_summaries[start..end])
@@ -51,7 +65,7 @@ pub(super) fn findings(
                         .unwrap_or_default(),
                 ),
                 Cell::from(summary.profiles.clone()),
-                Cell::from(summary.runs.clone()),
+                Cell::from(clip(&summary.runs, usize::from(room[3]))),
                 Cell::from(format!("{}/{}", group.unresolved, group.findings.len())),
             ];
             if wide {
@@ -67,21 +81,9 @@ pub(super) fn findings(
             }
             Row::new(cells)
         });
-    let mut widths = vec![
-        Constraint::Length(10),
-        Constraint::Min(20),
-        Constraint::Length(20),
-        Constraint::Length(RUNS_WIDTH as u16),
-        Constraint::Length(5),
-    ];
-    let mut header = vec!["kind", "cause", "profiles", "runs", "open"];
-    if wide {
-        widths.push(Constraint::Length(16));
-        header.push("identity");
-    }
     let mut state = TableState::default().with_selected(Some(app.selected() - start));
     frame.render_stateful_widget(
-        Table::new(rows, widths)
+        Table::new(rows, Constraint::from_lengths(room.iter().copied()))
             .style(t.text)
             .header(Row::new(header).style(t.heading))
             .row_highlight_style(selection(app, t))

@@ -15,6 +15,7 @@ use crate::outcome::Outcome;
 use crate::parallel;
 use crate::signals::{Severity, Signal, detect};
 use crate::snapshot::{FailureGroup, Snapshot};
+use crate::tui::text::fit;
 
 /// Columns of a failure group's run summary in the Findings table.
 pub(crate) const RUNS_WIDTH: usize = 16;
@@ -344,7 +345,8 @@ fn display_order(ranked: &[u32], flags: &[Option<Severity>]) -> Vec<u32> {
 }
 
 /// The runs of a failure group in `width` columns: the sorted distinct runs
-/// when they fit, otherwise their count and range.
+/// when they fit, otherwise their count and range, in the longest form whose
+/// numbers are whole.
 fn runs_summary(runs: &[u64], width: usize) -> String {
     let runs: BTreeSet<u64> = runs.iter().copied().collect();
     if runs.len() * 2 <= width + 1 {
@@ -358,7 +360,15 @@ fn runs_summary(runs: &[u64], width: usize) -> String {
         }
     }
     match (runs.first(), runs.last()) {
-        (Some(first), Some(last)) => format!("{} runs {first}-{last}", runs.len()),
+        (Some(first), Some(last)) => {
+            let count = runs.len();
+            let forms = [
+                format!("{count} runs {first}-{last}"),
+                format!("{count} in {first}-{last}"),
+                format!("{count} runs"),
+            ];
+            fit(forms, width)
+        }
         _ => String::new(),
     }
 }
