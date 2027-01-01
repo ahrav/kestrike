@@ -123,36 +123,34 @@ fn twenty_seconds(_: Instant, _: Duration) -> Duration {
     Duration::from_secs(20)
 }
 
-/// The time that the attempts of one case take in sum at the most: the attempts that missed, and
-/// the bound of the one that `bounded` tries next. The guard
+/// The seconds of bounds that one case goes through at the most: the bounds that missed, and the
+/// one that `bounded` tries next, so 10 s, 20 s, 40 s and 80 s where each misses. The guard
 /// `the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty` runs every case of
-/// the module once more in one child, which it stops at 300 s, so the attempts of a case have
-/// to end inside them.
-const ATTEMPTS: Duration = Duration::from_secs(200);
+/// the module once more in one child, which it stops at 300 s. An attempt lasts about its bound
+/// where its starts are prompt, as they are in that child, and the attempts of a case then end
+/// inside the child's time. The sum is of bounds and of no clock: a slow start lengthens an
+/// attempt and takes none of the bounds that are left.
+const BOUNDS_S: u64 = 150;
 
 thread_local! {
-    /// The time that the missed attempts of the case on this thread took. libtest runs each
-    /// case on a thread of its own.
-    static MISSED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    /// The seconds of the bounds that missed in the case on this thread. libtest runs each case
+    /// on a thread of its own.
+    static MISSED_S: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// `case` returns `false` when the bound expires before the event. `bounded` starts at 10 s and
-/// doubles the bound behind each such attempt. It panics where the attempts that missed on the
-/// case's thread and the bound that comes next pass `ATTEMPTS` together.
+/// doubles the bound behind each such attempt. It panics where the bounds that missed on the
+/// case's thread and the bound that comes next pass `BOUNDS_S` together.
 fn bounded(mut case: impl FnMut(u64) -> bool) {
     let mut bound = 10;
-    loop {
-        let begun = Instant::now();
-        if case(bound) {
-            return;
-        }
-        let missed = MISSED.get() + begun.elapsed();
-        MISSED.set(missed);
+    while !case(bound) {
+        let missed = MISSED_S.get() + bound;
+        MISSED_S.set(missed);
         bound *= 2;
         assert!(
-            missed + Duration::from_secs(bound) <= ATTEMPTS,
-            "no bound under {bound} s held the event, and the attempts that missed took \
-             {missed:?} of the {ATTEMPTS:?} that the attempts of a case may take"
+            missed + bound <= BOUNDS_S,
+            "no bound under {bound} s held the event, and the bounds that missed come to \
+             {missed} s of the {BOUNDS_S} s that a case goes through"
         );
     }
 }

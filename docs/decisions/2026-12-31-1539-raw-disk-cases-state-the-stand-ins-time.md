@@ -90,15 +90,21 @@ cause behind the limit's fails the case. A file that a stand-in writes
 at an event counts as absent only where it is absent: any other
 failure of its read fails the case.
 
-**What the attempts of one case may take.** `bounded` adds up the time
-of the attempts that missed on the case's thread and starts the next
-bound only where that time and the bound stay within 200 s. So the
-bound ends at 160 s at the most, and at 80 s where the misses took
-their bounds. The reason is the guard
+**What the attempts of one case go through.** `bounded` adds up the
+bounds that missed on the case's thread and starts the next bound only
+where that sum and the bound stay within 150 s: 10 s, 20 s, 40 s and
+80 s where each misses. The reason is the guard
 `the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty`:
 it runs every case of the module once more in one child, which it stops
 at 300 s, and a case whose attempts took longer in sum would fail the
-guard where it passed alone.
+guard where it passed alone. An attempt lasts about its bound where its
+starts are prompt, as they are in that small child, and the attempts of
+a case then end inside the child's time. The sum is of bounds and of no
+clock. The same cases run in the large process of a whole run, under no
+guard, and a missed attempt there lasts longer than its bound by the
+starts it waited for: a sum of measured time would end a case there
+that no guard holds, and a slow start takes none of the bounds that are
+left.
 
 Two limits are raised, and neither is one that its case holds: six cases
 whose sweep runs dozens of starts, or well over a hundred, take a limit
