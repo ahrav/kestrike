@@ -25,6 +25,7 @@ fn command(sent: Sent, id: u64) -> Command {
     }
 }
 
+/// A rollback that holds the release, the authorization and the order of `start` as they stand.
 fn rolled(start: &Command) -> Command {
     let Command::Start {
         release,
@@ -36,7 +37,7 @@ fn rolled(start: &Command) -> Command {
     };
     Command::Rollback {
         release,
-        authorization: authorization.returning(),
+        authorization,
         order,
     }
 }
@@ -181,12 +182,15 @@ fn a_second_command_under_a_decided_order_is_refused_and_changes_nothing() {
         ),
         ("a rollback of another release", command(Sent::Rollback, 2)),
         ("a resume", command(Sent::Resume, 1)),
-        ("a start of another release", command(Sent::Start, 2)),
+        (
+            "a start of another release",
+            altered(&taken, |release, _| release.id += 1),
+        ),
         (
             "the start under another end",
             altered(&taken, |_, held| *held = held.ending(held.until_us() + 1)),
         ),
-        ("the start's release and end as a rollback", rolled(&taken)),
+        ("the start's own fields as a rollback", rolled(&taken)),
         (
             "the start under another policy",
             altered(&taken, |release, _| release.policy += 1),

@@ -85,9 +85,18 @@ fn the_committed_examples_read_under_the_digests_that_sha256sum_gives() {
     }
     let reconfigured = Release {
         configuration: [0xC2; 32],
+        ..toward.clone()
+    };
+    let relisted = Release {
+        formats: vec![(toward.target, FormatSet::current())],
         ..toward
     };
-    assert!(!read(START).unwrap().describes(&reconfigured));
+    for (name, other) in [
+        ("another configuration", reconfigured),
+        ("one more format set", relisted),
+    ] {
+        assert!(!read(START).unwrap().describes(&other), "{name}");
+    }
 }
 
 /// Each row turns the start example, or the rollback example, out of the one form, with the line that refuses it.
@@ -102,6 +111,7 @@ fn a_decision_file_reads_in_its_one_form_alone() {
     let long = |name: usize| turned("author=author", &format!("author={}", "a".repeat(name)));
     let padded = |bytes: usize| format!("{START}{}", "a".repeat(bytes - START.len()));
     let way_back = "rollback=f9e43f99c02cf39cc562cbe4cf98fe928f85f3038b43e09cf57098dbe1d0b541\n";
+    let descriptor = "abfe6a5e7bcd453e194011ef1d55c1e7e81a19af495b0ca38c8da7cdf05eb1a3";
     let rows = [
         (
             "another version",
@@ -137,14 +147,34 @@ fn a_decision_file_reads_in_its_one_form_alone() {
             Line(3),
         ),
         (
+            "a release with a leading zero",
+            turned("\nrelease=41\n", "\nrelease=041\n"),
+            Line(5),
+        ),
+        (
             "an uppercase digit",
             turned("target=0123456789abcdef", "target=0123456789Abcdef"),
             Line(6),
         ),
         (
+            "a release's text that is no digest",
+            turned(descriptor, "none"),
+            Line(7),
+        ),
+        (
+            "a start's way back that is no digest",
+            turned(way_back, "rollback=any\n"),
+            Line(8),
+        ),
+        (
             "a short digest",
             turned("receipt-sha256=5e", "receipt-sha256="),
             Line(9),
+        ),
+        (
+            "a register that is no digest",
+            turned(&"e9".repeat(32), "none"),
+            Line(10),
         ),
         ("an absent line", turned(way_back, ""), Line(8)),
         ("a value with no key", turned("rollback=f9", "f9"), Line(8)),
@@ -165,6 +195,12 @@ fn a_decision_file_reads_in_its_one_form_alone() {
             turned("agent=launch", "agent=l\u{e4}unch"),
             Line(11),
         ),
+        (
+            "a time of issue with a leading zero",
+            turned("issued=", "issued=0"),
+            Line(13),
+        ),
+        ("a signed end", turned("until=", "until=+"), Line(14)),
         ("no last line feed", START.trim_end().to_owned(), Line(14)),
         ("a further line", format!("{START}note=1\n"), Line(15)),
         ("a further line feed", format!("{START}\n"), Line(15)),
@@ -338,7 +374,7 @@ family=SuffixBound reads=26-29 writes=27-28
 ";
 
 /// The release's text holds each build's own format set in the form that [`entries`] reads, ascending by the build's
-/// digest, so the order of the list changes nothing and each row of it does.
+/// digest, so the order of the list changes nothing for distinct build digests, and each row of it does.
 #[test]
 fn a_release_s_text_holds_its_format_sets_in_digest_order() {
     let own = FormatSet::new(std::array::from_fn(|at| {
@@ -362,6 +398,7 @@ fn a_release_s_text_holds_its_format_sets_in_digest_order() {
     assert!(head.ends_with("policy=1\ncolors=1,2\n"), "{head}");
     let (earlier, block) = sets.split_at(sets.rfind("format-set=").unwrap());
     assert_eq!(block, BLOCK);
+    assert!(earlier.ends_with('\n'), "{earlier}");
     let [entry] = &entries(earlier).unwrap()[..] else {
         panic!("one set ahead of it: {earlier}");
     };
