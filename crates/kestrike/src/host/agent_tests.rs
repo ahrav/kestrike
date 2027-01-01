@@ -4187,6 +4187,59 @@ fn control_a_serving_entry_parked_by_hand_is_the_entry_the_comparison_names() {
     );
 }
 
+/// The agent lays a status's phase and exit label over the status's entry and leaves the entry's serving
+/// state, its withheld and flip flags and its tenure as the owner wrote them. The statuses are a real owner's
+/// here, those of one served tenure that its duties' poll retired: the ones it published while it served, the
+/// one of the turn that ended it and the ones of its park. An agent of the owner's host seals each one in a
+/// turn of its own. In order, the sealed entries read `Serving` under the phase `Serving`, `Withdrawn` under
+/// the phase `Withdrawn` and `Withdrawn` under the phase `Parked`, and the comparison names none.
+#[test]
+fn the_agent_seals_an_owner_s_entry_under_its_status_s_phase_with_its_serving_state_unchanged() {
+    let statuses = crate::host::incarnation::tests::parked_entry::statuses_of_a_retired_tenure();
+    let own = crate::host::recover_tests::inputs().holder().host;
+    let period = crate::host::duties::STATUS_US;
+    let mut read = Vec::new();
+    for status in statuses.iter().filter(|status| status.entry.is_some()) {
+        let (mut agent, _) = crate::host::incarnation::tests::agent_on(own, host(23));
+        let inputs = Inputs {
+            statuses: &[*status],
+            clock: clock(period),
+            ..Inputs::NONE
+        };
+        let out = agent.turn(period, inputs);
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        assert_eq!(report.entries.len(), 1, "{:?}", status.phase);
+        let (entry, sealed) = (status.entry.unwrap(), report.entries[0]);
+        assert_eq!(
+            (sealed.phase, sealed.ended),
+            (Some(status.phase), status.ended)
+        );
+        assert_eq!(
+            (sealed.serving, sealed.withheld, sealed.flip, sealed.tenure),
+            (entry.serving, entry.withheld, entry.flip, entry.tenure),
+            "{:?}",
+            status.phase
+        );
+        read.push((
+            status.phase,
+            sealed.serving,
+            serves_under_a_park_or_a_hold(&sealed),
+        ));
+    }
+    read.dedup();
+    assert_eq!(
+        read,
+        [
+            (Phase::Serving, Some(State::Serving), false),
+            (Phase::Withdrawn, Some(State::Withdrawn), false),
+            (Phase::Parked, Some(State::Withdrawn), false),
+        ]
+    );
+}
+
 #[test]
 fn a_report_before_any_accepted_sync_reads_its_producer_gauge_unavailable_and_a_held_host_unhealthy()
  {
