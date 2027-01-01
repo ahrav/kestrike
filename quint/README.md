@@ -2838,12 +2838,15 @@ mutant read a copy of the model whose lines that open with `///` are
 removed (`UNDOCUMENTED` in `quint_check/tenure/ready.rs`, `undocumented` in
 `quint_check/forms.rs`): Quint repeats each doc comment of a case's
 copy in that string, twice in its table and once in its modules. The search's
-string holds 19,978,546 characters over the copy without them, and the server
-refuses a longer one than its limit with `error: error`; every other line of
-the copy stands, and every other case of the family reads its copy with its
-doc comments. The longest of the strings of those that were counted is that of
-`tenure-reclaim-paused-h4`, 19,978,698 characters, so a further field of `rc`
-or `st` has to take its room from the model's text. The prefix leaves one process number and one
+string holds 19,978,546 characters over the copy without them; every other
+line of the copy stands, and every other case of the family reads its copy
+with its doc comments. Of the reclaim, handoff, asking, listing, mark and
+pause searches the longest string is that of `tenure-reclaim-paused-h4`,
+19,978,698 characters. A longer string than the limit ends the case with
+`error: error` and no cause: with `landedOver` in `rc` in place of `st`, six
+searches of the reclaim schedule ended so, at up to 20,056,914 characters. So
+a further field of `rc` or `st` takes its room from the model's text. The
+prefix leaves one process number and one
 increment of `E`, so the search admits one further attempt and one further
 committed write, holds at most one unended process a host, and meets the
 ready step's wait alone; the takeover's and the arm's Register waits rest on
