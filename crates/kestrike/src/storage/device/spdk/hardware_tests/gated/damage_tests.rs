@@ -346,7 +346,7 @@ impl<'a> Cell<'a> {
         self.stepped_over(word, live, (device, || ()))
     }
 
-    /// [`stepped`](Self::stepped), with `drain` in the place of a held log.
+    /// [`stepped`](Self::stepped), with `drain` in the place of what writes a held log out.
     fn stepped_over(
         &mut self,
         word: Word,
@@ -815,27 +815,28 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
     }
 }
 
-/// The step reads what each record of the journal does to the pattern. What fills a key of a damaged unit again is what
-/// the cache's replay leaves standing: a removal ends the entry that it names and no newer one of its key, a whole
-/// removal of another version under the same allocation and session ends nothing, and an insert of the very entry that
-/// an earlier record removed stays out. For a damaged block a removal names its fill by itself where it states the whole
-/// identity. One that names no entry leaves that list short, and the step refuses it under a journal word, but an entry
-/// of a key that the pattern lacks is known and in no list. The lists hold fills that the pattern makes, as the check
-/// asks of a record: the step refuses a version that the pattern does not fill, and a refill older than the fill that it
-/// follows. Behind the hole of an unflushed tail a load takes nothing, so a record there refills no key of a damaged
-/// unit, and it stands in the list of a damaged block. The list of a damaged unit rests on the rows that a written slot
-/// holds a unit, so the step refuses a slot of the compact form, which the cache reads and packs more rows into. The
-/// records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a range
-/// that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records there,
-/// hang on the tenure's last capture.
+/// The step reads what each record of the journal does to the pattern. What fills a key of a damaged unit again
+/// is what the cache's replay leaves standing: a removal ends the entry that it names and no newer one of its key,
+/// a whole removal of another version under the same allocation and session ends nothing, and an insert of the very
+/// entry that an earlier record removed stays out. For a damaged block a removal names its fill by itself where it
+/// states the whole identity. One that names no entry leaves that list short, and the step refuses it under a journal
+/// word where it can change the target or the list, but an entry of a key that the pattern lacks is known and in no
+/// list. The lists hold fills that the pattern makes, as the check asks of a record: the step refuses a version that
+/// the pattern does not fill, and a refill older than the fill that it follows. Behind the hole of an unflushed tail
+/// a load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged
+/// block. The list of a damaged unit rests on the rows that a written slot holds a unit, so the step refuses a slot
+/// of the compact form, which the cache reads and packs more rows into. The records are written by hand, one a block,
+/// and so are the lists. They stand from the checkpoint's cut on, in a range that the case gives the suffix: how much
+/// of it the tenure reserved, and the count of the pattern's own records there, hang on the tenure's last capture.
 ///
 /// Rejects a step that takes a late removal for the end of the key's newer fill, one that takes a whole removal by
 /// its name alone, one that counts an insert which an earlier removal keeps out, one that leaves out a removal of an
-/// entry that it never read, one that writes for a list which the check then refuses, one that takes a record behind a
-/// tail's hole for a refill, and one that writes beside a hole ahead of a later command.
+/// entry that it never read, one that refuses such a removal ahead of a target that it cannot change, one that writes
+/// for a list which the check then refuses, one that takes a record behind a tail's hole for a refill, and one that
+/// writes beside a hole ahead of a later command.
 #[test]
 fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
-    use Word::{CheckpointUnit, JournalCertified};
+    use Word::{CheckpointUnit, JournalCertified, JournalUncertified};
     let arena = Left::Slot.arena();
     let mut cell = Cell::filled(&arena, Left::Slot);
     let Stored { shard, layout } = cell.stored();
@@ -962,7 +963,7 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         ..entry(e, 234, 11)
     };
     let unnamed = short_body(&gone, Cause::Evict, suffix.session, None);
-    restored(&mut cell, &[bodies[0].clone(), unnamed]);
+    restored(&mut cell, &[bodies[0].clone(), unnamed.clone()]);
     cell.certified_to(first + 2);
     let block = first + 1;
     refused(
@@ -976,6 +977,28 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         (damage.takes, damage.refilled),
         (taken.clone(), vec![(a, 11)]),
         "a removal of an entry that the slot lacks leaves the unit's lists whole"
+    );
+    let known = [
+        bodies[0].clone(),
+        unnamed,
+        bodies[3].clone(),
+        bodies[5].clone(),
+    ];
+    restored(&mut cell, &known);
+    cell.certified_to(first + 1);
+    refused(
+        &mut cell,
+        &[JournalUncertified],
+        &format!("block {block} removes an entry"),
+    );
+    cell.certified_to(first + 2);
+    let damage = cell.struck(JournalUncertified).unwrap().damage.unwrap();
+    let mut listed = vec![(b, 11), (c, 11)];
+    listed.sort_unstable();
+    assert_eq!(
+        (damage.target, damage.takes),
+        (Target::Lsn(first + 2), listed),
+        "a removal of an unread entry ahead of an uncertified target is in neither"
     );
 
     let other = insert(b, 232, 13).body().unwrap();

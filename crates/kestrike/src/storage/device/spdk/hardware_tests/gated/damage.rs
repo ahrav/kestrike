@@ -457,8 +457,8 @@ struct Walk {
     entries: Vec<Entry>,
     /// The LSN of the first hole, or the end of the suffix's range.
     hole: u64,
-    /// The lowest block that `entries` does not state whole, with what its record does.
-    lacks: Option<(u64, &'static str)>,
+    /// Each block whose record `entries` does not state whole, with what that record does.
+    lacks: Vec<(u64, &'static str)>,
 }
 
 /// The slot and the suffixes that the next load reads, as one pass over the device gave them.
@@ -816,7 +816,7 @@ impl Reading<'_> {
         let mut walk = Walk {
             entries: Vec::new(),
             hole: journal.lsns.end,
-            lacks: None,
+            lacks: Vec::new(),
         };
         let mut assembler = Assembler::default();
         for lsn in journal.lsns.clone() {
@@ -857,7 +857,7 @@ impl Reading<'_> {
                 };
                 let Some(fill) = named else {
                     let why = "removes an entry whose fill no block read names";
-                    walk.lacks.get_or_insert((lsn, why));
+                    walk.lacks.push((lsn, why));
                     return None;
                 };
                 fill
@@ -867,7 +867,7 @@ impl Reading<'_> {
                 let Ok(fill) = self.fill(&entry.key, entry.version) else {
                     let why =
                         "inserts a key of the pattern at a version that the pattern does not fill";
-                    walk.lacks.get_or_insert((lsn, why));
+                    walk.lacks.push((lsn, why));
                     return None;
                 };
                 names.insert(delta::name_of(&entry), fill);
@@ -921,11 +921,6 @@ impl Reading<'_> {
             .iter()
             .map(|journal| self.walked(journal, &mut names));
         let walks: Vec<Walk> = walks.collect();
-        if let Some((block, why)) = walks.iter().find_map(|walk| walk.lacks) {
-            return Err(format!(
-                "the journal states no whole history of the pattern: block {block} {why}"
-            ));
-        }
         let newest = image.journals.last().zip(walks.last());
         let (journal, walk) = newest.ok_or("the shard record names no suffix")?;
         self.of_journal(journal, walk, word).map(Some)
@@ -975,6 +970,12 @@ impl Reading<'_> {
     /// For `journal-certified`, the lowest block below the certified end that holds a whole record of the pattern;
     /// for `journal-uncertified`, the lowest whole block at or above that end behind which a block names a later
     /// command.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for a suffix with no such block, and for one with a record that `walk` does not state whole where that
+    /// record can change the target or what it takes. Any block can change which one below the certified end is the first
+    /// with a record of the pattern. The other target hangs on the commands alone, and its list on the blocks from it on.
     fn of_journal(&self, journal: &Journal, walk: &Walk, word: Word) -> Result<Chosen, String> {
         let (Walk { entries, hole, .. }, certified, lsns) =
             (walk, journal.certified, &journal.lsns);
@@ -999,6 +1000,16 @@ impl Reading<'_> {
             "the newest suffix reads whole from LSN {} to {hole} and is certified to {certified}",
             lsns.start
         );
+        let from = match word {
+            Word::JournalCertified => Some(lsns.start),
+            _ => lsn,
+        };
+        let unstated = from.and_then(|from| walk.lacks.iter().find(|(at, _)| *at >= from));
+        if let Some((block, why)) = unstated {
+            return Err(format!(
+                "the journal states no whole history of the pattern: block {block} {why}"
+            ));
+        }
         let lsn = lsn.ok_or_else(|| format!("{holds}: {lacks}"))?;
         let behind = entries.iter().filter(|entry| entry.lsn >= lsn);
         let takes: BTreeSet<Fill> = behind

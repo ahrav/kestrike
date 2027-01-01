@@ -3708,8 +3708,8 @@ module's cases alone.
 **The disable.** The step's driver connects ahead of its first command, and its connect disables a controller that
 it finds enabled. Behind a kill on a host with no IOMMU the custody mark stands. The step then reuses the standing
 binding alone, and its environment starts only behind the proof of a quiet controller that "The crash exercise's
-cases" states, which disables a controller that it finds enabled as well. A controller that the proof or the connect
-finds disabled gets no disable from the step, and neither reading tells what disabled it or when. The row
+cases" states, which disables a controller that it finds enabled as well. A controller that the proof or the
+connect finds disabled gets no disable from the step, and neither reading tells what disabled it or when. The row
 STOPPED-ENDS-LANDING of `docs/storage-assumptions.md` ends a killed owner's open writes at the first disable behind
 the kill and at no such reading, so a step that disabled nothing names no end of those writes. The step reads no end
 record, no earlier start and no mark as showing a disable.
@@ -3740,7 +3740,9 @@ whole ahead of the step: a hole below the certified end or ahead of a block of a
 passes its checks and holds an invalid record. A recovery that ignores the step's damage and refuses that one would
 pass. The unflushed tail of a suffix is no damage, also where blocks of the hole's own command landed behind it: a load
 takes nothing of them, so a record there refills no key of a damaged unit, and it stands in `takes` of a damaged
-block. A journal word also refuses a journal with a removal whose fill no block read names. A damaging word refuses a
+block. `journal-certified` also refuses a newest suffix with a removal whose fill no block read names, since that block
+could be the lowest with a record of the pattern, and `journal-uncertified` one with such a removal at or behind its
+target. Under `checkpoint-unit` such a removal changes neither list and refuses nothing. A damaging word refuses a
 slot or a journal that holds a key of the pattern at a version that the pattern does not fill, and lists that the
 check would refuse in the record. An entry of another key is known and stands in no list. Such a cycle gives no result.
 
