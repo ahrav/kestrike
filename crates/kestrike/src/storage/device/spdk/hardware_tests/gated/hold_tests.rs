@@ -2774,15 +2774,18 @@ fn the_look_for_a_mark_moved_aside_is_counted_and_bounded_as_a_scan_of_the_cell_
 /// reached for it. Where the name still holds the published file, the withdrawal cuts it to no byte
 /// ahead of the removal: with the removal's unlink failed behind the step that moved the file from its
 /// name, the file stands at the name it was moved to with no byte, and no entry stands at the record's
-/// name.
+/// name. So it does where the record's name takes no open for a write from the publish's return on: the withdrawal has
+/// the file from the publish, and opens no name to find it.
 #[test]
 fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Taken {
         AtThePublish,
         AtTheMark,
         Never,
+        /// Never, and the published file takes no further open for a write but by an account that no mode holds.
+        NeverAndClosed,
     }
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
@@ -2790,7 +2793,12 @@ fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
     let (eio, unlink) = (Scripted::Errno(libc::EIO), RecordStep::Unlink);
     let other = b"another writer's\n";
     let inode = |path: &Path| std::fs::symlink_metadata(path).unwrap().ino();
-    for taken in [Taken::AtThePublish, Taken::AtTheMark, Taken::Never] {
+    for taken in [
+        Taken::AtThePublish,
+        Taken::AtTheMark,
+        Taken::Never,
+        Taken::NeverAndClosed,
+    ] {
         let mut case = holding(Instant::ActivationWrite);
         let dir = case.scratch.path().to_path_buf();
         let (trip, mark) = (dir.join(TRIP), dir.join(PENDING));
@@ -2803,8 +2811,15 @@ fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
                 planted.set(Some(inode(&trip)));
             }
         };
-        if taken == Taken::AtThePublish {
-            PUBLISHED.set(Some(Box::new(take())));
+        match taken {
+            Taken::AtThePublish => PUBLISHED.set(Some(Box::new(take()))),
+            Taken::NeverAndClosed => {
+                let (trip, closed) = (trip.clone(), std::fs::Permissions::from_mode(0o400));
+                PUBLISHED.set(Some(Box::new(move || {
+                    std::fs::set_permissions(trip, closed).unwrap();
+                })));
+            }
+            Taken::AtTheMark | Taken::Never => {}
         }
         let (placed, at_mark) = (Cell::new(false), take());
         // The unlinks are the removal's of the mark it moved aside and the withdrawal's of the trip
@@ -2830,7 +2845,7 @@ fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
         assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
         let unlinks = reached.iter().filter(|(step, _)| *step == unlink);
         let entry = std::fs::symlink_metadata(&trip).map_err(|error| error.kind());
-        if taken != Taken::Never {
+        if matches!(taken, Taken::AtThePublish | Taken::AtTheMark) {
             let stays = std::fs::read(&trip).unwrap();
             assert_eq!(stays, other, "{taken:?}: the other writer's file");
             assert_eq!(Some(inode(&trip)), planted.get(), "{taken:?}");
@@ -3579,7 +3594,7 @@ const STRANDED_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_
 /// A hold of the wrapper then meets the first row in a child of the case, whose error stream holds the
 /// owner's lines: the hold's line stands, the record is latched, no park is called, the whole trip
 /// record stands at its name beside the mark of the pending publish, which no reader takes, and the
-/// owner says once, by the record's name, that the name must be vacant ahead of the next start. The child
+/// owner says once, by the record's name, that both entries stay until it is known who wrote each. The child
 /// holds the cell's deferral of an owner's lines open around the hold, as the cell's owner does around
 /// its tenure, and writes a line of its own ahead of that deferral's end: the owner's notice stands
 /// ahead of that line, written while the deferral was open, and the line that tells the cleanup's
@@ -3678,9 +3693,8 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
         said.starts_with("cell: cell-trip did not publish: "),
         "{said}"
     );
-    let vacant = "the next start needs that name vacant, and an entry there that this tenure did not write is \
-                  another writer's, and is kept under a name of its own";
-    assert!(said.ends_with(vacant), "{said}");
+    let whose = "leave both entries as they are until it is known who wrote each";
+    assert!(said.ends_with(whose), "{said}");
     let steps = "the cut of the entry at the record's name gave Err(InvalidInput) and the removal of \
                  the name Err(";
     assert!(stderr.iter().any(|line| line.contains(steps)), "{stderr:?}");

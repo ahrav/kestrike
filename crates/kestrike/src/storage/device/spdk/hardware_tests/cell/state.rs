@@ -305,31 +305,52 @@ pub(crate) fn first_published(
     }
 }
 
-thread_local! {
-    /// The attempts that stand open on this thread, the innermost last, each with the file that its write installed.
-    static ATTEMPTS: std::cell::RefCell<Vec<Option<fs::File>>> = const { std::cell::RefCell::new(Vec::new()) };
+/// What a call is to publish, and the file that its write installed there.
+struct Slot {
+    dir: PathBuf,
+    name: String,
+    file: Option<fs::File>,
 }
 
-/// `Attempt` is one call's try to publish a record, from [`begin`](Self::begin) to its drop on the same thread. A write
-/// that reports through [`reported`] meanwhile leaves the file that it installed with the innermost attempt, also where
-/// the publisher around it then fails or does not return. So a cleanup acts on the file of its own call, and the file
-/// is closed with that call.
+thread_local! {
+    /// The slots of the attempts that stand open on this thread, the innermost last.
+    static ATTEMPTS: std::cell::RefCell<Vec<Slot>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `Attempt` is one call's try to publish the record `name` of `dir`, from [`begin`](Self::begin) to its drop. A write of
+/// that record that reports through [`reported`] meanwhile leaves the file that it installed with the attempt, also
+/// where the publisher around it then fails or does not return. So a cleanup acts on the file of its own call, and the
+/// file is closed with that call.
+///
+/// The whole call runs on one thread, its publisher included, as each caller does: a write on another thread reports to
+/// no attempt of this one, and the cleanup then leaves its file. A publisher that publishes the same record once more
+/// inside itself, by a call whose attempt has ended, leaves that file with this attempt.
 #[must_use = "the attempt ends where this value drops"]
 pub(crate) struct Attempt(std::marker::PhantomData<*const ()>);
 
 impl Attempt {
-    pub(crate) fn begin() -> Self {
-        ATTEMPTS.with_borrow_mut(|open| open.push(None));
+    pub(crate) fn begin(dir: &Path, name: &str) -> Self {
+        let slot = Slot {
+            dir: dir.to_owned(),
+            name: name.to_owned(),
+            file: None,
+        };
+        ATTEMPTS.with_borrow_mut(|open| open.push(slot));
         Self(std::marker::PhantomData)
     }
 
-    /// `withdrawn` removes `dir/name` where it is the file that this attempt's write installed, as [`unlinked`] does. An
+    /// `withdrawn` removes the record where it is the file that this attempt's write installed, as [`unlinked`] does. An
     /// attempt whose write installed nothing removes nothing. Another entry stays at the name, with the error that
     /// [`replaced`] reads true for.
-    pub(crate) fn withdrawn(&self, dir: &Path, name: &str) -> io::Result<()> {
-        match ATTEMPTS.with_borrow_mut(|open| open.last_mut().and_then(Option::take)) {
-            Some(file) => unlinked(dir, name, &file).map(drop),
-            None => vacant(dir, name),
+    pub(crate) fn withdrawn(self) -> io::Result<()> {
+        let own = ATTEMPTS.with_borrow_mut(|open| {
+            let slot = open.last_mut()?;
+            Some((slot.dir.clone(), slot.name.clone(), slot.file.take()))
+        });
+        match own {
+            Some((dir, name, Some(file))) => unlinked(&dir, &name, &file).map(drop),
+            Some((dir, name, None)) => vacant(&dir, &name),
+            None => Ok(()),
         }
     }
 }
@@ -340,13 +361,17 @@ impl Drop for Attempt {
     }
 }
 
-/// `reported` returns the result of a write and leaves the file that it installed with the innermost [`Attempt`] of this
-/// thread. With none open it closes that file.
-pub(crate) fn reported((file, written): (Option<fs::File>, io::Result<()>)) -> io::Result<()> {
+/// `reported` returns the result of a write of `dir/name` and leaves the file that it installed with the innermost
+/// [`Attempt`] of this thread that is to publish that record. With none it closes the file.
+pub(crate) fn reported(
+    (dir, name): (&Path, &str),
+    (file, written): (Option<fs::File>, io::Result<()>),
+) -> io::Result<()> {
     if file.is_some() {
         ATTEMPTS.with_borrow_mut(|open| {
-            if let Some(innermost) = open.last_mut() {
-                *innermost = file;
+            let own = |slot: &&mut Slot| slot.dir == dir && slot.name == name;
+            if let Some(slot) = open.iter_mut().rev().find(own) {
+                slot.file = file;
             }
         });
     }

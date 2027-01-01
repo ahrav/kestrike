@@ -2712,12 +2712,13 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// second name's removal is refused here, behind a link that was made: the final name is removed again, the
 /// file stands whole under its second name, and the sentence says that the name is removed and its directory
 /// synced. So it does for the longest name that leaves room for the second one's suffix. Where an entry holds the
-/// removal's own name, the final name stands and the sentence says that it
+/// removal's own name, which the file's inode and this process give, the final name stands and the sentence says that it
 /// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
 /// settled. Another file that takes the final name while the second name's removal is refused stays there with its
-/// bytes, and a final name that is gone by then is not said to be removed. Where the second name no longer holds the
-/// file, the final name is its last one and stays. The second name's removal is the case's own, which refuses; the
-/// link, the final name's removal and its syncs are the run's.
+/// bytes, and a final name that is gone by then is not said to be removed, and its directory is synced as well. Where the
+/// second name no longer holds the
+/// file, the final name is its last one and is not withdrawn. The second name's removal is the case's own, which refuses; the
+/// link, the final name's removal and its syncs are the run's, but for one sync that fails.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_became_of_it() {
     use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
@@ -2736,17 +2737,17 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         let inode = |path: &Path| std::fs::symlink_metadata(path).map(|meta| meta.ino()).ok();
         let own = inode(&second);
         let held = || std::io::Error::other("the second name is held");
-        // The refusal behind a second name's removal that runs `act` and then fails.
-        let refused = |act: &dyn Fn()| {
+        // The refusal behind a second name's removal that runs `act` and then fails, with the directory's sync `synced`.
+        let refused_by = |act: &dyn Fn(), synced: fn(&std::fs::File) -> std::io::Result<()>| {
             let removed = |_: &Path| {
                 act();
                 Err(held())
             };
-            let synced = std::fs::File::sync_all;
             let refused = named((&second, &file), &samples, removed, synced).unwrap_err();
             let said = "the samples file's final name is not settled: the second name is held; ";
             refused.strip_prefix(said).expect(&refused).to_owned()
         };
+        let refused = |act: &dyn Fn()| refused_by(act, std::fs::File::sync_all);
         let again = "the name is removed again and its directory synced";
         assert_eq!(refused(&|| {}), again);
         assert_eq!((inode(&samples), inode(&second)), (None, own), "{again}");
@@ -2763,32 +2764,41 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         let unsettled = "the name may still stand, since its removal is not settled either: ";
         assert_eq!(unsynced, format!("{unsettled}{eio}"));
 
+        let planted = std::cell::Cell::new(None);
         let take = |at: &Path| {
             let side = dir.join("side");
             std::fs::write(&side, OTHER).unwrap();
             std::fs::rename(&side, at).unwrap();
+            planted.set(inode(at));
         };
         let stays = "another file stands at that name and stays, and the samples file keeps its second name";
         assert_eq!(refused(&|| take(&samples)), stays);
         assert_eq!(std::fs::read(&samples).unwrap(), OTHER, "the other file");
-        assert_eq!(inode(&second), own, "{stays}");
+        assert_eq!((inode(&samples), inode(&second)), (planted.get(), own));
+        assert_eq!(std::fs::read(&second).unwrap(), LINES, "{stays}");
         std::fs::remove_file(&samples).unwrap();
 
-        let gone = "that name had gone already, and the file keeps its second name";
-        assert_eq!(refused(&|| std::fs::remove_file(&samples).unwrap()), gone);
+        let gone = "that name had gone already, its directory is synced, and the file keeps its second name";
+        let removes = || std::fs::remove_file(&samples).unwrap();
+        assert_eq!(refused(&removes), gone);
         assert_eq!((inode(&samples), inode(&second)), (None, own), "{gone}");
+        let unsynced = refused_by(&removes, |_| Err(std::io::Error::other("no sync")));
+        assert_eq!(unsynced, format!("{unsettled}no sync"));
 
-        let way = dir.join(format!(".raw-samples.{}.aside", std::process::id()));
+        let way = format!(".raw-samples.{}.{}.aside", own.unwrap(), std::process::id());
+        let way = dir.join(way);
         std::fs::create_dir(&way).unwrap();
         let blocked = refused(&|| {});
         assert!(blocked.starts_with(unsettled), "{blocked}");
         assert_eq!((inode(&samples), inode(&second)), (own, own), "{blocked}");
+        assert_eq!(std::fs::read(&samples).unwrap(), LINES, "{blocked}");
         std::fs::remove_dir(&way).unwrap();
         std::fs::remove_file(&samples).unwrap();
 
-        let last = "that name stays, since the second one is not seen to hold the file, and its directory is synced";
+        let last = "the final name was not withdrawn, since the second name was not seen to hold the file, and its directory is synced";
         assert_eq!(refused(&|| take(&second)), last);
         assert_eq!(inode(&samples), own, "the file's last name");
+        assert_eq!(std::fs::read(&samples).unwrap(), LINES, "{last}");
         assert_eq!(std::fs::read(&second).unwrap(), OTHER);
         cleared(&[&samples, &second], &[&dir]).unwrap();
     }

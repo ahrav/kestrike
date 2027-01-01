@@ -6580,18 +6580,34 @@ fn a_merge_refuses_its_start_beside_an_entry_at_a_name_aside_and_removes_nothing
             let said = super::said::waiting().concat();
             drop(deferred);
             assert_eq!((exit, printed), (2, Value::Null), "{name}, {directory}");
-            let refusal = format!("merge: {}\n", state::left_aside(&state::aside_name(name)));
+            let pid = std::process::id();
+            let refusal = format!("merge: {name}.{pid}.aside: an entry stands at this name");
             assert!(said.starts_with(&refusal), "{name}, {directory}: {said}");
             assert_eq!(identities(), stood, "{name}, {directory}");
             match directory {
                 true => std::fs::remove_dir(&aside).unwrap(),
                 false => std::fs::remove_file(&aside).unwrap(),
             }
-            let retire = &mut super::merge::retired;
-            let (exit, notes) = retiring_to(&pair, &mut Broken, &mut |_, _, _| None, retire);
+            // In the record's turn its rewrite fails, so the removal of the record goes by the name that was cleared.
+            let mut records = 0;
+            let mut scripted = |_: &Path, written: &str, _: &[u8]| {
+                records += usize::from(written == RECORD);
+                let lost = name == RECORD && written == RECORD && records == 2;
+                lost.then(|| (None, Err(std::io::ErrorKind::StorageFull.into())))
+            };
+            let mut asked = Vec::new();
+            let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+                let errors = super::merge::retired(dir, name, held);
+                asked.push((name.to_owned(), errors.len()));
+                errors
+            };
+            let (exit, notes) = retiring_to(&pair, &mut Broken, &mut scripted, &mut retire);
             assert_eq!((exit, notes), (1, vec![UNPRINTED.to_owned()]));
+            let removed = [RECORD, CELL_SAMPLES].map(|name| (name.to_owned(), 0));
+            assert_eq!(asked, removed[usize::from(name != RECORD)..]);
             assert_eq!(read_file(&pair, CELL_SAMPLES), None);
-            assert_eq!(stored(&pair).unwrap()["exit"], json!(1));
+            let exit = stored(&pair).map(|record| record["exit"].clone());
+            assert_eq!(exit, (name != RECORD).then(|| json!(1)));
             assert!(!aside.exists(), "{name}, {directory}");
         }
     }
@@ -6982,26 +6998,37 @@ fn a_refusal_s_record_whose_print_fails_stands_as_written_or_as_a_failed_write_h
 fn a_record_written_again_whose_directory_sync_failed_and_that_can_not_be_removed_keeps_the_samples_file()
  {
     use super::binding::{RecordStep, eio_on};
-    use super::measure_steps_tests::{held_identity, identity_of};
+    use super::measure_steps_tests::held_identity;
     let pair = Pair::golden();
-    let (mut records, mut asked) = (0, Vec::new());
+    let (mut wrote, mut asked) = (Vec::new(), Vec::new());
     let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
-        records += usize::from(name == RECORD);
-        (name == RECORD && records == 2).then(|| {
-            let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
-            let publish = || state::published(dir, name, bytes);
-            super::owner_tests::scripted(unsynced, Box::new(|_| {}), publish).0
-        })
+        if name != RECORD {
+            return None;
+        }
+        let publish = || state::published(dir, name, bytes);
+        let (file, published) = match wrote.len() {
+            0 => publish(),
+            _ => {
+                let unsynced = (RecordStep::DirectorySync, eio_on(dir));
+                let quiet = Box::new(|_| {});
+                let (published, reached) =
+                    super::owner_tests::scripted(vec![unsynced], quiet, publish);
+                assert_eq!(reached.last(), Some(&(unsynced.0, Some(unsynced.1))));
+                published
+            }
+        };
+        wrote.push(file.as_ref().map(held_identity));
+        Some((file, published))
     };
-    let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
-        let newest = held.last().map(held_identity);
-        let stands = newest == Some(identity_of(&dir.join(name)));
-        asked.push((name.to_owned(), held.len(), stands));
+    let mut retire = |_: &Path, name: &str, held: &[std::fs::File]| {
+        let held: Vec<_> = held.iter().map(|file| Some(held_identity(file))).collect();
+        asked.push((name.to_owned(), held));
         vec![std::io::ErrorKind::PermissionDenied.into()]
     };
     let (exit, notes) = retiring_to(&pair, &mut Broken, &mut scripted, &mut retire);
-    assert_eq!((exit, records), (1, 2));
-    assert_eq!(asked, [(RECORD.to_owned(), 2, true)]);
+    assert_eq!((exit, wrote.len()), (1, 2));
+    assert_ne!(wrote[0], wrote[1], "each write has a file of its own");
+    assert_eq!(asked, [(RECORD.to_owned(), wrote)]);
     assert_eq!(notes, [UNPRINTED, RECORD_LEFT, SAMPLES_NAMED]);
     let record = stored(&pair).unwrap();
     let read = (

@@ -149,10 +149,11 @@ pub(crate) enum Put {
 /// `put` writes the record `name` of `dir` in the form `form` and leaves the file that it installed with the
 /// `state::Attempt` of its caller, so a cleanup of that call finds the file of its own write.
 pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
-    state::reported(match form {
+    let written = match form {
         Put::Replacing => state::published(dir, name, bytes),
         Put::First => state::first_published(dir, name, bytes),
-    })
+    };
+    state::reported((dir, name), written)
 }
 
 pub(crate) fn closed(why: &str, usage: &str) -> String {
@@ -1628,7 +1629,7 @@ pub(crate) fn published(
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Unpublished> {
-    let attempt = state::Attempt::begin();
+    let attempt = state::Attempt::begin(dir, name);
     let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
         return Ok(());
     };
@@ -1647,8 +1648,7 @@ pub(crate) fn published(
         ));
         return Err(kept(error));
     }
-    let spared =
-        (attempt.withdrawn(dir, name)).and_then(|()| state::lodged(dir, name, spare.as_bytes()));
+    let spared = (attempt.withdrawn()).and_then(|()| state::lodged(dir, name, spare.as_bytes()));
     let foreign = match &spared {
         Ok(spared) => !spared,
         Err(error) => {
@@ -3120,7 +3120,7 @@ pub(crate) fn ready_confirmed(
     let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     let line = ready_record(base, ordinal, workload_sha256);
-    let attempt = state::Attempt::begin();
+    let attempt = state::Attempt::begin(within, &name);
     if let Err(error) = publish(within, &name, pending.as_bytes(), Put::Replacing) {
         if withdrew(&error) {
             notes.push(UNWRITTEN.to_owned());
@@ -3128,7 +3128,7 @@ pub(crate) fn ready_confirmed(
         }
         // The failed `publish` can have installed its file at `name`, which leaves it. An entry of another writer or of an
         // earlier call stays, whatever its bytes.
-        let removed = attempt.withdrawn(within, &name);
+        let removed = attempt.withdrawn();
         notes.push(format!("the ready record: {:?}", error.kind()));
         match removed {
             Ok(()) => {}

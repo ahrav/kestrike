@@ -74,8 +74,9 @@ The merge first removes every cell-record and cell-samples that stands in the ru
 staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. An entry at either name with .PID.aside behind it, PID being the
 merge's process number, refuses the merge with exit 2 ahead of that removal and is named. The merge holds the run's
-owner lock by then. An earlier merge of this number can have left the entry, by an end inside a removal or by a
-removal that failed, and it can be another writer's only file. Leave it where it is until you know who wrote it and
+owner lock by then. An earlier merge of this number can have left the entry: by an end behind the rename to that
+name and ahead of the unlink there, by an unlink there that failed, or by a failed return of another's entry. It
+can be another writer's only file. Leave it where it is until you know who wrote it and
 that nobody uses it: neither what it holds nor that no process has it open shows that. Where it has to go out of the
 way, move it to a name of its own while no writer of the directory runs. Then run
 the merge again. The two files are published one behind the other: a merge that ends
@@ -144,10 +145,11 @@ nothing in it is removed. The merge reads a cell-record's executable_sha256 of 6
 every rule above, and holds a cell-record that lists a unit to the bounds and rules of the build that runs the
 merge: where that executable_sha256 is not that build's digest, or the merge's read of its own
 executable fails, the run's directory is refused with a text that names both digests, or the failure, and
-nothing in it is removed; the operator clears such a record with a merge by the executable it names, or
-removes its cell-record and cell-samples by hand. A cell-record whose refusal says that another writer's entry
+nothing in it is removed; the operator clears such a record with a merge by the executable it names. By hand its
+cell-record and cell-samples go out of the way only once it is known that one earlier merge wrote both: a refusal
+that names another writer's entry at cell-samples says that it did not. A cell-record whose refusal says that another writer's entry
 stays at cell-samples refuses the run's directory as well while an entry stands there, and nothing in it is
-removed: once that file is moved to its writer or removed, the next merge goes on. The merge writes no cell-record above that length: a run whose record would pass it
+removed: once that file has gone to its writer, the next merge goes on. The merge writes no cell-record above that length: a run whose record would pass it
 is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
 states the limit in the place of its causes.
 The merge tells an earlier merge's files from a unit's by that record alone. It holds the owner lock of
@@ -292,7 +294,7 @@ Ahead of each write of the record behind the first the merge looks at the name i
 earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
 writes over a regular file at the name. Where a write
 of the record, that look or the record's removal finds such an entry, the merge writes no record again and
-keeps its samples file, and the entry stands in the place of the merge's record; where that look fails, the
+skips the removal of its samples file, and the entry stands in the place of the merge's record; where that look fails, the
 merge writes no record again either, and names the look's failure on standard error as a rewrite that failed.
 An entry of another writer at cell-record.tmp refuses a write of the record as well, with AlreadyExists. At the
 first write the merge removes its samples file, and the printed refusal alone names that entry, as cell-record:

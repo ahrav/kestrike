@@ -1438,7 +1438,8 @@ unlink of the mark, leaves a trip record that a reader takes with no call of the
 park behind it; the device stands as the hold left it. An owner that ends there ahead of that unlink, or
 a removal whose unlink fails, leaves the mark aside as `cell-trip-pending.<pid>.aside`: every reader
 refuses the trip record until that entry is taken away, by a wipe or, where the trip record is to be
-read, by an operator who removes that one entry once no owner of the state directory runs.
+read, by an operator who removes that one entry once it is known to be that owner's mark and no owner of the state
+directory runs.
 The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is
@@ -1493,9 +1494,8 @@ returned takes the mark away, so the next `start` of the cycle, the owner, the r
 refuse the record; the same holds where the owner's process ends between the trip record's rename and the
 publish's return. Wherever
 the entry is not proven gone, an entry that is not this publish's and stays among them, the
-owner says, in a line that names `cell-trip`, that the next start needs that name vacant and that an entry there
-which this tenure did not write is another writer's and is kept under a name of its own, and it ends 1 as behind
-every trip record that did not publish. It writes that
+owner says, in a line that names `cell-trip`, that it and the mark stay as they are until it is known who wrote
+each, and it ends 1 as behind every trip record that did not publish. It writes that
 line at once, past the queue in which the cell's owner keeps its lines until its tenure returns, so an
 owner that is ended inside its tenure has still printed it; the line is a notice that may not reach a
 reader, and the mark is what holds the record out. Where the mark's own removal does not return behind a
@@ -1504,9 +1504,8 @@ ahead of the steps that can fail, and a trip record beside no mark and beside no
 a reader takes: with no entry
 seen at the name the owner parks, so that a record a reader takes has a park behind it, and says so in a
 line it writes at once. Beside an entry at the name, which holds the trip record out of every reader, the
-owner does not park, ends 1, and says in such a line that the next start needs the names `cell-trip` and
-`cell-trip-pending` vacant, and that an entry there that this tenure did not write is another writer's and is kept
-under a name of its own. No reader took the record while the removal held the mark aside, ahead of the entry's return
+owner does not park, ends 1, and says in such a line that both entries stay as they are until it is known who wrote
+each: a mark that is cleared first would let a trip record that stands be taken. No reader took the record while the removal held the mark aside, ahead of the entry's return
 to the name, since a reader refuses a trip record beside the mark moved aside. Ahead of that line it withdraws the trip record its publish installed: it cuts that file to
 no byte while the record's name still holds it at one link, and removes the name where the name still
 holds it. An entry of another writer at the record's name stays as it is.

@@ -1885,15 +1885,16 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// final name stands from the link on, while those two steps can still fail. Where the second name's removal
 /// fails and that name is seen to hold `file`, the run's samples file, the final name is taken back by
 /// [`withdrawn`], and the refusal says what became of it. Another file that took the final name meanwhile stays
-/// there. Where the second name is not seen to hold `file`, the final name can be its last one and stays. Where the
+/// there. Where the second name is not seen to hold `file`, the final name can be its last one and is not withdrawn. Where the
 /// second name is gone,
 /// by the removal or because the removal finds no entry, as behind another process that removed it, the
 /// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and where
 /// the sync then fails the refusal says that the name stands with its directory not synced. A case that is
 /// stopped behind the link leaves the file at `samples`.
 ///
-/// Limit: the link is made from the name `second`. A file that another process puts there ahead of the link takes the
-/// final name in the run's place, and the step reports no failure.
+/// Limits: the link is made from the name `second`. A file that another process puts there ahead of the link takes the
+/// final name in the run's place, and the step reports no failure. And the look at `second` is of its instant: a
+/// process that takes that name between the look and the withdrawal leaves the file with no name.
 ///
 /// # Errors
 ///
@@ -1932,13 +1933,19 @@ fn named(
             Err(unsynced) => format!("its directory is not synced: {unsynced}"),
         };
         return Err(unsettled(&format!(
-            "that name stays, since the second one is not seen to hold the file, and {synced}"
+            "the final name was not withdrawn, since the second name was not seen to hold the file, and {synced}"
         )));
     }
-    // The link stands beside the second name, which holds the file as well.
-    Err(match withdrawn(samples, file) {
+    // The link stands beside the second name, which holds the file as well. A removal syncs the directory itself.
+    let withdrawn = withdrawn(samples, file).and_then(|removed| match removed {
+        true => Ok(true),
+        false => synced(&directory).map(|()| false),
+    });
+    Err(match withdrawn {
         Ok(true) => unsettled("the name is removed again and its directory synced"),
-        Ok(false) => unsettled("that name had gone already, and the file keeps its second name"),
+        Ok(false) => unsettled(
+            "that name had gone already, its directory is synced, and the file keeps its second name",
+        ),
         Err(kept) if state::replaced(&kept) => unsettled(
             "another file stands at that name and stays, and the samples file keeps its second name",
         ),
@@ -1950,12 +1957,17 @@ fn named(
 
 /// Removes the entry at `samples` where it is `file`, by the cell's removal of a held file and under the limit
 /// that its doc states, syncs the directory behind it and returns whether it removed one. Another file there stays,
-/// with the error that `state::replaced` reads true for. The removal goes by a name of this process whose length
-/// does not grow with that of the final name.
+/// with the error that `state::replaced` reads true for. The removal goes by a name of the file's inode and this
+/// process, whose length does not grow with that of the final name.
 fn withdrawn(samples: &Path, file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
     let name = samples.file_name().and_then(std::ffi::OsStr::to_str);
     let name = name.ok_or(std::io::ErrorKind::InvalidInput)?;
-    let way = format!(".raw-samples.{}.aside", std::process::id());
+    let way = format!(
+        ".raw-samples.{}.{}.aside",
+        file.metadata()?.ino(),
+        std::process::id()
+    );
     state::unlinked_by_way(samples.parent().unwrap_or(samples), (name, way), file)
 }
 
