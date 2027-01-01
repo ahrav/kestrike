@@ -5,7 +5,7 @@ use super::tests::{
     ARM, Card, Fault, Plant, anchored, below_the_empty_page, ending_later_at, fences, holder, host,
     named_later_at, named_later_of, own, past_limit, restart, sample, shard_now, shard_record,
     standby_host, standby_pair, store as seeded, suffixed, twice_suffixed_below_the_empty_page,
-    volume_id, volume_record, with_plant, with_standby,
+    volume_id, volume_record, with_plant, with_standby, written,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
@@ -577,7 +577,8 @@ fn restarted_with(
 /// The handoff target's restart over `record` and a shard record that a writer outside the host replaces with
 /// `replace` of it once the lineage preempt completes: an exact-version write at the tenure the arm's bump made,
 /// behind the bump, the reread ahead of the preempt and the preempt, and ahead of the arm's last shard read. `None`
-/// leaves the record as the bump wrote it.
+/// leaves the record as the bump wrote it. The card's `trace` holds the restart's own store requests, the
+/// replacement not among them.
 fn restarted_from(
     record: ShardRecord,
     replace: Option<fn(ShardRecord) -> ShardRecord>,
@@ -588,7 +589,10 @@ fn restarted_from(
         let stored = store.clone();
         card.after_lineage = Some(Box::new(move |_| rewrite(&stored, replace)));
     }
-    let result = restart().run(&mut client(&store), &sample(), &mut card);
+    let recorder = Recorder::new(&store);
+    card.trace = Some(recorder.clone());
+    let mut client = Client::open(recorder, MemLog::default()).unwrap();
+    let result = restart().run(&mut client, &sample(), &mut card);
     (result, card, store)
 }
 
@@ -674,9 +678,10 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
 /// restart starts over a record that holds neither, and a record put in place at the bumped tenure behind the arm's
 /// bump holds suffixes and names no checkpoint. The arm refuses it as its confirmation of `SuffixOnly`, with no
 /// flip and the bumped tenure as the recovery hint, and returns no capability. The refusal follows Report #2 with no
-/// further command and leaves every coverage page at the fence it was seeded with. Row 0's record holds one suffix,
-/// and a last read judged by `completable` alone passes it and fences every page. Row 1's holds two and a page cap
-/// that `completable` refuses, so a check behind `completable` and one of a single suffix each answer it by the cap.
+/// further command, writes no coverage page and leaves each at the fence it was seeded with. Row 0's record holds
+/// one suffix, and a last read judged by `completable` alone passes it and fences every page. Row 1's holds two and a
+/// page cap that `completable` refuses, so a check behind `completable` and one of a single suffix each answer it by
+/// the cap.
 #[test]
 fn a_lineage_restart_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint() {
     type Replace = fn(ShardRecord) -> ShardRecord;
@@ -710,6 +715,11 @@ fn a_lineage_restart_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint
         };
         assert_eq!(refused, held, "row {at}");
         assert_eq!(card.log, UNLISTED, "row {at}: no command after Report #2");
+        assert_eq!(
+            written(&card.trace.expect("the restart's trace")),
+            [Key::Shard(shard())],
+            "row {at}: the bump is the one write, and no coverage page is written"
+        );
         assert_eq!(
             fences(&store),
             unfenced,

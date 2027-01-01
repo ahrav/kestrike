@@ -11,7 +11,7 @@ use crate::failover::records::{
 use crate::failover::retire::{Admitted, Retirement, Stale};
 use crate::failover::takeover::tests::{b_host, b_pair, lineage};
 use crate::storage::gate_fixture::{ZeroClock, encode_report, limits};
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store_tests::{client, record as shard_of, shard};
 
 /// A restart defect a control plants.
@@ -307,6 +307,16 @@ pub(crate) fn fences(store: &Shared) -> Vec<u64> {
     let (_, record) = stored(store);
     (0..record.pages.get())
         .map(|at| page(store, at).fence)
+        .collect()
+}
+
+/// The key of each write request that `recorder` holds, in issue order.
+pub(crate) fn written(recorder: &Recorder) -> Vec<Key> {
+    (recorder.take().iter())
+        .filter_map(|request| match request {
+            Request::Write(key, _) => Some(*key),
+            _ => None,
+        })
         .collect()
 }
 
