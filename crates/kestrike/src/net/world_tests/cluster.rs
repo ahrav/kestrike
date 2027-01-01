@@ -83,10 +83,11 @@
 //! names, which is the owner the checker's contract names; the wrong-owner
 //! control gives them a function that sends key 0's to the next owner. The
 //! checker takes the owner that decided an operation from the driver's
-//! report of the endpoint whose reply decided it. A read whose terminal
+//! report of the endpoint whose reply decided it. A read that did not end
+//! complete and whose terminal
 //! names no such endpoint is judged under the endpoint whose engine
 //! handed it bytes, or, with neither, under the partition that tracks it.
-//! A publication or an
+//! A complete read, a publication or an
 //! acknowledged INVALIDATE that another owner than the contract names for
 //! its key decided, or whose terminal names no owner of the run, fails the
 //! routing rule where its terminal is collected, and raises no floor and
@@ -1934,7 +1935,10 @@ impl Checker {
             ));
             return None;
         }
-        if upload.owner != self.route(key) || upload.owner != owner {
+        // A complete read is held to the contract's owner twice: by the
+        // owner its upload was sent to, and by the endpoint its terminal
+        // names, unnarrowed, with no other owner in a missing one's place.
+        if upload.owner != self.route(key) || endpoint != Some(u32::from(upload.owner)) {
             self.violation(rule!(ROUTING));
             return None;
         }
@@ -2634,7 +2638,9 @@ impl<'s, 'm> Part<'s, 'm> {
     /// drivers' key function names for its key. Such a terminal says that
     /// the driver observed no deciding reply, never that the owner sent
     /// none: a reply can have arrived and lost to what ended the GET, its
-    /// deadline among them.
+    /// deadline among them. The checker is handed the terminal's own
+    /// endpoint beside that owner, and holds a complete read and a probe's
+    /// miss to it.
     fn read(
         &mut self,
         client: usize,

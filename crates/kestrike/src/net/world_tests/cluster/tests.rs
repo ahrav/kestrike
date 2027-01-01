@@ -1319,6 +1319,7 @@ fn an_incomplete_read_is_held_to_the_bytes_a_complete_read_could_return() {
     checker.published(1, 0, false);
     let wrong = Judged {
         owner: 0,
+        endpoint: Some(0),
         ..get(0, 1, 0)
     };
     checker.decided(wrong, incomplete, &content(1, 0, 0, 2000)[..1500]);
@@ -2391,6 +2392,7 @@ fn a_read_served_off_the_routing_contract_fails_the_routing_check() {
     checker.published(1, version, false);
     let off_route = Judged {
         owner: 0,
+        endpoint: Some(0),
         ..get(0, 1, 0)
     };
     checker.decided(off_route, Fetched::Complete, &content(1, version, 0, 2000));
