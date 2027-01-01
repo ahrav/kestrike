@@ -4895,8 +4895,8 @@ stands in DIR, which the judge names by its last component and opens following n
                              follow the reference, so a shard's `records/` file, and `activations.jsonl` for
                              one-owner-per-tenure, are needed from the clock error before that stamp when that
                              precedes the span above. What the collected rows contradict stands over a collection
-                             that starts late or ends early exactly where no row that a collection can lack undoes
-                             it, under the reach the judge reads from the evidence as collected. A file can lack a
+                             that starts late or ends early only where no row that its rule weighs as missing undoes it,
+                             under the reach the judge reads from the evidence as collected. A file can lack a
                              row at each stamp that a file can state before its `from` or at or after its `to`, and
                              any number of them; a row that stands in the file counts wherever it is stamped, and no
                              rule reads one at or after the end of observation. A finding is undone where some
@@ -4907,12 +4907,12 @@ stands in DIR, which the judge names by its last component and opens following n
                              the stop on, and where the finding is that the hit came before its shard's takeover
                              write, also a takeover write that the collection lacks. For a requested key with no hit
                              it is a hit of it, from the clock error before the stop on and before the run window's
-                             end. For an origin request before a key's first hit it is a hit of that key before the
-                             request or within the clock error of it. A hit or a miss that the stopped target gives
-                             a GET sent surely at or after its stop reads one collected row and contradicts
-                             witness-first-hit over every gap. Where a missing row can undo a finding, the rule
-                             reads unobserved unless another finding stands, and the withheld one meets no
-                             guardrail.
+                             end. For an origin request before a key's first hit it is a hit of that key, from the clock
+                             error before the stop on, before the request or within the clock error of it. A hit or a
+                             miss that the stopped target gives a GET sent surely at or after its stop reads one
+                             collected row and contradicts witness-first-hit over every gap. Where a missing row can
+                             undo a finding, the rule reads unobserved unless another finding stands, and the withheld
+                             one meets no guardrail.
 A file of an observation the package names in `outside` stands absent, with no coverage entry. Every other file above is
 required, except the five optional marks under `injection/`. The writers: `package.json` and `coverage.json` the
 operator; `injection/` the controller, `collected.json` by its `seal` once every collection is in DIR; `records/` the
@@ -5028,10 +5028,11 @@ before any collection starts, where no coverage span asks for it. So where a fil
 the read and versions of it precede the one the read names, a version the file lacks may be the one the read saw and
 those versions may follow the read; and behind a late read the judge takes each place of the stop and of the named
 version that commit order, the clock error and the gaps allow. What the read names is the shard's state at the read.
-no-generation-change names the versions that prove a difference, and compares one with the state at the stop only
-where every place supports it; changes-hands-once gives the fewest owner changes that any place leaves, as the least
-that hold. The stop may still follow a version before the span, or one the
-file lacks, so what holds at each place the file gives need not hold at every place of the stop: a shard whose role
+no-generation-change names each later version that differs by its stamp and both generations, and compares one with the
+state at the stop only where every place supports it; changes-hands-once gives the fewest owner changes that any place
+leaves, with "at least" where the shard's file can lack a version from the earlier of the two windows' starts on. The
+stop may still follow a version before the span, or one the file lacks, so what holds at each place the file gives need
+not hold at every place of the stop: a shard whose role
 on the target at the stop stays uncertain meets
 the guardrail of others-keep-owner at no place, and it is not refused for a missing witness key. The same holds for
 a shard whose late read names no version of its file where the file can lack a version behind the stop that the read
@@ -5111,8 +5112,12 @@ one.
                          activations collected from after the earlier of the two windows' starts leave it
                          unobserved unless a row contradicts it. A tenure that the collected rows activate twice,
                          once at the least surely after the reference, contradicts it over every gap, and over
-                         activations that start late or end early the record gives the count and the hosts as the
-                         least that hold.
+                         activations that start late or end early the record gives the count and the hosts as the least
+                         that hold. For an activation with no owner the rule weighs no version from before the earlier
+                         of the two windows' starts as missing: a finding that only such a row would undo stands, and a
+                         row that a file holds from there is read as every other. For two owners of a tenure it weighs
+                         each version that the file can lack from the last collected one ahead of the roles read on,
+                         also where that one lies before that start.
   standby-again          clause 4: each shard the target owned or stood by for has, within the drain and before the run
                          window's end, a version naming a standby other than the target and the version's owner, or a
                          line of `blockers.jsonl`, a stamp of another writer than the drain's start counting only
@@ -5135,12 +5140,13 @@ one.
                          compared above the baseline's rate over every request stamped in its window, and those
                          with its possible requests above the baseline's rate without the possible ones. An interval
                          that passes the bound only in the second comparison leaves the rule unobserved, a later
-                         interval with no possible request of its own included. A request that the baseline window
-                         lacks raises the rate every interval is compared with. So where the clause is graded, an
+                         interval with no possible request of its own included. A request that the baseline window lacks
+                         can raise the rate that an interval is compared with. So where the clause is graded, an
                          interval above the bound contradicts the rule only where `origin.jsonl` is collected over
-                         the whole baseline window; where it is not, the rule reads unobserved and its detail names
-                         the part of that window the collection covers. Where the reach is unmet, an interval that
-                         stays above the bound whatever the baseline window lacks meets the guardrail. The arithmetic is exact
+                         the whole baseline window; where it is not, the rule reads unobserved, and where it withheld an
+                         excess its detail names the part of that window the collection covers. Where the reach is
+                         unmet, an interval above the bound meets the guardrail only where `origin.jsonl` can lack no
+                         request of the baseline window before the end of observation. The arithmetic is exact
                          over the decimal values; guardrail "the
                          zone's origin request rate above its baseline past the origin-load budget".
   witness-first-hit      the witness sentence of `oracle.expected` and its last clause: each requested witness key's first hit in the run

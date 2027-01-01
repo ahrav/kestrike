@@ -1997,19 +1997,43 @@ fn two_versions_behind_an_unread_stop_that_differ_are_a_change_whatever_the_stop
     assert_change(&record, SIX_AT_130);
 }
 
+/// A roles read at 112.5, behind the stop at 112. Under a clock error of 1 the version that it names is
+/// stamped at most at 113.5.
+fn read_at_112(fixture: &mut Fixture) {
+    update(fixture.roles(), &[("time", float(112.5))]);
+}
+
+/// What a rule that reads s5's file over [104.5, 113.5) lacks, under a clock error of 1 and
+/// [`read_at_112`]: the file ends ahead of observation, and the version named can be stamped at its end.
+const NAMED_AT_THE_END: [&str; 2] = [
+    "the collection of records/s5.jsonl spans [104.5, 113.5], short of [100, 400)",
+    "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up to 113.5",
+];
+
 /// The read at 112.5 follows the stop at 112 on the controller's own clock and names generation 5. The
 /// file from 104.5 does not hold the version named, so the version at 113 follows the read and with it
-/// the stop, though its own stamp lies within the clock error of the stop. Over the whole file, with the
-/// named version at 40, the judge compares stamps alone and leaves the rule unobserved.
+/// the stop, though its own stamp lies within the clock error of the stop. A file that ends behind 113.5
+/// keeps that. One that ends at 113.5 can lack the named version there, behind the one at 113, which the
+/// stop can then find: no collected version is a change any more. Over the whole file, with the named
+/// version at 40, the judge compares stamps alone and leaves the rule unobserved.
 #[test]
 fn a_version_behind_a_read_behind_the_stop_is_a_change_where_the_named_one_precedes_the_span() {
     let judging = Judging::blocked_alone();
     let error = error();
-    let read_at_112 = |fixture: &mut Fixture| update(fixture.roles(), &[("time", float(112.5))]);
     let alone = s5_versions(vec![(int(113), 7)]);
     let from_the_read = collected("records/s5.jsonl", "from", float(104.5));
     let (_, record) = judging.record(&planted(&[&error, &read_at_112, &alone, &from_the_read]));
     assert_change(&record, "s5 reads generation 7 at 113, not 5");
+    let over = |to: f64| {
+        let span = declared("records/s5.jsonl", float(104.5), float(to));
+        let fixture = planted(&[&error, &read_at_112, &alone, &span]);
+        judging.record(&fixture).1
+    };
+    assert_change(&over(113.75), "s5 reads generation 7 at 113, not 5");
+    assert_eq!(
+        written(&over(113.5), "no-generation-change"),
+        stated("unobserved", &NAMED_AT_THE_END, None, false)
+    );
     let whole = s5_versions(vec![(int(40), 5), (int(113), 7)]);
     let (_, record) = judging.record(&planted(&[&error, &read_at_112, &whole]));
     let undecided = "s5 reads generation 7 at 113, not 5, if the stop precedes each version of s5 within \
@@ -2017,6 +2041,58 @@ fn a_version_behind_a_read_behind_the_stop_is_a_change_where_the_named_one_prece
     assert_eq!(
         written(&record, "no-generation-change"),
         stated("unobserved", &[undecided], None, false)
+    );
+}
+
+/// h4 owns s5 at 50 and at 113, and h3 at 130. The read at 112.5 names h3. Over a file to 113.75 the named
+/// version stands ahead of 104.5, so h4 takes s5 behind the read and h3 takes it back: two changes. Over
+/// a file to 113.5 it can stand at 113.5: the stop then finds h4, h3 follows, and one change is left.
+#[test]
+fn a_change_of_hands_that_a_named_version_at_the_files_end_undoes_is_withheld() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let back_on_h3 = vec![("attempts", int(3))];
+    let taken = s5_rows(vec![(50, on_h4()), (113, on_h4()), (130, back_on_h3)]);
+    let hands_over = |to: f64| {
+        let span = declared("records/s5.jsonl", float(104.5), float(to));
+        let fixture = planted(&[&error, &read_at_112, &taken, &span]);
+        written(&judging.record(&fixture).1, "changes-hands-once")
+    };
+    let guard = Some(guardrail("changes-hands-once"));
+    let twice = "s5 changes hands at least 2 times";
+    assert_eq!(
+        hands_over(113.75),
+        stated("disproven", &[twice], guard, true)
+    );
+    assert_eq!(
+        hands_over(113.5),
+        stated("unobserved", &NAMED_AT_THE_END, None, false)
+    );
+}
+
+/// The version at 113 differs from the one that the read at 112.5 names in its attempts alone, so no
+/// generation changes. A file to 113.5 holds no version stamped at 113.5 and can lack the named one
+/// there. A file to 113.75 would hold it, so the named version stands ahead of 104.5 and the early end is
+/// the one gap.
+#[test]
+fn a_file_that_ends_at_the_last_stamp_of_the_named_version_can_lack_it() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let renewed = s5_rows(vec![(113, vec![("attempts", int(2))])]);
+    let comparison_over = |to: f64| {
+        let span = declared("records/s5.jsonl", float(104.5), float(to));
+        let fixture = planted(&[&error, &read_at_112, &renewed, &span]);
+        written(&judging.record(&fixture).1, "no-generation-change")
+    };
+    let ends_early =
+        "the collection of records/s5.jsonl spans [104.5, 113.75], short of [100, 400)";
+    assert_eq!(
+        comparison_over(113.75),
+        stated("unobserved", &[ends_early], None, false)
+    );
+    assert_eq!(
+        comparison_over(113.5),
+        stated("unobserved", &NAMED_AT_THE_END, None, false)
     );
 }
 
@@ -2258,12 +2334,14 @@ fn the_version_that_a_read_behind_the_stop_names_counts_where_every_completion_r
 
 /// h4 holds s5's tenure of generation 6 at 45 and h3 at 104.5, near the read at 105 that names
 /// generation 5. The two owners contradict the rule where the version at 104.5 follows the read in every
-/// completion, and not where a commit can put it ahead of the read.
+/// completion, and not where a commit can put it ahead of the read. A commit ahead of the earlier
+/// window's start does so too: over a baseline from 60 and a file from there, one at 55 follows the last
+/// version before the read, and a file from 45 would hold it.
 #[test]
 fn two_owners_of_a_tenure_count_where_a_version_of_it_follows_the_read_in_every_completion() {
     let judging = Judging::blocked_alone();
     let error = error();
-    let record_of = |near: Vec<(f64, i64)>| {
+    let record_of = |baseline: i64, from: i64, near: Vec<(f64, i64)>| {
         let near = near
             .into_iter()
             .map(|(at, generation)| (float(at), generation));
@@ -2277,19 +2355,30 @@ fn two_owners_of_a_tenure_count_where_a_version_of_it_follows_the_read_in_every_
             let owner = [("owner", text("h4")), ("standby", text("h3"))];
             update(&mut fixture.records("s5")[0], &owner);
         };
-        let from_104 = declared("records/s5.jsonl", int(104), int(400));
-        let fixture = planted(&[&error, &versions, &on_h4, &from_104]);
+        let baseline = baseline_from(int(baseline));
+        let span = declared("records/s5.jsonl", int(from), int(400));
+        let fixture = planted(&[&baseline, &error, &versions, &on_h4, &span]);
         written(&judging.record(&fixture).1, "one-owner-per-tenure")
     };
     let gap = "the collection of records/s5.jsonl spans [104, 400], short of [0, 400)";
-    assert_eq!(
-        record_of(vec![(104.5, 6), (105.5, 5)]),
-        stated("unobserved", &[gap], None, false)
-    );
+    let withheld = |line: &str| stated("unobserved", &[line], None, false);
     let owners = "s5 names owners ['h3', 'h4'] at generation 6 attempts 1";
+    let kept = stated("disproven", &[owners], None, false);
+    let near = vec![(104.5, 6), (105.5, 5)];
+    assert_eq!(record_of(0, 104, near.clone()), withheld(gap));
     assert_eq!(
-        record_of(vec![(104.25, 5), (104.5, 6), (105.5, 5)]),
-        stated("disproven", &[owners], None, false)
+        record_of(0, 104, vec![(104.25, 5), (104.5, 6), (105.5, 5)]),
+        kept
+    );
+    let displaced = "the collection of records/s5.jsonl spans [60, 400], so a version it lacks can put \
+                     the one at 104.5 ahead of the roles read";
+    assert_eq!(record_of(60, 60, near.clone()), withheld(displaced));
+    assert_eq!(record_of(60, 45, near), kept);
+    let unread = "records/s5.jsonl covers no version of s5 surely before the roles read, so a version \
+                  ahead of the one the read names may follow the read";
+    assert_eq!(
+        record_of(60, 60, vec![(55.0, 4), (104.5, 6), (105.5, 5)]),
+        withheld(unread)
     );
 }
 

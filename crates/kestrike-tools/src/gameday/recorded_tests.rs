@@ -142,7 +142,7 @@ const BLOCKERS_FROM_140: Patches = &[
 
 /// The rows, by index, whose record the library writes otherwise over a gap, each with the members it
 /// writes.
-const GAPS: [(usize, Patches); 9] = [
+const GAPS: [(usize, Patches); 10] = [
     // A log of the activations from 100 can lack a third activation and another host.
     (
         85,
@@ -214,6 +214,44 @@ const GAPS: [(usize, Patches); 9] = [
                 "result",
                 Some(
                     r#""held on 4 rules; disproven: standby-again (guardrail \"a shard without a standby or a named blocker past the re-enrollment drain\", past its stop condition); unobserved: takeover, others-keep-owner, no-generation-change, one-owner-per-tenure, witness-first-hit, changes-hands-once""#,
+                ),
+            ),
+        ],
+    ),
+    // The read at 112 can name a version at 113 that s5's file to 113 lacks, behind the one at 111.5.
+    (
+        213,
+        &[
+            ("run_status", Some(r#""FAILED_TO_INJECT""#)),
+            ("verdict", Some(r#""INCONCLUSIVE""#)),
+            ("rules/no-generation-change/result", Some(r#""unobserved""#)),
+            (
+                "rules/no-generation-change/detail",
+                Some(
+                    r#"["the collection of records/s5.jsonl spans [0, 113], short of [100, 400)", "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up to 113"]"#,
+                ),
+            ),
+            ("rules/no-generation-change/guardrail", Some("null")),
+            (
+                "rules/no-generation-change/past_stop_condition",
+                Some("false"),
+            ),
+            (
+                "rules/changes-hands-once/detail",
+                Some(
+                    r#"["the collection of records/s5.jsonl spans [0, 113], short of [100, 400)", "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up to 113"]"#,
+                ),
+            ),
+            (
+                "rules/one-owner-per-tenure/detail",
+                Some(
+                    r#"["the collection of records/s5.jsonl spans [0, 113], short of [0, 400)", "records/s5.jsonl may lack the version of s5 the roles read names, which may be stamped up to 113"]"#,
+                ),
+            ),
+            (
+                "result",
+                Some(
+                    r#""held on 2 rules; unobserved: takeover, others-keep-owner, no-generation-change, one-owner-per-tenure, standby-again, origin-load, witness-first-hit, no-origin-before-hit, changes-hands-once""#,
                 ),
             ),
         ],

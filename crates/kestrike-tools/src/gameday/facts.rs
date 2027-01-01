@@ -670,12 +670,12 @@ pub(super) fn covered(observed: &Observed<'_>, shard: &Text) -> (Decimal, Decima
 
 /// `unnamed` tells whether the roles read names a version that the rows read of `shard`'s file can
 /// lack. The read names such a version where the shard has no anchor and the latest stamp of the named
-/// version, the read's stamp plus `error`, lies past the collection's `to` or at or after the end of
+/// version, the read's stamp plus `error`, lies at or past the collection's `to` or the end of
 /// observation.
 fn unnamed(observed: &Observed<'_>, error: &Decimal, shard: &Text) -> bool {
     let past = &time(roles(observed.evidence)) + error;
     let (_, to) = covered(observed, shard);
-    anchor(observed, shard).is_none() && (to < past || observed.end <= past)
+    anchor(observed, shard).is_none() && (to <= past || observed.end <= past)
 }
 
 pub(super) fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
@@ -902,7 +902,7 @@ impl<'v> Named<'v> {
         let (from, to) = self.observed.span(&self.rel);
         let covered = head.iter().skip(self.before).filter(|v| time(v) >= from);
         let beside: Vec<Value> = covered.cloned().collect();
-        if !anchored && to >= self.past && self.past < *self.observed.end() && !beside.is_empty() {
+        if !anchored && to > self.past && self.past < *self.observed.end() && !beside.is_empty() {
             let after = beside.into_iter().chain(after.iter().cloned()).collect();
             return History::new(pin(), after, from <= &stop_at - self.error);
         }
