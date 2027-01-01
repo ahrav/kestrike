@@ -24,4 +24,13 @@ documents of the tools crate that hold the manifest's bytes are derived from
 those bytes by the closed list of substitutions that the manifest's earlier
 changes used, since their recorders are deleted.
 
+Who ruled: changing the hardware manifest is the owner's. The lead of the work
+on the exercise ruled in the owner's place, on 30 December 2026, that the
+manifest takes the profile `owner-standby-takeover`, `pending` on every
+platform, and that the readiness record takes its pin of the manifest's final
+bytes; and, on 1 January 2027, that the profile does not leave `pending` while
+a finding at high of the whole read of the change that brought the takeover's
+exercise stands open, or while the hardware lane finds a role's readiness by a
+search of a case's whole output.
+
 This replaces no decision.
