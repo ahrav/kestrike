@@ -206,8 +206,8 @@ process has started again.
   Until the record names it, the wait stays `{owner_wait}`. A count of time behind the stop shows no takeover, and a
   host that reads `unhealthy` can read so for another shard. A standby's entry of a `takeover`, running or refused,
   can be of an attempt from ahead of the stop, and its `entries.recovery.age_us` beside its report's stamp does not
-  settle that: the stamp is the higher of the host's clock and the host's last stamp (`Envelope::slot` in
-  `failover/report.rs`).
+  settle that: the stamp is the higher of the host's clock and the host's last stamp
+  (`Envelope::slot` in `failover/report.rs`).
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of
   step 3 as owner: that process holds the new keys. Where the slot of the service's process does not list
