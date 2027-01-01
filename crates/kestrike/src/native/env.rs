@@ -448,6 +448,10 @@ fn timers_ready(rc: i32) -> Result<(), i32> {
 const PROBE_LOG_LEVEL: &std::ffi::CStr =
     c"--log-level=pmd.net.ena.driver:info --log-level=bus.pci:info";
 
+/// What a line of a stop says of the driver's words where the initialization's log is the line of a lost log ([`LOST`]): the words are not known. A lost copy is no silence of the driver, and it says nothing of what the probe met.
+const WORDS_LOST: &str = "its words are not known: the native log's copy was refused its memory";
+
+/// The lines the driver wrote behind the bus's call of it for the device at `bdf`, up to the bus's next call, joined; that it wrote no line, where the log holds none there; and [`WORDS_LOST`] where the log holds no such line and holds the line of a lost log, so that a log whose copy was refused reads as unavailable and not as the driver's silence.
 pub(crate) fn probe_words(log: &str, bdf: &str) -> String {
     let device = format!("device: {bdf} ");
     let behind = log.lines().skip_while(|line| !line.contains(&device));
@@ -458,7 +462,9 @@ pub(crate) fn probe_words(log: &str, bdf: &str) -> String {
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
+    let lost = |line: &str| LOST.strip_suffix('\n') == Some(line);
     match words.is_empty() {
+        true if log.lines().any(lost) => WORDS_LOST.to_owned(),
         true => "it wrote no line".to_owned(),
         false => words.join(" | "),
     }

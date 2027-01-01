@@ -394,7 +394,16 @@ mod tests {
     /// grants, whose lift clears the count ahead of the flag: a request
     /// between the two stores reads the flag set and no grant left, and is
     /// refused.
-    #[cfg(all(debug_assertions, not(loom)))]
+    ///
+    /// The case runs in a child process, so its gate holds the operating
+    /// system and the pointer width of the module that runs such a child,
+    /// which this crate builds for 64-bit Linux alone.
+    #[cfg(all(
+        debug_assertions,
+        not(loom),
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
     #[test]
     fn a_lift_of_the_process_s_refusal_with_grants_left_refuses_no_allocation() {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

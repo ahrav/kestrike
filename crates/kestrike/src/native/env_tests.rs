@@ -1169,3 +1169,20 @@ fn the_words_of_a_failed_probe_are_the_lines_behind_its_call() {
     );
     assert_eq!(probe_words("", "0000:00:06.0"), "it wrote no line");
 }
+
+/// The words of a probe whose log was lost read as not known, and not as the driver's silence. A log whose copy the allocator refused is the one line of a lost log; a line of a stop that quoted it as "it wrote no line" would tell an operator that the driver said nothing, which the runbook reads as a fact of the probe. The expected text is written out here. The line of a lost log behind held text reads the same, and a log that holds the driver's lines for the device gives those lines, with the lost line beside them or not.
+///
+/// The case rejects a reading that takes the line of a lost log for a log with no line of the driver's.
+#[test]
+fn the_words_of_a_probe_whose_log_was_lost_are_not_known() {
+    let lost = "kestrike: the native log's copy was refused its memory: the log is lost\n";
+    let unknown = "its words are not known: the native log's copy was refused its memory";
+    assert_eq!(probe_words(lost, "0000:00:06.0"), unknown);
+    let behind_held = format!("EAL: a held line\n{lost}");
+    assert_eq!(probe_words(&behind_held, "0000:00:06.0"), unknown);
+    let said = "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:00:06.0 (socket 0)\n\
+                ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue\n";
+    let words = "ENA_DRIVER: ena_device_init(): Cannot initialize ENA admin queue";
+    assert_eq!(probe_words(said, "0000:00:06.0"), words);
+    assert_eq!(probe_words(&format!("{lost}{said}"), "0000:00:06.0"), words);
+}
