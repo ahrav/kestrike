@@ -258,7 +258,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_616,
+        histories: 6_622,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -284,7 +284,7 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
         other_row: 0,
         // 78 of these enter by the rule that an acknowledged invalidation which was sent
         // behind the activation excuses no omission: the check names the key model's row.
-        other_key_rule: 2_048,
+        other_key_rule: 2_084,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -882,12 +882,13 @@ fn the_account_against_the_definition_over_every_history_of_four_operations() {
         accounts.take(steps, &rows(steps).expect("a script"));
     });
     let registered = Accounts {
-        // By the rule on an invalidation sent behind the activation 715 more fail the check.
-        histories: 42_857,
+        // By the rule on an invalidation sent behind the activation 715 more fail the check, and
+        // 746 by the rules on damage that begins there and on a row unit that a restore read.
+        histories: 42_111,
         parted: 0,
         bound: 8_920,
         bound_parted: 0,
-        told: 66_777,
+        told: 65_283,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
@@ -908,11 +909,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
     }
     let registered = Accounts {
         // By the rule on an invalidation sent behind the activation 40 more fail the check.
-        histories: 2_021,
+        histories: 1_992,
         parted: 0,
         bound: 516,
         bound_parted: 0,
-        told: 5_103,
+        told: 5_016,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
