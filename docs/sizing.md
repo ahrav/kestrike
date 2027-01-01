@@ -315,8 +315,8 @@ that gets had each read once took 4 puts a turn on `nvme` and let none wait in
 a simulated device.
 
 A full volume on `nvme` or `ebs` first gives up an object that is older than its
-gets, where a filling of the volume brings 262,144 gets or more. An object's age
-is the count of puts since its own, and one get in 1,024 finds an object older
+gets, where a filling of the volume brings 262,144 hits or more. An object's age
+is the count of puts since its own, and about one hit in 1,024 finds an object older
 than the age that the volume keeps. So gets of the newest objects find them all
 while these are at most 95 in 100 of those that rest. In a simulation of 963,800
 objects of 4,096 bytes on `nvme`, with one put of a new object to 19 gets, gets
@@ -374,6 +374,15 @@ some of them to eviction, but for the newest objects above. In a simulation of
 was read all the time missed 2.2 of 100 gets and a set of 99 in 100 missed 3.5;
 at 89 in 100 and below it missed none. Size a volume so that what is read again
 and again stays below nine tenths of its objects.
+
+That share does not keep objects with few readers. The age takes an object also
+where gets still reach it. Objects whose puts lie spread over the ages of the
+volume and that together draw a small share of the gets can miss about once an
+object and filling on average. In a simulation of 20,000 objects with one put of
+a new object to 40 gets, one get in 50 asked one of 1,000 keys that lay 20 puts
+apart at the start, and the rest asked the newest 2,000. Of about 48,000 gets of
+the 1,000 keys over three fillings 2,936 missed, 6.1 of 100, and 125 without the
+age, 0.3 of 100. One run each; no device ran.
 
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
@@ -1114,8 +1123,14 @@ binding. So `kernel.numa_balancing` may stay as the image has it, and no
 `sysctl` is written for an owner. A start whose kernel refuses the policy
 says so in one line on standard error and serves under the policy it had.
 
-This page sizes a host's network interfaces and no bandwidth: no document
-states a figure for the network traffic of a role.
+This page sizes a host's network interfaces, and of its bandwidth one least
+figure: for each owner that is busy at the same time count 500,000,000 bytes a
+second, 4 Gbit, of the outbound rate that the host sustains and not of its peak.
+That figure is no forecast of an owner's traffic. An owner caps its rate only
+behind a rise of its interface's count of exceeded allowance between two
+readings less than a second apart; from there it lowers the cap by steps, and
+never below that figure (`Shaper::FLOOR` in `crates/kestrike/src/net/pace.rs`).
+No document states the whole network traffic of a role.
 
 ## What a client reaches
 

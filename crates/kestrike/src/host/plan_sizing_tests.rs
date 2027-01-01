@@ -2396,10 +2396,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          each on a simulated device.",
     );
     page.states(&format!(
-        "where a filling of the volume brings {} gets or more",
+        "where a filling of the volume brings {} hits or more",
         grouped(crate::storage::FOLLOWED)
     ));
-    page.states("one get in 1,024 finds an object older than the age that the volume keeps");
+    page.states("about one hit in 1,024 finds an object older than the age that the volume keeps");
+    page.states(
+        "In a simulation of 20,000 objects with one put of a new object to 40 gets, one get in 50 asked one of 1,000 \
+         keys that lay 20 puts apart at the start, and the rest asked the newest 2,000. Of about 48,000 gets of the \
+         1,000 keys over three fillings 2,936 missed, 6.1 of 100, and 125 without the age, 0.3 of 100.",
+    );
+    assert!(document("src/net/pace.rs").contains("pub const FLOOR: u64 = 500_000_000;"));
+    page.states(
+        "for each owner that is busy at the same time count 500,000,000 bytes a second, 4 Gbit, of the outbound rate",
+    );
     page.states("In a simulation of 963,800 objects of 4,096 bytes on `nvme`");
     page.states(
         "In a simulation of 54,075 objects a list of 90 in 100 missed none at 5 gets a put",
