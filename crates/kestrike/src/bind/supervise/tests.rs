@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::authority_tests::{private, states};
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
-use super::super::held_directory::PINNED;
+use super::super::held_directory::{HeldDirectory, PINNED};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
@@ -1865,6 +1865,324 @@ fn the_record_s_name_opens_as_a_regular_file_of_the_state_directory_alone() {
                 b"kept\n",
                 "the file a link and a second name led to"
             );
+        },
+    );
+}
+
+/// One supervision over `stage` with no stop asked, whose child prints an open line and ends with 9, the
+/// code the cases' table reads as the volume's last end: a supervision that starts a child ends by itself
+/// behind that child, with the child's lines in the record and its open line in the open file. Returns how
+/// the supervision ended and how many starts asked for their words.
+fn supervised_to_its_last_end(stage: &Stage) -> (Result<Stopped, Failed>, usize) {
+    let (stop, cell, asked) = (AtomicBool::new(false), StatusCell::default(), Cell::new(0));
+    let words = |incarnation: Incarnation, _: Option<Ended>, _: bool, _: RawFd| {
+        asked.set(asked.get() + 1);
+        let incarnation = incarnation.get();
+        let act = format!(
+            "echo 'open volume=vol-0a incarnation={incarnation} opened-cold tenure=1.1'; exit 9"
+        );
+        ["-c", act.as_str()].map(OsString::from).to_vec()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: stage.volume(),
+        instance: instance(),
+        program: Program {
+            path: Path::new("/bin/sh"),
+            words: &words,
+            exited: &exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        cell: &cell,
+        ranges: &[],
+        stop: &stop,
+        err: &mut err,
+    });
+    (ended, asked.get())
+}
+
+/// The names of the entries of `stage`'s state directory, sorted.
+fn entries(stage: &Stage) -> Vec<OsString> {
+    let entries = fs::read_dir(&stage.state).unwrap();
+    let mut names: Vec<OsString> = entries.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    names
+}
+
+/// The line a start ends on over an entry `name` that is no file of a supervisor (RECORD-TOLD).
+fn other_file(name: &str) -> String {
+    format!(
+        "the entry {name:?} of the state directory is no file of a supervisor by its first line, and a \
+         start appends to and replaces its own files alone; nothing is made or changed"
+    )
+}
+
+/// A supervisor appends to its own record alone (RECORD-TOLD). Over a file under the record's name that is
+/// no record, a start turns back ahead of its first child with a line that names the entry, the file keeps
+/// its bytes and the state directory gains no entry. The four files are an operator's text, a line that
+/// opens with a kind's word and holds no field, a line of a record's form whose incarnation is no number,
+/// and one whose first word only begins with a kind. A start that read nothing of the file would start a
+/// child and append that child's lines to it; a rule that read the first word alone would take the second
+/// file, one that held the fields to no form the third, and one that matched a kind as the word's
+/// beginning the fourth.
+#[test]
+fn a_start_over_a_file_under_the_record_s_name_that_is_no_record_turns_back_and_the_file_keeps_its_bytes()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_start_over_a_file_under_the_record_s_name_that_is_no_record_turns_back_and_the_file_keeps_its_bytes",
+        CHILD_DEADLINE,
+        || {
+            let others: [&[u8]; 4] = [
+                b"the operator's notes on this host\n",
+                b"start of the ledger\n",
+                b"end volume=vol-0a incarnation=one at_us=5 exit=0 label=stopped\n",
+                b"ended volume=vol-0a incarnation=1 at_us=5 exit=0 label=stopped\n",
+            ];
+            for other in others {
+                let stage = Stage::new("supervise-other-record");
+                let named = stage.state.join(RECORD_NAME);
+                fs::write(&named, other).unwrap();
+                let (ended, asked) = supervised_to_its_last_end(&stage);
+                let shown = String::from_utf8_lossy(other);
+                assert_eq!(
+                    String::from_utf8_lossy(&fs::read(&named).unwrap()),
+                    shown,
+                    "the bytes are as they were"
+                );
+                let Err(Failed::Record(refused)) = ended else {
+                    panic!("a start over {shown:?}: {ended:?}");
+                };
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{shown:?}");
+                assert_eq!(refused.to_string(), other_file(RECORD_NAME), "{shown:?}");
+                assert_eq!(
+                    asked, 0,
+                    "{shown:?}: a start that turned back starts no child"
+                );
+                assert_eq!(
+                    entries(&stage),
+                    [RECORD_NAME],
+                    "{shown:?}: no entry is made"
+                );
+            }
+        },
+    );
+}
+
+/// The supervisor replaces no file under the open file's name that it did not make (RECORD-TOLD). Over a
+/// file there that does not begin with the open line's tag, over one that holds a second line behind an
+/// open line, and over a link, a start turns back ahead of its first child with a line that names the
+/// entry: the entry stands as it stood, no record is made, and the file a link names keeps its bytes. A
+/// start that judged the record's name alone would start a child, whose open line replaces the entry by a
+/// rename; one that judged the open file behind the record's create would leave a record; and a rule that
+/// read the tag alone would take the file of two lines.
+#[test]
+fn a_start_over_a_file_under_the_open_file_s_name_that_is_none_turns_back_ahead_of_its_first_child()
+{
+    exact_child::run(
+        "bind::supervise::tests::a_start_over_a_file_under_the_open_file_s_name_that_is_none_turns_back_ahead_of_its_first_child",
+        CHILD_DEADLINE,
+        || {
+            let others: [&[u8]; 2] = [
+                b"the open items of this host\n",
+                b"open volume=vol-0a incarnation=1 opened-cold tenure=1.1\nand a line behind it\n",
+            ];
+            for other in others {
+                let stage = Stage::new("supervise-other-open");
+                let named = stage.state.join(OPEN_NAME);
+                fs::write(&named, other).unwrap();
+                let (ended, asked) = supervised_to_its_last_end(&stage);
+                let shown = String::from_utf8_lossy(other);
+                assert_eq!(
+                    String::from_utf8_lossy(&fs::read(&named).unwrap()),
+                    shown,
+                    "the bytes are as they were"
+                );
+                let Err(Failed::Record(refused)) = ended else {
+                    panic!("a start over {shown:?}: {ended:?}");
+                };
+                assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{shown:?}");
+                assert_eq!(refused.to_string(), other_file(OPEN_NAME), "{shown:?}");
+                assert_eq!(
+                    asked, 0,
+                    "{shown:?}: a start that turned back starts no child"
+                );
+                assert_eq!(entries(&stage), [OPEN_NAME], "{shown:?}: no record is made");
+            }
+            let stage = Stage::new("supervise-linked-open");
+            let (named, elsewhere) = (stage.state.join(OPEN_NAME), stage.dir.join("elsewhere"));
+            fs::write(&elsewhere, b"kept\n").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &named).unwrap();
+            let (ended, asked) = supervised_to_its_last_end(&stage);
+            assert_eq!(
+                fs::read_link(&named).ok().as_ref(),
+                Some(&elsewhere),
+                "the link stands"
+            );
+            assert_eq!(fs::read(&elsewhere).unwrap(), b"kept\n");
+            let Err(Failed::Record(refused)) = ended else {
+                panic!("a start over a link: {ended:?}");
+            };
+            let told = refused.to_string();
+            let entry = "the entry \"open\" of the state directory: ";
+            assert!(told.starts_with(entry), "{told}");
+            assert_eq!(asked, 0, "a start that turned back starts no child");
+            assert_eq!(entries(&stage), [OPEN_NAME], "no record is made");
+        },
+    );
+}
+
+/// A reset empties no file under either of the two names that is no file of a supervisor (RECORD-TOLD):
+/// with an operator's text under the record's name beside an open file, and then under the open file's
+/// name beside a record, the reset's look refuses the entry by its name and neither file is emptied, the
+/// supervisor's own beside the other among them. The look and the emptying are called as a reset calls
+/// them, less the store's removals between the two, which a refusal of the look returns ahead of. A look
+/// that read nothing of the files would hand both to the emptying, and one that emptied each file as it
+/// judged it would empty the record ahead of its refusal of the open file.
+#[test]
+fn a_reset_over_a_file_under_either_name_that_is_no_file_of_a_supervisor_turns_back_and_empties_neither()
+ {
+    let record = "start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none \
+                  executable-sha256=unread command=owner run\n";
+    let open = "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n";
+    let other = "the operator's notes on this host\n";
+    for (name, stood) in [(RECORD_NAME, [other, open]), (OPEN_NAME, [record, other])] {
+        let stage = Stage::new("supervise-reset-other");
+        let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));
+        fs::write(&files[0], stood[0]).unwrap();
+        fs::write(&files[1], stood[1]).unwrap();
+        let state = HeldDirectory::open(&stage.state).unwrap();
+        let ended = reset_files(&state, &[]).and_then(emptied_in_place);
+        assert_eq!(
+            files
+                .each_ref()
+                .map(|file| fs::read_to_string(file).unwrap()),
+            stood,
+            "another file under {name:?}: neither file is emptied"
+        );
+        let refused = format!(
+            "supervisor's records: the entry {name:?} of the state directory is no file of a supervisor \
+             by its first line, and a reset empties records alone; nothing is removed"
+        );
+        assert_eq!(ended, Err(refused));
+    }
+}
+
+/// A supervisor's own record opens, takes its next line and is emptied by a reset in each form it can
+/// stand in (RECORD-TOLD), and so does its open file. The rows are the forms a record opens with: no
+/// byte; a part of a first line, as a first write that was cut leaves it; such a part that a later line
+/// closed by a carriage return and a line feed; that close alone, ahead of the line that a supervisor
+/// wrote behind a reset that emptied a record which ended in a part; a close whose own write was cut
+/// behind its carriage return and closed again; a beginning of a line that a line feed alone closed, which
+/// no supervisor writes and the rule takes; a `start` line of an earlier build, which holds no
+/// digest; a first byte of zero, as a record reads behind a loss of power; a whole first line of each of
+/// the six kinds; and an open file of one line, one of the longest line the shell takes, and one that a
+/// reset emptied. Over each row the record opens, its next line stands behind the bytes, closed first
+/// where they end in a part; the reset's look takes both files and the emptying leaves no byte in
+/// either; and the emptied record opens again and takes a line at its start. A rule that asked a whole
+/// first line of a record, a byte, a digest, a carriage return ahead of a beginning's line feed or one
+/// carriage return at most, that passed no zero byte, that left a kind out or that held an open file to
+/// fewer bytes than the shell writes would refuse a row, and the supervisor of that record would not
+/// start.
+#[test]
+fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stand_in() {
+    exact_child::run(
+        "bind::supervise::tests::a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stand_in",
+        CHILD_DEADLINE,
+        || {
+            let part = "start volume=vol-0a incarn";
+            let end = "end volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n";
+            let open = "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n";
+            let mut longest = format!("open {}", "x".repeat(4091));
+            longest.push('\n');
+            assert_eq!(longest.len(), 4097);
+            let rows: [(&str, String, Option<&str>); 17] = [
+                ("no byte", String::new(), None),
+                ("a part of a first line", part.to_owned(), None),
+                ("a part that a line closed", format!("{part}\r\n{end}"), None),
+                ("the close of a part behind a reset", format!("\r\n{end}"), None),
+                ("a close cut behind its carriage return", format!("{part}\r\r\n{end}"), None),
+                (
+                    "a beginning that a line feed closed",
+                    "start volume=vol-0a\n".to_owned(),
+                    None,
+                ),
+                (
+                    "a start line with no digest",
+                    "start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none command=owner run\n"
+                        .to_owned(),
+                    None,
+                ),
+                ("a first byte of zero", "\0".repeat(64), None),
+                (
+                    "a start line",
+                    "start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none \
+                     executable-sha256=unread command=owner run\n"
+                        .to_owned(),
+                    None,
+                ),
+                (
+                    "a status line",
+                    "status volume=vol-0a incarnation=1 at_us=5 phase=Serving\n".to_owned(),
+                    None,
+                ),
+                (
+                    "a counts line",
+                    "counts volume=vol-0a incarnation=1 at_us=5 reports_late=none\n".to_owned(),
+                    None,
+                ),
+                ("an end line", end.to_owned(), None),
+                (
+                    "a line line",
+                    "line volume=vol-0a incarnation=1 at_us=5 text=registrant volume=vol-0a key=7\n"
+                        .to_owned(),
+                    None,
+                ),
+                (
+                    "a cut line",
+                    "cut volume=vol-0a incarnation=1 at_us=5 bound=1048576\n".to_owned(),
+                    None,
+                ),
+                ("an open file of one line", end.to_owned(), Some(open)),
+                ("an open file of the longest line", end.to_owned(), Some(longest.as_str())),
+                ("an open file that a reset emptied", end.to_owned(), Some("")),
+            ];
+            let volume = VolumeId::new("vol-0a").unwrap();
+            let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+            for (name, stood, open) in rows {
+                let stage = Stage::new("supervise-own-record");
+                let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));
+                fs::write(&files[0], &stood).unwrap();
+                if let Some(open) = open {
+                    fs::write(&files[1], open).unwrap();
+                }
+                let mut record = record_of(&stage, volume);
+                record.line(run(2), 9, b"the next line").unwrap();
+                let close = match stood.as_bytes().last() {
+                    None | Some(b'\n') => "",
+                    Some(_) => "\r\n",
+                };
+                let next = "line volume=vol-0a incarnation=2 at_us=9 text=the next line\n";
+                assert_eq!(
+                    fs::read_to_string(&files[0]).unwrap(),
+                    format!("{stood}{close}{next}"),
+                    "{name}: the next line"
+                );
+                let emptied = reset_files(record.state(), &[]).and_then(emptied_in_place);
+                assert_eq!(emptied, Ok(()), "{name}");
+                let held = files.each_ref().map(|file| fs::read(file).ok());
+                let none = open.map(|_| Vec::new());
+                assert_eq!(held, [Some(Vec::new()), none], "{name}: the emptying");
+                drop(record);
+                let mut record = record_of(&stage, volume);
+                record.line(run(3), 11, b"a line behind the reset").unwrap();
+                assert_eq!(
+                    fs::read_to_string(&files[0]).unwrap(),
+                    "line volume=vol-0a incarnation=3 at_us=11 text=a line behind the reset\n",
+                    "{name}: an emptied record"
+                );
+            }
         },
     );
 }

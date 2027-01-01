@@ -1252,7 +1252,8 @@ impl Provision {
     /// compared with are those files' for the whole reset. Behind the removals it empties, in place, the
     /// supervisor's record and the open file of the state directory where they stand
     /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of the two is held to a
-    /// regular file with one link that is neither the configuration nor the key file under another name, so
+    /// regular file with one link that is neither the configuration nor the key file under another name
+    /// and that is a supervisor's by its first line (RECORD-TOLD of `bind::supervise::record`), so
     /// a refusal there removes and empties nothing. The reset takes no lock of a supervisor, which is the
     /// state directory's: it runs under the owner lock, so with no owner over the directory.
     /// Where the configuration names several owners it takes each owner's lock behind `lock`, in the owners' order,
@@ -1264,8 +1265,9 @@ impl Provision {
     ///
     /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed; a
     /// configuration that does not stand at its
-    /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
-    /// is no regular file, has more than one link or is a kept file under another name, with nothing
+    /// path, or a kept file that cannot be read, with nothing removed; an entry under the name of one of
+    /// the supervisor's two record files that is no regular file, has more than one link, is a kept file
+    /// under another name or is no file of a supervisor by its first line, with nothing
     /// removed; then the failures of [`emptied_with`], and behind them a record file that did not empty.
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;

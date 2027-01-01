@@ -26,6 +26,10 @@
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where that entry is the
 //!   status's own and holds one (`Agent::own_entry` of `host::agent`). Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
+//! - `counts`: `reports_late=`, the count of that name that the child's newest status stated in its own
+//!   volume entry, or `none` where no status of the child stated one, and for an owner of several that
+//!   share a drive `shard=`, that owner's shard. The shell writes one such line for each owner behind a
+//!   child's end, ahead of the `end` line.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
@@ -36,8 +40,34 @@
 //!   count of bytes. What stood in the stream behind it is in neither file, and that is nothing where the
 //!   child left exactly the bound.
 //!
+//! [`KINDS`] is the one list of those six kinds: the writer holds each line's word to it, and the rule
+//! that tells a record reads a first line against it (RECORD-TOLD).
+//!
 //! Invariants owned by this module:
 //!
+//! - RECORD-TOLD: a supervisor appends to its own record alone, and neither its start nor a reset changes
+//!   another file that stands under the record's name or the open file's. [`Record::open`], which judges
+//!   the open file ahead of the record's create and the record ahead of its first append, and
+//!   [`reset_files`], ahead of a reset's first removal, each read the first bytes of the file under
+//!   either name, by one bounded read, and refuse the entry by its name where they are not a
+//!   supervisor's ([`a_record`], [`an_open_file`]). An operator moves such a file away. A record is told
+//!   by its first line: the bytes up to the first line feed, less the carriage returns that close a part
+//!   (LINES-WHOLE), are a beginning of a record's line, which is a kind of [`KINDS`] and then, each
+//!   behind one space, `volume=` with a name and `incarnation=` and `at_us=` with decimal digits. The
+//!   rule ends at those three fields, so a `start` line of an earlier build, which holds no digest,
+//!   passes. It takes each beginning of such a line, since a true record opens with one in four ways: a
+//!   file of no byte is a new record or one that a reset emptied; a part with no line feed is a first
+//!   write that was cut; a part closed by a carriage return is one that a later line closed, and by two
+//!   where the close's own write was cut behind its carriage return; and a carriage return alone is the
+//!   close of a part that a reset emptied. A file whose first byte is zero passes as well: the record is
+//!   written with no sync, so behind a loss of power its first bytes can read as zeros, and a supervisor
+//!   has to start over such a record. The open file is told as OPEN-WHOLE and a reset leave it: it holds
+//!   no byte, or it begins with the open line's tag and holds no byte behind its first line feed. The
+//!   rule errs to the side of taking a file, since a true record that it refused would keep its
+//!   supervisor from starting. So it does not show every other file: a file of another maker that opens
+//!   as a record's line does, one that opens with a beginning of such a line, of one or two letters that
+//!   begin a kind among them, whether a line feed closes that beginning or the file ends in it, and one
+//!   whose first byte is zero are each taken as a record, appended to and emptied.
 //! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on a descriptor of the state directory it
 //!   holds, ahead of the record's create, and keeps it for the record's life, so a second supervisor of the
 //!   same state directory is refused there, ahead of its first child and of any record of its own, and the
@@ -63,8 +93,10 @@
 //! - HELD-STATE: [`Record::open`] holds the state directory by a descriptor: the record's file, the open
 //!   file and its staging name resolve in it, whatever its path names by then, and the record's file is
 //!   opened as each record of a held directory is, pinned and regular (`HeldDirectory::regular_placed`),
-//!   refused where it has more than one link, since the record is appended to in place, and then set to
-//!   append.
+//!   refused where it has more than one link, since the record is appended to in place, refused where its
+//!   first line is no record's (RECORD-TOLD), and then set to append. An open file that stands is opened
+//!   the same way, to read, and refused where it is no open file of a supervisor, ahead of the record's
+//!   create: a start that turns back over either entry has made and changed nothing.
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
@@ -73,7 +105,8 @@
 //!   and what each write took since, and [`Record::emptied`] reads the file's length through the append
 //!   descriptor and answers once where the file is shorter than that. The record has one writer
 //!   (ONE-SUPERVISOR), so a shorter file is one that another hand cut. The one code of the tree that
-//!   does is a reset's emptying ([`emptied_in_place`]), behind the store's removals; every other cut of
+//!   does is a reset's emptying ([`emptied_in_place`]), behind the store's removals, which empties the
+//!   file under the record's name only where it reads as a record (RECORD-TOLD); every other cut of
 //!   the file while its supervisor holds it answers the same, a rotation that copies and truncates among
 //!   them. The length is kept by
 //!   count and not read behind an append, so a line appended behind the emptying hides nothing: the file
@@ -85,9 +118,10 @@
 //!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
-//! and nothing of it is read back into a start: of its record the supervisor reads the last byte, once,
-//! at its open, to tell a line that was cut (`unterminated`), and the file's length, there and ahead of
-//! its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
+//! and nothing of it is read back into a start: of its record the supervisor reads the first line's
+//! three fields at most, once, at its open, to tell its record from another file (RECORD-TOLD), the last
+//! byte, once, at its open, to tell a line that was cut (`unterminated`), and the file's length, there and
+//! ahead of its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
 //! where both lines are of one boot. The record grows by its lines until a reset of the state directory
@@ -106,8 +140,10 @@ use std::path::Path;
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
+use super::child::LINE_BYTES;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
+use crate::host::incarnation::OPEN;
 use crate::host::link::Incarnation;
 use crate::net::ownership::Shard;
 use crate::version::DIGEST;
@@ -116,6 +152,16 @@ use crate::version::DIGEST;
 pub const RECORD_NAME: &str = "supervisor";
 /// The name of the open file in the state directory.
 pub const OPEN_NAME: &str = "open";
+
+/// The kinds of a record's line, each by the word its lines open with: the one list of them. The writer
+/// holds each line's word to it ([`Record::append`]) and [`a_record`] reads a first line against it, so
+/// a kind that the writer gains is one that the rule passes (RECORD-TOLD).
+const KINDS: [&str; 6] = ["start", "status", "counts", "end", "line", "cut"];
+
+/// The most bytes a record's line holds through its three fields and the space behind them: a kind's
+/// word of six letters, a volume's name of 21 bytes, two numbers of 20 digits each, the three fields'
+/// names and four spaces. It bounds the read that tells a record (RECORD-TOLD).
+const HEAD: usize = 96;
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
 /// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).
@@ -191,15 +237,22 @@ impl Record {
     /// The record of `state` for the supervisor of `volume`, under an exclusive lock on the state directory
     /// that this value holds for its life (ONE-SUPERVISOR), with the record's file created where it is
     /// absent (HELD-STATE); or `None` where another process holds that lock, a supervisor of the same
-    /// directory, in which case nothing is made.
+    /// directory, in which case nothing is made. Under the lock the open file, where it stands, and then
+    /// the record's file are each held to a supervisor's own (RECORD-TOLD): the open file ahead of the
+    /// record's create, and the record ahead of its first append, so over another file under either name
+    /// the open ends with an error that names the entry, and has made and changed nothing.
     ///
     /// # Errors
     ///
     /// The error of the directory's two opens and of the lock, other than that another process holds it;
-    /// the error of the create, other than for an entry that stands; each
+    /// for an open file that stands, each refusal of `HeldDirectory::regular_placed`, as for a link, a
+    /// directory or a FIFO at that name, in a text that names the entry, the error of its read, and
+    /// `InvalidData` for an open file that is no supervisor's; the error of the create, other
+    /// than for an entry that stands; each
     /// refusal of `HeldDirectory::regular_placed`, as for a link, a directory or a FIFO at the record's
-    /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; and
-    /// the error of [`unterminated`].
+    /// name; `InvalidData` for a record whose file has more than one link; the error of the record's read
+    /// and `InvalidData` for a file at the record's name that is no supervisor's record; the error of
+    /// [`appending`]; and the error of [`unterminated`].
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Option<Self>> {
         let state = HeldDirectory::open(state)?;
         let locked = state.readable()?;
@@ -207,6 +260,24 @@ impl Record {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        }
+        let other = |name: &str| {
+            let other = format!(
+                "the entry {name:?} of the state directory is no file of a supervisor by its first line, \
+                 and a start appends to and replaces its own files alone; nothing is made or changed"
+            );
+            io::Error::new(io::ErrorKind::InvalidData, other)
+        };
+        // RECORD-TOLD: the open file is judged ahead of the record's create, so a start that turns back
+        // over it has made no record.
+        match state.regular_placed(OsStr::new(OPEN_NAME), false) {
+            Ok(open) if an_open_file(&open)? => {}
+            Ok(_) => return Err(other(OPEN_NAME)),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let unopened = format!("the entry {OPEN_NAME:?} of the state directory: {error}");
+                return Err(io::Error::new(error.kind(), unopened));
+            }
         }
         let name = OsStr::new(RECORD_NAME);
         // The record is made only where none stands, by a create that fails where an entry stands by then.
@@ -220,6 +291,9 @@ impl Record {
         if file.metadata()?.nlink() != 1 {
             let linked = "the supervisor's record has more than one link";
             return Err(io::Error::new(io::ErrorKind::InvalidData, linked));
+        }
+        if !a_record(&file)? {
+            return Err(other(RECORD_NAME));
         }
         appending(&file)?;
         let torn = unterminated(&file)?;
@@ -252,6 +326,11 @@ impl Record {
     /// carries (LINES-WHOLE). Each line feed and carriage return of `fields` is written as a space, so a
     /// line holds one line.
     ///
+    /// # Panics
+    ///
+    /// Where `kind` is no word of [`KINDS`]: each caller is a method of this type that names a listed
+    /// kind, and a line of another word would open a record that the next start refuses (RECORD-TOLD).
+    ///
     /// # Errors
     ///
     /// The error of the write, which took nothing, or `WriteZero` for a write that took a part of the line
@@ -263,6 +342,7 @@ impl Record {
         at_us: u64,
         fields: &[u8],
     ) -> io::Result<()> {
+        assert!(KINDS.contains(&kind), "the kind {kind:?} is not listed");
         let (volume, incarnation) = (self.volume.as_str(), incarnation.get());
         let mut line = Vec::with_capacity(96 + fields.len());
         if self.torn {
@@ -468,6 +548,88 @@ fn unterminated(file: &File) -> io::Result<bool> {
     Ok(read == 1 && byte[0] != b'\n')
 }
 
+/// The first bytes of `file`, `bound` of them at most, by one read at the file's start.
+///
+/// # Errors
+///
+/// The error of the read.
+fn head(file: &File, bound: usize) -> io::Result<Vec<u8>> {
+    let mut head = vec![0; bound];
+    let read = file.read_at(&mut head, 0)?;
+    head.truncate(read);
+    Ok(head)
+}
+
+/// What stands of `line` behind `word`, where `line` begins with `word` or is a beginning of it, which
+/// leaves nothing.
+fn behind<'l>(line: &'l [u8], word: &[u8]) -> Option<&'l [u8]> {
+    let shared = line.len().min(word.len());
+    (line[..shared] == word[..shared]).then(|| &line[shared..])
+}
+
+/// Whether `line` is a beginning of a record's line of `kind`: the kind's word and then, each behind one
+/// space, `volume=` with a name, which holds no space, and `incarnation=` and `at_us=` with decimal
+/// digits, to a space behind the last; or any shorter beginning of that (RECORD-TOLD).
+fn begins(line: &[u8], kind: &str) -> bool {
+    type Form = fn(&u8) -> bool;
+    let (name, digit): (Form, Form) = (|byte| *byte != b' ', u8::is_ascii_digit);
+    let fields: [(&[u8], Form); 3] = [
+        (b" volume=", name),
+        (b" incarnation=", digit),
+        (b" at_us=", digit),
+    ];
+    let Some(mut rest) = behind(line, kind.as_bytes()) else {
+        return false;
+    };
+    for (field, form) in fields {
+        let Some(value) = behind(rest, field) else {
+            return false;
+        };
+        let held = value.iter().take_while(|byte| form(byte)).count();
+        if held == 0 && !value.is_empty() {
+            return false;
+        }
+        rest = &value[held..];
+    }
+    rest.first().is_none_or(|byte| *byte == b' ')
+}
+
+/// Whether `file`, which stands under the record's name, is a supervisor's record by its first line
+/// (RECORD-TOLD): it holds no byte, its first byte is zero, or its bytes up to the first line feed, less
+/// the carriage returns that close a part, are a beginning of a record's line of one of [`KINDS`]. The
+/// one read takes [`HEAD`] bytes, which hold the three fields of every line.
+///
+/// # Errors
+///
+/// The error of the read.
+fn a_record(file: &File) -> io::Result<bool> {
+    let head = head(file, HEAD)?;
+    if head.first().is_none_or(|first| *first == 0) {
+        return Ok(true);
+    }
+    let mut line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    while let [part @ .., b'\r'] = line {
+        line = part;
+    }
+    Ok(KINDS.iter().any(|kind| begins(line, kind)))
+}
+
+/// Whether `file`, which stands under the open file's name, is a supervisor's open file (RECORD-TOLD): it
+/// holds no byte, as behind a reset, or it begins with the open line's tag and holds no byte behind its
+/// first line feed. The one read takes a byte more than an open file holds, the line's bound and its line
+/// feed (OPEN-WHOLE), so it reads a supervisor's open file whole; a longer file's line that it does not
+/// read to a line feed passes.
+///
+/// # Errors
+///
+/// The error of the read.
+fn an_open_file(file: &File) -> io::Result<bool> {
+    let head = head(file, LINE_BYTES + 2)?;
+    let feed = head.iter().position(|byte| *byte == b'\n');
+    let one = feed.is_none_or(|feed| feed + 1 == head.len());
+    Ok(head.is_empty() || head.starts_with(OPEN.as_bytes()) && one)
+}
+
 /// Sets `file`, the record's descriptor as [`HeldDirectory::regular_placed`] opened it, to append: each write
 /// then goes to the file's end as it stands at that write (LINES-WHOLE), also behind a reset that emptied the
 /// file in place. The one `fcntl` sets the status
@@ -495,7 +657,9 @@ fn appending(file: &File) -> io::Result<()> {
 /// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
 /// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
 /// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
-/// which is the file [`emptied_in_place`] empties.
+/// which is the file [`emptied_in_place`] empties, and the first bytes that tell a supervisor's file from
+/// another are read through the same descriptor (RECORD-TOLD). Both names are judged ahead of the
+/// return, so a reset that is refused over one of them has emptied neither.
 ///
 /// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
 /// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
@@ -507,14 +671,17 @@ fn appending(file: &File) -> io::Result<()> {
 /// # Errors
 ///
 /// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
-/// be read or opened, that is no regular file, that is a file of `kept` under another name, or that has
-/// more than one link, since a second name of a file that is emptied in place would lose its bytes.
+/// be read or opened, that is no regular file, that is a file of `kept` under another name, that has
+/// more than one link, since a second name of a file that is emptied in place would lose its bytes, or
+/// that is no file of a supervisor by its first line, since a reset empties records alone.
 pub(crate) fn reset_files(
     state: &HeldDirectory,
     kept: &[((u64, u64), &str)],
 ) -> Result<Vec<(&'static str, File)>, String> {
+    type Told = fn(&File) -> io::Result<bool>;
+    let files: [(&str, Told); 2] = [(RECORD_NAME, a_record), (OPEN_NAME, an_open_file)];
     let mut records = Vec::new();
-    for name in [RECORD_NAME, OPEN_NAME] {
+    for (name, told) in files {
         let unread = |error: io::Error| {
             format!(
                 "supervisor's records: the entry {name:?} cannot be read, and nothing is removed: {error}"
@@ -548,6 +715,12 @@ pub(crate) fn reset_files(
             return Err(format!(
                 "supervisor's records: the entry {name:?} of the state directory has more than one link, and \
                  a reset empties it in place; nothing is removed"
+            ));
+        }
+        if !told(&file).map_err(unread)? {
+            return Err(format!(
+                "supervisor's records: the entry {name:?} of the state directory is no file of a supervisor \
+                 by its first line, and a reset empties records alone; nothing is removed"
             ));
         }
         records.push((name, file));

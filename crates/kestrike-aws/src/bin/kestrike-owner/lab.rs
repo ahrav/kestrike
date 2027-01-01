@@ -33,6 +33,11 @@
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
 //!   removed, and so is an entry the reset would remove that is the configuration or the key file under
 //!   another name, by its device and inode.
+//!   A file under the name of the supervisor's record or of the open file is emptied only where it is a
+//!   supervisor's by its first line: for the record a line of one of its six kinds, or the part of one
+//!   that a cut write leaves, and for the open file one open line. Over another file under either name
+//!   the reset is refused with nothing removed and nothing emptied, and its operator moves that file
+//!   away; a file that begins as a record does, or whose first byte is zero, is taken as a record.
 //!   Over the root of a drive that several owners share it takes each owner's lock behind the root's and removes the
 //!   local records of each `owner.<k>` as well.
 //!   It runs at the start of a lab cycle
