@@ -56,7 +56,7 @@ use super::super::super::recovery::suffix_tests::take;
 use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
-use super::super::super::volume_fixture::{Device, arena_with, read_back};
+use super::super::super::volume_fixture::{Device, ample_io, arena_with, read_back};
 use super::super::super::{
     AllocationId, BeginError, CacheVersion, HeaderMismatch, IO_UNIT, MetadataOutcome, ReadStatus,
     ReserveError, SlotState, Storage,
@@ -279,6 +279,29 @@ fn first_write_returns_the_block_s_own_write_behind_a_busy_refusal() {
         [(token, (DELTA + head) * IO_UNIT as u64)],
         "the token names the one write accepted behind the call, at the block's own unit"
     );
+}
+
+/// While a block's write is at the device, the device accepts a fill's write at another place, which is then the
+/// capture's last. The token stays that of the block's own write.
+#[test]
+fn first_write_returns_the_block_s_own_write_ahead_of_a_later_one_at_another_place() {
+    use super::super::super::publication_tests::reserved;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    let own = first_write(&mut dev, head).expect("the block's write is submitted");
+    dev.control.hold(own);
+    let payload = bytes(&key(2), &[2; 40]);
+    let mut fill = reserved(&storage, &key(2), &[2; 40]).expect("a fill");
+    let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+    assert_eq!(taken, Ok(payload.len()));
+    let writes = submitted(&dev.control, Operation::Write);
+    let unit = (DELTA + head) * IO_UNIT as u64;
+    assert!(
+        matches!(writes[..], [.., (token, start), (_, later)] if token == own && start == unit && later != unit),
+        "premise: the device accepted the fill's write behind the block's, at another place"
+    );
+    assert_eq!(first_write(&mut dev, head), Some(own));
 }
 
 /// A block's first write fails, and the device accepts its second at the same unit behind the capture's bound. The
