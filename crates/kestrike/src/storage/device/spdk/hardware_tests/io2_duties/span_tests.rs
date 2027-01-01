@@ -305,7 +305,7 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
         let printed = span.lines("io2", judged).map(drop);
         assert_eq!(printed, Err(word), "{span:?}");
         let stated = span.json("io2", None, Some(&Ok(judged.to_vec())));
-        let withheld = ["printed", "withheld", "why", "relayed"].map(|member| &stated[member]);
+        let withheld = ["selected", "withheld", "why", "relayed"].map(|member| &stated[member]);
         assert_eq!(json!(withheld), json!([false, word, why, null]), "{span:?}");
         let counts = &span.counts;
         for (member, count) in [
@@ -345,7 +345,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     let expected = json!({
         "spans": [{
             "target": "io2.hit-latency-p99-duties-capture",
-            "printed": true,
+            "selected": true,
             "withheld": null,
             "why": null,
             "samples_sha256": "ab12",

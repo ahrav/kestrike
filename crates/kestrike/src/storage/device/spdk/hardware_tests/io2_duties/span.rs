@@ -168,13 +168,16 @@ impl Spanned {
         })
     }
 
-    /// The span's member of `RECORD`: its row's id with whether the row was printed and the word of why not, the digest of
+    /// The span's member of `RECORD`: its row's id with whether the row was selected for print and the word of why not,
+    /// the digest of
     /// its samples file with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
-    /// measure whose line was relayed with that line, its share with what bounds it, its requests by their ends, the load
+    /// measure whose line the run took from the judge's output, with that line, its share with what bounds it, its requests
+    /// by their ends, the load
     /// ahead of it, and the owner's report at both of its ends. A span with no bound states what its reads show, and no
     /// share. It holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave,
     /// its lines or the text of its refusal, and none where no judge ran. The counts stand here whatever kept the row
-    /// back.
+    /// back. `selected` says that the span stands and the judge gave its row's line, so that the run chose to print it. The
+    /// record is written ahead of its own seal and of every line's delivery, and says nothing of either.
     ///
     /// `samples_sha256` is stated as the caller hands it. The caller takes it from the copy that the judge read, and nothing
     /// here compares the two.
@@ -221,7 +224,7 @@ impl Spanned {
         let number = |percent: &str| percent.parse::<f64>().ok();
         json!({
             "target": id(kind, self.row),
-            "printed": printed.is_ok(),
+            "selected": printed.is_ok(),
             "withheld": printed.as_ref().err(),
             "why": why.map(|why| clipped(why)),
             "samples_sha256": samples_sha256,

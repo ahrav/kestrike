@@ -15,8 +15,11 @@
 //!   nothing is released: the environment and the arena stay, the lock stays with the process, and the boot's mark
 //!   refuses the next bind. A volume counts as handed back only where the kernel's read behind the release returned the
 //!   whole block: the release states a short or a failed read as a label, and a run under such a label is not whole.
-//! - ROW-OR-EXIT-1: a run ends with exit 0 only where it printed the row. Every other end behind the bind prints no line
-//!   of a measure and publishes a `RECORD` that states why.
+//! - ROW-OR-EXIT-1: a run exits with 0 only where it selected the row, sealed its `RECORD` and wrote each of its lines.
+//!   Every other end behind the bind exits with 1. `RECORD` is written ahead of its seal and of the lines, so it states
+//!   what the run selected and why, and claims neither its own seal nor the delivery of a line: a seal that fails amends
+//!   it to exit 1 where it still can, an output that fails leaves it as it stood, and the command's exit status alone
+//!   states the delivery. A run with no lock to publish under seals no `RECORD` in the directory.
 //! - ONE-CALL: the judge reads the workload file and the sealed copy of the samples, and no targets file, in a run of any
 //!   class. A candidate's run reads the targets file for its own row alone, and is refused ahead of the bind where the
 //!   file holds none, since a row's id that a run printed ahead of its append is refused for good.
@@ -61,6 +64,11 @@ use crate::storage::warm_cycle;
 
 /// The variable that names the volume's serial.
 pub(super) const SERIAL: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
+
+/// What `RECORD` states of the limits of its own word, each under the name of what it limits.
+const LIMITS: [&str; 1] = [
+    "delivery: this record is written ahead of its seal and of the delivery of the run's lines, and states what the run selected: the command's exit status alone states that the lines were written",
+];
 /// The cell's variables that this entry takes no value of: it runs its own shape, and it has no phases to step or to end
 /// early, and one compare and one clock.
 const UNTAKEN: [&str; 5] = [
@@ -399,6 +407,7 @@ impl End<'_> {
             "release": released.as_ref().err().map(clip),
             "kernel_read": released.as_ref().ok().map(clip),
             "limit_reached": limit_reached,
+            "limits": LIMITS,
             "exit": exit,
         });
         let measures = printed.map_or(Vec::new(), |[row, beside]| {

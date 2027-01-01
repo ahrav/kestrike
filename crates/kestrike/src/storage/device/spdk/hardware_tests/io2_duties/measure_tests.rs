@@ -418,7 +418,7 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     let published: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
     assert_eq!(published, record);
     let spanned = &record["duties"]["spans"][0];
-    assert_eq!(spanned["printed"], true);
+    assert_eq!(spanned["selected"], true);
     assert_eq!(spanned["load"]["load_us"], load_us);
     assert_eq!(spanned["flight"]["pass_us"], pass_us);
     assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
@@ -689,5 +689,59 @@ fn samples_of_another_run_kind_seed_or_workload_are_refused_ahead_of_the_judge()
         assert_eq!(told(&ended), [&json!("unjudged"), &json!(why)]);
         assert_eq!(stand.read("words"), None, "{member}: the judge ran");
         assert_eq!(stand.read(SAMPLES), None, "{member}: published");
+    }
+}
+
+/// A writer that takes no byte, as a closed pipe does.
+struct Closed;
+
+impl std::io::Write for Closed {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `RECORD` states that a row was selected, and claims neither its own seal nor the delivery of a line, which both come
+/// behind it. A seal that fails leaves a record of exit 1 with no line, and an output that takes no byte leaves the
+/// sealed record as it was while the command exits with 1: in both the span reads `selected`, no member reads
+/// `printed`, and the record's limits say where the delivery is stated.
+#[test]
+fn the_record_states_a_row_as_selected_and_claims_no_delivery() {
+    let stand = Stand::new("baseline", &JUDGED, 0);
+    let ended = standing(&stand, whole);
+    assert_eq!(
+        (ended.exit, ended.measures.len()),
+        (0, 4),
+        "{}",
+        ended.record
+    );
+    let mut unsealed = Vec::new();
+    let exit = finished_held(&stand.inputs, ended.clone(), false, &mut unsealed, || ());
+    let unsealed = String::from_utf8(unsealed).unwrap();
+    let lines: Vec<&str> = unsealed.lines().filter(|line| !line.is_empty()).collect();
+    let [record] = lines[..] else {
+        panic!("{unsealed}");
+    };
+    let record: Value = serde_json::from_str(record.strip_prefix("RECORD ").unwrap()).unwrap();
+    assert_eq!((exit, &record["exit"]), (1, &json!(1)));
+    let exit = finished_held(&stand.inputs, ended, true, &mut Closed, || ());
+    let sealed: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
+    assert_eq!((exit, &sealed["exit"]), (1, &json!(0)));
+    for record in [&record, &sealed] {
+        let span = &record["duties"]["spans"][0];
+        assert_eq!(span.get("printed"), None, "{span}");
+        assert_eq!(span["selected"], true, "{span}");
+        let limits = record["limits"].as_array().unwrap();
+        let delivery = limits.iter().filter_map(Value::as_str);
+        assert_eq!(
+            delivery
+                .filter(|limit| limit.starts_with("delivery: "))
+                .count(),
+            1
+        );
     }
 }
