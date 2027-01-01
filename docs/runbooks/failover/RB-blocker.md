@@ -5605,7 +5605,9 @@ The act goes by the cause. Read the standby host's fresh report
 ([reading a host report](README.md#reading-a-host-report)): `detector.clock`, and the entry of the shard's active
 volume with `entries.phase` `standby`, `entries.role` `standby`, `entries.named` true and `entries.readiness`
 other than `detached`. An `untrusted` clock takes the repair of that host's clock
-source, and an absent wait entry the start of the standby's process on that host. Where the clock reads trusted
+source. For an absent wait entry ask the supervisor on that host whether the standby's process for the active volume
+runs: a report can leave out the entry of a process that runs. Where it does not run, or the answer cannot be read,
+start nothing and escalate to `{escalation_owner}`, as [a shard that stays recovering](#a-shard-that-stays-recovering) has it. Where the clock reads trusted
 and the wait entry stands, read that entry's `entries.recovery`. A `kind` `takeover` with the `outcome` `refused`
 and a `check` other than `unfenced` is a takeover that stopped ahead of the fence's check, which the count reads
 as no nomination: go to [a stopped takeover](#a-stopped-takeover). With the check `unfenced` the standby states

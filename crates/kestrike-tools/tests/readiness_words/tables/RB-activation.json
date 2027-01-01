@@ -1413,6 +1413,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "1", "field": "Action"}],
    "in": ["an incarnation that reads its role has published a `Starting` status ahead of that read",
+          "the callers of `incarnate` on this tree are test code, the gated hardware test, a lab build of the owner binary (its word `run`) and a lab build of `kestrike-measure` (its measuring cell), so no shipped binary publishes a `Starting` status",
           "each start that reaches no status adds its own run and one more backoff",
           "where the `ns` directory of the compared process and that of the host's first process each list another namespace entry and no `time`, and for a starter's `ns/time_for_children` neither `time` nor `time_for_children`, the host keeps one time namespace",
           "a link on one side beside an absent entry on the other reads as another text",

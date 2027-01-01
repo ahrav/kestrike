@@ -146,7 +146,8 @@
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
   Until no shard record names the old host owner, and each shard that a handoff took from it has a record that
   names another host owner whose entry at the record's tenure reads `entries.recovery.outcome` `completed` and
-  which passes [the serving check](README.md#the-serving-check), an `Abandon` of its action or no `Abandon`, do not stop, start
+  which passes [the serving check](README.md#the-serving-check), in the round that step 4 makes for its stop, an
+  `Abandon` of its action or no `Abandon`, do not stop, start
   or reboot the old host's instance: the target
   of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
   and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3). The start of an
@@ -376,14 +377,20 @@
   `entries.served` is no part of this read. That owner has then preempted the old
   host's registration. A shard that lacks this read holds the stop: escalate it to `{escalation_owner}` once
   `{wave_progress_us}` has passed behind its handoff, or, where its record names another host owner by then, once
-  `{recovery_wait}` has passed behind that for the serving check. Then read `gate.unreleased` beside `gate.rebuilt` in
+  `{recovery_wait}` has passed behind that for the serving check. That deadline is the one of the recovery behind the
+  handoff: a shard that had this read once has met it. Then read `gate.unreleased` beside `gate.rebuilt` in
   `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)): zero beside true shows
   that the gate holds no unreleased action. On another reading wait `{wave_progress_us}` for the release. Behind
   that wait the stop goes ahead only where the gate's action list, or the controller's action log where `gate` reads
   `null`, shows no unreleased handoff whose target is the old host, as the Precondition asks: a count above zero
   does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7, taken whole,
   can hold for it with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
-  alone. Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
+  alone. Behind the gate's wait make the read of each of those shards again, in one round for all of them: a pair
+  from ahead of the wait, or from the handoff itself, can be older at the stop than the age that the serving check
+  admits. The round has `{recovery_wait}` of its own from its first read, whatever time has passed behind a handoff,
+  and the stop rests on this round alone. A shard that does not pass in it holds the stop: escalate it to
+  `{escalation_owner}` with the record and the entries read.
+  Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
   become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
   The stop ends new nominations of the old host. The loop
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already

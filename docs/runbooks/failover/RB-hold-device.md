@@ -682,25 +682,30 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. `E`
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement.
-  For every other entry of this refusal take the first of three branches that holds. First, one rerun is shown to have
-  ended with the refusal at a full table, `E` where it was: the arm refused before its bump; go to
-  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). Two lines of that rerun show it,
-  its held `end` line and its open line with `refused restart::Check::Lineage step=Full`, by
+  For every other entry of this refusal the latest rerun that is shown to have ended with it decides, by two lines of
+  that rerun: its held `end` line and its open line with `refused restart::Check::Lineage`, by
   [the line check](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal), whose command is a lab build's alone:
-  on every other build the read is `TBD - BLOCKS EXECUTION`. Second, three reruns in a row are each shown by the same
-  two lines to have ended with a refusal of this arm behind its own bump, a refused Register, a refused preempt or a
-  Report #2 that did not complete, in the place of `step=Full`, and `E` rose by one at each: treat it as a device
-  hold and go to [step D2](#step-d2-watch-the-hold-end). The report does not tell these three apart: each reads kind
+  on every other build the read is `TBD - BLOCKS EXECUTION`. First, its open line reads `step=Full` and `E` stands
+  where it stood ahead of it: the arm refused before its bump at a full table; go to
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it) with that rerun and the `(g, E)` of its record read,
+  whatever the reruns ahead of it showed. Second, it ended with a refusal of this arm behind its own bump, a refused
+  Register, a refused preempt or a Report #2 that did not complete, and so did each of the two reruns right ahead of
+  it, by their own two lines, with `E` one higher at each of the three: treat it as a device hold and go to
+  [step D2](#step-d2-watch-the-hold-end). With fewer than three in a row read on until the Timeout. The report does
+  not tell the three refusals behind a bump apart: each reads kind
   `lineage` and check `recorded-holder` with no store label (`failover/report/recovery.rs`). Third, neither is shown
   by the Timeout: the cause is unresolved, so go to neither step F0 nor step D2, and escalate to
   `{escalation_owner}` with the reports and the record's `E`. Two readings show no such end. A higher
-  `entries.recovery.attempts` shows none: the agent lays the present total of the shard and the volume on each entry
-  it seals (`Agent::seal`), so the count can rise on this entry while the next run is still at work. And an `E` that
+  `entries.recovery.attempts` shows none: the agent can put the current observed total of the shard and the volume on
+  a held entry that carries an attempt count (`Agent::seal`), so the count can rise on this entry while the next run is
+  still at work. And an `E` that
   rises beside the entry names no refusal of the run that raised it, since the agent keeps the entry of an earlier
   one.
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the reports and record reads.
+- **Evidence:** the reports and the record reads, and for each rerun that a branch rests on its matched `open` and
+  `end` lines, the boot and the incarnation that they name and the `E` read ahead of it and behind it. Keep the
+  `open` line at once: the next child writes its own over it.
 
 ## A full registrant table
 
@@ -768,9 +773,11 @@ the driver, and no host report carries it. A serving owner's entry shows the req
 ### Step F0: Tell a table at the bound from one above it
 
 - **Effect:** READ-ONLY
-- **Precondition:** `hold-recorded-holder` fired and `E` stays where it was across reruns (`Lineage::Full`), or
+- **Precondition:** [step L1](#step-l1-read-the-arms-refusal) sent here with a rerun shown to have ended at a full
+  registrant table (`Lineage::Full`), or
   `hold-device` fired with check `unobserved` on every rerun.
-- **Target proof:** the shard record names the alarm's host owner at the same `(g, E)` across reruns.
+- **Target proof:** the shard record names the alarm's host owner at the `(g, E)` of that rerun, read again at this
+  step, or, for `unobserved`, at the same `(g, E)` across reruns.
 - **Action:** read the device's registrant count: `TBD - BLOCKS EXECUTION` (no production command reads a
   reservation). That read is a Reservation Report and no other reservation command: a Register from another host
   leaves a registrant that the volume record does not list, and a serving owner whose poll reads one under a key
