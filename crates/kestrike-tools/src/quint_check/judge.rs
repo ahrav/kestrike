@@ -976,7 +976,9 @@ pub(super) const CHANGED: &str = "quint-check: Quint reads the changed model ";
 ///
 /// - the report of the runner's `quint` that Quint reads the changed model for the trace that the case names;
 /// - the one panic, with the words that the case declares as the whole next line, byte for byte. The thread that its
-///   header names is given on beside the facts, and [`judge`] holds it to the case's test;
+///   header names is given on beside the facts, and [`judge`] holds it to the case's test. No line ahead of it opens a
+///   thread's header: a line break inside a thread's name ends that line ahead of ` panicked at `, so it counts as no
+///   panic, and the rest of the name can read as the header of another thread;
 /// - libtest's one result in its whole form, one failed test and none passed.
 ///
 /// What counts as a report, a panic or a result is [`told`]'s rule. Each such report of the log, for whatever trace,
@@ -990,7 +992,8 @@ fn differed<'l>(case: &Case, log: &'l str, code: &Integer) -> Judged<'l> {
     let (ahead, behind) = log.split_at(panics.next().map_or(log.len(), |line| line.at));
     let mut below = behind.lines();
     let thread = below.next().and_then(panicked);
-    let alone = thread.is_some() && below.next() == Some(said) && panics.next().is_none();
+    let cut = lines(ahead).any(|line| printed(line.text).starts_with(THREAD));
+    let alone = thread.is_some() && below.next() == Some(said) && panics.next().is_none() && !cut;
     let failed = resulted(&FAILED, log) && resulted(&FAILED, behind);
     if *code != Integer::from(TEST_FAILED) || !failed || !alone {
         refuse! { Mismatch, f.name, "expected the one failure '{said}' (exit {code})" }

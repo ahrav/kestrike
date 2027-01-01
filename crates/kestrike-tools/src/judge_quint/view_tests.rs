@@ -235,6 +235,7 @@ fn the_view_gives_the_runner_s_facts_of_a_log_and_its_refusal_s_sentence() {
     assert_eq!(judged(control, "101", &log), Ok(facts));
     let foreign = named.clone() + &ended("a::test", said);
     let behind_a_break = format!("{named}progress\u{2028}{}", ended("a::test", said));
+    let broken_name = format!("{named}thread 'worker\u{2028}{}", ended(test, said));
     let thread =
         format!("the log holds the panic of the thread 'a::test', and the case's test is {test}");
     let earlier = named.clone() + &ended(test, &said.replace("overflow", "reuse"));
@@ -243,6 +244,7 @@ fn the_view_gives_the_runner_s_facts_of_a_log_and_its_refusal_s_sentence() {
     for (name, exit, log, reason) in [
         (control, "101", &*foreign, &*thread),
         (control, "101", &*behind_a_break, &*thread),
+        (control, "101", &*broken_name, expected),
         (control, "101", &*earlier, expected),
         (control, "101", &*unmade, expected),
         ("typecheck", "0", "error\n", "the model does not typecheck"),
