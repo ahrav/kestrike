@@ -29,8 +29,15 @@ The release judges two shapes (`Custody::reset`):
 So under a claim no release goes on from that stage without a reset
 read back. A release held at `PortStop` undoes, finishes and unmaps
 nothing and, with the teardown's deadline not passed, asks nothing of
-the supervisor; the release's one teardown watchdog is armed ahead of
-the stage. The start's
+the supervisor; the release's one teardown watchdog is asked for once,
+ahead of the stage, and watches the stage where its thread starts. Where
+the arm refuses, the stop and the reset run with no watch and no worker,
+and a reset that fails then holds the release at `PortStop` as unproven
+all the same. Where the deadline passes while the reset stands, the
+watchdog's worker asks the supervisor when it is next scheduled, which
+can fall behind the reset's late return: the deadline is the threshold
+of the asking and no promise that the asking is delivered while the
+call stands. The start's
 caller reads the hold, as it reads a claim's stop that is not shown.
 
 The invariant: no memory that a device can still write is given back.

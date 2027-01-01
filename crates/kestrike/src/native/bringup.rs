@@ -398,9 +398,13 @@ pub struct DataplaneConfig<'a> {
     /// above them. Behind a refused start whose caller claimed its network
     /// function, the function's reset at the port's stop stage stands
     /// under the same deadline, behind the claim's stop: each of its two
-    /// waits is a budget of pauses that sums to the reset timeout the
-    /// device states (`reset_awaited`), and the value is set above the sum
-    /// of both budgets.
+    /// waits pauses until the device's status reads as the wait wants or
+    /// its pauses reach or pass the reset timeout the device states
+    /// (`reset_awaited`), so the pauses of one wait can sum to a little
+    /// more than that timeout, by less than its last pause. Size the
+    /// value for that whole stage, the claim's stop and both waits with
+    /// the reads around them. The bring-up holds the value to no such
+    /// minimum.
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
@@ -586,11 +590,20 @@ pub enum StartError<E> {
     /// there the claim's own stop and that function's reset, as behind a
     /// refused registration ([`Registration`](Self::Registration)); it
     /// finishes the environment behind
-    /// that proof, or is held there as unproven, or, for a start that
-    /// claimed nothing and holds no lease whose probe left no port, as
-    /// unported ([`Cause::Unported`]), or, where the teardown's
+    /// that proof, or is held there as unproven, or as unported
+    /// ([`Cause::Unported`]), or, where the teardown's
     /// deadline has passed by that stage, as expired with the stop not
-    /// called. Under such a claim the
+    /// called. The hold is unported only where each of these holds: the
+    /// start claimed nothing, holds no lease and keeps a directory of
+    /// its own for its memory's files; its network function shows no
+    /// port at its recorded address; no reading of the host's posture
+    /// shows a guest IOMMU unit or VFIO in another mode than its
+    /// no-IOMMU mode; and the environment's log shows the function's
+    /// probe or is empty. Where a reading shows either, as on a host
+    /// with an IOMMU, a function with no port does not count as probed:
+    /// it is read and not written, and one whose bus mastering reads on
+    /// holds the release as unproven. A stop that fails under a claim
+    /// is unproven on every host. Under such a claim the
     /// stage speaks of the network function alone: a controller that the
     /// start records beside it was given to the probe as well and takes
     /// no stop of this release, whose caller's stage attached nothing.
@@ -599,12 +612,17 @@ pub enum StartError<E> {
     /// the network function by then. This refusal's release stops no port.
     /// For a start that claimed nothing it stops the functions the
     /// environment was allowed, at [`ReleaseStage::PortStop`], or is held
-    /// there as unproven, or as unported ([`Cause::Unported`]) where it
-    /// holds no lease and its probe left no port; for a start whose caller
+    /// there as unproven, or as unported ([`Cause::Unported`]) on the
+    /// conditions that [`Environment`](Self::Environment) states: no
+    /// lease, a directory of its own for its memory's files, no port at
+    /// the function's recorded address, a posture of which no reading
+    /// shows an IOMMU and a log that shows the function's
+    /// probe or is empty; for a start whose caller
     /// claimed its network
     /// function it asks the claim's own stop of that function at that
     /// stage and then the function's reset, read back, or is held there
-    /// the same way. A claimed function that no port of the environment
+    /// as unproven, the one cause of a stop or a reset that fails under
+    /// a claim. A claimed function that no port of the environment
     /// holds has no reset to show: its
     /// start's release ends held there also where the function's bus
     /// mastering reads off with no request pending, and the start's caller
@@ -1206,7 +1224,7 @@ pub(crate) trait Stages<P: Platform> {
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach or behind an environment that a refused page hold left live and not ready, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven and an `Ok` is followed by the function's reset ([`reset_function`](Self::reset_function)), and only where the release reaches that stage and admits it: a release whose teardown deadline has passed by then is held there as expired with this not called, and one whose caller's stage attached, as behind a refused port's attach, is held ahead of it, at the caller's stop, where the deadline has passed by that stop. The start's caller calls it for every other end, a release held at the caller's stop among them, and, where the bring-up returned, for none whose release made the call or is held at the port's stop stage, so the function is asked once a start whose bring-up returns, and not at all behind an expired hold at the port's stop. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
+    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach or behind an environment that a refused page hold left live and not ready, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven and an `Ok` is followed by the function's reset ([`reset_function`](Self::reset_function)), and only where the release reaches that stage and admits it: a release whose teardown deadline has passed by then is held there as expired with this not called, and one whose caller's stage attached, as behind a refused port's attach, is held ahead of it, at the caller's stop, where the deadline has passed by that stop. The start's caller calls it for every other end that can have probed the function and shows no stop of a port proven. A release held at the caller's stop is among them, with a port attached or with none: it came to no gate of the port's stop. So is a release of a start that attached its port and that is held at the port's stop stage, as where the port's map refused and the deadline has passed by that stage's gate, where the release stops no port and the port is dropped: no stop of that port is proven to the caller. Where the bring-up returned, the caller calls it for no start that attached no port and whose release made the call or is held at the port's stop stage: that hold keeps the caller from asking only where no port attached. So the function is asked at most once a start whose bring-up returns, and a start that attached no port is not asked at all behind an expired hold at its port's stop. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///

@@ -657,9 +657,12 @@ typedef struct kestrike_slot {
  * write of the reset and the caller's stop come on top, and the value
  * is set above them. Behind a refused start, whose release resets the
  * claimed network function, that reset stands under the same deadline:
- * each of its two waits is a budget of pauses that sums to the reset
- * timeout the device states, and the value is set above the sum of both
- * budgets.
+ * each of its two waits pauses until the device's status reads as the
+ * wait wants or its pauses reach or pass the reset timeout the device
+ * states, so the pauses of one wait can sum to a little more than that
+ * timeout, by less than its last pause. The value is sized for that
+ * whole stage, the stop of the function and both waits with the reads
+ * around them. The library holds the value to no such minimum.
  */
 typedef struct kestrike_config {
 	uint32_t size;

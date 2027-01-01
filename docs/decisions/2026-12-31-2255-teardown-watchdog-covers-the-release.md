@@ -29,10 +29,20 @@ range.
   return, that release is held at the stage as `Expired` and its stop is
   not called. So three ends of that stop stand apart: proven; attempted
   and not proven, where the release is held at the stage as `Unproven`,
-  or as `Unported` for a start with no claim and no lease whose probe
-  left no port; and
+  or as `Unported`; and
   not admitted, where neither the stop of the allowed functions nor a
   claim's own stop is made and the function stands as the probe left it.
+  The hold is `Unported` only where each of these holds: the start
+  claimed nothing, holds no lease and keeps a directory of its own for
+  its memory's files; its network function shows no port at its recorded
+  address; no reading of the host's posture shows a guest IOMMU unit or
+  VFIO in another mode than its no-IOMMU mode; and the environment's log
+  shows the function's probe or is empty (`stop_allowed` of
+  `native/dataplane.rs` and of `native/bringup.rs`). Where a reading
+  shows either, as on a host with an IOMMU, a function with no port does
+  not count as probed: it is read and not written, and one whose bus
+  mastering reads on holds the release as `Unproven`. A
+  stop that fails under a claim is `Unproven` on every host.
   The entry of 2026-12-27 under "The hosted client"
   in [Decisions](../DECISIONS.md), which has a claimed function asked once
   a start whose bring-up returns, stands for a stop that the release
@@ -253,8 +263,10 @@ No line of code changed, and the sentences above are written anew where
 they promised more than the code makes:
 
 - A stop that was attempted and gave no proof holds the release as
-  `Unproven`, or as `Unported` for a start with no claim and no lease
-  whose probe left no port.
+  `Unproven`, or as `Unported`, which takes more than no claim, no lease
+  and no port: a directory of the start's own for its memory's files, a
+  posture of which no reading shows an IOMMU, and a log
+  that shows the function's probe or is empty.
 - The undo and the environment's finish are entered whatever the clock
   reads; the read of the deadline that admits their native calls stands
   inside their own dispatch, and the finish refuses a registration that is
