@@ -12,7 +12,11 @@ shard's standby binds (`standby_awaited`).
 - `Reconciler::release_attach`
   (`crates/kestrike/src/failover/reconcile.rs`) decides by the named
   shard's record as `Reconciler::entry_exits` read it in the same call,
-  and refuses `Stale` with no write. It adds no read of the store.
+  and refuses `Stale` with no write. It adds no read of the store and
+  drops one: with the named shard's record in hand it does not read the
+  asking shard's stored record again, so the `Conflict` or `SingleReach`
+  of that read is not given on such a volume. The census read of the
+  exit's check, the two settled listings and the last listing stand.
 - The loop's release step (`ZoneLoop::release` in
   `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides by the
   survey's read of that record and waits `Unlisted` ahead of the call.
@@ -56,14 +60,20 @@ on this road:
   of that entry stands, its end at a lost standby for a volume whose
   record names the asking shard or no shard included.
 
-Limit: the loop's step reads the named shard's record from the survey and
+Limits: on such a volume a lost standby of the named shard, whose live
+entry binds an instance that no listing shows, holds the asking shard's
+gone mark for as long as the named shard's own release does not write
+it. The loop's step reads the named shard's record from the survey and
 the reconciler from the store; where the two differ, the reconciler's
 refusal reads `Wait(Moved)` and takes one of the tick's writes.
 
-The cases: the row "the named shard's standby omitted, last" of
+The cases: two rows of
 `a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_shard`
-(`crates/kestrike/src/failover/reconcile_tests.rs`), and
-`another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`
-and
+(`crates/kestrike/src/failover/reconcile_tests.rs`), "the named shard's
+standby omitted, last" and the one on a named shard that names another
+volume active; and, in
+`crates/kestrike/src/failover/zone_loop_tests/last_mark_foreign.rs`,
+`another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`,
 `another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby`
-(`crates/kestrike/src/failover/zone_loop_tests/last_mark_foreign.rs`).
+and
+`a_lost_standby_of_the_named_shard_holds_another_shard_s_gone_write_and_its_own_release_lands`.
