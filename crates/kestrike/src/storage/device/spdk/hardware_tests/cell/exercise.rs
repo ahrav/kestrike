@@ -70,8 +70,9 @@ successor.
 Ahead of the first key that it fills, check writes cell-missed.<ordinal>: the run, the cycle, the judged ordinal,
 the open's session and the keys whose last ledger line is a fill and whose read missed. Behind such a fill a read
 no longer shows what the start lost. Where an entry stands at the judged start's name as check's requests
-begin, whatever it holds, check fills no key, and where its rules hold it exits 1 with no RESULT, tells the
-entry's path and leaves an earlier report as it stands; a rule that fails is printed as at a first check.
+begin, whatever it holds, check fills no key and judges its first reads. A rule that fails there is printed as
+at a first check, but for rule 4 and for rule 3 under an untrusted reading, which ask for the fills. Where one of
+those fails or the rules hold, check exits 1 with no RESULT, tells the entry's path and leaves an earlier report.
 Behind its connection and ahead of its first read, check reads the last start again: where another start stands,
 it reads and fills no key and exits 1 with no RESULT.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
@@ -694,7 +695,7 @@ ledger's last
 line's; the control arm of a check of a return or of a successor finds its accepted open under such a session;
 a check of a cut or of a replace finds a pattern line under its accepted open's session; a ledger append fails;
 another start stands behind check's connection; the record cell-missed.<ordinal> cannot be written, or stood
-ahead of check's first request where check's rules hold or a key is left to fill; or
+ahead of check's first request where no rule that its first reads prove fails; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
 fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind
@@ -2151,7 +2152,7 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>);
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
 /// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
 /// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
-/// unread.
+/// unread. Over a connection that takes no refill ([`Call::refills`]) it sends none and judges its first reads.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
@@ -2265,7 +2266,8 @@ pub(crate) fn judged_under(
         let tail = ledger.lines.last().map(|line| line.session);
         let own = (open.session).filter(|own| refills && witnessed && rises(tail, *own));
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
-            .filter(|&key| own.is_some() && answers[key as usize] == Answer::Miss)
+            .filter(|_| own.is_some() && call.refills())
+            .filter(|&key| answers[key as usize] == Answer::Miss)
             .filter(|&key| !emptied || (theirs[key as usize] && Some(key) != cut))
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();

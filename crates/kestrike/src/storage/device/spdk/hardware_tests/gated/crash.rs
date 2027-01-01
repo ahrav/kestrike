@@ -67,7 +67,8 @@
 //! - REPAIR-RECORDED: ahead of its first refill, under the ledger's lock, the standing check lodges
 //!   `cell-missed.<ordinal>` with the filled keys that it missed, and no command of a cycle removes it. Where
 //!   that entry stands as the requests of a later `check` of the start begin, whatever it holds, the standing
-//!   check refills no key and exits 1 in the place of a verdict that holds. Behind its connection that check
+//!   check refills no key, prints a failure that no refill turns and exits 1 in the place of any other verdict.
+//!   Behind its connection that check
 //!   reads the last start again and exits 1 over another one, so the record names the start whose owner takes
 //!   the refill. So no `check` passes a start over a miss that an earlier one repaired, whichever end the
 //!   earlier one took.

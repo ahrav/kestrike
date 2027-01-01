@@ -3798,9 +3798,10 @@ fn unrepaired(dir: &Path, last: u64) -> Result<(), String> {
 /// Ahead of the first fill that it hands on it lodges the record `cell-missed.<ordinal>` of the judged start:
 /// the run, the cycle, the ordinal, the session of the start's open, and the keys of `filled`, those whose last
 /// ledger row is a fill, that a read missed. It hands on no fill where the record cannot be lodged, an entry that
-/// stands at the record's name among the causes.
+/// stands at the record's name among the causes, and `open` is whether none stood ahead of the first read.
 struct Refilling<'r, C> {
     call: C,
+    open: bool,
     at: (&'r Base, u64, Option<u64>),
     filled: BTreeSet<u64>,
     missed: Vec<u64>,
@@ -3830,6 +3831,10 @@ impl<C: Call> Call for Refilling<'_, C> {
             self.missed.push(request.key);
         }
         Ok(reply)
+    }
+
+    fn refills(&self) -> bool {
+        self.open
     }
 }
 
@@ -3876,7 +3881,7 @@ pub(crate) fn check_report(
 /// Ahead of the first refill that it sends, `checked` lodges the record `cell-missed.<ordinal>` of the filled
 /// keys that missed ([`Refilling`]). Where an entry stands under that name as its own requests begin, it sends
 /// no refill, and a verdict that holds exits 1 with no `RESULT` and no publication, so an earlier report of the
-/// start stays. A verdict that fails is printed and published as at a first check.
+/// start stays. A verdict that fails is printed and published as at a first check, unless a refill could turn it.
 ///
 /// Behind its connection and ahead of its first request for a key, `checked` reads the last start again
 /// ([`unsucceeded`]): where another start stands it exits 1 with no `RESULT` and leaves no record, so no refill
@@ -4010,6 +4015,7 @@ pub(crate) fn checked<'p, C: Call>(
     let earlier = unrepaired(dir, last);
     let mut call = call.map(|call| Refilling {
         call,
+        open: earlier.is_ok(),
         at: (base, last, opening.session),
         filled,
         missed: Vec::new(),
@@ -4023,9 +4029,13 @@ pub(crate) fn checked<'p, C: Call>(
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
-            // A verdict that fails was read by this check and stands; one that holds can rest on the earlier
-            // check's refills.
-            if let (Some(true), Err(reason)) = (result["ok"].as_bool(), earlier) {
+            // A verdict that holds can rest on the earlier check's refills. One that fails was read by this check
+            // and stands, but for the two rules that ask for the hit or the row of a refill.
+            let turned = match result["reason_code"].as_str() {
+                Some("check:3") => opening.emptied(),
+                code => result["ok"] == true || code == Some("check:4"),
+            };
+            if let (true, Err(reason)) = (turned, earlier) {
                 return failed(&reason);
             }
             let published = match publisher {

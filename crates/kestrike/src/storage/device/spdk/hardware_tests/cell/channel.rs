@@ -81,6 +81,11 @@ pub(crate) struct Reply {
 pub(crate) trait Call {
     fn call(&mut self, request: Request) -> Result<Reply, String>;
 
+    /// `refills` is whether a check may send a refill over this connection.
+    fn refills(&self) -> bool {
+        true
+    }
+
     #[cfg(test)]
     fn refused_as(&self) -> Option<&str> {
         None

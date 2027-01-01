@@ -2099,9 +2099,11 @@ What a verdict of `check` rests on, beside the rules above:
   the ledger's lock, it writes `cell-missed.<ordinal>`: the run, the cycle, the judged start's ordinal, the
   session of its open and the filled keys that missed. No command of a cycle removes that entry, and every
   case that runs the cell's check follows it. Where it stands as a later `check` of the start begins its
-  requests, whatever it holds, that check refills no key, and where the cell's rules hold it exits 1 with no
-  `RESULT` and no report of its own and tells the entry's path; the report that an earlier check left stays.
-  A rule of the cell that fails there is judged as at a first check. The entry binds the start of its name
+  requests, whatever it holds, that check refills no key and judges its first reads. A rule of the cell that
+  fails there, as by a hit with other bytes, is judged as at a first check, but for rule 4 and for rule 3 under
+  an untrusted reading, which ask for the refills. Where one of those fails or the rules hold, the check exits 1
+  with no `RESULT` and no report of its own and tells the entry's path; the report that an earlier check left
+  stays. The entry binds the start of its name
   alone: a later start of the cycle gets its own verdict. So behind its connection and ahead of its first
   read the check reads the last start again, as a `reuse` does, and where another start stands it reads and
   refills no key, leaves no entry and exits 1. A check that cannot write the record refills no

@@ -7416,7 +7416,10 @@ fn behind_an_emptied_open_a_refused_room_of_an_owed_refill_fails_the_cycle_on_a_
         // ledger refuses the room of the refill's row. It returns the check, the report that the check left
         // and the session of the ledger's last row ahead of it, which the planted row takes.
         let refused = || {
-            let _ = std::fs::remove_file(dir.join(record_name("check", 2)));
+            // The record that the check between the two leaves would keep the second one from that room.
+            for kind in ["check", "missed"] {
+                let _ = std::fs::remove_file(dir.join(record_name(kind, 2)));
+            }
             let tail = Book::open(dir, &exercise.header()).unwrap();
             let tail = tail.and_then(|(ledger, _)| ledger.lines.last().map(|line| line.session));
             let requests = RefCell::new(Vec::new());

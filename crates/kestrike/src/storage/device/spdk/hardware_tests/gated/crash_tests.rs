@@ -2578,12 +2578,12 @@ fn a_check_behind_a_standing_exit_above_0_publishes_no_report_and_leaves_an_earl
 }
 
 /// The keys that an owner's recovery lost: each read of one misses, over whichever connection, until the owner
-/// acknowledges a fill of that key.
-struct Loss(Mutex<BTreeSet<u64>>);
+/// acknowledges a fill of that key. The hits of the second member read other bytes.
+struct Loss(Mutex<BTreeSet<u64>>, Option<u64>);
 
 impl Loss {
     fn of(keys: impl IntoIterator<Item = u64>) -> Self {
-        Self(Mutex::new(keys.into_iter().collect()))
+        Self(Mutex::new(keys.into_iter().collect()), None)
     }
 }
 
@@ -2628,7 +2628,12 @@ fn check_of_a_loss(
         host_time: false,
     };
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-        let call = commands::remote(exercise, acts, opening)?;
+        let call = Changing {
+            call: commands::remote(exercise, acts, opening)?,
+            miss: None,
+            other: loss.1,
+            sent: None,
+        };
         Ok(Lost {
             call,
             loss,
@@ -3062,6 +3067,69 @@ fn a_check_whose_start_gives_way_ahead_of_its_dial_refills_no_key_and_the_next_s
         "start 2's own check reads the fill that start 2 lost: {}",
         later.1
     );
+}
+
+/// `recorded_emptied` puts the open of start 2 on record as a warm one that loaded nothing under an untrusted
+/// reading of the segment clock. Rule 3 then asks for a refill of each filled key.
+fn recorded_emptied(exercise: &Exercise) {
+    use super::super::cell::rules::{CLOCK_MARK, Clock};
+    let dir = exercise.base.state.as_path();
+    listening(dir);
+    state::publish(dir, CLOCK_MARK, Clock::mark().as_bytes()).unwrap();
+    let states = |ordinal: u64, reading: &str, reason: Value, load: Value| {
+        let clock = json!({"provider": "segment", "reading": reading, "reason": reason});
+        restated(dir, ("open", ordinal), &[("clock", clock), ("load", load)]);
+    };
+    states(1, "unread", Value::Null, Value::Null);
+    let load = json!({"installed": 0, "omitted": KEYS, "cause": null, "reason": null});
+    states(2, "untrusted", "UnorderedWriter".into(), load);
+}
+
+/// A failure that no refill changes stands beside a record of missed keys. Start 2 lost its filled keys, and in
+/// two rows the first of them hits with other bytes instead. A first check ends at its first refill, which the
+/// owner acknowledged and no row holds. The second one sends none: it prints and publishes `check:1` for the other
+/// bytes, and is no result without them. The case refuses a record that hides the failure, and a rule that fails
+/// by a refill which the check left out or whose row it does not find.
+#[test]
+fn a_check_behind_a_record_of_missed_keys_prints_the_other_bytes_it_reads_and_fails_by_no_refill_left_out()
+ {
+    for (emptied, other) in [(false, true), (false, false), (true, true), (true, false)] {
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let (recorded, again, seen) = behind_a_kill(&cycle, || {
+            match emptied {
+                true => recorded_emptied(exercise),
+                false => drop(recorded_cold(exercise)),
+            }
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let keys = filled(&held.expect("the cycle's ledger").0);
+            let mut loss = Loss::of(keys.iter().skip(usize::from(other)).map(|key| key.0));
+            loss.1 = other.then_some(keys[0].0);
+            let ends = |request: Request, _| match request.op {
+                Op::Fill => Err("the channel ended".to_owned()),
+                _ => Ok(()),
+            };
+            check_of_a_loss(exercise, &loss, &|| {}, &ends);
+            let recorded = dir.join(record_name("missed", 2)).exists();
+            let fills = Cell::new(0);
+            let at_fill = || fills.set(fills.get() + 1);
+            let again = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
+            let seen = (fills.get(), standing_under(dir, 2).is_some());
+            (recorded, again, seen)
+        });
+        assert!(recorded, "premise: the first check lodged its record");
+        let result = tagged(&again.1, "RESULT").map(|result| result["reason_code"].clone());
+        assert_eq!(
+            (again.0, result, seen),
+            (
+                i32::from(!other),
+                other.then(|| json!("check:1")),
+                (0, other)
+            ),
+            "emptied {emptied}, other bytes {other}: {}",
+            again.1
+        );
+    }
 }
 
 /// A check that passes the standing lines through publishes the standing report once, behind its own judgment:
