@@ -11494,6 +11494,27 @@ fn the_exits_behind_a_store_ending_stand_each_in_its_successor_s_entry() {
     assert_reports("two exits", 10, &received, &expected, &fired);
 }
 
+/// The one owned volume's tenure ended for the store and its successor has said no more than that it starts. The
+/// report carries the ended tenure and counts the volume's producer as missing, as a report with no entry does. The
+/// entry states no present service, also where the ended tenure's last status read `Serving`.
+#[test]
+fn a_kept_store_alarm_counts_for_no_producer_and_reads_no_service() {
+    let missing = Members::Known { used: 1, limit: 1 };
+    for (withdrawal, watermark, row) in STORE_ENDS {
+        let ended = ended_under(withdrawal, watermark);
+        let received = [(3, serving(1)), (4, ended), (5, starting(2))];
+        let reports = host_reports((10, 2), &[record(1, OWN, None)], &received);
+        let gauges: Vec<_> = (reports.iter().map(|report| report.host.producer_missing)).collect();
+        assert_eq!(gauges, [missing, missing], "{row}");
+        let [entry] = reports[0].entries[..] else {
+            panic!("{row}: one entry")
+        };
+        assert_eq!(entry, kept_alarm(&ended), "{row}");
+        assert!(!entry.in_service(), "{row}");
+        assert_eq!(reports[1].entries, [], "{row}");
+    }
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
