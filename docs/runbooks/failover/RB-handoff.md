@@ -74,17 +74,21 @@
   A process enrolls and states only where its wait reaches a role read. The owner program, which a lab build
   alone is, runs the wait of a host that the records name standby for three turns at the most, each with one role
   read and with no pause between them, and then ends with status 7 (STANDBY-STATES-THEN-ENDS in the program's
-  run). Its last line says, by one more role read, whether the pair states the limits of its plan's storage, or
-  that the records name the host in no role by then; a pair that does not is left to the next start. A plan on
-  `nvme` or `hdd` states none. The program also enrolls a named standby whose live attach has no pair. It runs no
-  takeover. Such a start writes the shard record back with the same bytes, which raises that record's version:
-  once as a rule, and twice where a later turn renews a pair whose renewal an earlier turn lost. Where the
-  volume record marks the shard's owner as removed, the start leaves the pair as it is, and writes the shard
-  record back once at the most. A configuration that the start refuses as it plans ends the run with status 2
+  run), with status 3 where its last role read finds this host the owner, or with status 9 where a store request of
+  the run, that last read among them, ended unknown or unavailable. Its last line says, by one more role read,
+  whether the pair states the limits of its plan's storage, or that the records name the host in no role by then; a
+  pair that does not is left to the next start. Behind a refusal at the mark of a removed owner it makes no such
+  read, and the line names the mark instead. A plan on `nvme` or `hdd` states none. The program also enrolls a named
+  standby whose live attach has no pair. It runs no takeover. Such a start writes the shard record back with the
+  same bytes, which raises that record's version: once as a rule, and twice where a later turn renews a pair whose
+  renewal an earlier turn lost. Where a turn reads the volume record with the shard's owner marked as removed, the
+  start leaves the pair as it is, and writes the shard record back once at the most. A mark that lands behind that
+  read is met by the next turn or the next start: the pair can then state the limits of this process, and no
+  takeover runs. A configuration that the start refuses as it plans ends the run with status 2
   ahead of the wait, and the pair keeps what an earlier process stated, an `admitted` of `true` among it. Records
   that the vetting step refuses in the wait for another cause than that mark end the run with status 6, unless a
-  store request ended unknown (status 9) or a line was not written whole (status 8). A pair that stood then takes
-  the limits with `admitted` `false`, where that write commits; a host with no pair gets none.
+  store request ended unknown or unavailable (status 9) or a line was not written whole (status 8). A pair that
+  stood then takes the limits with `admitted` `false`, where that write commits; a host with no pair gets none.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
   takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). Ahead of that
@@ -235,8 +239,11 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   fallback drops the checkpoint. So have the target's pair state its limits ahead of step 2.
   A target whose process runs a standby's wait writes them in its first view period (What the code does): wait out
   that period behind its start and read the line again.
-  A target that runs the owner program is read by the last line of its latest start; a tally of lines that were not
-  written whole can stand behind it. Where that line says what the pair states, start the target once more on an
+  A target that runs the owner program is read by the last line of its latest start, also where the pair's line shows
+  limits with `admitted` `true` already: an earlier process of that host can have stated them. A tally of lines that
+  were not written whole can stand behind that line. The last line speaks of the store that the program reads: where
+  that is not the store that the owner reads, it proves nothing of this pair, so stop as behind every other result
+  below. Where that line says what the pair states, start the target once more on an
   `ebs` plan and read the pair's line again, in the store that the owner reads, since a target over a store of its
   own changes nothing there. Go on only where the new last line says that the pair states the limits of this
   process and the pair's line shows them with `admitted` `true`. Behind every other result, but for the two lines
@@ -744,9 +751,10 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   `resumed-twice`.
   Read the target's limits on its pair's line of the active volume's record in `kestrike-record`, behind the word `limits`, beside the owner's own.
   A `largest_units` below the owner's is an `object_bytes` in the target's owner file below the owner's. An `admitted` of `false` is a target whose vetting step refused the records as it stated its limits; its exit names what the step refused.
-  A target whose process runs a standby's wait (What the code does) writes its pair in its first view period: set the target's `object_bytes` to the owner's value or above, or repair what its vetting step refused, restart the target's process, wait for its pair to state the new limits with `admitted` `true`, and start again at step 1.
+  A target whose process runs a standby's wait (What the code does) writes its pair in its first view period: set the target's `object_bytes` to the owner's value or above, or repair what its vetting step refused, restart the target's process and wait out its first view period. Where the pair then states the new limits with `admitted` `true`, start again at step 1. Where it does not, stop, release `{directory_lock}` where it is held, and escalate to `{escalation_owner}` with both pairs' lines.
   A target whose owner program's last line says what its pair states can write that pair at a start on an `ebs` plan: repair it as above, start it once more and read the pair's line in the store that the owner reads. Where the new last line says that the pair states the limits of this process, and the pair's line shows limits that hold the owner's set with `admitted` `true`, start again at step 1. Behind every other result stop, release `{directory_lock}` where it is held, and escalate to `{escalation_owner}` with both pairs' lines. Where the gate reads `resumed-twice`, follow [RB-wave](RB-wave.md) step 5 for that halt.
   A target whose owner program's last line reads `this build runs no standby's wait`, or refuses the store with the words `as owner, not host` over a shard whose record names this target standby, writes no pair at any restart, so wait for none: its pair states limits again only at an enrollment for a new attach of its host, by a process whose wait runs. The handoff toward that target stays refused: escalate to `{escalation_owner}` with both pairs' lines, and follow [RB-wave](RB-wave.md) step 5 for the retry's `resumed-twice` halt.
+  "Start again at step 1" is for a gate that holds no action of this shard. While it holds this one with its retry open, follow that retry as below and send no request of your own; behind `resumed-twice` an approved `Abandon` and then an approved `Resume` stand ahead of a new one.
   A target that restarted with limits that hold the set is refused on the limits of the process before it from that restart until the write of its first view period.
   A statement that the target writes behind the owner's last comparison meets the transfer job's own comparison (What the code does): the exit then reads `restarting-transfer-refused`, above.
   The gate keeps the action and admits its one retry by itself, with no further
