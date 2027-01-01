@@ -1,7 +1,8 @@
 //! `Walk` runs one `Agent` for each of the six hosts beside the zone loop of a `Cell`.
 //! `Walk::published` emits one `Starting` status for `self.owner.host` when `now` equals the start time returned by
-//! `started(since, now)`. Where `first_serves` is true, the first owner publishes a `Serving` status each second until
-//! the first move. `Walk::hand_off` writes the record of a planned transfer, which counts as a move of the walk.
+//! `started(since, now)`. A first owner that `Walk::opened` starts publishes a `Serving` status each second until the
+//! first move, its start included, and no `Starting` one. `Walk::hand_off` is the first owner's planned transfer, which
+//! counts as a move of the walk.
 //! `Walk::attempt` requires the standby to nominate `record.active` with a matching witness shard and target while
 //! `self.now < witness.until_us`. The owner's mark in the volume record gates `take_over` for that nomination.
 
@@ -10,7 +11,8 @@ use crate::failover::detect::DetectBounds;
 use crate::failover::detect::beat;
 use crate::failover::detect::host::{Revalidated, WatchBounds};
 use crate::failover::detect::tests::key;
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::{Host, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
 use crate::failover::report::{Health, Members, Phase, Reader, VolumeEntry};
@@ -26,13 +28,16 @@ use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
 use crate::host::agent::tests::{boot_of, directory, keys, planted, reader_key, reporting, slices};
 use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
+use crate::host::lane::admits_transfer;
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
 use crate::host::time_namespace::Source;
+use crate::storage::Session;
+use crate::storage::store::{Key, Outgoing};
 
-use super::actuate::{Cell, advanced, take_over};
-use super::moves::{BOUND, Row, change_owner, enrolls, row, zone};
-use super::observe::S;
+use super::actuate::{Cell, advanced, shard, take_over};
+use super::moves::{BOUND, Row, enrolls, row, zone};
+use super::observe::{S, owner};
 use super::over_ticks::view_of;
 use super::takeover_fence::{detach_calls, marked, nominating};
 use super::units::slot_host;
@@ -124,7 +129,8 @@ struct Walk {
     pids: Vec<u32>,
     owner: Looping,
     load_us: u64,
-    first_serves: bool,
+    /// The tenure of a first owner that serves, until its planned transfer.
+    session: Option<Session>,
     serves: bool,
     progresses: bool,
     lost: Option<Host>,
@@ -183,7 +189,7 @@ impl Walk {
                 first_pid,
             },
             load_us,
-            first_serves: false,
+            session: None,
             serves: false,
             progresses: false,
             lost: None,
@@ -214,7 +220,7 @@ impl Walk {
         } = self.owner;
         let (number, start) = started(since, now);
         let serves = match self.moves.is_empty() {
-            true => self.first_serves,
+            true => self.session.is_some(),
             false => self.serves,
         };
         if serves {
@@ -347,10 +353,39 @@ impl Walk {
         self.moved(record.owner, to);
     }
 
-    fn hand_off(&mut self, to: Host) {
-        let from = self.cell.shard(1).owner;
-        change_owner(&self.cell, to);
-        self.moved(from, to);
+    /// The first owner's start. Its bump opens the tenure that it serves.
+    fn opened(mut self) -> Self {
+        let mut client = owner(self.cell.store());
+        let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        let session = Session::activate(client.bump(&read).unwrap());
+        self.session = Some(session.unwrap());
+        self
+    }
+
+    /// The planned transfer of the first owner's tenure, over a checkpoint that the tenure names, to the standby that
+    /// the record names. The checks and the write are the product's; the scene runs no drain, certify or withdrawal
+    /// ahead of them.
+    fn hand_off(&mut self) {
+        let session = self.session.take().expect("the first owner's tenure");
+        let mut client = owner(self.cell.store());
+        let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
+        let record = *read.value();
+        let to = record.standby.expect("the transfer's target");
+        let checkpoint = Some(NamedCheckpoint {
+            slot: 0,
+            session: session.get(),
+            capture: 1,
+            units: 1,
+        });
+        let named = ShardRecord {
+            checkpoint,
+            ..record
+        };
+        let read = client.replace(&read, named).unwrap();
+        admits_transfer(&mut client, read.value(), to, None).unwrap();
+        let (gate, outgoing) = (StandbyGate::qualified(), Outgoing::of(&session));
+        client.transfer(&gate, &read, &outgoing, to).unwrap();
+        self.moved(record.owner, to);
     }
 
     fn moved(&mut self, from: Host, to: Host) {
@@ -725,10 +760,7 @@ const HELD: u64 = 600 * S;
 #[test]
 fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_names_sends_no_nomination()
  {
-    let mut walk = Walk {
-        first_serves: true,
-        ..Walk::new(0)
-    };
+    let mut walk = Walk::new(0).opened();
     let first = walk.owner.host;
     let second = walk.cell.shard(1).standby.expect("the zone's standby");
     let third = host(3);
@@ -749,7 +781,7 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let other = host(6);
     walk.cell.drain(other);
     walk.cell.drops = false;
-    walk.hand_off(second);
+    walk.hand_off();
     while walk.moves.len() < 2 {
         let handed = walk.moves[0].at;
         assert!(walk.now < handed + MOVE_WINDOW_US, "no return in an hour");

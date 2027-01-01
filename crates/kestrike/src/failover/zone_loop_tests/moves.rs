@@ -1044,7 +1044,7 @@ fn a_new_loop_names_a_standby_and_holds_the_shard_behind_one_move_more() {
     assert!(third != second);
 }
 
-pub(super) fn change_owner(cell: &Cell, to: Host) {
+fn change_owner(cell: &Cell, to: Host) {
     rewrite::<ShardRecord>(cell.store(), Key::Shard(shard(1)), |record| ShardRecord {
         owner: to,
         standby: None,
