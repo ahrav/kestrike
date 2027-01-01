@@ -33,10 +33,11 @@
 //!
 //! On glibc, [`arrange`] also fixes the allocator's trim threshold at `TRIM_THRESHOLD`, glibc's
 //! built-in default, in the place of a value the environment gave. The call ends glibc's raising
-//! of the trim and mmap thresholds at the free of a large mapped block. A later free that leaves
-//! an arena's top at `TRIM_THRESHOLD` bytes or more is then eligible for a trim, which keeps the
-//! allocator's top padding and returns whole pages, so it can return nothing. The call leaves
-//! the mmap threshold at the value it had.
+//! of the trim and mmap thresholds at the free of a large mapped block. Not every later free
+//! tries a trim: glibc tries one at a free whose chunk, joined with the free chunks beside it,
+//! measures 64 KiB or more, and then trims an arena's top of `TRIM_THRESHOLD` bytes or more. A
+//! trim keeps the allocator's top padding and returns whole pages, so it can return nothing. The
+//! call leaves the mmap threshold at the value it had.
 
 use std::cell::Cell;
 use std::io;
@@ -189,7 +190,7 @@ extern "C" fn arrange() {
     {
         // SAFETY: `mallopt` takes two integers and writes the allocator's own settings. `arrange`
         // assumes that the process is single-threaded during setup, as the module states, so no
-        // other thread reads those settings at a free beside the call.
+        // other thread reads or writes those settings at a free beside the call.
         let set = unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD) };
         FIXED.store(set == 1, Ordering::SeqCst);
     }

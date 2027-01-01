@@ -2730,8 +2730,10 @@ const CHUNK: usize = 64 << 10;
 /// `anonymous` reads the anonymous memory in kilobytes of the process `id`, resident and swapped,
 /// from one read of that process's `smaps_rollup`, which the kernel sums from the process's page
 /// tables at the read. The sum holds the process's stacks and written data beside its arenas,
-/// and no page of a file. It returns `None` where the file does not read or lacks one of the two
-/// lines, as for a process that has ended.
+/// the private copies of a file's pages that it wrote among them. It holds no page that a file
+/// backs, but for the part of a shared-memory object the process maps that is swapped out, which
+/// the kernel counts under `Swap:`. It returns `None` where the file does not read or lacks one
+/// of the two lines, as for a process that has ended.
 #[cfg(target_env = "gnu")]
 fn anonymous(id: u32) -> Option<usize> {
     let rollup = fs::read_to_string(format!("/proc/{id}/smaps_rollup")).ok()?;
@@ -2758,9 +2760,9 @@ fn role_s_end(name: &str, output: &Output) -> String {
 }
 
 /// A failed libtest summary of a role goes into the text of [`role_s_end`] quoted: the status
-/// stands on the first line, the summary's words stand in the text, and no line of the text
-/// starts as a summary does. The case turns down a text that copies the role's output as it
-/// stands, which gives the report of the case that prints it a second summary.
+/// stands on the first line, the summary's words stand once for each stream, and no line of the
+/// text starts as a summary does. The case turns down a text that copies a stream of the role as
+/// it stands, which gives the report of the case that prints it a second summary.
 #[cfg(target_env = "gnu")]
 #[test]
 fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
@@ -2768,7 +2770,7 @@ fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
     let output = Output {
         status: ExitStatus::from_raw(101 << 8),
         stdout: format!("running 1 test\ntest a ... FAILED\n\n{SUMMARY}\n").into_bytes(),
-        stderr: b"error: test failed\n".to_vec(),
+        stderr: format!("error: test failed\n{SUMMARY}\n").into_bytes(),
     };
     let text = role_s_end("a", &output);
     let lines: Vec<&str> = text.lines().collect();
@@ -2776,7 +2778,7 @@ fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
     let quoted = |line: &str| line.ends_with(SUMMARY) && !line.starts_with("test result:");
     assert_eq!(
         lines.iter().filter(|line| quoted(line)).count(),
-        1,
+        2,
         "{text}"
     );
     assert!(
@@ -2830,8 +2832,11 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
 /// `the_role_s_freed_run_read_from_outside` starts the role of
 /// `a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block` and
 /// holds the role's three readings to that case's bounds. It pins the role by the role's id,
-/// which names the role alone only while this process holds its children unreaped, so it refuses
-/// ([`UNHELD`]) to start a role that the kernel would reap.
+/// which names the role alone only while this process holds its children unreaped. In a process
+/// that ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on it the kernel would reap the role: there the
+/// reader ends in the line [`UNHELD`] and the case does not run. The guard is one read ahead of
+/// the role's start; a disposition changed behind it, or another waiter of the process, stays
+/// outside it.
 #[cfg(target_env = "gnu")]
 fn the_role_s_freed_run_read_from_outside() {
     const NAME: &str =
@@ -2890,8 +2895,9 @@ fn the_role_s_freed_run_read_from_outside() {
     let (before, with, behind) = (sizes[0], sizes[1], sizes[2]);
     // Half the run on each side: the allocator keeps its top padding and returns a free top in
     // whole units of its own, which a later C library can make larger than a page.
+    let half = RUN / 2 / 1024;
     assert!(
-        with.saturating_sub(before) >= 4 << 10 && behind.saturating_sub(before) < 4 << 10,
+        with.saturating_sub(before) >= half && behind.saturating_sub(before) < half,
         "{RUN} bytes of chunks at the top of an arena of the role: {before} kB of anonymous \
          memory ahead of them, {with} kB with them and {behind} kB behind their free"
     );
@@ -2900,7 +2906,8 @@ fn the_role_s_freed_run_read_from_outside() {
 /// The case of the trim threshold starts no role in a process that ignores `SIGCHLD`: the kernel
 /// would reap the role, and the role's id could then name another process at the pin. The case
 /// runs that case's reader in a role started with `SIGCHLD` ignored and turns down a reader that
-/// starts its role there.
+/// does not end in the line [`UNHELD`] there; it does not hold that the line comes ahead of the
+/// role's start.
 #[cfg(target_env = "gnu")]
 #[test]
 fn the_threshold_case_refuses_to_start_a_role_the_kernel_would_reap() {
