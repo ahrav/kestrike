@@ -38,7 +38,7 @@
   {
     "id": "replacement-created-past-window",
     "earlier_ticks": null,
-    "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Created\")` for a receipt whose shard's active volume does not read available or whose flip is awaited; the receipt of a loss that the listing took back shows in no such row, and naming every counted shard takes each listed shard's receipt and shard record from the store",
+    "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Created\")` for a receipt whose shard's active volume does not read available or whose flip is awaited; an unheld receipt whose shard's active volume reads available with no flip awaited shows in no such row, whatever its cause, and naming every counted shard takes each listed shard's receipt and shard record from the store",
     "first_act": "RB-correlated-hold step W1: record the count and `.part.receipts.held` with the document's tick and `.status_schema`, then read each listed shard's receipt and shard record, and each counted receipt again 94 ticks later"
   },
   {
