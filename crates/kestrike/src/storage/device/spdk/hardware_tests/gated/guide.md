@@ -3726,7 +3726,8 @@ starts behind it none.
 - `checkpoint-unit`: the lowest data unit, never unit 0, that holds a row of a fill of the pattern while another
   fill of the pattern stands on other units alone. The step places the rows by the intact slot: the cache's encode
   writes one row an extent, in the order that the slot's load gives, 41 rows to a data unit. No load of the damaged
-  slot enters the list of what the damage takes.
+  slot enters the list of what the damage takes. The cache also reads a compact form, which it does not write and which
+  packs more rows into a unit: the step refuses a slot of that form.
 - `journal-certified`: the lowest block below the certified end that holds a whole record of a key of the pattern.
 - `journal-uncertified`: the lowest whole block at or above that end behind which a block that passes its identity
   and its checksum names a later command. The block can be a pad, and no record of the pattern need stand at or

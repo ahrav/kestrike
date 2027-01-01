@@ -57,6 +57,8 @@ use crate::storage::{BufferArena, IO_UNIT};
 
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
+use crate::storage::recovery::checkpoint::Checkpoint;
+use crate::storage::recovery::compact_unit_tests::compact_slot;
 use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed_bodies, packed_in, pad_unit, short_body, wide};
 use crate::storage::recovery::{CaptureEntry, FormatId, LoadCause, LoadRefusal, Slot, encode_in};
@@ -794,6 +796,8 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 /// refuses a version that the pattern does not fill, and a refill older than the fill that it follows. Behind the hole
 /// of an unflushed tail a
 /// load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged block.
+/// The list of a damaged unit rests on the rows that a written slot holds a unit, so the step refuses a slot of the
+/// compact form, which the cache reads and packs more rows into.
 /// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a
 /// range that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records
 /// there, hang on the tenure's last capture.
@@ -954,6 +958,29 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     let mut listed = [(a, 11), (a, 12), (b, 11)];
     listed.sort_unstable();
     assert_eq!(damage.takes, listed);
+
+    // A slot of the compact form with 48 rows on its first data unit, more than a written one holds, and one behind.
+    let named = shard.checkpoint.expect("a checkpoint");
+    let entries: Vec<_> = (0..49)
+        .map(|key| entry(key, 100 + key as usize, 1))
+        .collect();
+    let identity = Checkpoint {
+        shard: shard.shard,
+        session: named.session,
+        capture: named.capture,
+    };
+    let compact = compact_slot(BlockWrite::Atomic, identity, &entries, &[(0, 48), (0, 1)]);
+    assert_eq!(named.units as usize, compact.len(), "premise");
+    restored(&mut cell, &[]);
+    for (at, bytes) in (0..).zip(&compact) {
+        let at = layout.prefix_unit(slot, at).unwrap() as usize * IO_UNIT;
+        cell.rig.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes[..]);
+    }
+    cell.certified_to(first);
+    let form = "whose rows the step does not place";
+    refused(&mut cell, &[CheckpointUnit], form);
+    let control = cell.struck(Word::None).unwrap();
+    assert_eq!((control.units, control.damage), (3, None));
 }
 
 /// Asserts what the check beside the serving owner printed, sent and published for a cycle that its rule passes, and

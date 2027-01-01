@@ -89,6 +89,7 @@ use crate::storage::record::Crc32c;
 use crate::storage::recovery::checkpoint::{
     self, Checkpoint, Chunk, Reread, SlotDecode, SlotLoad, UnitDamage, run,
 };
+use crate::storage::recovery::compact_unit_tests::logical;
 use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole};
 use crate::storage::recovery::delta_replay::{Fold, SuffixReport, replayed};
 use crate::storage::recovery::{
@@ -120,9 +121,8 @@ const BURST_AT: usize = UNIT_OVERHEAD;
 
 const _: () = assert!(BURST_AT + BURST <= IO_UNIT);
 
-// [`Reading::placed`] places the rows of the encode's forms, which hold [`UNIT_ENTRIES`] rows a data unit; the compact
-// form, which holds more, is read and never written.
-const _: () = assert!(checkpoint::WRITTEN_FORM != checkpoint::READ_FORM);
+/// The bytes of a slot's form in the payload of its unit 0.
+const FORM_AT: Range<usize> = 20..24;
 
 /// What the step damages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -725,15 +725,29 @@ impl Reading<'_> {
             })
     }
 
-    /// The data units that hold a row of each fill of the pattern, in the intact slot that `load` read. The cache's
+    /// The data units that hold a row of each fill of the pattern, in the intact slot `slot` that `load` read. The cache's
     /// encode places a row an extent, in the load's order, [`UNIT_ENTRIES`] to a data unit from unit 1 on. No load of
     /// a damaged slot enters it, so a recovery that loses more than the damage takes is held to a list that is none of
     /// its own.
     ///
     /// # Errors
     ///
-    /// The reason, for rows that fill another count of units than the slot has.
-    fn placed(&self, load: &SlotLoad) -> Result<Placed, String> {
+    /// The reason, for a slot of the compact form, which the cache reads and never writes and whose units hold more rows
+    /// than that, and for rows that fill another count of units than the slot has.
+    fn placed(&self, slot: &[Vec<u8>], load: &SlotLoad) -> Result<Placed, String> {
+        let first = slot
+            .first()
+            .and_then(|unit| unit.as_slice().try_into().ok());
+        let form = first.map(|unit| logical(self.seal.1, unit)[FORM_AT].to_vec());
+        let written = [checkpoint::WRITTEN_FORM, checkpoint::PLACED_FORM];
+        if !written
+            .iter()
+            .any(|own| form.as_deref() == Some(&own.to_le_bytes()))
+        {
+            return Err(format!(
+                "the slot is of the form {form:?}, whose rows the step does not place: the cache writes {written:?}"
+            ));
+        }
         let (mut rows, mut placed) = (0, Placed::new());
         for (_, entry, extents) in load.shards.iter().flatten().flat_map(Chunk::placed) {
             let first = rows;
@@ -919,7 +933,9 @@ impl Reading<'_> {
         }
         match word {
             Word::None => Ok(None),
-            Word::CheckpointUnit => self.of_slot(&self.placed(load)?, &walks).map(Some),
+            Word::CheckpointUnit => self
+                .of_slot(&self.placed(&image.units, load)?, &walks)
+                .map(Some),
             Word::JournalCertified | Word::JournalUncertified => {
                 let newest = image.journals.last().zip(walks.last());
                 let (journal, walk) = newest.ok_or("the shard record names no suffix")?;
