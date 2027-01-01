@@ -2229,7 +2229,8 @@ struct Seen {
     reports: usize,
     /// Whether a datagram that the owner sent behind the preempt reached the client.
     replies: bool,
-    /// The outcome of each GET issued behind the preempt, and the objects both tenures served behind it.
+    /// The outcome of each GET issued behind the preempt, and the objects that both tenures served behind it with the
+    /// bytes of the retained set.
     behind: Vec<Option<Fetched>>,
     both: Vec<u8>,
     /// The GETs of the whole tenure that ended with an outcome other than [`Fetched::Complete`].
@@ -2369,11 +2370,10 @@ fn watch(scene: Scene) -> Seen {
                 .is_some_and(|fence| stage.rounds.delivered_since(CLIENT_END, fence) > 0),
             behind: behind.iter().map(|asked| asked.outcome).collect(),
             both: (behind.iter())
-                .filter(|asked| asked.outcome == Some(Fetched::Complete))
                 .filter(|asked| {
-                    c_served
-                        .iter()
-                        .any(|(n, body)| *n == asked.n && body.is_some())
+                    let body = retained(asked.n);
+                    let whole = asked.outcome == Some(Fetched::Complete) && asked.bytes == body;
+                    whole && c_served.contains(&(asked.n, Some(body)))
                 })
                 .map(|asked| asked.n)
                 .collect(),
