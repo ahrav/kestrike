@@ -5308,6 +5308,40 @@ fn a_recorded_case_starts_behind_the_exit_event_of_the_case_recorded_before_it()
     );
 }
 
+/// The lane's writer reads a case's `closed` out of the case's output: the role's closing line
+/// where the output holds it, and null otherwise. The judge works the same out of the two
+/// transcripts and holds the receipt to it. The paired set credits. With the owner's closing
+/// line appended to the owner's standard output behind the run, and the receipt as it was, with
+/// its null, the owner is refused by both values: the pass refuses a receipt that records the
+/// line, so a receipt whose `closed` alone was set back to null is one that the pass takes. A
+/// judge that trusts the receipt's `closed` credits it. The same line in the client's output,
+/// whose role declares no closing line, keeps the credit.
+#[test]
+fn a_closing_line_in_a_case_s_output_that_its_receipt_does_not_record_earns_no_credit() {
+    let closing = "close requested by SIGTERM";
+    let appended = |transcript: PathBuf| {
+        let mut printed = fs::read_to_string(&transcript).expect("the planted transcript reads");
+        printed.push_str(&format!("{closing}\n"));
+        fs::write(&transcript, printed).expect("the transcript is written");
+    };
+    refuses(
+        "the closing line in the owner's output",
+        |run, _| appended(run.join(OWNER_STDOUT)),
+        |_, _| {
+            let defect =
+                format!("records None as its closing line where its transcripts give '{closing}'");
+            vec![uncredited("owner", OWNER_CASE, &defect)]
+        },
+    );
+    let stem = CLIENT_CASE.replace("::", "-");
+    let (judged, ..) = paired(|run, _| appended(run.join(format!("{stem}.stdout"))));
+    assert_eq!(
+        (judged.code, judged.out.as_str(), judged.err.as_str()),
+        (0, CREDITED, ""),
+        "the line in the client's output"
+    );
+}
+
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
 /// digest as `mappings_unchanged`, and the judge holds the entry's two digests to it. The
 /// stopped owner's file stood at its recorded digest through the first case and at another

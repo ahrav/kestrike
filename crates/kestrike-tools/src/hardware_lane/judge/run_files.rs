@@ -253,6 +253,10 @@
 //! manifest declares for the case must stand in them as often as the case's `witness_counts`
 //! records, so a transcript that is cut short or says otherwise than its receipt has a defect. The
 //! writer's count of a witness is repeated here, since the writer's module is built on Linux alone.
+//! The case's `closed` is held to that text as well, by the writer's rule: the `closing` line of
+//! the role where the text holds it, and null otherwise. The pass refuses a truthy `closed`,
+//! which is the receipt's own word, so a receipt whose `closed` was set to null beside
+//! transcripts that print the line is refused here.
 //!
 //! The judge reads no file of a run past a budget of bytes: [`RECEIPT_BYTES`] of a receipt,
 //! [`LOG_BYTES`] of the observer's log and [`TRANSCRIPT_BYTES`] of a transcript. A longer file
@@ -468,7 +472,10 @@ struct Events {
 ///    Each is decoded as the lane's writer decodes it, as UTF-8 with each invalid sequence
 ///    replaced, `\r\n` and `\r` read as `\n` and white space stripped at both ends, and the two are
 ///    joined by one line feed, standard output first. The lines of that text that start with
-///    `test result:` must be the case's `summary`, whole and in order. The witnesses are those of
+///    `test result:` must be the case's `summary`, whole and in order. The case's `closed` must
+///    equal what the lane's writer reads out of that text: the `closing` of the section's role
+///    among `roles`, where it is a text that is not empty and that text holds it, and null
+///    otherwise. The witnesses are those of
 ///    the case of the same `id` that `roles`, the `roles` of the manifest's profile, declares for
 ///    the section's role: the count of each in that text, without overlap, must be the count the
 ///    case's `witness_counts` records for it, and a recorded case the manifest does not declare
@@ -1023,7 +1030,7 @@ fn case_defect<'a>(
         ));
     }
     claims.insert(own);
-    let printed = match told(name, entry, held.declared, opened, TRANSCRIPT_BYTES) {
+    let printed = match told(name, entry, held, opened, TRANSCRIPT_BYTES) {
         Ok(printed) => printed,
         Err(defect) => return Some(defect),
     };
@@ -1518,8 +1525,8 @@ pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
 /// records, as item 3 of [`defect`] states it: its stream's word, the name and the detail of each
 /// observation the transcripts state, standard output's first and each stream's in its lines'
 /// order, where they print what the entry records. `opened`
-/// holds each stream's word, path and file, standard output first, and `declared` the cases the
-/// manifest declares for the role.
+/// holds each stream's word, path and file, standard output first, and `held` the role the
+/// manifest declares for the receipt, with its cases.
 ///
 /// The observations are read as the lane's relay reads them from the same two files: from each
 /// stream apart, up to its last line feed, with each invalid UTF-8 sequence replaced, split by
@@ -1532,7 +1539,7 @@ pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
 fn told<'s>(
     name: &Text,
     entry: Option<&Object>,
-    declared: &[Value],
+    held: &Held,
     opened: Vec<(&'s str, PathBuf, File)>,
     most: usize,
 ) -> Result<Vec<(&'s str, String, String)>, Text> {
@@ -1585,8 +1592,26 @@ fn told<'s>(
             printed
         ));
     }
+    // The lane's writer reads `closed` out of this text: the role's closing line where the text
+    // holds it, and null otherwise. The pass refuses a truthy `closed`, the receipt's own word.
+    let worked = match keyed(held.role, "closing") {
+        closing @ Value::String(line) if !line.is_empty() && output.contains(line) => closing,
+        _ => &Value::Null,
+    };
+    let closed = keyed(entry, "closed");
+    if !equal(closed, worked) {
+        let (closed, worked) = (repr(closed), repr(worked));
+        return Err(text!(
+            name,
+            " records ",
+            closed,
+            " as its closing line where its transcripts give ",
+            worked
+        ));
+    }
     let id = keyed(entry, "id");
-    let Some(case) = declared.iter().find(|case| equal(member(case, "id"), id)) else {
+    let mut declared = held.declared.iter();
+    let Some(case) = declared.find(|case| equal(member(case, "id"), id)) else {
         return Err(text!(
             name,
             " is no case the manifest declares for its role"
