@@ -10953,7 +10953,7 @@ type Stalled = (bool, Vec<Took>, bool);
 /// Returns the readings, the incarnation, and the record ahead of it and behind it.
 fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [ShardRecord; 2]) {
     let world = World::warm(false);
-    let link: &'static Link = Box::leak(Box::default());
+    let link = &Link::default();
     rewrite(&world.store, |record| ShardRecord { standby, ..record });
     let ahead = shard_now(&world.store);
     let (mut agent, placement) = agent_of(&world);
