@@ -138,7 +138,8 @@ named clock gives no reading. For the longest turn a turn pays one
 reading of the clock, which it makes behind its publication, its wakes
 and its count of refused reports. Behind that reading and outside the
 turn's length it pays one section of the
-report's lock, a compare, and one or two stores (`Shell::turned`). For
+report's lock, which stores the mark and, where the turn stands in an
+open span, keeps the maximum (`Shell::turned`). For
 the CPU time a turn pays nothing: no turn reads that clock and no turn
 takes its lock. Reason: the two calls make both readings available, and
 the runtime alone can give them. A thread times its own

@@ -155,7 +155,9 @@ pub enum Poll {
 /// time or a longest turn it refuses where a line of `load`, `steady` or `saturation` lacks
 /// the CPU time, or a closing line of one lacks the longest turn though its phase counted a
 /// turn. So a client that gives the two times gives the CPU time at every bound, and a run in
-/// which a reading failed at one bound leaves a file that the reader refuses at that line.
+/// which a reading failed at one bound while another line states a time leaves a file that
+/// the reader refuses at that line; a run whose every reading of the two times failed leaves
+/// a file that states neither and reads as one whose runtime gives none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     /// The runtime's cumulative count of the thread's turns.

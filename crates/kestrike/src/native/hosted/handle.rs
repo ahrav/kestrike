@@ -205,7 +205,7 @@ impl Shell {
 
     /// Folds a turn's length into what the snapshot states of the longest turn. A TURN'S LENGTH ENDS AT ITS SECOND READING: `began_us` is the turn's own time, which its drain read, and `ended_us` one reading of the same clock that the turn makes behind its publication, its wakes and its count of refused reports, ahead of this call. The polling side calls this once for each turn that made a report, behind that reading, and for no pass that found admission closed, which makes no report and returns ahead of it. The reading stands ahead of this call's section of the report's lock, so a turn's length holds no wait for that lock and nothing of the fold.
     ///
-    /// The section marks that the last counted turn has published its length, so a snapshot can tell that the longest turn it holds is of the turns its count names, and keeps the maximum where the turn stands in the span that the last opening snapshot began. THE COST IS THE TURN'S: one reading of the clock, one section of the report's lock, a compare, and one or two stores.
+    /// The section marks that the last counted turn has published its length, so a snapshot can tell that the longest turn it holds is of the turns its count names, and keeps the maximum where the turn stands in the span that the last opening snapshot began. THE COST IS THE TURN'S: one reading of the clock, and one section of the report's lock, which stores the mark and, where the turn stands in an open span, keeps the maximum.
     pub(crate) fn turned(&self, began_us: u64, ended_us: u64) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.returned_turns = turns.poll_turns;
