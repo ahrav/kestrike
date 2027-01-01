@@ -6227,16 +6227,32 @@ fn each_command_exits_2_ahead_of_any_unit_act_or_write_for_each_refused_caller_o
     let exits: Vec<_> = (runs.iter())
         .map(|(name, exit, effects)| (*name, *exit, effects.acts))
         .collect();
+    // The state directory holds the pattern record that the case published, which the check needs. A fill
+    // behind a pattern record that stands is refused ahead of its connection, so here it exits 2 with no act:
+    // that is the fill's rule on a standing record, and no refusal of its guard.
     let reached = [
         ("start", 0, 1),
         ("owner", 0, 1),
-        ("fill", 1, 1),
+        ("fill", 2, 0),
         ("check", 1, 1),
         ("stop", 2, 1),
     ];
-    assert_eq!(exits, reached, "each command passes its guard and acts");
+    assert_eq!(
+        exits, reached,
+        "each command passes its guard: the start, the owner, the check and the stop act, and the fill is \
+         refused for the pattern record that stands"
+    );
     assert_eq!(runs[0].2.units, 2, "start lists the units");
     assert_eq!(tree(root), before, "the guard writes nothing");
+    // The first fill of a cycle needs no pattern record. With the case's own record taken away the fill passes
+    // its guard and reaches its connection, which fails here, and writes nothing.
+    std::fs::remove_file(scratch.held_at(&state).join("cell-pattern")).unwrap();
+    let before = tree(root);
+    let runs = on_low_cpus(|| guarded(&set(&state), (0, &host)));
+    let fill = runs.iter().find(|(name, ..)| *name == "fill");
+    let fill = fill.map(|(_, exit, effects)| (*exit, effects.acts));
+    assert_eq!(fill, Some((1, 1)), "a first fill passes its guard and acts");
+    assert_eq!(tree(root), before, "and the commands write nothing");
 }
 
 fn state_guard_alias(run: &Path, scratch: &Scratch) -> std::path::PathBuf {
