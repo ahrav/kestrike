@@ -1645,13 +1645,35 @@ fn writes_from_refuses_a_capture_cleared_behind_an_accepted_write() {
     );
 }
 
-/// `device_byte` and four helpers of the storage tests each refuse a drained storage by their own check, ahead of
-/// any reference into the mapping the finalization released. An accessor's debug assertion refuses one as well, by
-/// a text that names no helper's mapping, and a build without debug assertions does not hold it.
+/// `device_byte` and four helpers of the storage tests each refuse a storage that is not live by their own check,
+/// ahead of any reference into a mapping a finalization releases. An accessor's debug assertion refuses one as well,
+/// by a text that names no helper's mapping, and a build without debug assertions does not hold it.
+///
+/// The five refuse a finalizing storage whose index alone is released, in every build, and a drained one where debug
+/// assertions stand. In a build without them a helper that lost its check would read a mapping the drained storage
+/// has unmapped, which ends the test's process; the finalizing storage still owns the root and the control mapping,
+/// the two the helpers read.
 #[test]
 fn five_storage_test_helpers_refuse_a_drained_storage_ahead_of_its_released_mappings() {
-    use super::attempt_tests::{drained, refusal};
-    let storage = drained(2);
+    use super::attempt_tests::{ready, refusal};
+    use super::budget::WorkBudget;
+    use super::{Finalization, Progress};
+    let mut storage = ready(2);
+    // The inspection visits each registration record, the lease credits, the eight slots under one gate and the two
+    // fill records under another. The step behind it pays one release, the index's.
+    let inspection = storage.registrations().len() + 1 + (1 + 8) + (1 + 2);
+    let closing = storage.finalize(&mut WorkBudget::new(inspection + 1));
+    assert!(
+        matches!(
+            closing,
+            Ok(Finalization::Closing(Progress {
+                released: 1,
+                remaining: 2,
+                ..
+            }))
+        ),
+        "premise: the finalization released the index and still owns the root and the control mapping, not {closing:?}"
+    );
     let locator = super::extent::ExtentLocator::new(0, 1).expect("a locator");
     let candidate = Identity::new(0, AllocationId::new(super::tables::SlotIndex(0), 1));
     let media = super::device::sim::media(MEDIA);
@@ -1662,23 +1684,31 @@ fn five_storage_test_helpers_refuse_a_drained_storage_ahead_of_its_released_mapp
         units: 1,
     };
     let checkpoint = (super::store_tests::shard(), named);
-    let refusals = [
-        refusal(|| super::volume_fixture::device_byte(&storage, locator)),
-        refusal(|| super::publish_tests::resolved(&storage, &candidate)),
-        refusal(|| super::warm_sim::checkpoint_entries(&storage, &media, checkpoint)),
-        refusal(|| super::recovery::capture_tests::drain(&storage)),
-        refusal(|| super::grace_tests::cursor(&storage)),
-    ];
-    assert_eq!(
-        refusals,
-        [
-            "a live storage whose control mapping holds the geometry of a device byte",
-            "a live storage whose control mapping holds the slot a candidate resolves to",
-            "a live storage whose control mapping holds the geometry of its checkpoint entries",
-            "a live storage whose control mapping holds the slot records a capture drains",
-            "a live storage whose root mapping holds the grace cursor",
-        ]
-    );
+    let hold_refusals = |storage: &Storage<TestPlatform>| {
+        let refusals = [
+            refusal(|| super::volume_fixture::device_byte(storage, locator)),
+            refusal(|| super::publish_tests::resolved(storage, &candidate)),
+            refusal(|| super::warm_sim::checkpoint_entries(storage, &media, checkpoint)),
+            refusal(|| super::recovery::capture_tests::drain(storage)),
+            refusal(|| super::grace_tests::cursor(storage)),
+        ];
+        assert_eq!(
+            refusals,
+            [
+                "a live storage whose control mapping holds the geometry of a device byte",
+                "a live storage whose control mapping holds the slot a candidate resolves to",
+                "a live storage whose control mapping holds the geometry of its checkpoint entries",
+                "a live storage whose control mapping holds the slot records a capture drains",
+                "a live storage whose root mapping holds the grace cursor",
+            ]
+        );
+    };
+    hold_refusals(&storage);
+    let drained = storage.finalize(&mut WorkBudget::new(2));
+    assert_eq!(drained, Ok(Finalization::Drained));
+    if cfg!(debug_assertions) {
+        hold_refusals(&storage);
+    }
 }
 
 /// `poison_maintenance` and `registration_records` each refuse a drained storage by their own check, ahead of any
