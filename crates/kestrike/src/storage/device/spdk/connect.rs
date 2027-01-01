@@ -607,7 +607,9 @@ pub(super) fn proven<N: Native>(
     let stopping = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
         #[cfg(test)]
-        let patience = STOP_PATIENCE.get().unwrap_or(patience);
+        if STOP_EXPIRED.take() {
+            return Err(StopUnproven::Disable);
+        }
         if stopping.elapsed() > patience {
             return Err(StopUnproven::Disable);
         }
@@ -818,8 +820,8 @@ pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
-    /// The patience of this thread's stops, in the place of their callers' one.
-    pub(crate) static STOP_PATIENCE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// Whether this thread's next look at a stop that is still pending finds its patience at an end.
+    pub(crate) static STOP_EXPIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";

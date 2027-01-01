@@ -804,7 +804,7 @@ struct Soaked {
     /// The completion polls that each Report waits from the first flush of the close's cut on.
     late: Option<usize>,
     refuses_stop: bool,
-    /// Whether the controller's stop outlasts its patience. That ends at the disconnect, and the run keeps its own.
+    /// Whether the controller's stop outlasts its patience, which then ends at the disconnect. The run keeps its own.
     outlasted: bool,
 }
 
@@ -844,9 +844,7 @@ fn soaked(soak: &Soaked) -> Ended {
     scripted_registers(false);
     scripted_medium();
     if soak.outlasted {
-        Scripted::on_disconnect(Box::new(|| {
-            connect::STOP_PATIENCE.set(Some(Duration::from_nanos(1)));
-        }));
+        Scripted::on_disconnect(Box::new(|| connect::STOP_EXPIRED.set(true)));
     }
     let own = disk.own();
     let host = soak.device_applies_commands;
