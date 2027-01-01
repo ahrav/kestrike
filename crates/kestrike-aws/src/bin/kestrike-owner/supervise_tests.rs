@@ -2708,7 +2708,10 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
 /// nothing. In its wait the word ends at 1 by name where the unit reads `inactive`, where a child of
 /// another volume serves, where a child behind the ended one keeps its custody behind a `Serving`
 /// status while its process runs, which a word that read a parked child as one that serves would
-/// print as the restart, where the record no longer holds the ended child's start, where its last
+/// print as the restart, where a child of the volume between the ended child and the one that serves
+/// reached `Serving` and was ended by a signal, which a word that reported from the child that
+/// serves alone would print as the restart, and where such a child was ended by a signal ahead of any
+/// service, where the record no longer holds the ended child's start, where its last
 /// start line reads as no child, and where the record is gone or fails its rule behind the request,
 /// with the one start request in what ran and no word that the unit was not asked for, each of which a
 /// word that read on would wait across.
@@ -2832,6 +2835,29 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
          starts no child until that process is ended"
     );
     failed(parked, &line);
+    // Behind the ended child a child that serves and that a signal ends, and then a healthy child at a
+    // tenure above: the child that served and was lost ends the word by name. So does one that a
+    // signal ended ahead of any service.
+    let third =
+        "start volume=vol-0a incarnation=3 at_us=6000 pid=45 started=20 command=owner run\n";
+    let served = format!("{third}status volume=vol-0a incarnation=3 at_us=6100 phase=Serving\n");
+    let killed = "end volume=vol-0a incarnation=3 at_us=6500 signal=9 label=none\n";
+    let between = |served: &str| {
+        format!(
+            "incarnation 3 of volume {VOLUME} stands between the ended child and the record's \
+             newest, {served} and shows signal=9: a child that served and was lost, or that a \
+             signal ended, is no part of an orderly restart"
+        )
+    };
+    for (started, served) in [
+        (served.as_str(), "reached Serving"),
+        (third, "did not serve"),
+    ] {
+        let behind = [bound(started), bound(killed), bound(serves)];
+        let behind = behind.each_ref().map(String::as_str);
+        let lost = run(&ended, &opened(2, "3.4"), &opened(4, "3.6"), &rest, &behind);
+        failed(lost, &between(served));
+    }
     let cut = format!("{REPLACED}{}", bound(serves));
     let cut = run(&ended, &opened(2, "3.4"), "", &rest, &[&cut]);
     failed(cut, "the record no longer holds the ended child's start");

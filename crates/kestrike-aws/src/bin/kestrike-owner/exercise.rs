@@ -60,7 +60,11 @@
 //!   which the supervisor starts no child, and the unit reads
 //!   `inactive` or `failed`. It then waits as `start` does, for a child started behind that
 //!   end that serves, and prints it with the tenure of its open line, which must stand above the ended
-//!   child's where the open file held both, and with the ended child. Both words take FILE and its unit
+//!   child's where the open file held both, and with the ended child. A child between the ended one
+//!   and the record's newest that ended with no service is waited across; one of the ended child's
+//!   volume there that reached the phase `Serving`, or that a signal ended, ends the word at 1 by
+//!   name ([`lost`]): the child that serves then stands behind a child that served and was lost, and
+//!   its line would name an orderly restart that was none. Both words take FILE and its unit
 //!   as `stop` does, and read the record and the open file through one hold of the state directory,
 //!   under the record's rule (`lab_recorded`).
 //!
@@ -507,7 +511,9 @@ not run at that look, and not that no owner runs. The end is read by the supervi
 statuses of run: behind an exit at status 2 or 9 the supervisor starts no child and the unit no \
 supervisor, each waits for an operator, behind status 9 for the reset, and start-kept starts nothing \
 over it. It ends at status 1 where the tenure did \
-not rise, where a child of another volume serves, where the newest child started behind that end keeps \
+not rise, where a child of another volume serves, where a child of that volume between the ended \
+child and the record's newest reached the phase Serving or was ended by a signal, a child that served \
+and was lost, by that child's name, where the newest child started behind that end keeps \
 its custody while its process runs, behind the line that start prints over such a child, and where the \
 record no longer reads or no longer \
 holds the ended child's start, and prints `tenure=unread` \
@@ -941,6 +947,30 @@ fn last_end(run: &Run) -> Option<String> {
             "the record's newest child ended at exit={status}, behind which its supervisor starts no \
              child: what that end asks of an operator, the reset behind the end of a store cycle, \
              stands ahead of a start"
+        )
+    })
+}
+
+/// The line of a child that served and was lost, or that a signal ended, behind `ended`, the child that
+/// `start-kept` starts behind: `run` is of the ended child's volume, and the record shows that it reached
+/// the phase `Serving` or shows its end by a signal. `None` for every other child: one of another
+/// volume, and one that ended by an exit with no service, as a child does that lifted the mark of the
+/// boot and ended.
+fn lost(run: &Run, ended: &Run) -> Option<String> {
+    let end = run.end.as_ref().map(|end| end.waited);
+    let signalled = matches!(end, Some(Waited::Signal(_)));
+    let lost = run.start.volume == ended.start.volume && (run.serving_us.is_some() || signalled);
+    lost.then(|| {
+        let (volume, child) = (run.start.volume.as_str(), run.start.incarnation.get());
+        let served = match run.serving_us {
+            Some(_) => "reached Serving",
+            None => "did not serve",
+        };
+        let end = end.map_or_else(|| "no end".to_owned(), |end| end.to_string());
+        format!(
+            "incarnation {child} of volume {volume} stands between the ended child and the record's \
+             newest, {served} and shows {end}: a child that served and was lost, or that a signal \
+             ended, is no part of an orderly restart"
         )
     })
 }
@@ -1382,8 +1412,9 @@ impl Exercise<'_> {
             return self.ended(word, FAILED, unasked(unit, &error));
         }
         loop {
-            // A child between the ended one and the one that serves, as one that lifted the mark of the
-            // boot and ended, is waited across: the supervisor starts the next behind it. A record that
+            // A child between the ended one and the one that serves that ended with no service, as one
+            // that lifted the mark of the boot and ended, is waited across: the supervisor starts the
+            // next behind it. A record that
             // no longer reads so, or no longer holds the ended child's start, ends the word by name.
             let read = match lab_recorded(&config.state) {
                 Ok((runs, true, open)) => Ok((runs, open)),
@@ -1399,6 +1430,14 @@ impl Exercise<'_> {
                 Ok(read) => read,
                 Err(read) => return self.ended(word, FAILED, read),
             };
+            // No child that served and was lost stands between the ended child and the record's newest,
+            // which is the child that serves or the one the word waits on: such a child, and one that a
+            // signal ended, ends the word by name ([`lost`]).
+            let between = &runs[behind..];
+            let between = &between[..between.len().saturating_sub(1)];
+            if let Some(lost) = between.iter().find_map(|run| lost(run, &ended)) {
+                return self.ended(word, FAILED, lost);
+            }
             // A newest child behind the ended one that keeps its custody serves nothing, and the supervisor
             // starts no child behind it: the word ends over it as `start` does (SERVES-MEANS-RUNS).
             let served = match serving(&runs[behind..], self.running).transpose() {
