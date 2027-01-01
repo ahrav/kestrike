@@ -329,8 +329,8 @@ Pull requests and pushes to `main` run, in dependency order:
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the
-   check judges the paths left after its comment and `--skip` rules as the
-   sentence ahead of this one states, so a step of the kernel package that
+   check judges the paths left after its comment and `--skip` rules by the
+   package and the targets of their command, so a step of the kernel package that
    writes out a path of `host` or `storage` as its filter in another form is
    refused until its writer extends the form in `documented`
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
@@ -1137,7 +1137,8 @@ every other macro whose tokens hold a `mod`, in its definition or in a call.
 `select-tests check` reads a `mod` at a file's top level, in an inline module
 and in such a call, and refuses each other one, in a function's body or a block as
 well, a use of the name `test_module` for anything else, a `#[path]` that leads
-into `net` from outside it or into `src` itself, and a root macro in another
+into `failover`, `host`, `net`, `storage` or a tree of `cell_unit` from outside
+that tree or into `src` itself, and a root macro in another
 form than the three that the crate's roots hold. It also holds the `unit_test!` of
 `crates/kestrike/src/mod.rs`: the file has one, which passes every token to
 `library_unit_test!`, ahead of each module and call of the file, and no root names
