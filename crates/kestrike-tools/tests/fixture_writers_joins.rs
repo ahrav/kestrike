@@ -1,4 +1,5 @@
-//! Holds the joins' trace writer to its committed traces over a stand-in Quint, and to the text of every file it lays.
+//! Holds the trace writers that lay whole model files, the joins' and that of `suffixClosed`, to their committed traces over
+//! a stand-in Quint, and to the text of every file they lay.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,8 +11,54 @@ use kestrike_tools::json::{self, Value};
 use crate::fixture_writers::{BINARY, top, write_script};
 use crate::paths::tests::Scratch;
 
-/// One projection that the writer makes traces of.
+/// A writer and what its calls of Quint name.
+struct Writer {
+    tool: &'static str,
+    /// The member of a trace's `#meta` that holds its record, and the stem of its case text's module.
+    model: &'static str,
+    /// The invariant of the run of a witness with a count of steps.
+    invariant: fn(&str, usize) -> String,
+    /// The member of a state that counts the run's steps.
+    turn: &'static str,
+    seed: &'static str,
+}
+
+const JOINS: Writer = Writer {
+    tool: "joins_fixtures",
+    model: "joins",
+    invariant: |witness, steps| {
+        format!("safety and (BOUND == {steps}) and ({witness} iff turn == {steps})")
+    },
+    turn: "turn",
+    seed: "0x1015",
+};
+
+/// The runs of `suffixClosed`, which binds its own bound.
+const CLOSED: Projection = Projection {
+    writer: &Writer {
+        tool: "suffix_closed_fixtures",
+        model: "suffix",
+        invariant: |witness, steps| {
+            format!(
+                "closedSafety and ({witness} iff turn == {steps}) and (BOUND == 12) and (S::BOUND == 12) \
+                 and (S::UNCERTIFIED == 4)"
+            )
+        },
+        turn: "suffixClosed::S::turn",
+        seed: "0x5f00",
+    },
+    mode: &[],
+    fixtures: "crates/kestrike/src/storage/closed_replay_fixtures",
+    witnesses: &[
+        ("witnessClosedReleaseRecovered", 8),
+        ("witnessDrainedReleaseRecovered", 8),
+    ],
+    files: &["suffix.qnt"],
+};
+
+/// One projection that a writer makes traces of.
 struct Projection {
+    writer: &'static Writer,
     /// The words that select it.
     mode: &'static [&'static str],
     fixtures: &'static str,
@@ -21,6 +68,7 @@ struct Projection {
 }
 
 const CAPTURE_SUFFIX: Projection = Projection {
+    writer: &JOINS,
     mode: &[],
     fixtures: "crates/kestrike/src/storage/join_replay_fixtures",
     witnesses: &[
@@ -34,6 +82,7 @@ const CAPTURE_SUFFIX: Projection = Projection {
 };
 
 const COVERAGE_PRESERVE: Projection = Projection {
+    writer: &JOINS,
     mode: &["--coverage-preserve"],
     fixtures: "crates/kestrike/src/net/takeover_history_tests/join_replay_fixtures",
     witnesses: &[
@@ -46,6 +95,7 @@ const COVERAGE_PRESERVE: Projection = Projection {
 };
 
 const PASS_PUBLICATION: Projection = Projection {
+    writer: &JOINS,
     mode: &["--pass-publication"],
     fixtures: "crates/kestrike/src/storage/join_pass_replay_fixtures",
     witnesses: &[
@@ -89,7 +139,8 @@ cat "$root/${PWD##*/}.reply" > quint.itf.json
 
 fn write(top: &Path, projection: &Projection, quint: &OsStr, output: &Path) -> Output {
     let mut command = Command::new(BINARY);
-    command.arg(top).arg("joins_fixtures").args(projection.mode);
+    let writer = projection.writer;
+    command.arg(top).arg(writer.tool).args(projection.mode);
     command.arg("--quint").arg(quint);
     command.arg("--output").arg(output);
     command
@@ -104,14 +155,14 @@ fn committed(projection: &Projection, witness: &str) -> String {
 }
 
 /// `text`, a committed trace, as Quint wrote it: its `#meta` holds the format and a member the writer drops.
-fn raw(text: &str) -> String {
+fn raw(text: &str, model: &str) -> String {
     let Value::Object(mut trace) = json::parse_unique(text).unwrap() else {
         panic!("a trace is an object")
     };
     let Some(Value::Object(meta)) = trace.get_mut("#meta") else {
         panic!("a trace holds its #meta")
     };
-    assert!(meta.remove("joins").is_some());
+    assert!(meta.remove(model).is_some());
     meta.insert("description", Value::Bool(true));
     json::dump(&Value::Object(trace))
 }
@@ -126,7 +177,8 @@ fn answered(projection: &Projection, reply: impl Fn(String, usize) -> String) ->
         &STAND_IN.replace("FILES", &projection.files.join(" ")),
     );
     for (witness, steps) in projection.witnesses {
-        let told = reply(raw(&committed(projection, witness)), *steps);
+        let raw = raw(&committed(projection, witness), projection.writer.model);
+        let told = reply(raw, *steps);
         fs::write(scratch.0.join(format!("{witness}.reply")), told).unwrap();
     }
     let done = write(&top(), projection, quint.as_os_str(), &output);
@@ -163,15 +215,24 @@ fn written(projection: &Projection) -> Scratch {
             .lines()
             .filter(|line| line.contains("val BOUND ="))
             .collect();
-        assert_eq!(bound, [format!("  pure val BOUND = {steps}")], "{witness}");
+        let own =
+            (projection.writer.model == "joins").then(|| format!("  pure val BOUND = {steps}"));
+        assert_eq!(bound, Vec::from_iter(own.as_deref()), "{witness}");
     }
     let calls = fs::read_to_string(scratch.0.join("calls")).unwrap();
     // Each argument stands on a line of its own.
     let wanted = projection.witnesses.iter().map(|(witness, steps)| {
+        let Writer {
+            model,
+            invariant,
+            seed,
+            ..
+        } = projection.writer;
+        let invariant = invariant(witness, *steps);
         format!(
-            "{witness}\nrun\ncase.qnt\n--main\njoinsCase\n--step\nrecipe\n--backend\ntypescript\n--mbt\n\
-             --invariant\nsafety and (BOUND == {steps}) and ({witness} iff turn == {steps})\n\
-             --seed\n0x1015\n--max-samples\n1\n--max-steps\n{steps}\n--n-traces\n1\n\
+            "{witness}\nrun\ncase.qnt\n--main\n{model}Case\n--step\nrecipe\n--backend\ntypescript\n--mbt\n\
+             --invariant\n{invariant}\n\
+             --seed\n{seed}\n--max-samples\n1\n--max-steps\n{steps}\n--n-traces\n1\n\
              --out-itf\nquint.itf.json\n"
         )
     });
@@ -204,21 +265,117 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_models() {
     assert!(case == module + LOST_MID_PASS, "{case}");
 }
 
+/// The writer of the closed runs gives each the module `suffixClosed` of the one whole file that it lays, with the recipe.
+#[test]
+fn each_committed_closed_trace_is_written_byte_for_byte_beside_the_whole_model() {
+    let scratch = written(&CLOSED);
+    let case = scratch
+        .0
+        .join("out/witnessDrainedReleaseRecovered/case.qnt");
+    let wanted = "module suffixCase {
+  import suffixClosed.* from \"./suffix\"
+  action recipe = any {
+    all { Set(0).contains(turn), fill(1, 1, false) },
+    all { Set(1).contains(turn), seal },
+    all { Set(2).contains(turn), complete },
+    all { Set(3).contains(turn), close },
+    all { Set(4).contains(turn), drain(1) },
+    all { Set(5).contains(turn), service(1) },
+    all { Set(6).contains(turn), lose },
+    all { Set(7).contains(turn), recover },
+  }
+}
+";
+    assert_eq!(fs::read_to_string(case).unwrap(), wanted);
+}
+
 /// A run of full length whose last state repeats the turn ahead of it ends the writer, and no trace is published.
 #[test]
 fn a_run_whose_last_step_leaves_the_turn_is_refused() {
-    let turn = |at: usize| format!("\"turn\":{{\"#bigint\":\"{at}\"}}");
-    for projection in [&CAPTURE_SUFFIX, &COVERAGE_PRESERVE, &PASS_PUBLICATION] {
+    for projection in [
+        &CAPTURE_SUFFIX,
+        &COVERAGE_PRESERVE,
+        &PASS_PUBLICATION,
+        &CLOSED,
+    ] {
+        let Writer { tool, turn, .. } = projection.writer;
+        let turn = |at: usize| format!("\"{turn}\":{{\"#bigint\":\"{at}\"}}");
         let (scratch, ended) = answered(projection, |committed, steps| {
             assert_eq!(committed.matches(&turn(steps)).count(), 1);
             committed.replace(&turn(steps), &turn(steps - 1))
         });
         let (witness, steps) = projection.witnesses[0];
         let told = String::from_utf8(ended.stderr).unwrap();
-        let error = format!("joins_fixtures: {witness}: state {steps} records another turn\n");
+        let error = format!("{tool}: {witness}: state {steps} records another turn\n");
         assert_eq!((ended.status.code(), told), (Some(1), error));
         let trace = format!("out/{witness}.itf.json");
         assert!(!scratch.0.join(trace).exists());
+    }
+}
+
+/// Replies as [`STAND_IN`] does where the invariant states the three values that the model file laid beside the case text
+/// binds, and else ends as Quint does over an invariant that is violated.
+const BOUND_STAND_IN: &str = r#"#!/bin/sh
+set -eu
+root=$(dirname "$0")
+while [ "$1" != --invariant ]; do shift; done
+bound=$(sed -n 's/^  pure val BOUND = \([0-9]*\)$/\1/p' suffix.qnt)
+import='s/^  import suffix(BOUND = \([A-Z0-9]*\), UNCERTIFIED = \([0-9]*\)) as S$'
+own=$(sed -n "$import/\\1/p" suffix.qnt)
+limit=$(sed -n "$import/\\2/p" suffix.qnt)
+[ "$own" != BOUND ] || own=$bound
+for binding in "BOUND == $bound" "S::BOUND == $own" "S::UNCERTIFIED == $limit"; do
+  case "$2" in
+    *"($binding)"*) ;;
+    *) echo 'error: Invariant violated' >&2; exit 1 ;;
+  esac
+done
+cat "$root/${PWD##*/}.reply" > quint.itf.json
+"#;
+
+/// Each binding of the module `suffixClosed`, changed alone in a copy of the model, ends the writer with no trace
+/// published: the trace would record the values of the committed text.
+#[test]
+fn a_closed_run_over_another_binding_than_its_trace_records_is_refused() {
+    const OWN: &str = "  pure val BOUND = 12\n";
+    const IMPORT: &str = "  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
+    let text = String::from_utf8(model("suffix.qnt")).unwrap();
+    for (from, to, code) in [
+        (OWN, OWN, 0),
+        (OWN, "  pure val BOUND = 13\n", 1),
+        (
+            IMPORT,
+            "  import suffix(BOUND = 13, UNCERTIFIED = 4) as S\n",
+            1,
+        ),
+        (
+            IMPORT,
+            "  import suffix(BOUND = BOUND, UNCERTIFIED = 5) as S\n",
+            1,
+        ),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        let scratch = Scratch::new("closed-writer-bound");
+        let (quint, output) = (scratch.0.join("stand-in"), scratch.0.join("out"));
+        write_script(&quint, BOUND_STAND_IN);
+        fs::create_dir(scratch.0.join("quint")).unwrap();
+        fs::write(scratch.0.join("quint/suffix.qnt"), text.replace(from, to)).unwrap();
+        for (witness, _) in CLOSED.witnesses {
+            let raw = raw(&committed(&CLOSED, witness), CLOSED.writer.model);
+            fs::write(scratch.0.join(format!("{witness}.reply")), raw).unwrap();
+        }
+        let ended = write(&scratch.0, &CLOSED, quint.as_os_str(), &output);
+        let told = String::from_utf8(ended.stderr).unwrap();
+        assert_eq!(ended.status.code(), Some(code), "{to}: {told}");
+        assert_eq!(
+            told.contains("Invariant violated"),
+            code == 1,
+            "{to}: {told}"
+        );
+        for (witness, _) in CLOSED.witnesses {
+            let published = output.join(format!("{witness}.itf.json")).exists();
+            assert_eq!(published, code == 0, "{to}: {witness}");
+        }
     }
 }
 

@@ -67,7 +67,8 @@
 //!   compared state, and a flag set on a landed one fails its unit.
 //! - The payload units held for a removal: those whose newest removal's position `reusable` refuses against the
 //!   durable prefix, with no right outstanding and admission open. The driver pairs the unit with the position its
-//!   append returned; no slot is retired, so no slot's stored position is read.
+//!   append returned; no slot is retired, so no slot's stored position is read. A replay over a storage also enters a
+//!   removal that no record names, whose unit is held until that replay takes it out.
 //! - The store's record, read back from the double: its cut; whether it names a checkpoint; its last ancestry suffix,
 //!   which is the tenure's own, and those ahead of it, which are the model's chain.
 //! - The slot that record names, against the tenure's possibly named set, which holds it alone. Both are values of the
@@ -156,7 +157,8 @@ use super::recovery::delta::{self, BlockHole, Cause, PART_HEADER, Record, identi
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
-    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, LoadLimits, SideCap, reusable,
+    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, LoadLimits, NO_RECORD, SideCap,
+    reusable,
 };
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
@@ -1211,6 +1213,18 @@ impl Replay {
         self.open = Some(m);
     }
 
+    /// Takes the entry of model id `id` out of the members, as the drain of a close does: no record names the removal, so
+    /// the entry's unit `unit` is held until [`freed`](Self::freed) takes it out.
+    pub(super) fn unrecorded(&mut self, id: u64, unit: u64) {
+        self.removals.insert(unit, NO_RECORD);
+        self.members.remove(&id);
+    }
+
+    /// Takes `unit` out of the held ones, once a closed admission let the storage return it at whatever position.
+    pub(super) fn freed(&mut self, unit: u64) {
+        self.removals.remove(&unit);
+    }
+
     /// Lands the block the log hands its writer, which must be block `lsn`, on the unit the log maps it to.
     fn land(&self, world: &mut World<'_>, lsn: i64) -> Result<(), String> {
         let (taken, mut bytes) = take(world.log()).ok_or("no block waits for its write")?;
@@ -1414,10 +1428,10 @@ impl Replay {
         }
         let durable = log.durable();
         self.landed_units(world, st)?;
-        let unreleased = self
-            .removals
-            .iter()
-            .filter(|(_, position)| !reusable(0, **position, durable, false));
+        // No prefix covers a removal that no record names.
+        let unreleased = self.removals.iter().filter(|(_, position)| {
+            **position == NO_RECORD || !reusable(0, **position, durable, false)
+        });
         let units: BTreeSet<u64> = unreleased.map(|(unit, _)| *unit).collect();
         if units != st.held {
             return Err("held units".into());
