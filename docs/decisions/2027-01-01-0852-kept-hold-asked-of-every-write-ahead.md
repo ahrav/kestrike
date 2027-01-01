@@ -1,7 +1,7 @@
 # 2027-01-01. The replay holds a kept hold with no point to every write stated ahead of it
 
 The replay of `cell-writes` refuses a record whose last line states the hold
-of a kept write that the wrapper's own hold could not have held. Two things
+of a kept write whose selection is preempted or ineligible. Two things
 refuse it. One is a `write` line, ahead of the hold's line, that the hold's
 state names ahead of the held write, whatever came of that write: a
 `completed` line, a `refused` line or no terminal. The other is a held write
@@ -38,13 +38,15 @@ the gated `check`, and the judgment of a point's record. `standing` and
 replay nothing. For such a record the second start's reading states no
 record and no unit. The gated `check` reads `check:reading` where the cell's
 own check exited 0 with a result whose `ok` is true and the check runs under
-the record's instant. A cell's exit other than 0 is the check's exit, and a
-result whose `ok` is false keeps its own cause. The check exits 0 where it
-printed a result, so its pass is the result's `ok` and not its exit. The
-refusal names its cause: the hold's write is not the first its state names,
-and then either that a hold that keeps its write takes a write its state
-names ahead of that write's line, or that it passes the held write on. No
-command of the cell writes such a record.
+the record's instant. A cell's exit other than 0 is the check's exit unless
+the witness refused the cycle, and a result whose `ok` is false keeps its
+own cause. The check exits 0 where it wrote all of its lines, and the
+result's `ok` then tells a pass from a printed failure. The refusal names
+its cause: the hold's write is not the first its state names, and then, for
+a held write that lies where its state names its write, either that a hold
+that keeps its write takes a write its state names ahead of that write's
+line, or that it passes the held write on. No command of the cell writes
+such a record.
 
 Choices that the rule leaves open, and what was chosen:
 
@@ -77,7 +79,8 @@ What the rule does not show:
   hold with no point still refuses nothing, and a landed hold's write is
   not asked what the writes ahead make of it.
 - The replay does not ask whether a write with no terminal overlaps a held
-  write's range, where the wrapper's hold ends its arming.
+  write's range; the wrapper's hold ends its arming where an overlapping
+  write is still with a driver.
 - The cases lay their records by hand, and one case takes its records from
   the wrapper over the simulated driver. No exercise on a device stands
   behind the rule.

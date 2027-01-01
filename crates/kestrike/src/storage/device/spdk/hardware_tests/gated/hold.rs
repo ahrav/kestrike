@@ -1652,7 +1652,8 @@ struct Behind {
 /// A hold that lands its write is given the writes with a completion's line alone. A write's line
 /// with no terminal counts for nothing among them,
 /// so the writes counted are a part, in their order, of the writes a driver took, and each of those
-/// rules, which a write ahead of the held one in that part meets, was met by it among them all.
+/// rules, which a write ahead of the held one in that part meets, was met among them all by that
+/// write or by an earlier one.
 ///
 /// A hold that keeps its write, in a record with no point, is replayed as the wrapper's hold ran
 /// ([`asks_each`]). The wrapper asks its hold at a write's submit, ahead of

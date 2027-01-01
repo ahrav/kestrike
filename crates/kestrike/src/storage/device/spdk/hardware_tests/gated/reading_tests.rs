@@ -10611,7 +10611,7 @@ fn a_kept_hold_counts_a_write_with_no_terminal_as_one_a_driver_took_and_a_refuse
     }
 }
 
-/// The refusal reaches the cell's check, beside a completion that states `unsent`. Under
+/// The gated check receives the refusal once the cell's own check has returned. Under
 /// `header-write` and the same regions the record states a write of two pieces at unit 12, below the
 /// delta region, that ended `unsent`; a payload write at unit 40 with no terminal; and the kept
 /// header at unit 36. Its trip record matches, the medium holds the unit as it stood, and the cell's
