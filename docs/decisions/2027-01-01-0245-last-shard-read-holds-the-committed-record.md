@@ -180,13 +180,13 @@ behind the arm's bump but a deposition.
 **Labels.** No label moves, and neither contract nor the alarm catalog
 changes. The takeover's turn-down reads `records` with the store class
 `successor`, or `superseded`, with next `restart`
-(`report/recovery.rs:500`, `521`; `report.rs:1445`). The arm's reads
+(`failover/report/recovery.rs:500`, `521`; `report.rs:1445`). The arm's reads
 `recorded-holder` with next `hold`, and with the store class `successor`
-for a broken rule (`report/recovery.rs:469`, `471`). That pair pages
+for a broken rule (`failover/report/recovery.rs:469`, `471`). That pair pages
 `hold-store`, whose row lists `successor`
 (`report/alarms.json`, row `hold-store`), as a failed reread of the arm
 does today; `hold-recorded-holder` stays silent for it
-(`report/recovery.rs:334`). The runbook is
+(`failover/report/recovery.rs:334`). The runbook is
 `docs/runbooks/failover/RB-blocker.md`, which the index gives for
 `RB-hold-store`: it sends a failed reread of the arm to the store hold
 (line 1029), and its act for `successor` there, to read the shard record
@@ -365,8 +365,8 @@ another reach, which the fresh Confirm writes back as it read it.
 `Fencing::fenced` takes the store client and a plain shard record
 (`storage/cache/coverage.rs:2335`) and keeps that interface. The cure does
 not carry the committed count to the fence. The fence asks the store,
-through the client it is given, whether a page that a tenure fenced
-stands past the record's count,
+through the client it is given, whether the key one past the record's
+count holds a record that is not the empty page at its first version,
 and that answer holds for whichever record a caller hands it, and on a
 rerun, where no committed count older than the first read exists. A count
 carried beside the record would be a parameter that three callers forward
@@ -402,7 +402,9 @@ count, which a fence reads and never writes.
   bump or its compare-and-swap. It would save a rerun its `E` and its
   device steps and keep a takeover from deposing over a lowered count. It
   is a further read in each sequence's first step, and the repair does not
-  need it: the rerun does not complete over the lowered count.
+  need it: the rerun does not complete over a count lowered below a page
+  that holds an acknowledged invalidation, which under the premise of
+  section 4 is every lowered count that loses one.
 - **The runbook's gloss of the store class `successor`**
   (`docs/runbooks/failover/RB-blocker.md`, line 942), which names a write
   alone. No label moves here, so the runbook keeps its revision.

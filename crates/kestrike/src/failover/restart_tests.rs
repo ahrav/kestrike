@@ -226,6 +226,24 @@ pub(crate) fn of_single_reach(record: ShardRecord) -> ShardRecord {
     }
 }
 
+/// `record`, which names no checkpoint and holds no suffix, with one suffix of its current session appended at
+/// its cut and no checkpoint named. A successor that names no checkpoint keeps the ancestry it found or holds no
+/// suffix, so no writer of the product writes this record over `record`.
+pub(crate) fn with_a_suffix_alone(record: ShardRecord) -> ShardRecord {
+    use crate::failover::records::{Ancestry, Suffix};
+    assert!(record.checkpoint.is_none() && record.ancestry.as_slice().is_empty());
+    let suffix = Suffix {
+        session: session_at_attempt(&record, record.attempts),
+        start: record.cut,
+        certified: record.cut + 2,
+        end: record.cut + 2,
+    };
+    ShardRecord {
+        ancestry: Ancestry::new(&[suffix]).expect("one suffix"),
+        ..record
+    }
+}
+
 /// The session of the tenure at attempt `attempts` of `record`'s generation, `g * 2^32 + 2 * attempts`.
 pub(crate) fn session_at_attempt(record: &ShardRecord, attempts: u32) -> u64 {
     crate::net::ownership::session_of(record.generation.get() as u32, 2 * attempts)

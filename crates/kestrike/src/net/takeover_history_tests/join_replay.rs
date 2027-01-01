@@ -187,6 +187,10 @@ enum Driver {
     FurtherRead,
     /// The store holds, under the key one past the record's page count, a page that the first tenure fenced.
     PastFenced,
+    /// The takeover reads the key one past the record's page count ahead of its first page read.
+    EarlyRead,
+    /// The takeover reads the key one past the record's page count a second time, behind its first read of it.
+    SecondRead,
 }
 
 /// The pair that holds the shared reservation.
@@ -218,6 +222,9 @@ impl<S: Store> Store for Reading<S> {
             self.early.set(true);
             return Err(Unavailable);
         }
+        if let (Driver::EarlyRead, Key::Page(shard, 0)) = (self.driver, key) {
+            self.store.read(&Key::Page(*shard, self.pages))?;
+        }
         let mut item = self.store.read(key)?;
         if self.driver == Driver::CoverUnread
             && let (Key::Page(..), Some(item)) = (key, &mut item)
@@ -228,10 +235,14 @@ impl<S: Store> Store for Reading<S> {
             page.saturated = false;
             item.value = page.encode();
         }
-        if let (Driver::FurtherRead, Key::Page(shard, page)) = (self.driver, key)
+        if let Key::Page(shard, page) = key
             && *page == self.pages
         {
-            self.store.read(&Key::Page(*shard, page + 1))?;
+            match self.driver {
+                Driver::FurtherRead => drop(self.store.read(&Key::Page(*shard, page + 1))?),
+                Driver::SecondRead => drop(self.store.read(key)?),
+                _ => {}
+            }
         }
         Ok(item)
     }
@@ -712,10 +723,17 @@ fn a_driver_that_departs_at_one_step_fails_at_a_named_state() {
 }
 
 /// The driver passes over one read that the trace does not take: the takeover's read of the key one past the record's
-/// page count, where that key holds no page that a tenure wrote. A takeover that also reads the key behind that one,
-/// and one whose store holds a page that the first tenure fenced under the key, each fail the replay at that read,
-/// which stands ahead of the first reply, state 16 of the trace. A driver that passed over every read past the
-/// count would replay both.
+/// page count, once in the call, behind the call's last page write and where that key holds no page that a tenure
+/// wrote. Four departures each fail the replay at the read that the trace does not take. A takeover that also reads
+/// the key behind that one, a store that holds a page the first tenure fenced under the key, and a takeover that
+/// reads the key a second time each fail ahead of the first reply, state 16 of the trace. A takeover that reads the
+/// key ahead of its first page read fails ahead of the `fence` step, state 11: the takeover reads its pages behind
+/// its preempt, and the driver takes that step at the first page read.
+///
+/// A driver that passed over every read past the count replays the first row whole and the third, and in the
+/// second it meets the takeover's own refusal of the fenced page in the place of the read's state. One that passed
+/// over that key's read wherever it stands in the call replays the fourth row, and one that passed over it as often
+/// as it comes replays the third.
 #[test]
 fn a_read_past_the_page_count_fails_the_replay_but_for_the_fence_s_read_of_an_unwritten_key() {
     const ACKED: &str = "witnessAckedExcludedRetained";
@@ -727,6 +745,14 @@ fn a_read_past_the_page_count_fails_the_replay_but_for_the_fence_s_read_of_an_un
         (
             Driver::PastFenced,
             "state 16: a read of page 2 that the trace does not take",
+        ),
+        (
+            Driver::SecondRead,
+            "state 16: a read of page 2 that the trace does not take",
+        ),
+        (
+            Driver::EarlyRead,
+            "state 11: a read of page 2 that the trace does not take",
         ),
     ] {
         let ended = replay(run(ACKED), run(ACKED).json, driver);

@@ -555,13 +555,14 @@ impl Store for Interleaving {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         let read = self.store.read(key);
         if let Key::Page(_, page) = *key {
-            // A takeover's fence reads the key one past the record's page count behind its last page write. The model holds
-            // the pages of the count, so that read is no step of it where it finds no page that a tenure wrote. It is
-            // held to the one request sent since the last look. Any other answer to it, and a read of any other key
-            // past the count, is a read that the trace does not take.
+            // A takeover's fence reads the key one past the record's page count behind its last page write. The model
+            // holds the pages of the count, so that read is no step of it where it finds no page that a tenure wrote:
+            // the driver passes over one such read in a call, behind the call's last page write (`takeover_past`). Any
+            // other answer to it, an earlier or a second read of that key, and a read of any other key past the count
+            // is a read that the trace does not take.
             let past = page == PAGES && unwritten(&read);
             self.inside(|replay| match replay.unread {
-                true if past => replay.read(page).map_err(|error| replay.ahead(error)),
+                true if past => replay.takeover_past(),
                 true => replay.takeover_read(page),
                 false => replay.fence_read(),
             });
@@ -765,6 +766,8 @@ pub(crate) struct Replay {
     names: Names,
     /// Tenure 2 stands inside its takeover's call, which fences the pages in the place of a fence call of its own.
     unread: bool,
+    /// The takeover's call on its way has had its one read of the key past the page count passed over.
+    passed: bool,
     /// Tenure 1's host is gone. The model keeps its variables, and the driver its fencing and its client.
     lost: bool,
 }
@@ -839,6 +842,7 @@ impl Replay {
             failed: None,
             names,
             unread: false,
+            passed: false,
             lost: false,
         }
     }
@@ -1421,6 +1425,7 @@ impl Replay {
         call: impl FnOnce(Interleaving) -> T,
     ) -> (T, Result<Self, String>) {
         self.unread = true;
+        self.passed = false;
         let store = self.requests.clone();
         let replay = Rc::new(RefCell::new(Some(self)));
         let ended = call(Interleaving {
@@ -1432,6 +1437,23 @@ impl Replay {
             .expect("the call leaves the replay with the store");
         let failed = replay.failed.take();
         (ended, failed.map_or(Ok(replay), Err))
+    }
+
+    /// Behind the takeover's read of the key one past the page count, where the key holds no page that a tenure
+    /// wrote. The model takes no step for it. The driver passes over it once in a call, where the model has applied
+    /// the write of every page fence of that call, and holds it to the one request sent since the last look.
+    fn takeover_past(&mut self) -> Result<(), String> {
+        let written = |held: &Held| matches!(held.call, Call::FenceDecided);
+        let asked = |held: &Held| matches!(held.call, Call::FenceAsks);
+        let behind = self.held.values().filter(|held| written(held)).count() == usize::from(PAGES)
+            && !self.held.values().any(asked);
+        if self.passed || !behind {
+            return Err(self.ahead(format!(
+                "a read of page {PAGES} that the trace does not take"
+            )));
+        }
+        self.passed = true;
+        self.read(PAGES).map_err(|error| self.ahead(error))
     }
 
     /// Behind the takeover's read of page `page`: the steps that the model takes ahead of its page fences, and the

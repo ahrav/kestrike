@@ -701,6 +701,45 @@ fn a_lineage_restart_refuses_a_record_with_a_page_fewer_put_behind_its_bump() {
     );
 }
 
+/// A record that holds a suffix and names no checkpoint, at the arm's last read. The record that step 1 reads
+/// names no checkpoint and holds no suffix. A writer outside the product replaces the record once the lineage
+/// preempt completes, at the bumped tenure, with one that keeps every member, appends one suffix of the bumped
+/// tenure's session and names no checkpoint. The arm's last read stands ahead of its fence, so the arm refuses
+/// `Lineage` of `Reread(Successor(Ancestry))` with no flip and the bumped tenure as the recovery hint, follows
+/// Report #2 with no further command and fences no page.
+///
+/// A last read that judges the layout and the cap alone fences both pages from the record and refuses only at the
+/// close, the write a restart over a record that names no checkpoint makes at the version of its bump: `Confirm`
+/// of a failed condition. It fails the check's assertion.
+#[test]
+fn a_lineage_restart_refuses_a_record_with_a_suffix_and_no_checkpoint_put_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    use crate::failover::restart::tests::with_a_suffix_alone;
+    use crate::storage::store_tests::page;
+    let store = seeded(shard_record(5), handed());
+    let left = [page(&store, 0), page(&store, 1)];
+    let mut card = predecessor_holds();
+    let stored = store.clone();
+    card.after_lineage = Some(Box::new(move |_| rewrite(&stored, with_a_suffix_alone)));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect_err("the last read's record holds a suffix and names no checkpoint");
+    let held = Refused {
+        check: Check::Lineage(Lineage::Reread(StoreError::Successor(
+            SuccessorRule::Ancestry,
+        ))),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(
+        [page(&store, 0), page(&store, 1)],
+        left,
+        "no coverage page is fenced"
+    );
+}
+
 /// The page count across the arm's rerun. The handoff target's restart runs over a record that a writer outside
 /// the product lowers from two pages to one once the lineage preempt completes, as in the case above, and
 /// whatever that restart returned, the record then stands at the bumped tenure with one page, the own pair
