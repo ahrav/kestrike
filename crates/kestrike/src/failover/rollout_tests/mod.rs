@@ -245,6 +245,7 @@ pub(crate) struct World {
     pub(crate) states: BTreeMap<Shard, (ShardState, Option<Blocker>)>,
     pub(crate) entries: BTreeMap<Shard, VolumeEntry>,
     pub(crate) inputs: Inputs,
+    /// Shards whose named standby holds no enrolled pair. A record that names no standby reads no enrolled pair either.
     pub(crate) unenrolled: Vec<Shard>,
     pub(crate) unlisted: Vec<Shard>,
     /// Shards whose named standby reports its standby entry for another volume than the record's active one.
@@ -579,7 +580,7 @@ impl World {
                     record: (!self.unread.contains(&record.shard)).then_some(record),
                     state,
                     blocker,
-                    enrolled: !self.unenrolled.contains(&record.shard),
+                    enrolled: record.standby.is_some() && !self.unenrolled.contains(&record.shard),
                     capped: self.capped.contains(&record.shard),
                     completable: (self.completable.get(&record.shard))
                         .map_or(Some(true), |read| *read),

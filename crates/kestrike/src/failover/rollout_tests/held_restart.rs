@@ -108,8 +108,8 @@ fn hold(world: &mut World, hold: Hold, at: u32) {
 /// [`canary`] states in every history. The readings are of the tick of that admission, the tick behind the hold, the
 /// tick past the observation window and the tick past the progress bound. Every restart admitted beside the held one
 /// completes, and so does the control's. With `taken`, host 4, the standby of shard 5, takes the shard over ahead of
-/// the third tick. A restart that holds with no entry and no takeover has two ticks more: an `Abandon` of it with a
-/// `Resume`, and one hold-alarm bound behind them.
+/// the third tick, whose survey then reads no enrolled pair of the shard. A restart that holds with no entry and no
+/// takeover has two ticks more: an `Abandon` of it with a `Resume`, and one hold-alarm bound behind them.
 fn held_behind_the_canary(cap: u32, held: Hold, taken: bool) -> Vec<Reading> {
     let mut world = World::new().current();
     let mut gate = gate_with(cap, 1);
@@ -133,6 +133,9 @@ fn held_behind_the_canary(cap: u32, held: Hold, taken: bool) -> Vec<Reading> {
     if taken {
         world.unreported.clear();
         taken_by(&mut world, 5, 4);
+        let survey = world.observation();
+        let fact = survey.shard(shard(5)).expect("the view lists shard 5");
+        assert!(!fact.enrolled, "no named standby, so no enrolled pair");
     }
     readings.push(ticked(&mut gate, &mut world, vec![]).0);
     world.later(10_001);
