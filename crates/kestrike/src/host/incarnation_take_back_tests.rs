@@ -15,10 +15,12 @@ use super::standby::c_holder;
 use super::*;
 use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate, row};
 use crate::failover::report::{ExitStatus, Members, RecordedRole};
-use crate::failover::takeover::tests::{attach_b, fence_owner, shard_record};
+use crate::failover::restart::tests::store;
+use crate::failover::takeover::tests::{attach_b, fence_owner, shard_record, with_c};
 use crate::host::duties::transfer_tests::committed_transfer;
 use crate::host::recover_tests::Identity;
-use crate::host::standby_tests::{Took, takes_over};
+use crate::host::serve::tests::warm_volume_certified;
+use crate::host::standby_tests::{Took, takes_over, waits};
 use crate::storage::device::sim::Captured;
 
 /// What a shard record says of its tenure: the owner, the standby and the attempts.
@@ -67,7 +69,12 @@ struct Named {
 /// The world behind a transfer that A's duties committed, with A's exit and the last status of its tracked request.
 /// A's attach stands, so a designation names A.
 fn handed() -> ((Exit, Option<ExitStatus>), Named) {
-    let left = committed_transfer();
+    hands_over(warm_volume_certified(0))
+}
+
+/// [`handed`] over the warm volume `volume`.
+fn hands_over(volume: (Shared, Media)) -> ((Exit, Option<ExitStatus>), Named) {
+    let left = committed_transfer(volume);
     let world = World {
         store: left.store,
         registry: left.registry,
@@ -364,6 +371,8 @@ fn conflict() -> DeviceStatus {
 
 /// How one incarnation starts, and what runs inside it.
 struct Begins {
+    /// The run it publishes as.
+    run: Run,
     /// The exit label of the volume's last end.
     ended: Label,
     /// The attach error the connect returns in the driver's place.
@@ -375,8 +384,10 @@ struct Begins {
 }
 
 impl Begins {
+    /// The first run behind the production wait, which is run 7 ([`waits`]), or behind a hold the run next to it.
     fn under(ended: Label) -> Self {
         Self {
+            run: run(if ended == Label::Held { 9 } else { 8 }),
             ended,
             refused: None,
             connecting: Box::new(|| {}),
@@ -388,6 +399,9 @@ impl Begins {
 /// One incarnation over `world`, as C or, where the world is not the standby's, as A, with the statuses it
 /// published. A tenure stops at the first serving turn whose owner holds an entry, and a wait at its second view
 /// period. The cell is read at each reading of the turn clock, at each view period and behind the run.
+///
+/// It starts unsettled, as its supervisor starts it: C's wait is the first run of C's supervisor, A's runs follow
+/// A's takeover, and no run here follows one that served.
 fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let (link, taken) = (Link::default(), RefCell::new(Vec::new()));
     let take = || taken.borrow_mut().extend(link.status.take());
@@ -400,6 +414,8 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
             false => *inputs().holder(),
         },
         entered: true,
+        run: begins.run,
+        unsettled: true,
         ended: Some(begins.ended),
         refused: begins.refused,
         connecting: begins.connecting,
@@ -436,40 +452,30 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
 struct Feed(Vec<(u64, Status)>);
 
 impl Feed {
-    /// The status of C's wait, once a second from the first second to `until`, as the first run publishes it.
-    fn waits(until: u64) -> Self {
-        let waiting = waiting();
-        Self((1..=until).map(|second| (second, waiting)).collect())
+    /// What C's production wait publishes over the shard record `before` to the second `until`.
+    fn waits(before: ShardRecord, until: u64) -> Self {
+        let mut stops = |second, stop: &AtomicBool| {
+            stop.store(second >= until, Ordering::Release);
+        };
+        Self::to(until, &waits(&store(before, with_c()), &mut stops).0)
     }
 
-    /// Adds `statuses` as the run `pid` publishes them: the first at the second `starting`, the second at
-    /// `serving`, each later one a second on, and the last once more each second to `until`, as a serving tenure
-    /// publishes each status period. None falls behind `until`.
-    fn run(&mut self, statuses: &[Status], pid: u32, (starting, serving): (u64, u64), until: u64) {
-        let as_run = |status: &Status| {
-            let (pid, incarnation) = run(pid);
-            Status {
-                pid,
-                incarnation,
-                ..*status
-            }
-        };
+    /// Those of `statuses` to the second `until`.
+    fn to(until: u64, statuses: &[(u64, Status)]) -> Self {
+        let taken = statuses.iter().filter(|(second, _)| *second <= until);
+        Self(taken.copied().collect())
+    }
+
+    /// Adds `statuses` as their run published them: the first at the second `starting`, the second at `serving`,
+    /// each later one a second on, and the last once more each second to `until`, as a serving tenure publishes each
+    /// status period. None falls behind `until`.
+    fn run(&mut self, statuses: &[Status], (starting, serving): (u64, u64), until: u64) {
         let (first, later) = statuses.split_first().expect("a run says that it starts");
-        self.0.push((starting, as_run(first)));
+        self.0.push((starting, *first));
         let laid = (serving..=until).zip(later.iter().chain(later.last().into_iter().cycle()));
         self.0
-            .extend(laid.map(|(second, status)| (second, as_run(status))));
+            .extend(laid.map(|(second, status)| (second, *status)));
     }
-}
-
-/// The status the production wait builds for C, the warm volume's named standby, over the records ahead of any
-/// transfer or takeover.
-fn waiting() -> Status {
-    let world = World::standby();
-    let fixed = crate::host::inputs_tests::inputs_of(c_host());
-    let records = (&volume_now(&world.store), &shard_now(&world.store));
-    let named = (fixed.holder(), fixed.shard(), run(1));
-    crate::host::recover::standing(named, records, None, false)
 }
 
 /// What the agent of C's host read and sealed over one timeline.
@@ -603,18 +609,33 @@ struct Clock {
 /// fires at the third such report in a row, so by the length of the gap and by where the sync falls between two
 /// reports. The host reads healthy throughout, since the record names no standby.
 ///
-/// A's duties commit the transfer. C's wait publishes to the end of a view period behind it, and C's restart behind
-/// that serves through its lineage arm. The production agent of C's host meets both on seconds.
+/// A's duties commit the transfer inside C's wait, at second 25, right behind a role read of the wait. The wait
+/// publishes each second to its next role read two seconds on, and ends there for a rerun: it started unsettled and
+/// read no write under A's tenure, which would have settled it. C's restart behind that serves through its lineage
+/// arm. The production agent of C's host meets both on the schedule of each clock.
 ///
 /// The assertions are tuples. The pieces: the record ahead of A's tenure, the record it left, A's exit, the last
-/// status of its tracked request, the wait's status with whether its entry reads named, and the restart's ends. The
-/// seconds of a clock: the `Starting` status, the first serving status, the first status with an entry, and the gap
-/// from the first sync that names C owner to that status. What the agent sealed is a [`Sealed`].
+/// status of its tracked request, the wait's status with whether its entry reads named, the seconds it published at
+/// and the second of its end with its exit, and the restart's ends. The seconds of a clock: the `Starting` status, the
+/// first serving status, the first status with an entry, and the gap from the first sync that names C owner to that
+/// status. What the agent sealed is a [`Sealed`].
 #[test]
 fn a_handoff_target_s_reports_count_its_role_missing_from_the_owner_sync_to_its_first_entry() {
-    let (transferred, named) = handed();
+    let volume = warm_volume_certified(0);
+    let (store, mut volume, mut handed) = (volume.0.clone(), Some(volume), None);
+    let transfers = &mut |second, _: &AtomicBool| {
+        if second == 25 {
+            handed = volume.take().map(hands_over);
+        }
+    };
+    let (waited, waits) = waits(&store, transfers);
+    let (transferred, named) = handed.expect("the transfer inside the wait");
     let (before, left, world) = (named.before, named.left, named.world);
-    let waiting = waiting();
+    let mut published: Vec<u64> = waited.iter().map(|(second, _)| *second).collect();
+    published.dedup();
+    let says = |status: &Status| (said(status), status.entry.and_then(|entry| entry.named));
+    let mut says: Vec<_> = waited.iter().map(|(_, status)| says(status)).collect();
+    says.dedup();
     let (ends, restart) = comes_up(&world, Begins::under(named.ended));
     let standby = (None, Some(RecordedRole::Standby), None, None, None);
     let handed: Road = (c_host(), None, 6);
@@ -622,13 +643,17 @@ fn a_handoff_target_s_reports_count_its_role_missing_from_the_owner_sync_to_its_
         (
             (road_of(&before), road_of(&left)),
             transferred,
-            (said(&waiting), waiting.entry.and_then(|entry| entry.named)),
+            (says, published, waits),
             ends,
         ),
         (
             ((a_host(), Some(c_host()), 4), handed),
             (Exit::Stopped, Some(ExitStatus::Exited)),
-            ((Phase::Standby, None, Some(standby)), Some(true)),
+            (
+                vec![((Phase::Standby, None, Some(standby)), Some(true))],
+                (1..=27).collect(),
+                (27, Some(Exit::Rerun(Rerun::RoleUnsettled))),
+            ),
             Ends::serves(handed, RecoveryKind::Lineage, Label::Rerun),
         ),
         "the transfer, the wait and the restart"
@@ -636,7 +661,7 @@ fn a_handoff_target_s_reports_count_its_role_missing_from_the_owner_sync_to_its_
     let served = shard_now(&world.store);
     let seconds = 100;
 
-    let stays = seals(&[(1, before)], &Feed::waits(seconds), seconds);
+    let stays = seals(&[(1, before)], &Feed::waits(before, seconds), seconds);
     let quiet = Sealed::quiet("ssssssssss", "0000000000", None);
     assert_eq!(stays, quiet, "control: a standby that stays one");
 
@@ -693,8 +718,8 @@ fn a_handoff_target_s_reports_count_its_role_missing_from_the_owner_sync_to_its_
         let entered = serving + holds - 1;
         let gap = entered - at.write;
         assert_eq!((starting, serving, entered, gap), laid, "{at:?}");
-        let mut feed = Feed::waits(at.write + at.view);
-        feed.run(&restart, 2, (starting, serving), seconds);
+        let mut feed = Feed::to(at.write + at.view, &waited);
+        feed.run(&restart, (starting, serving), seconds);
         let records = [(1, before), (at.write, left), (serving, served)];
         let expected = Sealed {
             fired,
@@ -743,8 +768,8 @@ fn restarts_beside_a_designation(named: impl Fn() -> Named, attempts: u32) {
     assert_eq!(ends, Ends::serves(alone, lineage, over.ended), "{arm}");
     let served = shard_now(&over.world.store);
     seals_by_load(arm, false, |load| {
-        let mut feed = Feed::waits(5);
-        feed.run(&statuses, 2, (6, 6 + load), 60);
+        let mut feed = Feed::waits(over.before, 5);
+        feed.run(&statuses, (6, 6 + load), 60);
         let records = vec![(1, over.before), (5, over.left), (6 + load, served)];
         (feed, records)
     });
@@ -759,8 +784,8 @@ fn restarts_beside_a_designation(named: impl Fn() -> Named, attempts: u32) {
     assert_eq!(ends, Ends::serves(beside, lineage, over.ended), "{arm}");
     let served = shard_now(&over.world.store);
     seals_by_load(arm, false, |load| {
-        let mut feed = Feed::waits(5);
-        feed.run(&statuses, 2, (6, 6 + load), 60);
+        let mut feed = Feed::waits(over.before, 5);
+        feed.run(&statuses, (6, 6 + load), 60);
         let ahead = [(1, over.before), (5, over.left), (6, designated)];
         (feed, [&ahead[..], &[(6 + load, served)]].concat())
     });
@@ -785,9 +810,9 @@ fn restarts_beside_a_designation(named: impl Fn() -> Named, attempts: u32) {
     assert_eq!(ends, rerun, "the rerun behind {arm}");
     let served = shard_now(&over.world.store);
     seals_by_load(arm, true, |load| {
-        let mut feed = Feed::waits(5);
-        feed.run(&first, 2, (6, 6), 6);
-        feed.run(&second, 3, (8, 8 + load), 60);
+        let mut feed = Feed::waits(over.before, 5);
+        feed.run(&first, (6, 6), 6);
+        feed.run(&second, (8, 8 + load), 60);
         let ahead = [(1, over.before), (5, over.left), (6, designated)];
         (feed, [&ahead[..], &[(8 + load, served)]].concat())
     });
@@ -820,9 +845,9 @@ fn a_designation_behind_a_held_restart(named: &Named, attempts: u32) {
     let served = shard_now(&world.store);
 
     let (serving, seconds) = (8 + 30, 70);
-    let mut feed = Feed::waits(5);
-    feed.run(&first, 2, (6, 6), 6);
-    feed.run(&second, 3, (8, serving), seconds);
+    let mut feed = Feed::waits(named.before, 5);
+    feed.run(&first, (6, 6), 6);
+    feed.run(&second, (8, serving), seconds);
     let fires = || Sealed {
         fired: (1, Some(31)),
         ..Sealed::quiet("shhhooo", "0111000", Some(41))

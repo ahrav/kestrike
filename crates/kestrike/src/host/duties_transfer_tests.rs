@@ -667,8 +667,7 @@ fn requested(
     )
 }
 
-/// The warm volume behind a transfer to its named standby that the owner's duties committed, for a case that runs
-/// the hosts' next incarnations over it.
+/// What [`committed_transfer`] left.
 pub(crate) struct TransferLeft {
     /// The shard record ahead of the owner's tenure.
     pub(crate) before: ShardRecord,
@@ -683,8 +682,9 @@ pub(crate) struct TransferLeft {
     pub(crate) status: Option<crate::failover::report::ExitStatus>,
 }
 
-pub(crate) fn committed_transfer() -> TransferLeft {
-    let volume = warm();
+/// `volume`, the warm volume, behind a transfer to its named standby that the owner's duties committed, for a case
+/// that runs the hosts' next incarnations over it.
+pub(crate) fn committed_transfer(volume: Volume) -> TransferLeft {
     let before = record_of(&volume.0);
     let requested = requested(
         (volume, transfer_request, at_open),
