@@ -2364,6 +2364,8 @@ fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the
     let armed = "start 1 armed segment-write behind this fill's first look: the fill sent no act";
     let refused =
         "start 2 holds no open record, or another than this fill admitted: the fill sent no act";
+    let later = "start 2 came to stand behind this fill's first look, which read start 1: the fill \
+                 sent no act";
     let rows = [
         ("start 2 with no open record", true, false, false),
         (
@@ -2412,6 +2414,7 @@ fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the
             }
             let why = connect(exercise, &cycle.acts, &opening).err().unwrap();
             let expected = match (started, word) {
+                (true, _) if equal => (0, later),
                 (true, _) => (0, refused),
                 (false, "segment-write") => (0, armed),
                 (false, _) => (1, "no owner"),
@@ -2450,7 +2453,7 @@ fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the
         let why = connect(exercise, &cycle.acts, &second).err().unwrap();
         assert_eq!(
             (asked.get(), why.as_str()),
-            (0, refused),
+            (0, later),
             "start 2 opened ahead of the admission, and the fill admitted its open record, {word}"
         );
         for kind in ["start", "open", "ready"] {
@@ -2481,7 +2484,7 @@ fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the
     let why = connect(exercise, &cycle.acts, &opening).err();
     assert_eq!(
         (asked.get(), sent.get(), why.as_deref()),
-        (1, 0, Some(refused)),
+        (1, 0, Some(later)),
         "start 2 behind the dial: the connections made, the requests sent and the look's answer"
     );
     for kind in ["start", "open"] {

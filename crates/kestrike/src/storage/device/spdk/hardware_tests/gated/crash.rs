@@ -1242,8 +1242,9 @@ fn filled_state(var: Var<'_>) -> Option<State> {
 ///
 /// `plain` returns an error if the last start armed `state`, if `last_start` fails, or if [`powered`] returns an
 /// error.
-/// When `state` is `Some`, `plain` returns an error if the last start is another start than the one the look is
-/// held to, or if its open record is missing or names a session other than `admitted.session`.
+/// When `state` is `Some`, `plain` returns an error if the last start's open record is missing or names a session
+/// other than `admitted.session`, and, with its own words, if the last start is another start than the one the
+/// look is held to.
 fn plain(
     state: Option<State>,
     exercise: &Exercise,
@@ -1256,22 +1257,22 @@ fn plain(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
-    let another = || {
-        format!(
-            "start {last} holds no open record, or another than this fill admitted: the fill sent no act"
-        )
-    };
-    // A later start is told by its ordinal, ahead of any read of its records.
-    if stood.is_some_and(|stood| stood != last) {
-        return Err(another());
-    }
     let any_launch = Base {
         launch: None,
         ..base.clone()
     };
     let open = opened(dir, last, &any_launch)?.map(|(open, _)| open);
     if open.as_ref().map(|open| open.session) != Some(admitted.session) {
-        return Err(another());
+        return Err(format!(
+            "start {last} holds no open record, or another than this fill admitted: the fill sent no act"
+        ));
+    }
+    // A later start is told by its ordinal: its open record can name the admitted session.
+    if let Some(stood) = stood.filter(|stood| *stood != last) {
+        return Err(format!(
+            "start {last} came to stand behind this fill's first look, which read start {stood}: the fill \
+             sent no act"
+        ));
     }
     match armed_behind(state, (dir, base, last), open.as_ref())? {
         false => Ok(Some(last)),
