@@ -156,10 +156,12 @@ ten times 2,097,152 are 20,971,520. A case of the crate reads the
 
 The response buffers are the client's source slots: a put copies each
 fragment into one and holds it until the owner receipts it. The unit lends 32
-for its one owner, 524,288 bytes: one more than the 31 fragments of the largest
-object, so a put that is alone never waits for a slot. All puts of a client
-share its slots, so a service that keeps several large puts in flight lends 32
-for each. A unit of an owner and its standby divides the pool equally between
+for its one owner, 524,288 bytes. The largest object is 31 full fragments, and 32
+where the owner asks a short first one, so a put that is alone never waits for a
+slot. All puts of a client share its slots: a service that keeps several large
+puts in flight can lend 32 for each, and then none waits for a slot of another's.
+How much of a put may be under way at once is a limit of its own. A unit of an
+owner and its standby divides the pool equally between
 its two clients, one for each owner, so it lends 32 for each with
 `--pool read-response:64x16384` in the place of the unit's 32, which the ten
 pages and the unit's `--engine-bytes` still hold. A pool of one buffer for

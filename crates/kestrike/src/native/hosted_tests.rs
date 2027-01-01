@@ -3098,6 +3098,14 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     }
     // The unit with a standby: a second `--peer` and `--endpoint`, and 64 response buffers, 32 for each owner's client. Each owner's client holds 32 receive buffers for each slot, so the 424 take the 384 boxes of 6 slots at both, and not the 448 of 7.
     let pair = unit.replace("read-response:32x16384", "read-response:64x16384");
+    // By hand: 253,952 bytes are 31 fragments of 8,192, and behind a first one of 1 to 8,191 bytes 31 more.
+    let largest = |first: u32| {
+        crate::net::FragmentGeometry::cut_fragments(first, crate::storage::EXTENT_PAYLOAD)
+    };
+    assert_eq!((largest(8_192), largest(8_191), largest(1)), (31, 32, 32));
+    let stated =
+        "for its one owner, 524,288 bytes. The largest object is 31 full fragments, and 32";
+    assert!(page.contains(stated), "the page states: {stated}");
     let pair = format!("{pair} --peer 10.0.2.8:7000 --endpoint 14745602");
     let Ok(Step::Start(Kind::Serve, pair)) = parse(pair.split(' ').skip(1).map(OsString::from))
     else {
