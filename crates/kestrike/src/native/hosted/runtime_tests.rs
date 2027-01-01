@@ -1411,17 +1411,18 @@ fn the_polling_thread_has_asked_the_allocator_for_no_more_at_its_rig_as_the_entr
 #[cfg(debug_assertions)]
 #[test]
 fn a_held_start_frees_its_room_ahead_of_giving_its_reservation_back() {
-    let latch = process_latch();
-    let held = reserved(config(), || Reservation::of(latch));
+    // The case's own latch, which it leaks nothing for.
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    let held = reserved(config(), || Reservation::of(&LATCH));
     let held = held.expect("the first half holds its start");
-    assert!(latch.load(Ordering::SeqCst), "a held start holds the latch");
-    crate::instrument::watch_frees(latch);
+    assert!(LATCH.load(Ordering::SeqCst), "a held start holds the latch");
+    crate::instrument::watch_frees(&LATCH);
     drop(held);
     let (frees, clear) = crate::instrument::watched();
     assert!(frees >= RESERVATIONS, "the drop freed {frees} blocks");
     assert_eq!(clear, 0, "frees of the drop that read the latch clear");
     assert!(
-        !latch.load(Ordering::SeqCst),
+        !LATCH.load(Ordering::SeqCst),
         "the drop gives the latch back"
     );
 }
