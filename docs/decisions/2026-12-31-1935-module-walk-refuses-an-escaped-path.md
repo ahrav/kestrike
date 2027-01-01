@@ -25,7 +25,9 @@ A `path` attribute whose value is no plain string literal, as one with a
 suffix, ends the walk at its item with a fault of the same class that names
 the file and the item, also where the value holds a backslash. The compiler
 builds no file by it, and a walk that passed over it would claim the tests
-of the default file.
+of the default file. Where a `cfg_attr` holds it behind a condition that a
+build does not meet, that build takes the default file, so there the refusal
+is the walk's own and stricter than the compiler.
 
 This adds to the entry of 2026-12-06 in [Decisions](../DECISIONS.md) that
 opens "The module walk of `scripts/verify-receipts.py` yields one result for
