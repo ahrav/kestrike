@@ -309,6 +309,8 @@ fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<
     let base = base();
     let changes = changes(&base, RUN + 1);
     let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
+    let starts: Vec<u64> = own.iter().map(|(start, _)| start - REGION).collect();
+    assert_eq!(starts, [vec![0; RUN], vec![16]].concat(), "premise");
     let misreads = |landed: &u32| {
         let followed = landed.count_ones().is_multiple_of(3);
         let whole = |n: usize| {
