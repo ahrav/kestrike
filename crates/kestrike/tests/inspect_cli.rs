@@ -3535,16 +3535,32 @@ mod plan_word {
     #[test]
     fn plan_judges_the_engine_charge_against_the_engine_bytes_it_is_given() {
         let sizing = ["2147483648", "1835008", "1024"];
-        let over = "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
-            EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
+        // The engine's charge for this sizing is 303,971,696 bytes, as the plan's own case states it below the
+        // executable. A refusal names it as the amount asked.
+        let refused = |limit: &str| {
+            format!(
+                "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
+                 EngineBudgetExceeded {{ limit: {limit}, used: 0, requested: 303971696 }}; "
+            )
+        };
         for (ended, printed, said) in [
             plan(sizing[0], sizing[1], sizing[2]),
             keyed(sizing, "268435456"),
         ] {
             assert_eq!((ended, said.as_str()), (Some(1), ""));
             let refusal = printed.lines().nth(1).expect("the refusal's line");
-            assert!(refusal.starts_with(over), "{refusal}");
+            assert!(refusal.starts_with(&refused("268435456")), "{refusal}");
         }
+        // The executable takes the sizing at an `engine_bytes` of the charge and refuses it one byte under.
+        let (ended, printed, said) = keyed(sizing, "303971696");
+        assert_eq!((ended, said.as_str()), (Some(0), ""), "{printed}");
+        let engine = printed.lines().nth(2).expect("the engine line");
+        let at = "engine charge_bytes=303971696 budget_bytes=303971696 ";
+        assert!(engine.starts_with(at), "{engine}");
+        let (ended, printed, said) = keyed(sizing, "303971695");
+        assert_eq!((ended, said.as_str()), (Some(1), ""), "{printed}");
+        let refusal = printed.lines().nth(1).expect("the refusal's line");
+        assert!(refusal.starts_with(&refused("303971695")), "{refusal}");
         let (ended, printed, said) = keyed(sizing, "536870912");
         assert_eq!((ended, said.as_str()), (Some(0), ""));
         let lines: Vec<&str> = printed.lines().collect();
@@ -3558,7 +3574,9 @@ mod plan_word {
         assert_eq!(budget, "536870912 kept_places=1260770 tails_lack_bytes=-");
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
-        assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
+        // A larger budget keeps more places, so the charge under it is at least the charge that was refused, and
+        // never the limit that refused it.
+        assert!((303_971_696..536_870_912).contains(&charge), "{charge}");
         // The start's allowance counts the routing block of a checkpoint's warm load, which holds a key hasher.
         // On x86-64 that hasher records which of its two mechanisms it runs, in a byte that its alignment
         // rounds to one word; on aarch64 it has one mechanism and no such byte.
