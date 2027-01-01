@@ -655,11 +655,21 @@ pub(crate) fn deeper_composed_bounded_trees_account_every_leaf_and_frontier() ->
     checked
 }
 
-/// Trees with one hanging, panicking or dying node under a two-second
-/// watchdog: that node's loss is the only problem and its subtree reports
-/// no leaf.
+/// The watchdog, in seconds, of a tree whose planted node hangs. Such a
+/// tree runs for the whole of it, or for two thirds where the hung node is
+/// on the second level, so it is short. It counts wall-clock time, which
+/// passes for an honest node that waits for a processor as well: an honest
+/// node of the second level has two thirds of it to end, and the parent of
+/// a hung node a third to report, so each has seconds on a loaded host.
+const HANG_WATCHDOG: &str = "9";
+
+/// Trees with one hanging, panicking or dying node: that node's loss is
+/// the only problem and its subtree reports no leaf. A tree whose node
+/// hangs runs to a deadline, so it declares [`HANG_WATCHDOG`]; every other
+/// tree ends by itself and keeps the sample's watchdog.
 fn planted(dir: &Path) -> Result<(), String> {
-    let original = faulted_with(&[("watchdog", "2")]);
+    let sample = faulted();
+    let hanging = faulted_with(&[("watchdog", HANG_WATCHDOG)]);
     for (name, plant, path, class, incomplete) in [
         ("hang", TreePlant::Hang(&[1]), "1", "watchdog", false),
         (
@@ -682,7 +692,11 @@ fn planted(dir: &Path) -> Result<(), String> {
     ] {
         let out = dir.join(name);
         std::fs::create_dir(&out).map_err(|error| error.to_string())?;
-        let explored = explore(&original, PENDING, &out, plant)
+        let original = match plant {
+            TreePlant::Hang(_) => &hanging,
+            _ => &sample,
+        };
+        let explored = explore(original, PENDING, &out, plant)
             .map_err(|refused| format!("{name}: {refused:?}"))?;
         let lost = format!(
             "lost {path} class={class} prefix={}: its subtree earns no credit",
