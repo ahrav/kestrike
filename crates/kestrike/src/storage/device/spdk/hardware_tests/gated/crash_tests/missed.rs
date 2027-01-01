@@ -589,7 +589,9 @@ fn a_second_check_of_the_pattern_s_own_tenure_fails_the_cycle_on_the_key_that_it
 /// the check then reads served. Each cycle fails with `check:missed-fill`, and its report names the record of
 /// the missed keys under `refused`. A check whose reads miss no key, over a start that holds no reuse record,
 /// is no result beside the same bytes. A judgment that refuses the cycle at the record, ahead of the count,
-/// prints no `RESULT` in the two rows that prove the loss.
+/// prints no `RESULT` in the two rows that prove the loss. In the pattern's own tenure, behind no
+/// interruption, the miss that the start's reuse record proves stands beside such bytes too, and the report
+/// names the record there as well.
 #[test]
 fn a_record_of_the_missed_keys_that_does_not_read_stands_beside_a_counted_miss() {
     let cycle = Cycle::new();
@@ -631,6 +633,114 @@ fn a_record_of_the_missed_keys_that_does_not_read_stands_beside_a_counted_miss()
         assert!(
             refused.contains(&name) && result_of(&report) == &result,
             "{row}: the report holds the printed result and names the record: {report}"
+        );
+    }
+    let (passed, (exit, result, report)) = alone(|exercise, dir| {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (key, _) = filled(&held.expect("the cycle's ledger").0)[0];
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            missing(exercise, acts, opening, key)
+        };
+        let passed = reusing(exercise, own_euid(), connect, &mut clock_us);
+        state::publish(dir, &record_name("missed", 1), b"{}\n").unwrap();
+        (passed, check_with(exercise, None, 1))
+    });
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            passed,
+            exit,
+            &result["reason_code"],
+            refused.contains("cell-missed.1")
+        ),
+        (0, 0, &json!("check:missed-fill"), true),
+        "behind no interruption the miss of the start's own pass fails the cycle, and the report names the \
+         record that does not read: {report}"
+    );
+}
+/// Each miss of a key in the judged tenure is judged by the rows that its own read could see, and a key that
+/// several reads missed counts once. Start 1 fills the keys 0 and 3 and is interrupted with each fill owed.
+/// Each row is a history of start 2 and what its reads missed: the keys that an earlier check recorded with
+/// their counts, the first count and the misses of its `reuse`, and the misses of the judging check's scan with
+/// the count of them that the standing check prints. In each the miss of key 0 is that of an owed fill, and the
+/// cycle fails with one failing miss.
+///
+/// - A check missed the key and refilled it, a later round invalidated it, and the scan misses it too. Charged
+///   by the whole ledger, which holds the key as no filled key, the recorded miss counts as nothing and the
+///   cycle passes.
+/// - The same round, and the scan reads no miss.
+/// - A round invalidated the key ahead of the `reuse` and filled it again behind it, and a check then missed it.
+///   Charged by the rows ahead of the pass, the recorded miss counts as nothing.
+/// - The `reuse`, a check and the scan each missed the key, and no row invalidates it: three misses, one key.
+#[test]
+fn a_recorded_miss_is_judged_by_the_rows_ahead_of_its_count_and_a_key_counts_once_over_the_reads() {
+    let later = SESSION + (1 << 32);
+    let fill = |key: u64, version: u64, session: u64| (Op::Fill, key, version, session);
+    let owed = [fill(0, 1, SESSION), fill(3, 1, SESSION)];
+    let round = (Op::Invalidate, 0, 1, later);
+    type Reads<'r> = (&'r [(u64, u64)], Option<(u64, &'r [u64])>, (&'r [u64], u64));
+    let rows: [(&str, Vec<_>, Reads<'_>); 4] = [
+        (
+            "a recorded miss, a later round and a miss of the scan",
+            vec![fill(0, 1, later), round],
+            (&[(0, 2)], None, (&[0], 0)),
+        ),
+        (
+            "a recorded miss and a later round",
+            vec![fill(0, 1, later), round],
+            (&[(0, 2)], None, (&[], 0)),
+        ),
+        (
+            "a round ahead of the pass, its second half behind it, and a recorded miss",
+            vec![round, fill(3, 1, later), fill(0, 2, later)],
+            (&[(0, 5)], Some((3, &[])), (&[], 0)),
+        ),
+        (
+            "a miss of each of the three reads",
+            vec![fill(3, 1, later), fill(0, 1, later)],
+            (&[(0, 3)], Some((2, &[0])), (&[0], 1)),
+        ),
+    ];
+    for (row, behind, (recorded, reuse, (scan, counted))) in rows {
+        let mut answer = held_record("asked", (0, 0), &[]);
+        (answer.ask, answer.acked, answer.owed) = (Some(1), 2, 2);
+        let interrupted = [Interrupted {
+            ordinal: 1,
+            session: Some(SESSION),
+            armed: None,
+            record: Some(answer),
+            settled: None,
+        }];
+        let ledger = rows_of(&owed.iter().copied().chain(behind).collect::<Vec<_>>());
+        let pass = reuse.map(|(began, missed)| {
+            let mut pass = reuse_record(0, 0);
+            pass.keys = missed.iter().copied().chain([3]).collect();
+            (pass.read, pass.missed) = (pass.keys.len() as u64, missed.to_vec());
+            pass.pass = [began, began + 1];
+            pass
+        });
+        let stream = Stream {
+            acts: 2,
+            refilled: 1,
+            written: 2,
+        };
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": counted, "result": result});
+        let (report, verdict) = ruled(
+            (&interrupted, &[(1, SESSION), (2, later)]),
+            pass.as_ref(),
+            (&ledger, stream, None),
+            (
+                &scan.iter().copied().collect(),
+                &recorded.iter().copied().collect(),
+            ),
+            (result, report),
+        );
+        let failing = (&report["missed_failing"], &report["missed_passing"]);
+        assert_eq!(
+            (verdict.map(|result| result["reason_code"].clone()), failing),
+            (Ok(json!("check:missed-fill")), (&json!(1), &json!(0))),
+            "{row}: {report}"
         );
     }
 }

@@ -65,9 +65,13 @@ refilled none of its keys. It stays behind the command's publication. Each
 its keys beside its own reads. Behind an interrupted start it judges them as it
 judges a key that the start's reuse record names as missed: a recorded key
 whose fill a recovery owed fails the cycle with `check:missed-fill`, also where
-this check read a hit. Such a key is charged by the rows that the check read,
-and a key that the reuse record names by the rows ahead of that record's first
-count. Behind no interrupted start, where the check hands the
+this check read a hit. Each read of a start that missed a key is judged by the
+rows that it could see: the check's own first read by the whole ledger, a
+recorded miss by the rows ahead of the count beside its key, and a key that the
+reuse record names by the rows ahead of that record's first count. A key fails
+where one of its misses does, and counts once. Reason: a later round that
+invalidates the key excuses the later read's miss, and not the loss that an
+earlier read met. Behind no interrupted start, where the check hands the
 standing verdict on, it reads the record ahead of that and charges the tenure
 for the fills of its own session alone: a key counts where the ledger, cut at
 the count of rows that the record holds for the key, ends for that key with a
