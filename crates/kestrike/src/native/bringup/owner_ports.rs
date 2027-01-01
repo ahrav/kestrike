@@ -295,7 +295,8 @@ fn lowered<P: Platform, S: Stages<P>>(
     if let Some(lcore) = lcore {
         unsafe { lcore.release() }
     }
-    let (proof, given) = port::given_back(stages, pools, proof, &mut ran);
+    // No teardown watchdog stands over an owner's port, so no pool is gated by a teardown deadline; a pool that refuses its release still ends the release of the pools there, and the port's proven stop goes to the registration all the same.
+    let (proof, given) = port::given_back(stages, pools, proof, &mut ran, |_| Ok(()));
     match registration.device_stopped(proof) {
         Ok(()) => (true, given.err()),
         Err(error) => (
