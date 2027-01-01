@@ -332,6 +332,8 @@ struct Foreign {
     func: Value,
     word: Value,
     receiver: Value,
+    /// Whether each entry of the census for this write gives a reason.
+    reasoned: bool,
 }
 
 impl Foreign {
@@ -360,6 +362,8 @@ fn foreign_entries(site: &Object) -> Result<Vec<Foreign>, End> {
             func: member("fn"),
             word: member("word"),
             receiver: member("receiver"),
+            reasoned: matches!(entry.get("reason"), Some(Value::String(s))
+                if s.to_str().is_none_or(|s| !crate::text::strip_str(s).is_empty())),
         };
         if found
             .members()
@@ -368,13 +372,15 @@ fn foreign_entries(site: &Object) -> Result<Vec<Foreign>, End> {
         {
             return Err(End::Foreign);
         }
-        if !entries.iter().any(|e| {
+        let same_write = |e: &&mut Foreign| {
             e.members()
                 .iter()
                 .zip(found.members())
                 .all(|(a, b)| same(a, b))
-        }) {
-            entries.push(found);
+        };
+        match entries.iter_mut().find(same_write) {
+            Some(standing) => standing.reasoned &= found.reasoned,
+            None => entries.push(found),
         }
     }
     Ok(entries)
@@ -662,6 +668,23 @@ impl Store {
                     active.push((Value::String(found.file.clone()), Text::from(n)));
                 }
             }
+        }
+        let mut bare: Vec<String> = foreign
+            .iter()
+            .zip(&used)
+            .filter(|(f, u)| **u && !f.reasoned)
+            .map(|(f, _)| f.tuple())
+            .collect();
+        bare.sort();
+        for tuple in bare {
+            out.push((
+                "missing-reason",
+                text!(
+                    "foreign entry ",
+                    tuple,
+                    " exempts a write and gives no reason"
+                ),
+            ));
         }
         let mut stale: Vec<String> = foreign
             .iter()
