@@ -13,7 +13,8 @@
 //! through the one keyed by the activated tenure, and an `above` row of the report through the one keyed by the tenure
 //! as read. A row over `entries.ended_exit` compares the exit's tenure and operation with those it last fired on. The
 //! later tenure of a returning series is activated and carries its own ended exit, so each of the three reads another
-//! key there.
+//! key there. A returning series of such a row shows each tenure with its condition clear before it first holds, so a
+//! row that takes the key of a tenure it has not fired on misses the firing. Its other series open on a hold.
 
 use core::slice;
 
@@ -45,8 +46,16 @@ enum Shows {
     Later,
     /// The condition does not hold.
     Clear,
+    /// The condition does not hold on the entry of the later tenure.
+    LaterClear,
 }
-use Shows::{Clear, Hold, Later};
+use Shows::{Clear, Hold, Later, LaterClear};
+
+impl Shows {
+    fn holds(self) -> bool {
+        matches!(self, Hold | Later)
+    }
+}
 
 /// One composed series of a row.
 #[derive(Debug, Clone, Copy)]
@@ -143,8 +152,15 @@ impl<'r> Shape<'r> {
         let phase = |shows| vec![shows; self.phase];
         match over {
             Over::Standing => vec![Hold; self.length()],
+            // Each tenure of a row that fires once a tenure shows the condition clear ahead of its first hold.
+            Over::Returning if matches!(self.per, Per::Tenure) => {
+                [vec![Clear], phase(Hold), phase(Clear), phase(Hold)].concat()
+            }
             Over::Returning => [phase(Hold), phase(Clear), phase(Hold)].concat(),
-            Over::Across => [phase(Hold), phase(Clear), phase(Later)].concat(),
+            Over::Across => {
+                let first = [vec![Clear], phase(Hold), phase(Clear)].concat();
+                [first, vec![LaterClear], phase(Later)].concat()
+            }
             Over::Flipping => {
                 let (holds, clears) = self.flip();
                 [vec![Hold; holds], vec![Clear; clears]]
@@ -181,10 +197,12 @@ impl<'r> Shape<'r> {
         }
         let steps: Vec<Step> = (shows.iter().zip(0..))
             .map(|(shows, behind)| {
-                let mut step = if *shows == Clear { &clear } else { &hold }.clone();
+                let mut step = if shows.holds() { &hold } else { &clear }.clone();
                 match &mut step {
                     Step::Status(parts) => parts[0].tick += behind,
-                    Step::Report { entries, .. } if *shows == Later => next_tenure(&mut entries[0]),
+                    Step::Report { entries, .. } if matches!(shows, Later | LaterClear) => {
+                        next_tenure(&mut entries[0])
+                    }
                     _ => {}
                 }
                 step
@@ -209,7 +227,7 @@ impl<'r> Shape<'r> {
         let level = condition["saturated"].as_u64();
         let mut count = 0;
         for (input, shows) in inputs.iter_mut().zip(shows) {
-            if delta == (*shows != Clear) {
+            if delta == shows.holds() {
                 count += step;
             }
             let rises = level.is_none_or(|level| count < level);
@@ -235,7 +253,7 @@ impl<'r> Shape<'r> {
             (Per::Rise, _) => self
                 .shows(over)
                 .iter()
-                .filter(|shows| **shows != Clear)
+                .filter(|shows| shows.holds())
                 .count(),
             (Per::Tenure, Over::Across) => 2,
             (Per::Tenure, _) => 1,
