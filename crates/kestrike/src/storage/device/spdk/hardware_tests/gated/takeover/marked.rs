@@ -13,9 +13,9 @@ use std::io::Write;
 use super::super::super::cell::boundary::preempt::{Beside, Preempt, opened};
 use super::super::super::cell::boundary::{Excluded, Record};
 use super::super::super::cell::commands::{Var, last_open};
-use super::super::super::cell::exercise::{Exercise, record_name};
+use super::super::super::cell::exercise::{Exercise, opened_launch, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
-use super::super::super::cell::ledger::LEDGER;
+use super::super::super::cell::ledger::{Book, LEDGER};
 use super::super::super::cell::measure::inside;
 use super::super::super::cell::said::Deferred;
 use super::super::boundary::{
@@ -94,13 +94,15 @@ pub(in super::super) fn mark(
     }
 }
 
-/// The start that `mark` waits for: its number, the digest of its record and its open's session. A wipe and a launch behind
+/// The start that `mark` waits for: its number, the digest of its record, its open's session and the launch that its open
+/// states. A wipe and a launch behind
 /// it can repeat the number and the session, and the digest parts the two.
 #[derive(PartialEq, Eq)]
 struct Start {
     ordinal: u64,
     started: String,
     session: u64,
+    launch: Option<String>,
 }
 
 /// `start` is the last start, of the form `form` and with an accepted open.
@@ -116,10 +118,12 @@ fn start(exercise: &Exercise, form: Form) -> Result<Start, Cut> {
     let session = accepted(ordinal, &opening).map_err(unmet)?;
     let started = launched(&exercise.base.state, ordinal);
     let started = started.ok_or_else(|| unmet(format!("the record of start {ordinal}")))?;
+    let launch = opened_launch(&exercise.base.state, ordinal, &exercise.base).map_err(unmet)?;
     Ok(Start {
         ordinal,
         started,
         session,
+        launch,
     })
 }
 
@@ -136,8 +140,9 @@ fn awaited(base: &Base, last: u64, (clock, pause): Timing<'_>) -> Result<(), Str
 ///
 /// # Errors
 ///
-/// 2 for a start that began behind the wait, another form and a ledger that another writer holds. 1 for a refused open; for a pending
-/// record that is no evidence of the start, that states no one reading of the ledger, no end of its stream or no four
+/// 2 for a start that began behind the wait, another form, a ledger that another writer holds and one whose last row has no
+/// line feed ([`Book::whole`]). 1 for a refused open; for a pending
+/// record that is no evidence of the start, that is of a further stream of its tenure, that states no one reading of the ledger, no end of its stream or no four
 /// writes out together, or whose stream ended with no write on its way ([`Pending::in_flight`]); for a write with no
 /// terminal where no end of the start is on record, since the disk states the stream's end once more behind the last one
 /// and the boundary names that record by its digest; in the form `refused` for a late record that is absent, no late
@@ -168,6 +173,14 @@ fn marked<'e>(
     let pending = taken::<Pending>(base, last, bound).map_err(unmet)?;
     let pending = pending.ok_or_else(|| absent(Pending::KIND))?;
     pending.listed(form).map_err(unmet)?;
+    // The second host starts behind the first stream's answer, and a further stream takes a reading of its own there. The
+    // tenure numbers its blocks from 1, so the first block of a further one has a later number.
+    if pending.first != 1 {
+        return Err(unmet(format!(
+            "{} is of a further stream of its tenure: the second host's start waited on the first one's answer",
+            record_name(Pending::KIND, last)
+        )));
+    }
     if pending.ended.is_none() {
         return Err(unmet(format!(
             "{} states no end of its stream: nothing shows yet that a preempt met it",
@@ -209,7 +222,7 @@ fn marked<'e>(
         }
     }
 
-    let (whole, _, book) = acknowledged(dir, exercise).map_err(refused)?;
+    let (whole, _, book) = acknowledged(dir, exercise, Book::whole).map_err(refused)?;
     let reading = pending.reading().ok_or_else(|| absent(LEDGER))?;
     let read = book.as_ref().and_then(|(ledger, _)| {
         let (rows, _) = opened(&dir.join(LEDGER), &reading).ok()?;
@@ -243,6 +256,7 @@ fn marked<'e>(
             form: form.word().to_owned(),
             ordinal: last,
             started: pending.of.started.clone(),
+            launch: waited.launch.clone(),
             stream: pending.digest(),
             pending: reading,
             listened,

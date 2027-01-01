@@ -1342,12 +1342,19 @@ fn exited(
 }
 
 /// Whether the kernel keeps each exited child of this process until a wait
-/// reaps it: `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`.
+/// reaps it: `SIGCHLD` is neither ignored nor set with `SA_NOCLDWAIT`. The
+/// answer is of the disposition at the call, which is the process's and
+/// which any thread can change behind it.
+///
+/// A caller that reads a child's end by a wait, or signals a child by its
+/// PID, asks ahead of the child's start. Where the answer is `false`, the
+/// kernel reaps the child by itself: a wait then answers that no child
+/// stands, with no status, and the child's PID can name another process.
 ///
 /// # Errors
 ///
 /// The `sigaction` error.
-fn children_stay_waitable() -> io::Result<bool> {
+pub fn children_stay_waitable() -> io::Result<bool> {
     // SAFETY: an all-zero `sigaction` is a valid value for the call to
     // fill.
     let mut found: libc::sigaction = unsafe { std::mem::zeroed() };
