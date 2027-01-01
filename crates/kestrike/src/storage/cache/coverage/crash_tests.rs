@@ -2972,6 +2972,83 @@ fn a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regressio
     }
 }
 
+/// A re-read under the tenure's own fence that reads saturated and holds no entry is a store regression below the
+/// version the tenure knows where the known page reads saturated too. The tenure commits page 0 saturated behind a
+/// size rejection and repeats the write, and the store acknowledges the repeat one version above the stored page and
+/// loses it: one saturated page at two versions. The next write fails its condition and re-reads the older page
+/// through a client with no mark of it. The version alone refuses the page: the reply shows the regression to
+/// [`Fencing::shown`] and its step answers it, with no rebase, the fencing keeps its known read, and a further cover
+/// is answered from the latch with no request.
+#[test]
+fn a_reread_of_a_saturated_page_below_the_known_version_of_a_saturated_page_withdraws_as_a_regression()
+ {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    store.0.borrow_mut().limit = page_len(0);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[entry(0, 1, 2)]),
+        Ok(Progress::Done)
+    );
+    store.0.borrow_mut().limit = ITEM_LIMIT;
+    let committed = fencing.known(0).cloned().unwrap();
+    assert!(committed.value().saturated && committed.value().entries.is_empty());
+    store.schedule(Arm::LostWrite);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[entry(0, 5, 9)]),
+        Ok(Progress::Done),
+        "the repeat of the saturated page"
+    );
+    let known = fencing.known(0).cloned().unwrap();
+    assert_eq!(
+        (Some(known.version()), known.value(), stored_version(&store)),
+        (
+            committed.version().next(),
+            committed.value(),
+            committed.version()
+        ),
+        "premise: the repeat is acknowledged one version above the stored page with the same saturated value"
+    );
+    assert_eq!(&page(&store, 0), committed.value());
+    let before = [commits(&store, 0), commits(&store, 1)];
+    let trace = Recorder::new(&store);
+    let mut lane = Client::open(trace.clone(), MemLog::default()).unwrap();
+    let reply = refused_then_reread("", &mut fencing, &mut lane, entry(0, 7, 8), || {});
+    assert!(
+        matches!(&reply.answer, Answer::Reread { saturate: false, read: Ok(read) } if *read == committed),
+        "the failed condition re-reads the committed read, one version below the known one: {:?}",
+        reply.answer
+    );
+    assert_eq!(fencing.shown(&reply), Some(regressed()), "as evidence");
+    let applied = fencing.cover_end(reply);
+    assert!(
+        matches!(applied, Err(answer) if answer == regressed()),
+        "applied: a regression of the page and no rebase: {applied:?}"
+    );
+    assert_eq!(fencing.known(0), Some(&known));
+    assert!(fencing.coverage().is_none(), "the regression latches");
+    assert_eq!(
+        fencing.cover_page(&mut lane, &[entry(1, 5, 9)]),
+        Err(regressed()),
+        "a further cover, for page 1, is answered from the latch"
+    );
+    let key = Key::Page(shard(), 0);
+    assert!(
+        matches!(
+            trace.take()[..],
+            [Request::Write(written, Write::Exact { expect, .. }), Request::Read(read)]
+                if [written, read] == [key; 2] && expect == known.version()
+        ),
+        "the store received the coverage write and then its re-read alone"
+    );
+    assert_eq!(
+        [commits(&store, 0), commits(&store, 1)],
+        before,
+        "no page is written"
+    );
+    assert!(!lane.withdrawn(), "the answer is the fencing's");
+}
+
 fn stored_by_earlier(entries: &[Entry]) -> Shared {
     let store = seeded();
     let mut client = process(&store, &MemLog::default());
