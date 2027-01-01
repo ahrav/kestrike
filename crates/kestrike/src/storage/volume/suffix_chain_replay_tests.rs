@@ -53,7 +53,7 @@ use super::warm_sim::{
     predecessor_session, prefix, regioned, shard_store, storage, tenure_a_with, tick,
 };
 
-const RUNS: [(&str, usize); 24] = [
+const RUNS: [(&str, usize); 26] = [
     ("tombLost", 1),
     ("replaceOther", 1),
     ("replaceWhole", 1),
@@ -78,6 +78,8 @@ const RUNS: [(&str, usize); 24] = [
     ("landBeforeRaise", 2),
     ("wholeBehindDamage", 1),
     ("damagedTail", 1),
+    ("refillTombLanded", 1),
+    ("refillNeitherLanded", 1),
 ];
 /// The runs whose successor drops a damaged history and whose next tenure opens cold, each to its last state.
 const DROPS: [(&str, usize); 2] = [(REMOVED, 1), ("coldFallback", 1)];
@@ -850,14 +852,31 @@ fn committed_traces_replay_through_each_restart_of_their_chain() {
 
 #[test]
 fn a_replay_past_a_closed_end_and_a_driver_that_departs_fail_at_their_states() {
-    let open_tail = |name: &str| {
-        REPLAY_PLANT.with(|plant| plant.set(Some(ReplayPlant::OpenTail)));
+    let planted = |plant: ReplayPlant, name: &str| {
+        REPLAY_PLANT.with(|planted| planted.set(Some(plant)));
         let replayed = replay(run(name).json, Driver::Faithful);
-        REPLAY_PLANT.with(|plant| plant.set(None));
+        REPLAY_PLANT.with(|planted| planted.set(None));
         replayed.unwrap_err()
     };
-    assert_eq!(open_tail("removedAgain"), "state 14: installed entries");
-    assert_eq!(open_tail("splitAtClosedEnd"), "state 10: installed entries");
+    for (plant, name, error) in [
+        (
+            ReplayPlant::OpenTail,
+            "removedAgain",
+            "state 14: installed entries",
+        ),
+        (
+            ReplayPlant::OpenTail,
+            "splitAtClosedEnd",
+            "state 10: installed entries",
+        ),
+        (
+            ReplayPlant::NoExclusion,
+            "refillTombLanded",
+            "state 10: installed entries",
+        ),
+    ] {
+        assert_eq!(planted(plant, name), error, "{name}");
+    }
     for (name, driver, error) in [
         ("chainABC", Driver::NoEnds, "state 5: ancestry"),
         ("chainABC", Driver::EndPastHole, "state 5: ancestry"),
@@ -879,7 +898,7 @@ fn var<'v>(trace: &'v mut Value, i: usize, name: &str) -> &'v mut Value {
 #[test]
 fn an_altered_chain_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 14] = [
+    let rows: [(&str, &str, Edit); 15] = [
         ("removedAgain", "state 7: ends of the load", |trace| {
             *var(trace, 7, "owed") = int(2);
         }),
@@ -939,6 +958,13 @@ fn an_altered_chain_trace_fails_at_the_state_it_changes() {
             let ever = var(trace, 9, "ever").clone();
             *var(trace, 9, "live") = ever;
         }),
+        (
+            "refillNeitherLanded",
+            "state 9: installed entries",
+            |trace| {
+                *var(trace, 9, "recovered") = var(trace, 8, "live").clone();
+            },
+        ),
     ];
     for (name, error, edit) in rows {
         let edited = altered(run(name).json, edit);

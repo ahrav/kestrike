@@ -237,6 +237,9 @@ const RUNS: &[(&str, &[Pairs], Recipe, &str)] = &[
     ("bound-and-roll", &[BAD_END],
      &[FILL_1, BLOCK_ERROR, RESENT, DURABLE, REMOVED_1, DURABLE, PASS_2, BOUND, OPENED, FILL_1_KEY_2, DURABLE],
      "owner.session == 2 and log.durable == J + 1 and log.turns"),
+    ("block-again-behind-a-takeover", &[BAD_END],
+     &[FILL_1, PASS_2, TAKEN_OVER, OPENED, FILL_2, DURABLE, REMOVED_1, DURABLE],
+     "owner.session == 2 and log.durable == J + 1 and blockStands(2, J) and disk.flying == Set()"),
     ("stop-ahead-of-the-own-suffix", &[TWO_WRITES], &[FILL_1, DURABLE, TAKEN_OVER, &["raises"], RESTARTED],
      "store.chain.length() == 1 and store.chain[0].certified == 1 and book.load.kept and work.live != Set()"),
     ("late-return", &[LATE_RETURN, NOTHING_ENDS], &[FILL_1, TAKEN_OVER, BLOCK_LANDS, RESTARTED],
@@ -283,6 +286,7 @@ const REPLAYED: &[&str] = &[
     "granted-room-behind-the-bad-end-of-a-slot",
     "granted-room-over-an-earlier-tenure-s-place",
     "bound-and-roll",
+    "block-again-behind-a-takeover",
     "hole-ahead-of-a-whole-block",
     "hole-at-the-tail",
 ];

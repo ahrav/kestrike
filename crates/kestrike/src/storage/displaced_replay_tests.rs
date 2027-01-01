@@ -33,7 +33,7 @@ use crate::failover::records::{Host, Layout, NamedCheckpoint, ShardRecord, Suffi
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 14] = fixtures![
+const FIXTURES: [(&str, &str); 15] = fixtures![
     "displaced_replay_fixtures";
     "room-at-the-late-success",
     "resend-beside-its-first-attempt",
@@ -47,6 +47,7 @@ const FIXTURES: [(&str, &str); 14] = fixtures![
     "granted-room-behind-the-bad-end-of-a-slot",
     "granted-room-over-an-earlier-tenure-s-place",
     "bound-and-roll",
+    "block-again-behind-a-takeover",
     "hole-ahead-of-a-whole-block",
     "hole-at-the-tail",
 ];
@@ -54,21 +55,21 @@ const TAKEN: [(&str, usize); 18] = [
     ("abandonPass", 1),
     ("commits", 1),
     ("confirms", 5),
-    ("ends", 14),
+    ("ends", 15),
     ("fails", 7),
     ("hides", 2),
-    ("insert", 24),
+    ("insert", 26),
     ("lands", 4),
-    ("opens", 3),
-    ("publish", 18),
+    ("opens", 4),
+    ("publish", 19),
     ("raises", 1),
-    ("remove", 10),
+    ("remove", 11),
     ("resends", 4),
     ("sendNext", 1),
-    ("startFill", 24),
-    ("startPass", 20),
-    ("starts", 14),
-    ("succeeds", 94),
+    ("startFill", 26),
+    ("startPass", 21),
+    ("starts", 15),
+    ("succeeds", 100),
 ];
 const LEFT: [&str; 7] = [
     "init",
@@ -1185,6 +1186,7 @@ fn committed_displaced_traces_replay() {
                 Load::Whole(5)
             ),
             ("bound-and-roll", 14, Load::Whole(0)),
+            ("block-again-behind-a-takeover", 9, Load::Whole(0)),
             ("hole-ahead-of-a-whole-block", 20, Load::Damage(2)),
             ("hole-at-the-tail", 18, Load::Tail(2)),
         ]
