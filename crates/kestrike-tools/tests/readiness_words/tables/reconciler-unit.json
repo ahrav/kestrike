@@ -122,11 +122,13 @@
     "The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`).",
     "126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`",
     "This step has no repair for it and issues no start",
-    "Where the unit reads `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the watermark send no stop",
+    "Where the unit reads `activating (auto-restart)` behind that exit, report a retry pending for the matched run at that sample. Record the reply and the run's lines. Report the installed unit file as read on disk and effective settings as read from the manager, or say which was not read. The pending job does not show which source scheduled it, the effective delay, or the executable it will run. Outside the watermark rules' holds, stop the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the watermark send no stop.",
     "The remedy that needs no build is the service on a host whose CPU has the features the line names. The other is an executable built for this host's CPU",
     "The tree holds AArch64 install records for the cores `neoverse-v1` and `neoverse-v2` alone",
     "the kernel or the hypervisor hides the feature, and no build made on this host helps",
-    "this step gives a running unit no start, and a hold of step R1 stands as the Action reads it"
+    "this step gives a running unit no start, and a hold of step R1 stands as the Action reads it",
+    "the executable that printed the line was built for features this host lacks. The line does not identify the file now installed at the unit's `ExecStart=` path.",
+    "start: the shipped unit does not restart on 126."
    ]
   },
   {

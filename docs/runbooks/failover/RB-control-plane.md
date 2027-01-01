@@ -2126,15 +2126,17 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     ([a lost watermark file](RB-store-degraded.md#a-lost-watermark-file)): keep the unit stopped, leave the
     `watermark` and each kept staging entry in place, and escalate to `{escalation_owner}` with the line, for
     a start of the build that wrote the file, which reads it or names its damage.
-  - 126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`: the file at the
-    unit's `ExecStart=` path was built for a CPU with features that this host's CPU lacks, and every start of
-    that file on this host ends at the same line. This step has no repair for it and issues no start: keep the
+  - 126 with the ended run's line `kestrike-reconciler: refused: this host's CPU lacks ...`: the executable
+    that printed the line was built for features this host lacks. The line does not identify the file now
+    installed at the unit's `ExecStart=` path. This step has no repair for it and issues no start: keep the
     unit stopped, record the line, the status and the `Features` line of `/proc/cpuinfo` on
     `{reconciler_host}`, and escalate to `{escalation_owner}`. Where the unit reads
-    `activating (auto-restart)` behind that exit, its installed unit file leaves 126 out of
-    `RestartPreventExitStatus` and starts the file again every 75 s: stop the unit
-    (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the watermark
-    send no stop. The remedy that needs no build is the
+    `activating (auto-restart)` behind that exit, report a retry pending for the matched run at that sample.
+    Record the reply and the run's lines. Report the installed unit file as read on disk and effective
+    settings as read from the manager, or say which was not read. The pending job does not show which source
+    scheduled it, the effective delay, or the executable it will run. Outside the watermark rules' holds, stop
+    the unit (`sudo systemctl stop kestrike-reconciler`) ahead of the record, but over a known write of the
+    watermark send no stop. The remedy that needs no build is the
     service on a host whose CPU has the features the line names. The other is an executable built for
     this host's CPU, installed in the order that
     [the reconciler guide](../../agents/reconciler.md#deployment) gives for another file at that path, with the
@@ -2149,7 +2151,7 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     Where a later run of the unit is active, a refusal of an earlier run calls for no repair and no start:
     this step gives a running unit no start, and a hold of step R1 stands as the Action reads it. A run that
     exits 126 with another line or with none goes by the next branch's record and its escalation, with no
-    start: the unit does not restart on 126.
+    start: the shipped unit does not restart on 126.
   - Any other exit status, or a death by a signal (row 8 of the read; a Rust panic exits 101): record the
     status and the ended run's journal lines: where the reply holds the run's `InvocationID`, the
     program's lines that `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> -n 50 --no-pager` prints, the
