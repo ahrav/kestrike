@@ -180,7 +180,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let read = last(DurableFact::Binding);
             let excluded = last(DurableFact::RecoveryExclusion).is_some() && speaks(activation.at);
-            let named = |of: &&Member| (of.activation, of.capture) == (index, entry.op);
+            let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.claims().find(named);
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
             let doubt = (ever && !always).then_some(entry.op);
@@ -315,7 +315,7 @@ fn bound(
         return false;
     }
     let known = refusing(rows, log, entry.key(), &|row| among(&settled, row));
-    let held = |of: &Member| (of.activation, of.capture) == (index, entry.op) && of.always;
+    let held = |of: &Member| (of.activation, of.capture) == (index, entry.responded) && of.always;
     known.iter().any(held)
 }
 

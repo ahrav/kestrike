@@ -640,7 +640,9 @@ impl<'r> Judge<'r> {
                 state.seen.extend(row.label);
                 let stood =
                     (state.landings.iter()).position(|landing| row.label == Some(landing.label));
-                let captured = (0..self.held.len()).filter(|&held| self.held[held].op == row.op);
+                let is_held =
+                    |&held: &usize| row.responded.map(|at| at.0) == Some(self.held[held].at);
+                let captured = (0..self.held.len()).filter(is_held);
                 state.captured.extend(captured.map(|held| (held, stood)));
             }
             (What::Activation(by), _) => state.passed.push(by),

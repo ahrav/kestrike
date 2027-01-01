@@ -4,6 +4,7 @@
 //! account reads of the orders, and what a search says near its bound. The
 //! histories are lines of the [notation](super::retention_notation).
 
+use super::action::ActionKind;
 use super::checker::check;
 use super::golden::{A, BODY, HIT, J, K, RECOVERED};
 use super::ids::{CutId, OpId, Tenure};
@@ -205,6 +206,34 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
             assert_eq!(said, due, "{history}");
         }
     }
+}
+
+/// Two captures of a label can share an operation, as the two rows of one pass do, and
+/// each stays an obligation of its own. The eviction takes the first one out alone.
+#[test]
+fn captures_that_share_an_operation_are_each_held() {
+    let shared = |history: &str| {
+        let mut rows = rows(&steps(history)).expect(history);
+        let captures = rows
+            .iter_mut()
+            .filter(|row| row.kind == ActionKind::Captured);
+        let captures: Vec<_> = captures.collect();
+        let op = captures[0].op;
+        captures.into_iter().for_each(|row| row.op = op);
+        rows
+    };
+    let lost = shared("A1 0<A eA 0<A T<0");
+    let defined = definition(&lost, K).map(|fault| fault.text);
+    assert_eq!(defined, Some(LOST));
+    let Verdict::Violation(failed) = check(&stored(&lost)) else {
+        panic!("the second capture is owed");
+    };
+    assert_eq!(failed.rule.text(), LOST);
+    let restored = stored(&shared("A1 0<A eA 0<A T<0 rA"));
+    assert!(matches!(check(&restored), Verdict::Pass(_)));
+    let account = preserved(&restored).expect_err("an unserved member");
+    let unserved = Some((Obligation::Restart, NEVER_SERVED));
+    assert_eq!(account.violated(), unserved);
 }
 
 /// `history` with `misses` lookups that miss, each open from ahead of step `from` to

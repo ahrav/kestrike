@@ -239,13 +239,13 @@ pub(super) struct Kept {
 /// A failure with the ordinal of its row.
 pub(super) type Failure = (Ordinal, Violation);
 
-/// Whether the entry that capture row `capture` records is a member of the
-/// retained set of the activation at `activation` in every order that breaks no
-/// rule, and in some.
+/// Whether the entry that one capture row records is a member of the retained set
+/// of the activation at `activation` in every order that breaks no rule, and in
+/// some. The row is named by its response: two captures can share an operation.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Member {
     pub(super) activation: usize,
-    pub(super) capture: OpId,
+    pub(super) capture: Option<Ordinal>,
     pub(super) always: bool,
     pub(super) ever: bool,
 }
@@ -822,7 +822,7 @@ impl<'r, 'l> Orders<'r, 'l> {
             };
             bounds.claims.iter().map(move |of| Member {
                 activation: index,
-                capture: of.claim.entry.op,
+                capture: of.claim.entry.responded,
                 always: holds(always, of),
                 ever: holds(ever, of),
             })
