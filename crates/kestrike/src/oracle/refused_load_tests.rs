@@ -279,10 +279,12 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             s.lookup(K, MISSING, None);
             first
         }),
+        // The invalidation was sent behind the activation, so it accounts for no entry that the
+        // load left out, the one that it names among them.
         ("a write", |s| {
-            let [_, second] = excused(s);
+            let [first, _] = excused(s);
             s.invalidate(K, ACK);
-            second
+            first
         }),
     ];
     for (what, rows) in cases {

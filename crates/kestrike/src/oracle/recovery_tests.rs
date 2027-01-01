@@ -461,7 +461,6 @@ fn retained_set_after_host_loss() {
         Retained::PendingInvalidation,
         Retained::RangeCoversVersion,
         Retained::PendingPublicationCovered,
-        Retained::InvalidatedBeforeRestore,
         Retained::Damaged,
         Retained::DamagedRowUnit,
         Retained::DamagedAfterUnansweredLookup,
@@ -501,6 +500,11 @@ fn retained_set_after_host_loss() {
     let live_only = "a recovery restored a live-only entry";
     for (case, obligation, rule) in [
         (Retained::Lost, Obligation::Restart, lost),
+        (
+            Retained::InvalidatedBeforeRestore,
+            Obligation::Restart,
+            lost,
+        ),
         (Retained::RefusedEviction, Obligation::Restart, lost),
         (Retained::RevokedSupersession, Obligation::Restart, lost),
         (
@@ -2151,7 +2155,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The members, the served and the excused over every account, or the violated rule, or `None` for an unknown
     // exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 37] = [
+    let cases: [(&[Step], Expected); 38] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2280,15 +2284,28 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             &[InvalidatedKnown, Invalidated, Bound, Activated, Missed],
             Ok((0, 0, 0)),
         ),
-        // The binding rules out the one removal that could stand ahead of the miss, and
-        // the one behind the miss explains nothing of it.
+        // The binding rules out the one removal that could account for the omission, and the
+        // one that the tenure acknowledged was sent behind its activation.
         (
             &[Invalidated, Bound, Activated, Missed, InvalidatedKnown],
             Err(Some(unserved)),
         ),
         (
             &[Invalidated, Bound, Activated, InvalidatedKnown, Missed],
-            Ok((0, 0, 0)),
+            Err(Some(unserved)),
+        ),
+        // The attempt from below took no hold: the tenure restored the entry, served it
+        // whole and then acknowledged the attempt that came again.
+        (
+            &[
+                Invalidated,
+                Activated,
+                Restored,
+                Hit,
+                InvalidatedKnown,
+                Missed,
+            ],
+            Ok((1, 1, 0)),
         ),
         (
             &[Invalidated, PublishedLapsed(B), Bound, Activated, Missed],
@@ -2697,9 +2714,9 @@ fn a_binding_disputes_an_exclusion_of_its_own_fence_or_of_an_earlier_one() {
 /// though `check` passes the miss and the hit of the new label. The same
 /// invalidation after a hit of the member leaves it served, also where it overlaps
 /// the next lookup. In a tenure that
-/// never restores the entry, an acknowledged invalidation behind a miss of its
-/// key explains nothing of that miss, so the entry is lost. Ahead of the miss it
-/// takes the entry out, and the account holds no member.
+/// never restores the entry, such an invalidation was sent behind the activation, and
+/// so behind the end of the load that left the entry out. It accounts for nothing, and
+/// the entry is lost, whichever of it and the first miss of the key came first.
 #[test]
 fn an_effect_after_the_restore_leaves_an_unserved_member_failing() {
     use super::preservation::preserved;
@@ -2763,19 +2780,32 @@ fn an_effect_after_the_restore_leaves_an_unserved_member_failing() {
         assert_eq!((served[0].members, served[0].served), (1, 1));
     }
 
-    let missed_first = recorded(false, |s| {
-        s.lookup(K, MISSING, None);
-        s.invalidate(K, ACK);
-    });
+    let unrestored: [fn(&mut Script); 3] = [
+        |s| {
+            s.lookup(K, MISSING, None);
+            s.invalidate(K, ACK);
+        },
+        |s| {
+            s.invalidate(K, ACK);
+            s.lookup(K, MISSING, None);
+        },
+        |s| {
+            let open = s.begin_invalidate(K);
+            s.lookup(K, MISSING, None);
+            s.close(open, Some(ACK));
+        },
+    ];
     let lost = "a retained entry outside every damage set was lost on host loss";
-    for verdict in [check(&missed_first), preserved(&missed_first).unwrap_err()] {
-        assert_eq!(verdict.violated(), Some((Obligation::Restart, lost)));
+    for (arm, after) in unrestored.into_iter().enumerate() {
+        let history = recorded(false, after);
+        for verdict in [check(&history), preserved(&history).unwrap_err()] {
+            assert_eq!(
+                verdict.violated(),
+                Some((Obligation::Restart, lost)),
+                "arm {arm}"
+            );
+        }
     }
-    let covered_first = judged(false, |s| {
-        s.invalidate(K, ACK);
-        s.lookup(K, MISSING, None);
-    });
-    assert_eq!(covered_first.unwrap()[0].members, 0);
 }
 
 /// The client high-water rule spans every key of the shard. A client that

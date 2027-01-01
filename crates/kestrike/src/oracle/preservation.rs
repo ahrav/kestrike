@@ -11,9 +11,14 @@
 //! in every order that the key's rows admit and that breaks no other rule than by
 //! losing an entry. A live-only entry, which that module defines, is no member.
 //! An entry that the activated tenure left out is no member where an invalidation
-//! can stand ahead of the first answered lookup of its key there, one that
-//! overlaps that lookup among them, or ahead of the tenure's end where there is no
-//! such lookup.
+//! of a lower tenure covers it, or one that this tenure acknowledged and that was
+//! sent ahead of its activation. One that was sent behind the activation takes
+//! nothing out of the set, also where it was acknowledged ahead of the first lookup
+//! of the key. One that nobody answered can have taken the entry out wherever it was
+//! sent, so the entry is unknown there and `check` passes. One loss passes both: an
+//! invalidation that was sent ahead of the activation accounts for an entry that the
+//! load lost by itself, also where its first attempt never took hold, and no row
+//! tells the two apart.
 //! No effect of the activated tenure behind the entry's restore removes it: a
 //! member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an

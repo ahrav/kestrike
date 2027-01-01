@@ -1,9 +1,0 @@
-{
-  "id": "contract-change-history-oracle-judges-positive-preservation-an-omission-is-decided-at-the-first-answered-lookup",
-  "kind": "contract-change",
-  "changed": "In the invariant of history-oracle-judges-positive-preservation, the clause on an invalidation in a tenure that never restores the entry takes the time at which the history oracle decides an omission: the tenure's first answered lookup of the entry's key, and the tenure's end where there is none. An invalidation invoked behind that lookup's answer no longer excuses the loss that the lookup showed. The clause read: \"the same invalidation after a hit of the member leaves it served, and in a tenure that never restores the entry an acknowledged invalidation after a miss of its key removes it;\" It now reads: \"the same invalidation after a hit of the member leaves it served; in a tenure that never restores the entry an acknowledged invalidation that can stand ahead of the first answered lookup of its key there, one that overlaps that lookup among them, takes it out, and one invoked behind that lookup's answer excuses nothing, so the tenure-ordered checker fails the history at the entry's capture;\" The transition names the histories that hold it, and the tests gain two cases of the order search. The rest of the invariant and the control stand.",
-  "property_action": {
-    "action": "none",
-    "reason": "The time at which the history oracle decides an omission changes, and no property is added."
-  }
-}

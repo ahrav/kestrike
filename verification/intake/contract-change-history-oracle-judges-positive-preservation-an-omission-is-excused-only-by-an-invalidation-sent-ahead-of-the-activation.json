@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-history-oracle-judges-positive-preservation-an-omission-is-excused-only-by-an-invalidation-sent-ahead-of-the-activation",
+  "kind": "contract-change",
+  "changed": "In the invariant of history-oracle-judges-positive-preservation, the clause on an invalidation in a tenure that never restores the entry says which acknowledged invalidation can account for the omission: one that was sent before the tenure's Activate row, which is recorded after the end of the tenure's warm load. One that was sent behind the row took nothing from what the load had left out, wherever its answer stands, so the history fails. The clause read: \"the same invalidation after a hit of the member leaves it served, and in a tenure that never restores the entry an acknowledged invalidation after a miss of its key removes it;\" It now reads: \"the same invalidation after a hit of the member leaves it served, and if the activated tenure never restores the entry, a covering invalidation acknowledged by that tenure can account for the omission only if that attempt was sent before the tenure's Activate row, recorded after the end of its warm load;\" The transition names the histories that hold it, the tests gain two cases of the order search, and the reference names the loss that still passes and the one that stays unknown. The rest of the invariant and the control stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The invalidations that excuse an omission are fewer than before, and no property is added."
+  }
+}

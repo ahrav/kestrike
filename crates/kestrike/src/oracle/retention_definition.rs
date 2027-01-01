@@ -39,10 +39,13 @@
 //!   provider witness is owed a restore, unless an effect took it out: a landing
 //!   of the key's other label behind it, below that tenure; an end of the label
 //!   behind the capture and ahead of the activation that no later restore undid;
-//!   a cover of it, below that tenure, or in it ahead of the tenure's first lookup
-//!   of the key that got a reply. A cover behind that reply says nothing of what
-//!   the lookup should have found. In a tenure with no such lookup one counts up to
-//!   the tenure's end.
+//!   a cover of it below that tenure; or a cover of it in that tenure by an
+//!   invalidation that nobody answered, or by one that the tenure acknowledged and
+//!   that went out ahead of the activation. The activation is recorded behind the end
+//!   of the tenure's load. So an acknowledged one that went out behind it took away
+//!   nothing that the load had left out, and its answer, wherever it stands, says
+//!   nothing of that. Each attempt is asked by itself. It still covers the entry
+//!   for every later operation and for every later activation.
 //! - A capture is bound to the landing that stands at its place: an acknowledgment
 //!   behind it is no origin of it. An entry that no order explains so is owed a
 //!   restore as well, since the cut holds it, and no effect takes it out.
@@ -151,8 +154,6 @@ enum What {
     Publication,
     Invalidation,
     Lookup,
-    /// Another lookup that asked for the key and got a reply.
-    Reply,
     End,
     Restore,
     /// A restore of another key, which can be a tenure's first.
@@ -227,9 +228,10 @@ struct State {
     restored: Vec<Label>,
     resumed: bool,
     refused: Vec<Label>,
-    /// The labels that stood covered at this tenure's first lookup of the key with a
-    /// reply, once there is one.
-    told: Option<Vec<Label>>,
+    /// The labels that this tenure may leave out: those that stood covered at its start,
+    /// and those that an invalidation covered since which it acknowledged to a request of
+    /// before its activation, or which nobody answered.
+    spared: Vec<Label>,
     /// What this tenure has to restore: a held capture and its landing.
     owed: Vec<(usize, Option<usize>)>,
     faults: Vec<Fault>,
@@ -243,15 +245,6 @@ impl State {
     fn is_covered(&self, landing: &Landing) -> bool {
         self.covered.contains(&landing.label)
             || (self.covers.iter()).any(|&cover| names(cover, landing.version))
-    }
-
-    /// Notes what stands covered at a lookup of the key that got a reply, where it is
-    /// this tenure's first.
-    fn hear(&mut self) {
-        if self.told.is_none() {
-            let covered = self.landings.iter().filter(|of| self.is_covered(of));
-            self.told = Some(covered.map(|landing| landing.label).collect());
-        }
     }
 
     /// Breaks the rule `broken`, where there is one, at `unit`.
@@ -403,7 +396,6 @@ impl<'r> Judge<'r> {
             {
                 What::Lookup
             }
-            ActionKind::Lookup if own && row.outcome.is_some_and(Outcome::is_answer) => What::Reply,
             ActionKind::Expire | ActionKind::Evict | ActionKind::VisibilityEnded
                 if own && row.records_event() =>
             {
@@ -586,7 +578,8 @@ impl<'r> Judge<'r> {
         state.restored.clear();
         state.refused.clear();
         state.resumed = false;
-        state.told = None;
+        let covered = state.landings.iter().filter(|of| state.is_covered(of));
+        state.spared = covered.map(|landing| landing.label).collect();
         state.owed.clear();
         for (number, held) in self.held.iter().enumerate() {
             if held.by != state.tenure {
@@ -606,16 +599,11 @@ impl<'r> Judge<'r> {
 
     fn end_tenure(&self, state: &mut State) {
         let owed = std::mem::take(&mut state.owed);
-        let told = state.told.take();
         for &(number, place) in &owed {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
-            let spared = |landing: &Landing| match &told {
-                Some(covered) => covered.contains(&landing.label),
-                None => state.is_covered(landing),
-            };
             if state.restored.contains(&held.label)
-                || landing.is_some_and(spared)
+                || landing.is_some_and(|landing| state.spared.contains(&landing.label))
                 || self.is_excused(number, &owed)
             {
                 continue;
@@ -647,6 +635,11 @@ impl<'r> Judge<'r> {
             (What::Publication, Some(label)) => return self.publish(unit, label, state),
             (What::Invalidation, _) => {
                 let mut covered = state.clone();
+                if unanswered(row) || unit.from < self.started[state.tenure].at {
+                    let cover = row.covers.unwrap_or(Cover::All);
+                    let named = (state.landings.iter()).filter(|of| names(cover, of.version));
+                    covered.spared.extend(named.map(|landing| landing.label));
+                }
                 let present = covered.landings.iter().map(|landing| landing.label);
                 match row.covers {
                     None => covered.covered.extend(present),
@@ -660,9 +653,7 @@ impl<'r> Judge<'r> {
                 }
                 return vec![covered];
             }
-            (What::Reply, _) => state.hear(),
             (What::Lookup, Some(label)) => {
-                state.hear();
                 let broken = self.look_up(unit, label, &state);
                 state.fail_by(broken, unit);
             }

@@ -242,7 +242,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 151,
+        other_key_rule: 162,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -259,7 +259,7 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 1_681,
+        other_key_rule: 1_751,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -420,12 +420,14 @@ const NAMED: &[Named] = &[
     ("A1? A5? 0<A T<0 x1 A2? rA", PASS, 0),
     ("A1? 0<A A5? x1 T<0 rA", COVERED_RESTORE, 6),
     ("A1? 0<A A5? T<0 x1 rA", COVERED_RESTORE, 6),
-    ("A1? 0<A T<0 x1 A5? T<0 rA", COVERED_RESTORE, 7),
+    // The tenure that started first acknowledged the invalidation behind its activation, so
+    // the entry was lost there, ahead of the restore and the hit that the cover forbids.
+    ("A1? 0<A T<0 x1 A5? T<0 rA", LOST, 2),
     ("A1? 0<A x1 B3 A5? T<0 hA", COVERED_HIT, 7),
     ("A1? 0<A B3 A5? x1 T<0 hA", COVERED_HIT, 7),
     ("A1? 0<A x1 uA A5? T<0 hA", COVERED_HIT, 7),
     ("A1? 0<A x1 B3 A5? T<0 hA x*", COVERED_HIT, 7),
-    ("A1? 0<A T<0 x1 B3 A5? T<0 hA", COVERED_HIT, 8),
+    ("A1? 0<A T<0 x1 B3 A5? T<0 hA", LOST, 2),
     ("A1? 0<A x1 A5? T<0 hA", COVERED_HIT, 6),
     ("A3? 0<A A5? x3? T<0 eA", STALE, 2),
     ("A3? 0<A A5? x3 T<0 eA", COVERED_END, 6),
@@ -490,7 +492,8 @@ const NAMED: &[Named] = &[
     ("A3w? eA A5? 0<A C1w? eC C2? 0<C T<0 rA rC", LIVE_ONLY, 10),
     ("C1 2<C A3? 0<A T<0 rA eA A5? 1<A B6 T<1", PASS, 0),
     ("A2w? hA A3? x3 A5? 0<A T<0", PASS, 0),
-    ("A3 0<A T<0 A5? eA A7? 1<A x3-5 T<1", PASS, 0),
+    // The tenure left the entry out and acknowledged the cover behind its activation.
+    ("A3 0<A T<0 A5? eA A7? 1<A x3-5 T<1", STALE, 2),
     ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1", PASS, 0),
     ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1 nxA", PASS, 0),
     ("A3? 0<A T<0 rA eA A5? x5? 1<A x3 T<1", PASS, 0),
