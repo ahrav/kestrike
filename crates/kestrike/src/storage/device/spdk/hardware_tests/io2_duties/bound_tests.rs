@@ -262,3 +262,23 @@ fn a_span_cut_at_a_full_samples_file_states_its_request_ends_apart_from_its_rows
     );
     assert_eq!((stated.get("completed"), stated.get("hits")), (None, None));
 }
+
+/// The plan of the most passes is asked of every count that it rules on, the last count among them. A planner that
+/// admits each count up to one gives that count's plan, whether the count is 1, lies inside, or is the last count that
+/// a plan can hold, and a planner that admits no pass is refused. A search that takes the last count for refused
+/// without asking gives one pass fewer than a planner that admits every count holds.
+#[test]
+fn the_most_passes_are_asked_up_to_the_last_count() {
+    let cell = workload(&[]).plan("a-run", 64 << 30, 0);
+    let base = Plan::new(&shaped(&cell).unwrap(), &[150_000; 4], 600_000, 1).unwrap();
+    let of = |last: u32, passes: u32| {
+        let mut plan = base.clone();
+        plan.layout.slots = passes;
+        (passes <= last).then_some(plan).ok_or("refused".to_owned())
+    };
+    for last in [1, 2, 7, u32::MAX - 1, u32::MAX] {
+        let plan = most(|passes| of(last, passes)).unwrap();
+        assert_eq!(plan.layout.slots, last);
+    }
+    assert!(most(|passes| of(0, passes)).is_err());
+}

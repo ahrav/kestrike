@@ -230,13 +230,17 @@ pub(super) fn shaped(cell: &phases::Plan) -> Result<Shape, String> {
     })
 }
 
-/// The plan of the most passes that `of` admits, where it admits each count under one that it admits.
+/// The plan of the most passes that `of` admits, where it admits each count under one that it admits. The last count is
+/// asked as every other count is: none is taken for refused that was not asked.
 ///
 /// # Errors
 ///
 /// The refusal of one pass.
 pub(super) fn most(of: impl Fn(u32) -> Result<Plan, String>) -> Result<Plan, String> {
     let mut best = of(1)?;
+    if let Ok(plan) = of(u32::MAX) {
+        return Ok(plan);
+    }
     let (mut admitted, mut refused) = (1, u32::MAX);
     while refused - admitted > 1 {
         let passes = admitted + (refused - admitted) / 2;
