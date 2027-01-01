@@ -608,46 +608,67 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
     assert_eq!(ends, [in_time, late]);
 }
 
-/// One poll reads the acknowledgments of two fills, both a microsecond ahead of their deadline, and the caller cuts the turn
-/// at the first end. The second end keeps the poll's own reading: the next turn, which opens behind the deadline, hands it
-/// out as acknowledged and with that reading, and not as a fill whose end came late. The two fills are of one fragment and
-/// leave together, so the case waits, with no turn of the client, until both `PutResult` frames stand in the link. Where
-/// the owner refuses one, as it does ahead of its log's opening, or answers apart, both are sent again under a next version.
-#[test]
-fn an_end_that_a_cut_left_keeps_the_reading_of_the_poll_that_read_it() {
+/// Hands `case` a client with two fills in flight, of keys 3 and 7, whose `PutResult` frames both stand in the link unread,
+/// one of each fill by the wire IDs of their BEGINs, and the fills' common deadline. The two are of one fragment and leave
+/// together, so the client takes no turn while one of the frames stands alone. Where the owner refuses one, as it does ahead
+/// of its log's opening, or answers apart, both are sent again under a next version, once each has had its one end. That end
+/// is a refusal, or an acknowledgment in a turn ahead of which a result stood alone: any other fails the case.
+fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
     let sized = mixed(8);
     let objects = Objects {
         seed: SEED,
         classes: &sized.0.classes,
     };
     let (mut begun_us, mut version, mut waits) = (0, 0, 0);
+    let (mut open, mut asked) = (BTreeSet::new(), BTreeSet::new());
     watched(&sized, &mut |turn| {
-        let mut client = turn.client.borrow_mut();
+        let client = &mut *turn.client.borrow_mut();
         let now = now_us();
         if client.ready() && client.in_flight() == 0 {
+            assert!(open.is_empty(), "fills that left with no end: {open:?}");
             (begun_us, version, waits) = (now, version + 1, 0);
+            asked.clear();
             for key in [3, 7] {
                 let fill = Request {
                     version,
                     ..request(Op::Fill, key)
                 };
                 client.start((now, now), fill, objects).unwrap();
+                open.insert(key);
             }
         }
         let stand = frames(&client.net, 0).into_iter();
-        let results = stand.filter(|frame| frame.kind == Kind::PutResult).count();
-        let both = client.in_flight() == 2;
-        if both && results == 1 && waits < 1_000 {
+        let results = stand.filter(|frame| frame.kind == Kind::PutResult);
+        let results = results.map(|frame| frame.request);
+        let results: BTreeSet<u64> = results.filter(|id| asked.contains(id)).collect();
+        if open.len() == 2 && results.len() == 2 {
+            case(client, begun_us + WAIT_US, objects);
+            return true;
+        }
+        if open.len() == 2 && results.len() == 1 && waits < 1_000 {
             waits += 1;
             return false;
         }
-        if !both || results < 2 {
-            client
-                .turn(&mut || Some(now), &mut |_, _, _| Ok(()))
-                .unwrap();
-            return false;
-        }
-        let deadline = begun_us + WAIT_US;
+        let end = &mut |flight: Flight, outcome, _| {
+            assert!(open.remove(&flight.request.key), "a second end");
+            let answered = outcome == Outcome::Acked && !results.is_empty();
+            assert!(answered || outcome == Outcome::Refused, "{outcome:?}");
+            Ok(())
+        };
+        client.turn(&mut || Some(now), end).unwrap();
+        let sent = frames(&client.net, 1).into_iter();
+        let sent = sent.filter(|frame| frame.kind == Kind::PutBegin);
+        asked.extend(sent.map(|frame| frame.request));
+        false
+    });
+}
+
+/// One poll reads the acknowledgments of two fills, both a microsecond ahead of their deadline, and the caller cuts the turn
+/// at the first end. The second end keeps the poll's own reading: the next turn, which opens behind the deadline, hands it
+/// out as acknowledged and with that reading, and not as a fill whose end came late.
+#[test]
+fn an_end_that_a_cut_left_keeps_the_reading_of_the_poll_that_read_it() {
+    two_results(&mut |client, deadline, _| {
         let mut ends = Vec::new();
         for (readings, cuts) in [
             ([deadline - 2, deadline - 1], true),
@@ -664,7 +685,6 @@ fn an_end_that_a_cut_left_keeps_the_reading_of_the_poll_that_read_it() {
             assert_eq!(client.in_flight(), usize::from(cuts));
         }
         assert_eq!(ends, [3, 7].map(|key| (key, Outcome::Acked, deadline - 1)));
-        true
     });
 }
 
