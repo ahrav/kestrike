@@ -59,19 +59,10 @@ impl Unproven {
     }
 
     pub(crate) fn hold_as(&self, end: End, why: &str) -> ! {
+        let Self::Ends(lines) = self else { parks(why) };
         let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
-        let Self::Ends(lines) = self else {
-            let line = format!("{head}; {KEPT}");
-            let _ = writeln!(std::io::stderr().lock(), "{line}");
-            let _ = std::io::stdout()
-                .lock()
-                .write_all(format!("{CUSTODY}{line}\n").as_bytes());
-            loop {
-                std::thread::park();
-            }
-        };
         lines.within(DRAIN);
         let (writing, written) = mpsc::channel::<()>();
         let line = std::thread::Builder::new().spawn(move || {
@@ -87,6 +78,38 @@ impl Unproven {
 
 const KEPT: &str =
     "the process keeps its custody: the host's IOMMU contains its devices, so end the process";
+
+/// The longest line a run that keeps its custody writes, in bytes with its line feed: a pipe takes a line of
+/// this length whole or not at all.
+const LINE: usize = 4096;
+
+/// The park of a run that keeps its custody: one line on standard error that names `why` and the panic the
+/// process kept, the same line under the custody tag on standard output, and the calling thread held for good.
+///
+/// NOTHING IS ALLOCATED ON THE WAY TO THE PARK: the line is made in an array of this frame and written from
+/// it, one write a stream, and the park asks for nothing. The dataplane's supervisor comes here behind a stop
+/// that is not shown, where a refused allocation would end the process in the place of its line and its
+/// park. This program sends no request to a controller: the line and the park are its whole answer. A line
+/// longer than [`LINE`] is cut there and keeps its line feed. The rule ends at this park: a run that ends
+/// in the place of a park ([`Unproven::Ends`]) makes its line's thread where it is wanted, and an end of the
+/// process by another cause can come ahead of either.
+fn parks(why: &str) -> ! {
+    let mut line = [0_u8; LINE];
+    let mut room = &mut line[..];
+    let _ = write!(room, "{CUSTODY}kestrike-owner: run: {why}");
+    if let Some(panicked) = kept_panic() {
+        let _ = write!(room, "; {panicked}");
+    }
+    let _ = write!(room, "; {KEPT}");
+    let end = (LINE - room.len()).min(LINE - 1);
+    line[end] = b'\n';
+    let line = &line[..=end];
+    let _ = std::io::stderr().lock().write_all(&line[CUSTODY.len()..]);
+    let _ = std::io::stdout().lock().write_all(line);
+    loop {
+        std::thread::park();
+    }
+}
 
 /// The supervisor of the dataplane's port, of its recoveries and of its teardown watchdog: asked to contain,
 /// it goes on as [`Unproven::hold`] does and observes no containment.
