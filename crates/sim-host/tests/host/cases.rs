@@ -2005,6 +2005,8 @@ fn a_changed_build_opens_a_new_root() {
     case.assign(&first, &["a"], 1);
     let runner = case.start();
     case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    // The first root, taken while the first build alone is assigned.
+    let old = arg(&case.events("sweep", "start")[0], "--campaign");
     case.assign(&second, &["a"], 1);
     case.wait_for("a stint of the second build", |case| {
         case.events("sweep", "start")
@@ -2013,24 +2015,27 @@ fn a_changed_build_opens_a_new_root() {
     });
     stop(runner);
     let starts = case.events("sweep", "start");
-    // Each sweep ran the `campaign` of the build its archive names: the
-    // launcher hands on the path it was started under, and the fake logs
-    // it whole.
-    for start in &starts {
-        let build = if arg(start, "--archive").contains(&second) {
-            &second
-        } else {
-            &first
-        };
-        assert_eq!(
-            start["program"],
-            json!(sim_host::build::campaign(&case.state(), build)),
-            "a sweep ran another file than its build's `campaign`: {start}"
-        );
-    }
-    let old = arg(&starts[0], "--campaign");
     let new = arg(starts.last().expect("a start"), "--campaign");
     assert_ne!(old, new);
+    // Each sweep of the first root ran the first build's archive and
+    // `campaign`, and each sweep of any other root the second build's:
+    // the launcher hands on the path it was started under, and the fake
+    // logs it whole.
+    for start in &starts {
+        let build = if arg(start, "--campaign") == old {
+            &first
+        } else {
+            &second
+        };
+        assert_eq!(
+            (json!(arg(start, "--archive")), &start["program"]),
+            (
+                json!(case.archive(build)),
+                &json!(sim_host::build::campaign(&case.state(), build))
+            ),
+            "a sweep ran another archive or another file than its root's build holds: {start}"
+        );
+    }
     let state = case.runner_state();
     assert_eq!(state["roots"][&new]["build"], second);
     assert_eq!(state["current"], new);
