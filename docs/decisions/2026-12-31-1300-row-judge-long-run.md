@@ -10,7 +10,7 @@ way. Reason: records of this lane state claims on seeded histories that no
 - **The recipe is typed, as in the arms of `workspace`, `loom` and `tlc`.** The
   steps are those of the checkout's workflow; a row judged at an older commit
   runs today's steps. A case holds the text to the hosted job: it fails on a
-  change of the job's lines ahead of the step that saves the evidence, its
+  change of the job's lines ahead of its first step named `Evidence`, its
   steps, conditions, runner and environment among them, of the
   workflow's own keys, and of the names in its `env` block. The pins and the
   counts of Cargo's jobs and of test threads are read from the judged commit's
@@ -33,8 +33,8 @@ way. Reason: records of this lane state claims on seeded histories that no
   adds none. The target is the one that the
   inventory's `qualified` entry names, built by its package alone, as the lane
   builds it, and the run stops at the first test that fails with the row's
-  expected text. The first line of the failed test's output that holds the text
-  has to be one that the report can carry, and it can be a line of a part
+  expected text. The first line of the failed test's output that still holds the text
+  with the scratch copy's path taken out has to be one that the report can carry, and it can be a line of a part
   that passed, so an expected text must be one that no passing part
   prints. It judges no witness line, so a mutant that changes such a line alone
   counts as survived.
@@ -63,9 +63,9 @@ What a caller sees: a receipt of the lane saved ahead of this change, an
 otherwise whole import over evidence whose `commit.txt` names the same commit,
 differs
 from the one derived again, so `credit --receipt` and `aggregate` refuse it as
-`unbound-input`. Evidence of a run that ended and left no `commit.txt` gives the
-receipt it gave, which
-`credit` refuses as `unbound-revision` as before. And a receipt step over
+`unbound-input`. Evidence with no `commit.txt` gives the receipt it gave, which
+`credit` refuses as before: as `unbound-revision` where the receipt is a completed
+one or a violation, and by the receipt's own state otherwise. And a receipt step over
 evidence of another commit is refused
 and writes no receipt, where it wrote one that `credit` then refused. A
 `receipt.json` that stood there ahead of the step stays.

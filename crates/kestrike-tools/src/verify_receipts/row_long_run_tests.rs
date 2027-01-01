@@ -22,8 +22,8 @@ fn own(path: &str) -> String {
     fs::read_to_string(top.join(path)).expect("a file of the checkout reads")
 }
 
-/// The recipe is the hosted job as the checkout's workflow states it. The job's lines up to the
-/// step that saves the evidence are held as they stand, but for the commit that its checkout
+/// The recipe is the hosted job as the checkout's workflow states it. The job's lines up to its
+/// first step named `Evidence`, which saves the evidence, are held as they stand, but for the commit that its checkout
 /// action is pinned at, and so are the workflow's own keys and the names of its `env` block: a
 /// step, a condition, a runner or an environment that either gains fails here until the recipe
 /// gives the lane the same. Of the block's names the recipe sets the toolchains, the native
@@ -224,7 +224,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             assert_eq!(live, Ok(Ok(None)), "{package} {target}: {id}");
             let refused = refused.expect_err(id);
             assert!(
-                refused.contains("which starts the Quint"),
+                refused.contains("a name that is reserved"),
                 "{package} {target}: {refused}"
             );
         }
@@ -238,11 +238,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             "worded",
             "is part of the id of the test camp::second",
         ),
-        (
-            LANES,
-            TOOLED,
-            "its test needs tools that the lane's script puts in place",
-        ),
+        (LANES, TOOLED, "the name is reserved"),
         (
             &library,
             "two",

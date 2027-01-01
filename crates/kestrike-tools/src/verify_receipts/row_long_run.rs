@@ -54,7 +54,7 @@ const RERUN_BUILD: Build = Build {
     lane_variables: |_| {},
 };
 
-/// The record of the lane whose test needs tools of the lane's own, and that test: `quint`, which
+/// The record of the lane whose known test needs tools of the lane's own, and that test: `quint`, which
 /// the lane's script installs at its pin and puts first on the search path, and the trace writer,
 /// which `KESTRIKE_REPLAY_TOOLS` can name and that script clears. Another record can list the
 /// test, and a judged commit can hold it under another id in this record. Both are matched by name
@@ -108,12 +108,12 @@ fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     let own = own.unwrap_or_default();
     if id == TOOLED {
         return Err(refusal(format!(
-            "no mutant is rerun for the record {id}: its test needs tools that the lane's script puts in place"
+            "no mutant is rerun for the record {id}: the name is reserved, since its known test needs tools that the lane's script puts in place"
         )));
     }
     if own.contains(&TOOLED_CASE) {
         return Err(refusal(format!(
-            "the record {id} takes no mutant run: it lists the test {TOOLED_CASE}, which starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
+            "the record {id} takes no mutant run: it lists the test {TOOLED_CASE}, a name that is reserved, since the known test of it starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
         )));
     }
     let own = own.into_iter().map(|test| Rerun {
