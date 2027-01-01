@@ -436,68 +436,140 @@ fn gets(keys: std::ops::Range<u64>, every_us: u64, classes: u64) -> Vec<Row> {
     (0_u64..).zip(keys).map(row).collect()
 }
 
+/// Which order of events the span opens in: while a pass flies, whose Publish it then holds, or between the end of a pass
+/// and the view that names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opens {
+    InFlight,
+    Unnamed,
+}
+
 /// A fill span opens only behind the second capture that the owner's report names and behind the log's opening, both as the
-/// case reads them itself in the same turns. Each of its 60 gets misses and is answered by an acknowledged fill, which the
-/// log recorded: the closing sample's head stands as many blocks past the opening one as the fills wrote, one to a block at
-/// the most, and the certified end passed the opening head by two or more. The samples file holds each get beside its fill.
-/// The Publishes that the span counts as adopted inside it are the namings that the case saw inside it, or one fewer, where
-/// the first of them named a Publish from ahead of the opening.
+/// case reads them itself in the same turns. The case holds it back up to the order of events that the run asks: until
+/// then the span reads each naming under a held capture mutex and takes no other call behind the duties' turn.
 ///
-/// Three of the keys count as loaded here, so their gets count as misses on a loaded key and the other 57 do not.
+/// - Opened while a pass flies, it counts each Publish that is named inside it.
+/// - Opened between the end of a pass and the view that names it, it counts one fewer, since that Publish was adopted ahead
+///   of the opening.
+///
+/// The case tells the two apart by the storage's own answers: it saw the pass of each capture that counts in flight in a
+/// turn of the span that adopted a view.
+///
+/// Each of the 60 gets misses and is answered by one acknowledged fill of its key at its own intended time. The samples
+/// file holds that pair for each key once, and the log took one record for each fill. The certified end passed the opening
+/// head by two blocks or more. Three of the keys count as loaded and were not, so their gets count as misses on a loaded
+/// key and the other 57 do not.
 #[test]
 fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
-    let (mut namings, mut named, mut log_us) = (Vec::new(), None, None);
-    let (sized, rows) = (mixed(80), gets(0..60, 5_000, 4));
+    let sized = (
+        small(200, &[(48, 8_192), (0, 8_076)], RECORD).unwrap(),
+        vec![100, 100],
+    );
+    let rows = gets(130..190, 25_000, 2);
     let play = Play {
         sized: &sized,
-        loads: 0,
-        population: 3,
+        loads: 130,
+        population: 133,
         rows: &rows,
-        slots: 1_024,
-        pace_ns: None,
+        slots: 256,
+        pace_ns: Some(60_000_000),
         samples: 1 << 20,
     };
-    let left = played(&play, &mut |(turn, at_us), _, span| {
-        if turn.behind {
-            let checkpoint = turn.checkpoint();
-            if checkpoint != std::mem::replace(&mut named, checkpoint) {
-                namings.push(at_us);
-            }
-            if log_us.is_none() && turn.storage.with_suffix(|log| log.is_open()) == Ok(true) {
-                log_us = Some(at_us);
-            }
+    for opens in [Opens::InFlight, Opens::Unnamed] {
+        // A try of the lane can take the mutex at the very turn that the order asks. The case then plays the span again.
+        let reached = (0..5).any(|_| opened(&play, opens));
+        assert!(reached, "{opens:?}");
+    }
+}
+
+/// One run of the case above. It answers whether the span opened in the order that `opens` asks.
+fn opened(play: &Play<'_>, opens: Opens) -> bool {
+    let (mut namings, mut named, mut age) = (Vec::new(), None, None);
+    let (mut flown, mut log_us) = (BTreeMap::new(), None);
+    let (mut records, mut free) = (Vec::new(), false);
+    let left = played(play, &mut |(turn, at_us), _, span| {
+        if !turn.behind {
+            return span();
         }
-        span()
+        let checkpoint = turn.checkpoint();
+        let naming = checkpoint != std::mem::replace(&mut named, checkpoint);
+        if naming {
+            namings.push((at_us, checkpoint.unwrap().capture));
+        }
+        let next = checkpoint.map_or(1, |named| named.capture + 1);
+        let answer = turn.storage.capture_side_len(next).map(drop);
+        let last = std::mem::replace(&mut age, turn.view_age_us);
+        let fell = (age.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
+        if fell && answer == Ok(()) {
+            flown.insert(next, at_us);
+        }
+        let log = turn
+            .storage
+            .with_suffix(|log| (log.is_open(), log.next_seq()));
+        if let Ok((true, seq)) = log {
+            log_us.get_or_insert(at_us);
+            records.push(seq);
+        }
+        let asked = match opens {
+            Opens::InFlight => Ok(()),
+            Opens::Unnamed => Err(CaptureError::Idle),
+        };
+        free = free || (namings.len() >= 2 && answer == asked);
+        match (free, naming) {
+            (true, _) => span(),
+            // The span reads each naming and takes no call between two of them, so its sample keeps its tries. A step of the
+            // log can hold the mutex at this instant. The span then reads the naming in no turn, and opens behind a later one.
+            (false, true) => turn.storage.with_suffix(|_| span()).unwrap_or(false),
+            (false, false) => false,
+        }
     });
     let span = &left.span;
     let opened_us = span.opened_us.unwrap();
     let flight = span.span.flight.as_ref().unwrap();
-    let inside = opened_us..=opened_us + flight.length_us;
-    let named = namings
-        .iter()
-        .filter(|at_us| inside.contains(at_us))
-        .count() as u64;
-    assert!(
-        (named - 1..=named).contains(&flight.adopted),
-        "{named}: {flight:?}"
+    let inside = |at_us: u64| at_us > opened_us && at_us <= opened_us + flight.length_us;
+    let inside: Vec<u32> = (namings.iter().filter(|(at_us, _)| inside(*at_us)))
+        .map(|(_, capture)| *capture)
+        .collect();
+    let held = |capture: &&u32| flown.get(capture).is_some_and(|at_us| *at_us >= opened_us);
+    let held = inside.iter().filter(held).count();
+    assert_eq!(
+        flight.adopted, held as u64,
+        "{opens:?}: {inside:?} {span:?}"
     );
-    assert!(opened_us >= namings[1] && opened_us >= log_us.unwrap());
+    assert!(opened_us >= namings[1].0 && opened_us >= log_us.unwrap());
     let counts = &span.span.counts;
     assert_eq!((counts.completed, counts.hits), (120, 0), "{span:?}");
     assert_eq!((counts.fills_refused, counts.fills_failed), (0, 0));
     assert_eq!(span.loaded, 3);
-    let (opening, closing) = (
-        span.opening.sample().unwrap(),
-        span.closing.sample().unwrap(),
-    );
+    let samples = span.opening.sample().zip(span.closing.sample());
+    let (opening, closing) = samples.unwrap();
     let moved = closing.since(&opening);
     assert!((2..=60).contains(&moved.head), "{span:?}");
     assert!(closing.recorded.certified >= opening.head + 2, "{span:?}");
-    let text = left.samples.text();
-    let ends = ["\"miss\"]", "\"acked\"]"].map(|end| text.matches(end).count());
-    assert_eq!(ends, [60, 60]);
-    // The passes of the plan's own pace last about a millisecond, so the span is nearly all gaps.
+    assert_eq!(records.last().unwrap() - records[0], 60, "a record a fill");
+    let lines = left.samples.text().lines();
+    let mut sampled: Vec<String> = (lines.filter(|line| line.starts_with('[')))
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            json!([row[0], row[3], row[4], row[5], row[6]]).to_string()
+        })
+        .collect();
+    let asked = play.rows.iter().flat_map(|row| {
+        let (key, body) = (
+            row.request.key,
+            play.sized.0.classes[row.request.class].body,
+        );
+        let at_us = opened_us + row.offset_us.unwrap();
+        [("get", "miss"), ("fill", "acked")]
+            .map(|(op, end)| json!([at_us, op, key, body, end]).to_string())
+    });
+    let mut asked: Vec<String> = asked.collect();
+    (sampled.sort(), asked.sort());
+    assert_eq!(sampled, asked);
+    // A pass of the case lasts a few view periods, so the gaps take more than a twentieth of the span.
     assert_eq!(span.withheld(), Some("share"));
+    let ahead = inside.len() - held;
+    held > 0 && ahead == usize::from(opens == Opens::Unnamed)
 }
 
 /// A span whose samples file refuses a row at its bound counts no loaded key's miss that the file does not hold. Eight gets

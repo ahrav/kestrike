@@ -379,6 +379,33 @@ fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_the_nex
     assert_eq!(counted(1_550, 1_790), idle(80 + 350 + 30, 350));
 }
 
+/// Which namings of a span count as a Publish adopted inside it, over the views at 50 ms. The Publishes are adopted at
+/// 1,460 and at 1,960 and named at 1,500 and at 2,000, and the span closes at 2,020.
+///
+/// - Opened at 1,440 the span holds both Publishes, and the view at 1,450 stands between the opening and the first of them.
+/// - Opened at 1,470 it stands behind the first Publish, whose naming falls inside the span all the same. It holds one.
+///
+/// So neither a count of each naming inside nor one that always leaves the first out gives both.
+#[test]
+fn a_naming_counts_where_a_view_stands_between_the_opening_and_it() {
+    for (opens, adopted) in [(1_440, 2), (1_470, 1)] {
+        let mut views = Views::default();
+        for ms in (50..=2_050).step_by(10) {
+            let age = ms % 50 + 5;
+            let naming = [1_000, 1_500, 2_000].contains(&ms);
+            views.turn(ms * MS, Some(age * MS), naming);
+            match ms {
+                _ if ms == opens => views.open(ms * MS),
+                2_020 => views.close(ms * MS),
+                _ => {}
+            }
+        }
+        let inside = [1_460, 1_960].iter().filter(|ms| **ms > opens).count();
+        assert_eq!(inside as u64, adopted);
+        assert_eq!(views.idle().unwrap().adopted, adopted, "opened at {opens}");
+    }
+}
+
 /// Over a tenure of the simulated rig the last view's age falls in each turn whose report names another capture, and it
 /// falls once for each view: the instants that it counts from lie a view period apart. The case reads each of them as the
 /// least that the readings up to the next fall give, so a turn that the host held back moves none. It reads behind the
