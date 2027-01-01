@@ -1431,7 +1431,7 @@ impl Frozen<'_> {
     /// whose replay differs is listed with `first`, the digest the sweep
     /// read for the run and the ending it counted the run under, beside
     /// the code and summary of `block`, which the replay printed. Every
-    /// line carries `memory`, the limit its worker ran under, and `key`,
+    /// line carries `memory`, the limit configured for its worker, and `key`,
     /// the `suspect_keys` entry that counts it. A
     /// line past [`LINE_BOUND`] is written with a null `summary` and
     /// `first`, so every line names its job within the reader's bound.

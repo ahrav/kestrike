@@ -356,8 +356,8 @@ suspect of a later one is counted, and its first eight listed, under
 and identity whose JSON form passes 256 bytes is cut there. Each line of
 `suspects.jsonl` names under `key` the `suspect_keys` entry that counts
 it, `other` included, so a reader can match each line to its count, and
-under `memory` the sweep's `--memory` in bytes, the limit its worker ran
-under. A sweep that is killed loses the counts since its last write of
+under `memory` the sweep's `--memory` in bytes, the limit configured for
+its worker. A sweep that is killed loses the counts since its last write of
 `sweep.json`, at most a few seconds of them, so the next sweep of the root
 runs those seeds again and lists their suspects again; `confirm` admits a
 suspect listed twice as one job. A suspect line that a kill cut short has
@@ -411,14 +411,18 @@ that finds a configuration in `confirm/state` keeps it and sets `--slots`
 aside, and a configuration installed after a `confirm` applies to the
 jobs dispatched after it.
 
-That configuration also gives each attempt `tree_memory` 2 GiB and
-`processes` 256, whatever `--memory` and `--processes` the sweep had. So a
-suspect of class `out of memory` from a sweep with a smaller limit can
-pass its confirmation, which then records no finding, and the pass says
-nothing of the limit that ended the run. The line's `memory` names that
-limit. To see the run end again, run it in a state directory of its own
-whose configuration sets `tree_memory` to that figure and `processes` to
-the sweep's.
+A configuration that `confirm` installs gives each attempt `tree_memory`
+2 GiB and `processes` 256, whatever `--memory` and `--processes` the sweep
+had. So a suspect of class `out of memory` from a sweep with a smaller
+limit can pass its confirmation, which then records no finding, and the
+pass says nothing of the smaller limit. The line's `memory` names the limit
+that was configured for the worker and not the cause of the end: the kernel
+also kills a worker for the pressure of a cgroup above its own. To run the
+line under a comparable limit, take a state directory of its own whose
+configuration sets `tree_memory` to that figure, `memory` to at least
+`(slots + reserve_slots) * tree_memory` and `processes` to the sweep's. A
+fresh process holds nothing of the runs ahead of it in the sweep's batch, so
+the run can end otherwise there too.
 
 `confirm` needs a delegated cgroup, from `--cgroup-root` or
 `CAMPAIGN_CGROUP_ROOT`; with neither it runs itself in a new systemd user

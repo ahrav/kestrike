@@ -71,15 +71,12 @@ id), `campaign`, `stint`, `stint_seconds` (the assigned stint length,
 `null` when the runner holds no assignment), `written` (Unix seconds),
 `cpu_usec` and `capacity_usec` (the root's summed sweep CPU and CPU
 capacity), `confirmed` (the count in the root's `confirm/confirmed` as
-the snapshot read it, 0 for a root no `confirm` has counted), `refused`
-(how many of those lines a `confirm` refused to run, by its own report,
-0 for a root with none), `commit`
+the snapshot read it, 0 for a root no `confirm` has counted), `commit`
 (the commit id of the build's commit record), and `sweep_status`, the
 output of `campaign sweep-status`. A runner of an earlier binary stored
-an envelope without `refused`, or without `confirmed` and `commit` as
-well; `report` prints `unknown`
-for each and raises no flag for it. The snapshot's digest covers
-`confirmed`, `refused` and `commit`, so a runner that stores one of them for the first time uploads each of
+an envelope without `confirmed` and `commit`; `report` prints `unknown`
+for both and raises no flag for it. The snapshot's digest covers
+`confirmed` and `commit`, so a runner that stores them uploads each of
 its roots' three objects once more at its first pass. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
@@ -1120,7 +1117,9 @@ The runner starts `campaign confirm` for a root of this instance when its
 `suspects.jsonl` holds more complete lines than `confirm/confirmed`
 records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
-empty, or when its confirmation is `failed`. A list that cannot
+empty, or when its confirmation is `failed`. `confirm/confirmed` is how
+far the list was read and no count of runs that passed, as
+[`report`](#report) says of `confirmed`. A list that cannot
 be read also starts one, so `campaign` names the fault, and so does a
 cursor that reads and holds no count, or more than 64 bytes. A cursor
 that the runner refuses or cannot read starts none, as
@@ -1167,7 +1166,7 @@ runner's `INTERRUPTED`.
 | 0, with a dispatch other than `interrupted` | `idle` | a dispatch other than `queue_empty` is retried after one stint length |
 | 0, with dispatch `interrupted` or no readable report | unchanged | the next `confirm` waits one stint length |
 | 4, its standard output reporting only the `backlog` hold | `backlog` | the sweep continues; the next `confirm` waits one stint length and a new suspect line |
-| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, exits 0 or reports the `backlog` hold alone |
+| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, ends as the first or the third row states |
 | any other code, a signal, or a `confirm` that does not start | `failed` | the sweep continues; the next `confirm` waits one stint length |
 
 A root whose build fails its check against `builds/<build>/record.json`
@@ -1175,13 +1174,19 @@ gets no `confirm`: the runner records `failed` with that reason and tries
 again after one stint length. Each root waits on its own outcome, so a
 held old root delays no other root. A held root stays `held` through
 later `failed` exits, which say nothing of the hold, until a `confirm`
-exits 0 or reports the `backlog` hold alone. The dispatch asks for room
-in the backlog behind its probe, its custody and its limits, so such a
-report has passed each of them: the root is then `backlog`, and the sweep
-continues as for any full backlog. A hold at the start of an attempt comes
-behind that question, so a full backlog hides one that still stands until
-the first `confirm` with room records it again. A `confirm` the runner signalled
-to stop changes no confirmation; one that exited before the signal keeps its
+ends as the first or the third row states; one that ends as the second
+leaves it held. The dispatch asks for room
+in the backlog behind its probe, its reconciliation and its first look at
+the limits, so a report of the `backlog` hold alone has passed those: the
+root is then `backlog`, and the sweep
+continues as for any full backlog. That report says nothing of what the
+dispatch asks behind the backlog: the room under `artifact_bytes` and
+`artifact_inodes`, the limits once more, and the start of the attempt. A
+hold for one of these leaves the record though its cause can still stand,
+and only a later dispatch that reaches the failing check reports it again.
+A disposition alone starts no `confirm` of the current root. A `confirm`
+the runner signalled
+to stop changes nothing; one that exited before the signal keeps its
 outcome. A root with a non-`idle` outcome or queued jobs also waits one
 stint length after the runner restarts before its next `confirm`. The
 current root held on `backlog` keeps its queued jobs until a new suspect
@@ -1524,7 +1529,11 @@ bucket keeps every object.
 ## Run a stored suspect line again
 
 A suspect line names the `build`, `campaign`, `profile`, `run` and
-`counts` of a run, and under `memory` the bytes its worker was held to. On any host of the pinned image, with `jq` on `PATH`:
+`counts` of a run, and under `memory` the limit in bytes that the sweep's
+`--memory` configured for its worker. Take the line itself, from
+`roots/<campaign>/suspects.jsonl` in the bucket: the `rerun` of a report or
+of an event holds no `memory`. On any host of the pinned image, with `jq`
+on `PATH`:
 
 1. Download the build and check both parts against their records before
    anything runs:
@@ -1556,29 +1565,52 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
    or a build record that differs from the records in the bucket; they do
    not authenticate the records.
 
-2. In a delegated cgroup, configure a state directory as step 3 of
+2. In a shell inside a delegated cgroup, export that cgroup's path as
+   `CAMPAIGN_CGROUP_ROOT`: `admit` and `dispatch` take the root from there
+   or from `--cgroup-root`, and standing in the cgroup names none.
+   Configure a fresh state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
-   describes, with two of its values from the line: `tree_memory` the
-   line's `memory`, and `processes` that of the assignment the host swept
-   under. Step 3 gives each attempt 2 GiB and the first example's
-   assignment gives a worker 1 GiB, so under step 3's own value a suspect
-   of class `out of memory` can pass, as it can on the host, whose
-   `confirm` gives 2 GiB as well. A line that an earlier build wrote holds
-   no `memory`: take the assignment's. The limit of an attempt covers the
-   launcher beside the worker, so a run that came close to its limit in
-   the sweep can pass it here. Then admit the line's run and dispatch it:
+   describes, with the checked `./campaign` and with these values in place
+   of step 3's:
+
+   - `tree_memory`: the line's `memory`.
+   - `memory`: at least `(slots + reserve_slots) * tree_memory`, which the
+     delegated cgroup has to hold as well. Step 3's 8 GiB is too little for
+     its two slots once `tree_memory` passes 4 GiB.
+   - `processes`: that of the assignment the host swept under in that
+     stint. The line does not hold it, and the host keeps no earlier
+     assignment.
+
+   Go on only where `configure` succeeded. Where the assignment of that
+   stint is gone, or an earlier build wrote the line with no `memory`, take
+   the value of the assignment in force and call the run approximate.
+
+   `memory` is the limit that was configured and not the cause of an end:
+   the kernel also kills a worker for the pressure of a cgroup above its
+   own. Under step 3's 2 GiB a run that needs more than the sweep's limit
+   can pass, as it can in the host's `confirm`, which gives 2 GiB too; such
+   a pass says nothing of the smaller limit. Under the same figure a run can
+   still end otherwise than in its sweep: an attempt's limit covers the
+   launcher beside the worker, and its fresh process holds nothing of the
+   runs ahead of it in the sweep's batch.
+
+   Then admit the line's run and dispatch it:
 
    ```sh
    ./campaign admit --state "$STATE" --archive archive --campaign "$CAMPAIGN" \
      --profile "$PROFILE" --run "$RUN" --set KEY=COUNT   # one --set per count
    ./campaign dispatch --state "$STATE" --archive archive
+   ./campaign status --state "$STATE"
    ./campaign findings --state "$STATE"
    ```
 
 The job's seed is the line's `seed`, since admission derives it from the
-same archive, campaign, profile, run and counts. A run that fails records
-a finding as it did on the host that swept it; one that a limit ended fails
-again only under that limit. `admit` refuses a control
+same archive, campaign, profile, run and counts. The state directory is a
+fresh one because a job that stands in a directory with its result is not
+run again: `admit` answers with that job. Read in `status` that an attempt
+ran and how it ended, and not the findings alone: a run that passed leaves
+none. A suspect line is what a sweep saw and no finding yet; a run that
+fails here records one. `admit` refuses a control
 profile's run and a history whose expected result is not a pass, as step 2
 of that README section states.
 
@@ -1800,15 +1832,14 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   stopped watch does, although the watch is retired.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
-  `confirmed`, `unconfirmed` and `refused`. `confirmed` is the envelope's count, and
-  `refused` is how many of those lines no job ever ran: `campaign confirm`
-  refuses the run of a control profile and of a history that expects no
-  pass, and passes its line all the same. So a failure group with no
-  finding did not pass on a second run where its root's `refused` is above
-  0: read the group's `profile` and, for such a one, its line.
-  `refused` prints `unknown` for an envelope without it, raises no flag
-  and sets no exit code.
-  `unconfirmed` is the number of complete lines of the stored suspect
+  `confirmed` and `unconfirmed`. `confirmed` is the envelope's count: how
+  far `campaign confirm` has read the suspect list, and no count of runs
+  that passed. `confirm` also passes each line for which it starts no job,
+  a suspect of a control or of a history whose expected result is not a
+  pass; the archive's worker lists each profile with its `class` and, for a
+  history, `expected`. So a failure group with no finding is neither a pass
+  nor a refusal. `unconfirmed` is the number of complete lines of the
+  stored suspect
   list past that count, lines the report cannot parse included. The
   runner stores the list before the status, so the list a report reads
   can be newer than the count: `unconfirmed` can overstate by the lines
@@ -1912,7 +1943,7 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     a listing the runner's deletion rule reads as unresolved; for a
     `findings.json` row that is not an object, which the list omits; for a
     row without a text `id`, `resolved`, `dispositions` or a latest
-    decision; for a `confirmed` or a `refused` that is no whole number and a `commit`
+    decision; for a `confirmed` that is no whole number and a `commit`
     that is no commit id; and, with a `root` of `null`, for a build sum
     past 2^64 - 1 and for a build whose roots name different commits.
 
@@ -1928,7 +1959,8 @@ The report's judgment differs from `status` in these rules: a snapshot
 whose `written` or `stint_seconds` is missing raises `missing` with exit
 1, a root's alarm comes from its uploaded `sweep-status` alone, and a
 record written up to 300 seconds after the report's clock is judged at
-age 0, where `status` rates a record written after its clock as stale.
+age 0, where `status` prints the age and `stale` of a record written after
+its clock as unknown and exits 2 with the reason `stale unknown`.
 Host rules 2 to 5 above add the rest: a record's identity and its
 stint length are checked, and a fresh `stopped` record raises no flag
 where `status` exits 2.
@@ -2147,9 +2179,11 @@ each build and profile, whatever failures stand behind it. A record is
 profile, a zero byte and the key, followed for a key that takes the build by
 a zero byte, the build's id and `: `, so that the hashed bytes of such a
 key end in `: ` and those of every other key end otherwise; this derivation is part of the stored
-contract, and a change to it announces every known identity again. A
-watch of an earlier binary derived the id of a key that ends in `: `, or
-of the key `other`, from the profile and the key alone. The records it stored stay in the
+contract, and a change to it announces again each identity that is still
+listed and whose id it changes. The id of a key that ends in `: ` took the
+build first, and that of the key `other` later; a
+watch of an earlier binary derived the id of such a key from the profile
+and the key alone. The records it stored stay in the
 bucket under those ids, and a watch of this derivation stores one record
 for each build whose roots list such a key, at most 16 records a cycle. The
 record holds `format` (1), `id`, and the `build`, `profile`, `key`,
@@ -2191,7 +2225,8 @@ them again under its own second. An alert still shown in the next cycle
 is therefore stored at least once. An alarmed current
 root reaches a person through the `alarm` alert of its host, whose reasons
 name it. A host that turns unhealthy by the alarm lists both alerts in one
-event. Another critical reason that joins a standing one opens no alert,
+event where neither was open. Another critical reason that joins a
+standing one opens no alert,
 and neither does a new cause of an alarm that already stands: the
 report shows both.
 
@@ -2226,7 +2261,7 @@ so a stopped watch stops the summaries, and a missing summary shows it.
 | `logs/sweep.out`, `logs/sweep.err`, `logs/confirm.out`, `logs/confirm.err` | runner | the last child's standard output and error |
 | `builds/<build>/archive`, `builds/<build>/campaign`, `builds/<build>/record.json` | runner | a fetched build and its commit record |
 | `builds/.fetch-<build>/` | runner | a fetch in progress |
-| `uploads/<campaign>/` | runner | the local copy of each of a root's three objects, `receipt`, the digest of the snapshot whose upload of all three completed, and `refused`, the count of the root's suspects that its `confirm` runs refused, absent where there is none |
+| `uploads/<campaign>/` | runner | the local copy of each of a root's three objects, and `receipt`, the digest of the snapshot whose upload of all three completed |
 | `store/` | runner | downloads of `assignment.json` and `current.json` in progress, and the staged copy of the health record an upload reads |
 | `probe/` | runner, `campaign` | the artifact directory of a running [profile probe](#the-profile-probe), removed when the probe ends and before the next one starts |
 | `roots/<campaign>/` | `campaign` | a sweep root and its `confirm/state` |
@@ -2342,7 +2377,8 @@ below 0.9 while the host sweeps at its partition's limit.
 `sim-host status --state DIR` prints the record with `share`,
 `root_share`, `stale`, `age`, `verdict` and `reasons` added. `age` is the
 whole seconds from the record's `written` to the second `status` read
-its clock at, behind its read of the record, so a stale record states for how long the runner has
+its clock at, behind its read of the record, so a stale record states for
+how long the runner has
 written none; it prints `unknown` for a record with no `written` or one
 written ahead of that clock. A reason whose
 cause the record holds as a text ends with `: ` and that text: `phase`

@@ -411,44 +411,46 @@ fn an_alert_opens_once_and_again_only_after_it_closed_or_its_state_was_lost() {
 
 /// A current root's alarm reaches an event where its host was unhealthy before for another cause. The
 /// host's row is the one of a host that holds an earlier root, and then of the same host once a sweep of
-/// its current root has set the alarm: its state stays, and its reasons gain the word. The event behind
-/// the alarm names it, the same row a cycle later gives none, and an alarm that cleared and came back
-/// under the standing hold gives one more.
+/// its current root has set the alarm: its state stays, and its reasons gain the word. Each turn is held
+/// to the whole list of alerts that it opens and to the whole set that it leaves open: the alarm opens
+/// alone under the standing state, the same row a cycle later opens none, and an alarm that cleared and
+/// came back opens once more. A host that turns unhealthy by its alarm opens both.
 #[test]
 fn an_alarm_on_a_host_that_is_already_unhealthy_reaches_an_event() {
+    const HOST: &str = "i-0000000a";
     let host =
-        |reasons: &[&str]| document(json!({}), json!({"i-0000000a": row("unhealthy", reasons)}));
-    let (held, alarmed) = (
-        host(&["earlier root held"]),
-        host(&["alarm", "earlier root held"]),
-    );
+        |state: &str, reasons: &[&str]| document(json!({}), json!({HOST: row(state, reasons)}));
+    let active = host("active", &[]);
+    let held = host("unhealthy", &["earlier root held"]);
+    let reasons = ["alarm", "earlier root held"];
+    let alarmed = host("unhealthy", &reasons);
     let mut open = BTreeSet::new();
-    let mut now = NOW;
-    let mut cycle = |document: &Value| {
-        now += 300;
+    for (at, (document, opened, left)) in [
+        (&held, &["unhealthy"][..], &["unhealthy"][..]),
+        (&alarmed, &["alarm"], &["alarm", "unhealthy"]),
+        (&alarmed, &[], &["alarm", "unhealthy"]),
+        (&held, &[], &["unhealthy"]),
+        (&alarmed, &["alarm"], &["alarm", "unhealthy"]),
+        (&active, &[], &[]),
+        (&alarmed, &["alarm", "unhealthy"], &["alarm", "unhealthy"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = NOW + 300 * (at as u64 + 1);
         let writes = decided(document, &BTreeSet::new(), &open, None, now);
+        let stored = writes.hosts.map(|(_, event)| event["alerts"].clone());
+        let reasons = &document["hosts"][HOST]["reasons"];
+        let due: Vec<Value> = opened
+            .iter()
+            .map(|flag| json!({"flag": flag, "instance": HOST, "reasons": reasons}))
+            .collect();
+        let due = (!due.is_empty()).then_some(Value::Array(due));
+        assert_eq!(stored, due, "the event of turn {at}");
         open = writes.open;
-        writes.hosts.map(|(_, event)| event["alerts"].clone())
-    };
-    let names = |alerts: Option<Value>| {
-        let alerts = alerts.expect("an event");
-        let first = &alerts.as_array().expect("alerts")[0];
-        assert_eq!(first["instance"], "i-0000000a", "{alerts}");
-        first["reasons"].clone()
-    };
-    assert_eq!(names(cycle(&held)), json!(["earlier root held"]));
-    assert_eq!(
-        names(cycle(&alarmed)),
-        json!(["alarm", "earlier root held"]),
-        "an event that names the alarm"
-    );
-    assert_eq!(cycle(&alarmed), None, "one event for one alarm");
-    assert_eq!(cycle(&held), None, "an alarm that cleared");
-    assert_eq!(
-        names(cycle(&alarmed)),
-        json!(["alarm", "earlier root held"]),
-        "an alarm that came back"
-    );
+        let left: BTreeSet<Alert> = left.iter().map(|flag| alert(flag, HOST)).collect();
+        assert_eq!(open, left, "the open alerts behind turn {at}");
+    }
 }
 
 #[test]

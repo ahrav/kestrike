@@ -137,8 +137,6 @@ struct Report {
     dispatch: Option<String>,
     refusals: Option<Vec<String>>,
     rejections: Option<Vec<String>>,
-    /// The suspects that admission refused, which ran as no job.
-    refused: Option<u64>,
 }
 
 /// The last of the JSON reports in the file at `path`, read whole at most
@@ -1793,18 +1791,11 @@ impl Runner {
     fn finish_confirm(&mut self, confirming: &Confirming, code: i32) -> Result<(), String> {
         self.exits.insert("confirm".into(), code);
         self.confirm_exit_root = Some(confirming.campaign.clone());
-        let report = report(confirming.child.stdout_path());
-        // The cursor has passed the refused lines by any exit that reports them, so this confirm
-        // alone can count them.
-        if let Some(refused) = report.as_ref().and_then(|report| report.refused)
-            && refused > 0
-        {
-            snapshot::add_refused(&self.options.state, &confirming.campaign, refused)?;
-        }
         if confirming.child.terminated() {
             self.write_health();
             return Ok(());
         }
+        let report = report(confirming.child.stdout_path());
         let dispatch = report.as_ref().and_then(|report| report.dispatch.clone());
         let reason = format!(
             "campaign confirm exited {code}: {}",
@@ -2583,7 +2574,6 @@ mod tests {
             dispatch: Some("held".into()),
             refusals: Some(refusals.iter().map(|text| (*text).to_owned()).collect()),
             rejections: Some(rejections.iter().map(|text| (*text).to_owned()).collect()),
-            refused: None,
         };
         assert!(backlog_only(Some(&report_of(&[hold], &[])), Some("")));
         assert!(backlog_only(Some(&report_of(&[hold, hold], &[])), Some("")));

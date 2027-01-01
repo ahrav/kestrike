@@ -979,14 +979,6 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
         "a document that left two roots out reads as complete"
     );
     let program = build::campaign(&fixture.state, &fixture.build);
-    let past = |phrase: &str, state: &Path| {
-        json!(format!(
-            "the listings of this call hold 76 bytes {phrase}, past their total of 75: list \
-             this root by itself with {} findings --state {}",
-            program.display(),
-            state.display()
-        ))
-    };
     let rows = document["roots"].as_array().expect("the rows");
     assert_eq!(rows.len(), 3, "every root keeps its row");
     assert!(rows[0]["listing"].is_object() && rows[0]["error"].is_null());
@@ -995,11 +987,16 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
         .zip(["with this root's", "ahead of this root"])
         .zip(&states[1..])
     {
+        let (figures, command) = advised(&row["error"]);
         assert_eq!(
-            (&row["error"], &row["listing"]),
-            (&past(phrase, state), &Value::Null),
-            "a listing kept past the total"
+            figures,
+            format!(
+                "the listings of this call hold 76 bytes {phrase}, past their total of 75: list \
+                 this root"
+            )
         );
+        assert_eq!(command, listing_of(&program, state));
+        assert!(row["listing"].is_null(), "a listing kept past the total");
     }
     assert_eq!(
         fixture.started(),
@@ -1012,10 +1009,41 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
     fixture.remove();
 }
 
+/// The words that a shell reads in `words`, which are given to `set` and not run. A NUL stands between
+/// two of them, so a word that holds a line end is one word.
+fn shell_words(words: &str) -> Vec<String> {
+    let shell = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("set -- {words}; printf '%s\\0' \"$@\"")])
+        .output()
+        .expect("a shell");
+    let words = String::from_utf8(shell.stdout).expect("text");
+    words.split_terminator('\0').map(str::to_owned).collect()
+}
+
+/// The error of a row past the total: its figures, and the words of the command that it advises.
+fn advised(error: &Value) -> (&str, Vec<String>) {
+    let error = error.as_str().expect("an error");
+    let (figures, command) = error
+        .split_once(" by itself with ")
+        .expect("an advised command");
+    (figures, shell_words(command))
+}
+
+/// The words of the command by which `program` lists the root of the confirm state `state`.
+fn listing_of(program: &Path, state: &Path) -> [String; 4] {
+    let text = |path: &Path| path.to_str().expect("a text path").to_owned();
+    [
+        text(program),
+        "findings".into(),
+        "--state".into(),
+        text(state),
+    ]
+}
+
 /// The command that a row past the total advises gives a shell the program and the state directory as
-/// one word each. The state directory here holds spaces and a word that a shell expands, and a shell
-/// splits the advised text, whose words the case compares with the paths themselves. The advice is
-/// given to `set` and is not run. A path with a quote of its own is held beside it.
+/// one word each. The state directory here holds spaces and a word that a shell expands. Two paths are
+/// held beside it: one with a quote and a line end of its own, and a relative program path that opens
+/// like an assignment, which a shell has to run and not assign.
 #[test]
 fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
     let fixture = Fixture::new("retire $HOME files", NO_FINDINGS);
@@ -1025,29 +1053,22 @@ fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
     let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
     // The stand-in prints 38 bytes for each root.
     let (document, _) = listed(&checked, 75);
-    let error = document["roots"][1]["error"].as_str().expect("an error");
-    let (_, advice) = error.split_once("by itself with ").expect("an advice");
-    let split = |words: &str| {
-        let shell = std::process::Command::new("/bin/sh")
-            .args(["-c", &format!("set -- {words}; printf '%s\\n' \"$@\"")])
-            .output()
-            .expect("a shell");
-        let words = String::from_utf8(shell.stdout).expect("text");
-        words.lines().map(str::to_owned).collect::<Vec<_>>()
-    };
     let program = build::campaign(&fixture.state, &fixture.build);
     assert_eq!(
-        split(advice),
-        [
-            program.to_str().expect("a text path"),
-            "findings",
-            "--state",
-            states[1].to_str().expect("a text path"),
-        ],
-        "{error}"
+        advised(&document["roots"][1]["error"]).1,
+        listing_of(&program, &states[1])
     );
-    let quoted = "/data/it's here/*";
-    assert_eq!(split(&word(Path::new(quoted))), [quoted]);
+    let quoted = "/data/it's here/*\nand there";
+    assert_eq!(shell_words(&word(Path::new(quoted))), [quoted]);
+    std::fs::create_dir(fixture.state.join("data=one")).expect("a directory");
+    std::os::unix::fs::symlink("/bin/echo", fixture.state.join("data=one/tool"))
+        .expect("a program");
+    let ran = std::process::Command::new("/bin/sh")
+        .args(["-c", &format!("{} ran", word(Path::new("data=one/tool")))])
+        .current_dir(&fixture.state)
+        .output()
+        .expect("a shell");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "ran\n", "{ran:?}");
     fixture.remove();
 }
 

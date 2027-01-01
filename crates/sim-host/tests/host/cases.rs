@@ -366,10 +366,6 @@ pub const CASES: &[(&str, fn())] = &[
         a_stop_during_a_hung_store_call_exits_promptly,
     ),
     (
-        "a_suspect_that_confirm_refuses_is_told_apart_from_a_confirmed_one",
-        a_suspect_that_confirm_refuses_is_told_apart_from_a_confirmed_one,
-    ),
-    (
         "an_old_root_is_deleted_when_all_four_conditions_hold",
         an_old_root_is_deleted_when_all_four_conditions_hold,
     ),
@@ -2908,7 +2904,8 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
 /// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
 /// The first confirm here reports the backlog, the second holds for another cause, which stops the
 /// stints, and each later one reports the backlog again, as while nobody disposes a finding: none of
-/// them exits 0. A runner that waits for an exit 0 runs further confirms and starts no stint.
+/// them exits 0. No stint starts during the hold, and the first one behind it stands between the exit of
+/// the third confirm and the start of a fourth. Each retry waits a stint length.
 fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     let case = Case::new("held-backlog");
     let build = case.build("one");
@@ -2920,24 +2917,34 @@ fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
     case.wait_for("the held phase", |case| {
         case.health_now()["phase"] == "held"
     });
-    let behind = |case: &Case| {
-        let ended = case.events("confirm", "exit").get(2).map(time)?;
-        let starts = case.events("sweep", "start");
-        Some(starts.iter().any(|start| time(start) >= ended))
-    };
+    let before = case.events("sweep", "start").len();
     case.wait_for("a sweep or two confirms behind the third", |case| {
-        behind(case) == Some(true) || case.events("confirm", "exit").len() >= 5
+        case.events("sweep", "start").len() > before || case.events("confirm", "exit").len() >= 5
     });
-    let swept = behind(&case);
     let record = case.health_now();
     stop(runner);
-    assert_eq!(
-        swept,
-        Some(true),
-        "no stint starts behind a hold that has ended: {record:#}"
+    let (starts, ends) = (
+        case.events("confirm", "start"),
+        case.events("confirm", "exit"),
     );
-    let confirms = case.events("confirm", "exit");
-    assert_eq!(codes(&confirms)[..3], [4, 4, 4]);
+    assert_eq!(codes(&ends)[..3], [4, 4, 4]);
+    let sweeps = case.events("sweep", "start");
+    let resumed = sweeps.get(before).map(time);
+    let resumed = resumed.unwrap_or_else(|| {
+        panic!("no stint starts behind a hold that has ended: {record:#}");
+    });
+    assert!(resumed >= time(&ends[2]), "a stint starts during the hold");
+    assert!(
+        starts.get(3).is_none_or(|next| resumed <= time(next)),
+        "the third confirm's report ends no hold"
+    );
+    for index in 0..2 {
+        let gap = time(&starts[index + 1]) - time(&ends[index]);
+        assert!(
+            gap >= 1_000,
+            "the retry of confirm {index} came {gap} ms later"
+        );
+    }
 }
 
 fn a_confirm_hold_at_the_stint_boundary_stops_the_next_stint() {
@@ -5293,39 +5300,6 @@ fn recorded(case: &Case, root: &str) -> bool {
         .as_object()
         .expect("roots")
         .contains_key(root)
-}
-
-/// A suspect that `campaign confirm` refuses ran as no job, and the cursor passes its line all the same.
-/// The first confirm here refuses its one suspect and exits 0, and the second refuses another and
-/// reports the full backlog: both lines count as confirmed, and the root's row says beside that count
-/// that its confirms refused two.
-fn a_suspect_that_confirm_refuses_is_told_apart_from_a_confirmed_one() {
-    let case = Case::new("refused");
-    let build = case.build("one");
-    case.assign(&build, &["a"], 1);
-    case.script("sweep.suspects", "1 1");
-    case.script("confirm.codes", "0 4");
-    case.script("confirm.backlog", "0 1");
-    case.script("confirm.refused", "1 1");
-    let runner = case.start();
-    let stored = |case: &Case| -> Option<Value> {
-        let root = root_of(case, &build)?;
-        let bytes = case.object(&format!("roots/{root}/status.json"))?;
-        serde_json::from_slice(&bytes).ok()
-    };
-    case.wait_for("a stored count of both lines", |case| {
-        stored(case).is_some_and(|status| status["confirmed"] == 2)
-    });
-    stop(runner);
-    let root = root_of(&case, &build).expect("the root");
-    let (_, _, output, stderr) = report(&case, &[]);
-    let row = &output["roots"][&root];
-    assert_eq!(
-        (&row["confirmed"], &row["unconfirmed"]),
-        (&json!(2), &json!(0)),
-        "{stderr}{row:#}"
-    );
-    assert_eq!(row["refused"], 2, "{stderr}{row:#}");
 }
 
 fn an_old_root_is_deleted_when_all_four_conditions_hold() {
