@@ -6,7 +6,7 @@
 //! ends behind its acknowledged write. A's next start bumps the record and holds behind that bump, at its own
 //! preempt. B then attaches, enrolls and is designated, and each later start of A holds at a connect that refuses,
 //! up to one that serves where a case lays it. In one case A's connect refuses from the take-back on, and then no
-//! start of A bumps the record.
+//! start of A bumps the record. A start of A that falls behind B's takeover waits.
 //!
 //! One agent of A's host lives through all of it, or up to its restart where a case lays one. What it reads ahead of
 //! A's wait is a replay: the transfer has committed before the timeline begins, and the statuses of A's serving
@@ -21,6 +21,7 @@
 use std::ops::Range;
 
 use super::*;
+use crate::bind::supervise::POLICY;
 use crate::failover::detect::beat::BeatError;
 use crate::failover::detect::host::{Revalidated, WatchRefusal};
 use crate::failover::detect::{Failure, Liveness};
@@ -31,7 +32,7 @@ use crate::host::agent_hosts_tests::watch_bounds as second_bounds;
 use crate::host::link::Inbound;
 use crate::host::serve::tests::content;
 use crate::host::standby_tests::waits_on;
-use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
+use crate::host::supervise::{Core, Event as Supervised, Output};
 use crate::net::owner_tests::{PRINCIPALS, entries};
 use crate::net::ownership::Shard;
 
@@ -43,11 +44,12 @@ const LOST: u64 = 7;
 /// fills the window that closes at 9. Three empty windows close by 12, a probe and its answer take a second each,
 /// and the answers of 14 make the quorum that A's agent nominates on.
 const BACK: u64 = 14;
-/// A's next start bumps the record on this second: one second of backoff behind the take-back, and one to start.
+/// A's next start bumps the record on this second: the supervisor's core waits one second behind the take-back, and
+/// the start says that it starts one second behind the core's tick.
 const BUMP: u64 = BACK + 2;
 /// B's wait is stopped on this second ahead of its role read, unless it ends before: one restart grace behind the
-/// bump, the first start of A past that grace four seconds on, and ten windows of the detector.
-const END: u64 = BUMP + 74;
+/// bump, the first start of A past that grace two seconds on, and ten windows of the detector.
+const END: u64 = BUMP + 72;
 /// The run under which the feed gives A's agent the first start behind the take-back. The feed numbers A's starts for
 /// the agent, which orders them by run; the harness announces each of them alike. A's wait ran as the one before.
 const RERUN: u32 = 8;
@@ -77,13 +79,12 @@ struct Laid {
     until: u64,
 }
 
-/// A start of A that is due.
+/// A start of A that the supervisor's core gave.
 struct Due {
+    /// The second on which it says that it starts, one behind the core's tick.
     at: u64,
-    /// The supervisor's backoff behind it.
-    backoff: u64,
     run: u32,
-    /// The exit label of the run before.
+    /// The exit label that the core starts it with.
     ended: Label,
 }
 
@@ -148,7 +149,12 @@ struct Seconds {
     unread: bool,
     /// The statuses of A's incarnations. Those of its wait come through its link.
     feed: Feed,
+    /// The supervisor's core of A's process under the shell's policy, from the start of A's wait on. The tenure ahead
+    /// of that wait served, so no unplanned end stands behind the core there.
+    core: Core,
     next: Option<Due>,
+    /// The starts of A that met the attach error.
+    refused: Vec<u64>,
     /// The start of A behind its take-back that served: its second and its end.
     served: Option<(u64, Ends)>,
     /// The reports that A's agent sealed, each with its second.
@@ -201,7 +207,9 @@ impl Seconds {
             }),
             unread: false,
             feed,
+            core: Core::new(POLICY, None, &Source::INITIAL).expect("the initial namespace"),
             next: None,
+            refused: Vec::new(),
             served: None,
             reports: Vec::new(),
             nominated: Vec::new(),
@@ -313,27 +321,32 @@ impl Seconds {
     /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
     /// `answers` serves, says that it serves one second on, and publishes up to the last of them, where a serving turn
     /// ends it in [`fault`]. Each other start calls its connector once, meets the attach error there, writes no bump
-    /// and holds within its second. The next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to
-    /// [`BACKOFF_CAP_US`] and begins again behind a tenure that served, and carries the label of the exit ahead of it.
+    /// and holds within its second. The supervisor's core takes the statuses and the exit of each and gives the next.
+    ///
+    /// A start that finds the record naming another host writes no bump, issues no reservation command, though its
+    /// connect would be answered, and ends waiting. No start follows it.
     fn start(&mut self) {
         let Some(due) = self.next.take_if(|due| due.at == self.at) else {
             return;
         };
-        let (at, run, from) = (due.at, due.run + 1, road(&self.world.store));
+        let (at, from) = (due.at, road(&self.world.store));
+        if from.0 != a_host() {
+            let (ends, statuses) = comes_up(&self.world, Begins::under(due.ended));
+            self.feed.run(&statuses, due.run, (at, at), at);
+            let left = ((ends.exit, ends.unnamed), ends.to, ends.issued);
+            let waits = ((Exit::Stopped, true), from, Vec::new());
+            assert_eq!(left, waits, "A's start at {at}, behind its successor");
+            return;
+        }
         if self.laid.answers.contains(&at) {
             let begins = Begins {
                 exit: Some(fault()),
                 ..Begins::under(due.ended)
             };
             let (ends, statuses) = comes_up(&self.world, begins);
-            let end = self.laid.answers.end;
-            self.feed.run(&statuses, due.run, (at, at + 1), end - 1);
-            self.next = Some(Due {
-                at: end + BACKOFF_US / STATUS_US,
-                backoff: BACKOFF_US,
-                run,
-                ended: Label::from(&ends.exit),
-            });
+            let last = self.laid.answers.end - 1;
+            self.feed.run(&statuses, due.run, (at, at + 1), last);
+            self.ended(due.run, last, &ends.exit, &statuses);
             self.served = Some((at, ends));
             return;
         }
@@ -358,19 +371,53 @@ impl Seconds {
             ..Begins::under(due.ended)
         };
         let (ends, statuses) = comes_up(&self.world, begins);
-        let ended = Label::from(&ends.exit);
+        self.feed.run(&statuses, due.run, (at, at), at);
+        self.ended(due.run, at, &ends.exit, &statuses);
+        if !bumps {
+            self.refused.push(at);
+        }
         let attempts = from.2 + u32::from(bumps);
         let recovery = target(a_host(), attempts);
         let to: Road = (a_host(), from.1, attempts);
         let held = (Exit::Held { recovery }, to, Opening::Refused(open), issued);
         let left = (ends.exit, ends.to, ends.open, ends.issued);
         assert_eq!((left, connects.get()), (held, 1), "A's start at {at}");
-        self.feed.run(&statuses, due.run, (at, at), at);
+    }
+
+    /// The supervisor's core ticks at `now_us` and gives a start of A, with the exit label it starts it with.
+    fn ticks(&mut self, now_us: u64) -> Option<Label> {
+        let started = self.core.step(Supervised::Tick { now_us });
+        let Some(Output::Start { ended, .. }) = started else {
+            panic!("A's start at {now_us} us: {started:?}");
+        };
+        ended
+    }
+
+    /// The run `run` of A ends in `exit` on the second `at`, behind `statuses`. The supervisor's core takes them and
+    /// gives the next start.
+    fn ended(&mut self, run: u32, at: u64, exit: &Exit, statuses: &[Status]) {
+        let incarnation = self.core.last().expect("a start of A");
+        for status in statuses {
+            let served = status.served();
+            let _ = (self.core).step(Supervised::Status {
+                incarnation,
+                served,
+            });
+        }
+        let woken = self.core.step(Supervised::End {
+            incarnation,
+            now_us: at * STATUS_US,
+            label: Some(Label::from(exit)),
+            planned: false,
+            unpublished: None,
+        });
+        let Some(Output::Wake { at_us }) = woken else {
+            panic!("A's end at {at}: {woken:?}");
+        };
         self.next = Some(Due {
-            at: at + 1 + due.backoff / STATUS_US,
-            backoff: (2 * due.backoff).min(BACKOFF_CAP_US),
-            run,
-            ended,
+            at: at_us / STATUS_US + 1,
+            run: run + 1,
+            ended: self.ticks(at_us).expect("the label of A's end"),
         });
     }
 
@@ -545,7 +592,10 @@ fn designated(laid: Laid) -> Seconds {
         None => (RecoveryCheck::Holder, "driver", &["report"][..]),
         Some(_) => (RecoveryCheck::Ready, "refused", &[][..]),
     };
+    // The core starts A's process as its wait begins.
+    run.ticks(run.at * STATUS_US);
     let taken = run.waits(Identity::owner(), refused, Some(0), 2 * BACK);
+    let exit = taken.took.exit.clone().expect("the take-back's exit");
     let back: Road = (a_host(), None, 7);
     let stopped = Taken::refused((successor, back), check, device, issued);
     assert_eq!((taken, run.at), (stopped, BACK), "the take-back");
@@ -560,12 +610,10 @@ fn designated(laid: Laid) -> Seconds {
     run.read.clear();
     run.fenced = None;
 
-    run.next = Some(Due {
-        at: BUMP,
-        backoff: BACKOFF_US,
-        run: RERUN,
-        ended: Label::Takeover,
-    });
+    // A wait publishes no status of a served tenure.
+    run.ended(RERUN - 1, BACK, &exit, &[]);
+    let next = run.next.as_ref().map(|due| due.at);
+    assert_eq!(next, Some(BUMP), "A's next start");
     run.unread = run.laid.reads == Reads::BehindTheBump;
     run.second();
     run.unread = false;
@@ -589,6 +637,8 @@ struct Left {
     third: (Taken, u64),
     /// The start of A that served: its second and its end.
     served: Option<(u64, Ends)>,
+    /// The starts of A that met the attach error.
+    refused: Vec<u64>,
     /// The reports that A's agent sealed behind the take-back, each with its second.
     reports: Vec<(u64, Vec<u8>)>,
 }
@@ -609,12 +659,13 @@ fn taken_back_on_seconds(laid: Laid) -> Left {
         fenced: run.fenced.unwrap_or(END),
         third,
         served: run.served,
+        refused: run.refused,
         reports: run.reports,
     }
 }
 
-/// The inputs of the two cases in which each start of A holds and one agent of A lives to the end. The fence of A
-/// falls past the first start of A behind the restart grace.
+/// The inputs of the two cases in which each start of A up to its fence holds and one agent of A lives to the end.
+/// The fence of A falls past the first start of A behind the restart grace.
 fn laid(reads: Reads) -> Laid {
     Laid {
         refused: None,
@@ -665,13 +716,14 @@ fn nominated(read: &[Second]) -> Option<u64> {
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
-/// - 18, the bit falls. A's first start, whose own preempt meets Reservation Conflict, publishes a final status in
+/// - 19, the bit falls. A's first start, whose own preempt meets Reservation Conflict, publishes a final status in
 ///   phase `Held`. That status leaves the start's `Starting` row, which carries no hold, so the bit stands while the
-///   record names B from 17 on. The second start carries the exit label `held` (HOST-HEALTH in `host::agent`).
-/// - 24, B's agent first nominates. The unhealthy heartbeat of 18 arrives at 19, the windows that close at 20, 21 and
-///   22 read it declared (DECLARED-FRESH in `failover::detect::host`), and a probe and its answer take a second each.
-/// - 26, B's agent takes the refusal of the takeover that the nomination of 24 started. A stands unfenced
-///   (TAKEOVER-FENCE in `failover::takeover`), and the wait publishes a refusal at its next role read, on 25.
+///   record names B from 17 on. The second start carries the exit label `held` (HOST-HEALTH in `host::agent`). It
+///   follows the hold of 16 by the supervisor's backoff for a second unplanned end, two seconds.
+/// - 25, B's agent first nominates. The unhealthy heartbeat of 19 arrives at 20, the windows that close at 21, 22 and
+///   23 read it declared (DECLARED-FRESH in `failover::detect::host`), and a probe and its answer take a second each.
+/// - 27, B's agent takes the refusal of the takeover that the nomination of 25 started. A stands unfenced
+///   (TAKEOVER-FENCE in `failover::takeover`), and the wait publishes a refusal at its next role read, on 26.
 /// - The fence's own second: B's takeover completes in that second's role read. It registers B's pair and preempts
 ///   A's.
 /// - One second on: the record names B alone, one attempt up, and A's host owns nothing that could turn its bit.
@@ -681,16 +733,16 @@ fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to
     let left = taken_back_on_seconds(laid(Reads::BehindTheBump));
     let fenced = left.fenced;
     let healthy = changes(&left.read, |second| second.healthy);
-    let turned = [(17, true), (18, false), (fenced + 1, true)];
+    let turned = [(17, true), (19, false), (fenced + 1, true)];
     assert_eq!(healthy, turned, "the health bit of A's host");
     let first = nominated(&left.read);
-    assert_eq!(first, Some(24), "the first nomination of B's agent");
+    assert_eq!(first, Some(25), "the first nomination of B's agent");
     let waits = changes(&left.read, |second| second.waits);
     let standing = |check| Some((Phase::Standby, check));
     let published = [
         (17, None),
         (18, standing(None)),
-        (26, standing(Some(RecoveryCheck::Unfenced))),
+        (27, standing(Some(RecoveryCheck::Unfenced))),
         (fenced + 2, None),
     ];
     assert_eq!(waits, published, "the statuses of B's wait");
@@ -738,10 +790,10 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
     let (left, fired) = planted("unmarked", || (run(), fired()));
     assert!(fired, "control: the plant changed a reading of the mark");
     let healthy = changes(&left.read, |second| second.healthy);
-    let turned = [(17, true), (18, false), (left.fenced + 1, true)];
+    let turned = [(17, true), (19, false), (left.fenced + 1, true)];
     assert_eq!(healthy, turned, "control: the health bit of A's host");
     let first = nominated(&left.read);
-    assert_eq!(first, Some(24), "control: the first nomination");
+    assert_eq!(first, Some(25), "control: the first nomination");
     let commands = ["report", "register", "lineage", "report"];
     let completed = Taken::completed((beside, b_host()), &commands);
     let third = (completed, left.fenced);
@@ -751,26 +803,30 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
     assert_eq!(record, moved, "control: the shard record");
 }
 
-/// A's agent reads its take-back ahead of A's next start and marks the shard. A's starts then refuse their connect
-/// from 18 to 80, nine starts over 62 seconds and so past one restart grace, and the next start serves. A's host
-/// reads healthy from the sync that names it owner again to that tenure's first serving status and through the
-/// tenure, and B's agent nominates nobody in that time. The mark ends at that first serving status ("The takeover
-/// mark" of the runbook `RB-blocker.md`), which the hold behind the tenure shows: it turns the bit, and B's agent
-/// nominates.
+/// A's agent reads its take-back ahead of A's next start, one attempt above the nomination it sent, and marks the
+/// shard. A's starts then refuse their connect from 19 to 87, nine starts over 68 seconds and so past one restart
+/// grace, and the next start serves. A's host reads healthy from the sync that names it owner again to that tenure's
+/// first serving status and through the tenure, and B's agent nominates nobody in that time. The mark ends at that
+/// first serving status ("The takeover mark" of the runbook `RB-blocker.md`), which the hold behind the tenure shows:
+/// it turns the bit, and B's agent nominates.
 ///
 /// The inputs are those of the case of the late read, less the fence: no second fences A, so B takes nothing over.
-/// A's connect is answered from 81 to 95. A serving turn returns a fault, and the tenure's last status falls on 95.
+/// A's connect is answered from 88 to 102. A serving turn returns a fault, and the tenure's last status falls on 102.
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
-/// - 41, the alarm row `producer-missing` fires. Each report from 21 to 81 counts the owned role that no process
+/// - 19 to 87, the starts that refuse. The hold of 16 is the second unplanned end in a row, so the supervisor waits
+///   two seconds behind it, then four, and then eight, its cap. Each start says that it starts one second behind the
+///   supervisor's tick. Behind the tenure that served the waits begin again at one second, so the starts of 104, 106,
+///   109 and 114 refuse as well.
+/// - 41, the alarm row `producer-missing` fires. Each report from 21 to 91 counts the owned role that no process
 ///   serves, beside the entry of the hold (HELD-RESTART-LATCH in `host::agent`), and the row fires at the third in a
-///   row. The report of 91 counts none, and that of 101 is the first beside the later hold.
-/// - 89, the start that serves: the supervisor's backoff of 8 seconds stands behind the hold of 80.
-/// - 91, the first report with the owner's entry. The start says that it serves on 90 and holds an entry from 91 on.
-/// - 99, the bit falls. The start of 97 holds under the exit label that the product gives the tenure's fault, which
-///   its `Starting` row keeps, and the start of 99 carries the exit label `held` (HOST-HEALTH in `host::agent`).
-/// - 105, B's agent nominates, six seconds behind the bit as in the case of the late read.
+///   row. The report of 101 counts none, and that of 111 is the first beside the later hold.
+/// - 96, the start that serves: the supervisor's backoff of 8 seconds stands behind the hold of 87.
+/// - 101, the first report with the owner's entry. The start says that it serves on 97 and holds an entry from 98 on.
+/// - 106, the bit falls. The start of 104 holds under the exit label that the product gives the tenure's fault, which
+///   its `Starting` row keeps, and the start of 106 carries the exit label `held` (HOST-HEALTH in `host::agent`).
+/// - 112, B's agent nominates, six seconds behind the bit as in the case of the late read.
 ///
 /// The control plants the mark out of the agent's reading, over the same timeline. The bit falls with the first start
 /// that carries the exit label `held` and rises with the first serving status, and B's agent nominates between them.
@@ -780,30 +836,35 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
     let run = || {
         let left = taken_back_on_seconds(Laid {
             fence: None,
-            answers: 81..96,
-            until: 106,
+            answers: 88..103,
+            until: 113,
             ..laid(Reads::AheadOfTheBump)
         });
         let read = [&left.before[..], &left.read].concat();
         (left, read)
     };
     let (left, read) = run();
+    let refused = [19, 24, 33, 42, 51, 60, 69, 78, 87];
+    let met = [&refused[..], &[104, 106, 109, 114]].concat();
+    assert_eq!(left.refused, met, "the starts that meet the refusal");
+    let span_us = (refused[refused.len() - 1] - refused[0]) * STATUS_US;
+    assert!(span_us > RESTART_GRACE_US, "past one restart grace");
     let healthy = changes(&read, |second| second.healthy);
-    let turned = [(15, true), (99, false)];
+    let turned = [(15, true), (106, false)];
     assert_eq!(healthy, turned, "the health bit of A's host");
     let first = nominated(&read);
-    assert_eq!(first, Some(105), "the first nomination of B's agent");
+    assert_eq!(first, Some(112), "the first nomination of B's agent");
     let beside: Road = (a_host(), Some(b_host()), 8);
     let serves = Ends {
         exit: fault(),
         ..Ends::serves(beside, RecoveryKind::Restart, Label::Held)
     };
-    assert_eq!(left.served, Some((89, serves)), "the start that serves");
+    assert_eq!(left.served, Some((96, serves)), "the start that serves");
     let sealed = Reports {
-        at: (2..=10).map(|period| 1 + 10 * period).collect(),
-        marks: "hhhhhhhoh".to_owned(),
-        missing: "111111101".to_owned(),
-        owned: Some(91),
+        at: (2..=11).map(|period| 1 + 10 * period).collect(),
+        marks: "hhhhhhhhoh".to_owned(),
+        missing: "1111111101".to_owned(),
+        owned: Some(101),
         fired: (1, Some(41)),
     };
     assert_eq!(reported(left.reports), sealed, "the reports of A's agent");
@@ -813,17 +874,17 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
         (15, back(None, 7)),
         (16, back(None, 8)),
         (17, beside),
-        (89, back(Some(b_host()), 9)),
+        (96, back(Some(b_host()), 9)),
     ];
     assert_eq!(record, raised, "the shard record");
 
     let ((_, read), fired) = planted("unmarked", || (run(), fired()));
     assert!(fired, "control: the plant changed a reading of the mark");
     let healthy = changes(&read, |second| second.healthy);
-    let turned = [(15, true), (18, false), (90, true), (99, false)];
+    let turned = [(15, true), (19, false), (97, true), (106, false)];
     assert_eq!(healthy, turned, "control: the health bit of A's host");
     let first = nominated(&read);
-    assert_eq!(first, Some(24), "control: the first nomination");
+    assert_eq!(first, Some(25), "control: the first nomination");
 }
 
 /// A's take-back stops at a connect that refuses, behind its write and ahead of its preempt, and A's connect refuses
@@ -839,12 +900,12 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
-/// - 44, the bit falls. A's start of that second is the first behind the agent's, and it carries the exit label
+/// - 42, the bit falls. A's start of that second is the first behind the agent's, and it carries the exit label
 ///   `held` (HOST-HEALTH in `host::agent`).
-/// - 48, B's agent reads A's host dead by its own declaration. The heartbeat of 44 arrives at 45, and the windows that
-///   close at 46, 47 and 48 read it declared (DECLARED-FRESH in `failover::detect::host`).
-/// - 50, B's agent nominates: a probe and its answer take a second each.
-/// - 52, B's agent takes the refusal of the takeover that the nomination started, since A stands unfenced
+/// - 46, B's agent reads A's host dead by its own declaration. The heartbeat of 42 arrives at 43, and the windows that
+///   close at 44, 45 and 46 read it declared (DECLARED-FRESH in `failover::detect::host`).
+/// - 48, B's agent nominates: a probe and its answer take a second each.
+/// - 50, B's agent takes the refusal of the takeover that the nomination started, since A stands unfenced
 ///   (TAKEOVER-FENCE in `failover::takeover`).
 /// - The view period of the fence's own second: B's takeover starts. It writes the record once, registers B's pair,
 ///   preempts A's, and serves warm at the epoch of its attempt. The timeline stands from there on, so the case reads
@@ -870,14 +931,14 @@ fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_
     run.second();
     let (read, fenced) = (run.read, run.fenced.unwrap_or(120));
     let healthy = changes(&read, |second| second.healthy);
-    let turned = [(15, true), (44, false), (fenced + 1, true)];
+    let turned = [(15, true), (42, false), (fenced + 1, true)];
     assert_eq!(healthy, turned, "the health bit of A's host");
     let dead = read.iter().find(|second| second.dead.is_some());
     let dead = dead.map(|second| (second.at, second.dead));
-    let declared = Some((48, Some(Failure::Declared)));
+    let declared = Some((46, Some(Failure::Declared)));
     assert_eq!(dead, declared, "what B's agent reads of A's host");
     let first = nominated(&read);
-    assert_eq!(first, Some(50), "the first nomination of B's agent");
+    assert_eq!(first, Some(48), "the first nomination of B's agent");
     // B's agent takes a status a second up to the fence's. The timeline gives it none of the tenure's.
     let waiting = read.iter().filter(|second| second.at <= fenced).copied();
     let waits = changes(&waiting.collect::<Vec<_>>(), |second| second.waits);
@@ -885,7 +946,7 @@ fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_
         (15, None),
         (17, Some((Phase::Starting, None))),
         (18, Some((Phase::Standby, None))),
-        (52, Some((Phase::Standby, Some(RecoveryCheck::Unfenced)))),
+        (50, Some((Phase::Standby, Some(RecoveryCheck::Unfenced)))),
     ];
     assert_eq!(waits, published, "the statuses of B's wait");
     let beside: Road = (a_host(), Some(b_host()), 7);
