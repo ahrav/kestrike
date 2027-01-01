@@ -9350,13 +9350,22 @@ fn a_failing_stopped_record_put_leaves_the_last_running_record() {
     let case = Case::new("record-stop-fail");
     let build = case.build("one");
     case.assign(&build, &["a"], 1);
+    // The first sweep stands until the stop and appends a suspect line as
+    // it ends, so the final pass has an object to store whatever the
+    // earlier passes stored.
+    case.script("sweep.releases", "1");
+    case.script("sweep.late", "1");
     let runner = case.start();
     case.wait_for("a stored record", |case| case.object(RECORD).is_some());
     fs::write(case.dir.join("aws.fail.prefix"), "hosts/").expect("failing record puts");
-    case.wait_for("a failed record put", |case| {
-        case.health_now()["upload_error"]
-            .as_str()
-            .is_some_and(|error| error.contains(RECORD))
+    // The root is read from the sweep's start line, which the fake logs
+    // behind the runner's start of it, so the case waits for the line
+    // beside the failed put.
+    case.wait_for("a failed record put and the sweep's start line", |case| {
+        root_of(case, &build).is_some()
+            && case.health_now()["upload_error"]
+                .as_str()
+                .is_some_and(|error| error.contains(RECORD))
     });
     let stored = case.object(RECORD);
     // The last object of an upload of the root is stored a second and a
@@ -9372,6 +9381,11 @@ fn a_failing_stopped_record_put_leaves_the_last_running_record() {
     );
     // Each line the log gains from here on is written behind this count.
     let asked = case.log().len();
+    assert_eq!(
+        case.events("sweep", "exit").len(),
+        0,
+        "the sweep stands until the stop"
+    );
     stop(runner);
     let log = case.log();
     let uploads = put_lines(&log, "roots/");
