@@ -62,7 +62,7 @@ charges: a caller's budget is charged for a namespace that was built,
 and for nothing else. A caller that builds a namespace directly and
 catches the panic keeps its bytes for a later build. The attachment
 stays behind the board's check and the charge, so each refusal leaves
-the board unattached and its number as it stood. The case
+the board as it was. The case
 `a_refused_build_leaves_the_caller_s_budget_and_the_board_as_they_stood`
 of `crates/kestrike/src/net/client_namespace_tests.rs` holds both: a
 budget one byte short is refused with the board's number and the

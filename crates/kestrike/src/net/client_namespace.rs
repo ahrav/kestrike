@@ -98,7 +98,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     ) -> Result<Self, FetchCoreError> {
         debug_assert_eq!(table.census().live(), 0, "a namespace starts empty");
         releases.check(table.slots())?;
-        // The board's check and the charge refuse ahead of the attachment, so a refusal leaves the board unattached and its number as it stood. The attachment alone can panic, and the charge is published behind it, once the namespace is built.
+        // The board's check and the charge refuse ahead of the attachment, so a refusal leaves the board as it was. The attachment alone can panic, and the charge is published behind it, once the namespace is built.
         let mut staged = *budget;
         staged
             .charge(Self::charge(&table).unwrap_or(usize::MAX))
@@ -207,7 +207,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.succeed(peer, wire);
     }
 
-    /// Ends `left`'s GET as received and keeps `receipt`, whose final ACK waits until `due_us` at the latest: [`ripen`](Self::ripen) ends the wait and makes the ACK due at the first tick at or behind that time, unless one of these has ended the wait first: an admission of the peer while the ended request still holds its wire slot, a DATA frame that names the ended request while the table retains the receipt, the hand-out of a later GET's first GET frame on the wire slot or a transport call that reaches the first control frame of a later upload on it, a session's end, which clears every wait of the namespace, or the client's close, whose tick at `u64::MAX` makes every waiting ACK due. The receipt table takes every time but the last: a `due_us` of `u64::MAX`, the word of a slot where no final ACK waits, waits at [`LAST_ACK_US`], one microsecond ahead, and its wait is counted once like any other.
+    /// Ends `left`'s GET as received and keeps `receipt`, whose final ACK waits until `due_us` at the latest: [`ripen`](Self::ripen) ends the wait and makes the ACK due at the first tick at or behind that time, unless one of these has ended the wait first: an admission of the peer while the ended request still holds its wire slot, a DATA frame that names the ended request while the table retains the receipt, the hand-out of a later GET's first GET frame on the wire slot or a transport call that reaches the first control frame of a later upload on it, the fetch core's cleanup where it ends a session's requests, at the session's end or where the shard route withholds the session's tenure, which clears every wait of the namespace, or the client's close, whose tick at `u64::MAX` makes every waiting ACK due. The receipt table takes every time but the last: a `due_us` of `u64::MAX`, the word of a slot where no final ACK waits, waits at [`LAST_ACK_US`], one microsecond ahead, and its wait is counted once like any other.
     pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
         self.wires.leave(left);
         self.wires.wait(left, receipt, due_us);

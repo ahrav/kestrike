@@ -240,7 +240,7 @@ pub struct PollReport {
     pub dropped: u32,
     /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold.
     pub unrouted: u32,
-    /// A send call took none of its datagrams and returned no error: the frames it was given and those behind them stay due for the next poll. A call that the transport answers with an error, the refusal [`DatagramError::RecoveryDue`] among them, sets `failed` and not this.
+    /// A send call returned `Ok(0)`. The frames it was given and those behind them are put back and stay due for the next poll, but for a final ACK whose receipt the hand-out of a later request's first GET dropped in the same poll: that ACK has no identity left to be put back under. A call that returns an error, `Err(DatagramError::RecoveryDue)` among them, sets `failed` and not this.
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
@@ -1569,8 +1569,8 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         spent
     }
 
-    /// Cancels every undecided request, makes every waiting final ACK due, discards any pending HELLO or CONFIRM, and sends the frames that are due, final ACKs, CANCELs and PUT CANCELs, in turns of at most `batch` until none is due or a send call takes nothing with no error, then closes and returns the report of those sends with the transport, whose device the caller stops. `blocked` says that such a call took nothing and left the frames it was given unsent, whichever kind they are: it names a zero take and says nothing of delivery, so a report with `blocked` unset does not say that every CANCEL went out. A call that the transport answers with an error, the refusal [`DatagramError::RecoveryDue`] among them, does not end the drain: the datagram that leads it counts as gone out and lost and shows in `failed`. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
-    #[must_use = "the report's `blocked` says whether a send call took nothing, and its `failed` whether a call lost its leading datagram"]
+    /// Cancels every undecided request, makes every waiting final ACK due, discards any pending HELLO or CONFIRM, and sends the frames that are due, final ACKs, CANCELs and PUT CANCELs, in turns of at most `batch` until none is due or a send call returns `Ok(0)`, then closes and returns the report of those sends with the transport, whose device the caller stops. `blocked` says that a send call returned `Ok(0)`, and `failed` holds the last failure, if any, of a frame or of a call. Neither names the kind of a frame or says anything of delivery, so the report is no verdict on any one CANCEL. A call that returns an error, `Err(DatagramError::RecoveryDue)` among them, does not end the drain: the datagram that leads it counts as gone out and lost and shows in `failed`. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
+    #[must_use = "the report's `blocked` says whether a send call returned `Ok(0)`, and its `failed` holds the last failure, if any"]
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);
         self.upload.close_all(&mut self.requests);

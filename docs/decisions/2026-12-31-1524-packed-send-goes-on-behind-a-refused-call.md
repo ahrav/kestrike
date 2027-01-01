@@ -98,7 +98,8 @@ call that the transport answers with an error, `RecoveryDue` among
 them, sets `failed` and ends nothing. In the hosted client's turn it
 is a send by an endpoint's poll that records that error; an
 invalidate that the turn offers behind its polls is refused with no
-count and offered again. Words alone. The entry of 2026-12-26 on the hosted stop's close in
+failed-poll count and can be offered again while it is still pending
+and eligible. Words alone. The entry of 2026-12-26 on the hosted stop's close in
 `docs/DECISIONS.md` keeps its words, "offers no CANCEL twice", as
 the record of its date; the texts above are the ones a reader acts
 on.
@@ -121,8 +122,9 @@ count frames. The case
 `a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recovery_due`
 holds the put's side of the reading: a BEGIN behind the first call's
 eight datagrams is carried by the later calls of the poll, each
-refused, as the put's one BEGIN under its own wire ID and sequence.
-The refused poll decides nothing of the upload, and the upload ends
+refused, as the put's one BEGIN under its own wire ID and sequence,
+behind the frames that the case counts and names by kind for each
+call. The refused poll decides nothing of the upload, and the upload ends
 `Unknown` where its session ends before a retry. It rejects a loop
 that, behind such a refusal, counts only the first call's datagrams
 as carried, under which the upload ends `NotStarted`, and one that
@@ -134,7 +136,12 @@ input-output error, no frame kept due, and the GET resent by its
 retry. The test transport
 `Throttled` of `crates/kestrike/src/net/client_tests.rs` gains the
 limit that makes it refuse each send so until its reclaim. It models
-the refusal alone: it reports no recovery behind that reclaim.
+the refusal alone: it reports no recovery behind that reclaim. It
+records the frames of a datagram with a payload as well as of one
+without, since the transport's contract takes both, and the case
+`a_put_data_fragment_refused_as_recovery_due_is_recorded_in_each_offer_and_not_taken`
+holds that a refused PUT DATA datagram is recorded in each offer and
+not taken.
 
 This narrows one sentence of the entry named above and replaces no
 decision.

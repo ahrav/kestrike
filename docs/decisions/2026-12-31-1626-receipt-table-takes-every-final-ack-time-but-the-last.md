@@ -45,10 +45,12 @@ wire slot, and where a DATA frame that names the ended request arrives
 while the table retains the receipt. No other frame of the ended
 request ends the wait or changes the GET's outcome: a PARKED or an
 ERROR that names a completed GET reaches the fetch core, which decides
-nothing of a GET that is decided. An ERROR of request pressure still
-marks the GET's wire slot as refused, and the peer's next admission
-reads the mark: it passes over the slot while another is free and
-unmarked. The client's close ends every wait with its ACK due, by a
+nothing of a GET that is decided. While the completed GET still
+stands in the request table, an ERROR of request pressure that names
+it marks its wire slot as refused, and the peer's next admission reads
+the mark: it passes over the slot while another is free and unmarked.
+Once the GET is retired such an ERROR routes to no request and marks
+nothing. The client's close ends every wait with its ACK due, by a
 tick it forces at `u64::MAX`: that is the teardown, and no timer's
 expiry.
 
@@ -57,16 +59,18 @@ handed out: at the hand-out of a later GET's first GET frame, or
 where a transport call reaches the first control frame of a later
 upload. Either drops the receipt. A later GET that is cancelled ahead
 of its first GET frame hands out a CANCEL, and the receipt stays. A
-wait also ends with no ACK due at a session's end, which clears every
-wait of the namespace, those of another peer among them; the engine's
-client runs one peer. While the table retains the receipt it outlives
+wait also ends with no ACK due where the fetch core ends a session's
+requests: at the session's end, and where the shard route no longer
+binds the session's tenure while the session stays. That cleanup
+clears every wait of the namespace, those of another peer among them;
+the engine's client runs one peer. While the table retains the receipt it outlives
 the wait, so a later DATA frame of the owner that names it makes the
 final ACK due again: the table gives a wait one due time under the
 clock, and promises no count of ACKs for a GET and no delivery.
 
 The hand-out of a first GET frame comes ahead of the transport's take.
-Where the transport then takes nothing of that call, the GET is put
-back and the receipt is gone all the same; a final ACK of that receipt
+Where that call then returns `Ok(0)`, the GET is put back and the
+receipt is gone all the same; a final ACK of that receipt
 that the same call carried is not put back either, since its identity
 went with the receipt. So the guarantee that a final ACK becomes due
 at its time while a later request holds its wire slot holds where
@@ -90,7 +94,8 @@ the order the table's texts already stated.
 The first is the order of an admission. `waiting` ranks the free wire
 slots of a peer whose receipts wait by their times, and the request it
 admits takes the first: that slot gives the request its wire ID, and
-the hand-out of its first GET frame drops that slot's receipt. `release`
+its first hand-out, a GET's or an upload's as above, drops that slot's
+receipt. `release`
 cleared bit 63 of the word also for the request that had left the
 receipt, so a time from 2^63 on stood in the word without that bit
 once its own request gave the slot up, and ranked ahead of every time
@@ -109,8 +114,8 @@ that took it, and the admission read it as a receipt whose own request
 still holds its slot: it made the old final ACK due at once, and left
 the wait counted. The time is now kept as `u64::MAX - 1`, `hold` takes
 the slot out of `kept`, and the final ACK waits as every other does
-under a later request: until its time, or until the hand-out of that
-request's first GET frame drops its receipt.
+under a later request: until its time, or until that request's first
+hand-out, a GET's or an upload's as above, drops its receipt.
 
 Reason: the two forms were a final ACK's presence kept apart from its
 time, as the slot timers of `crates/kestrike/src/net/slot_index.rs`
@@ -157,11 +162,16 @@ slot and once behind its release.
 `a_final_ack_becomes_due_at_its_time_while_a_later_request_holds_its_wire_slot`
 crosses the time while the later request still holds the slot: the
 old final ACK is due at that tick, once, with its receipt, ahead of
-the later request's first GET frame. A receipt of a second peer then
-waits, so that the table still counts a wait: the release of the later
-request must leave its slot out of `kept`, the peer's next request
+the later request's first GET frame. It then runs twice. With no
+other wait, the release of the later request must bring back no
+identity and no deadline, and the peer's next request must take the
+free slot below. With a receipt of a second peer waiting, so that the
+table still counts a wait, the case reads that wait's deadline and no
+due identity ahead of the release and again ahead of the closing tick;
+the release must leave the slot out of `kept`, the peer's next request
 must take the free slot below it, and the closing tick, which reads
-every word, must make the second peer's ACK due alone. In
+every word, must make the second peer's ACK due alone, with its
+receipt. In
 `crates/kestrike/src/net/fetch_tests.rs`,
 `a_get_completed_at_the_clock_s_last_values_sends_its_final_ack_once`
 completes a GET a hundred microseconds short of the clock's last value
