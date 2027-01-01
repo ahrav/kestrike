@@ -1309,6 +1309,10 @@ fn tenure_or_cut(
             if let Some(failure) = failure.take() {
                 return Err(failure);
             }
+            // An unwound turn or lane job is no store fault, so this exit fails the run also where faults are drawn.
+            if served.exit == Exit::Rerun(Rerun::Unwound) {
+                return Err(format!("the tenure unwound and ended {:?}", served.exit));
+            }
             if dead.get() {
                 assert!(
                     PLANTED.get() != Some(Planted::Unwound),
@@ -1404,6 +1408,7 @@ fn tenure_or_cut(
     let cut_left = left.borrow_mut().take();
     match (ran, cut_left) {
         (Err(panic), Some(left)) => Err((format!("panicked at {panic} behind its cut"), left.cut)),
+        (Ok(Err(failure)), Some(left)) => Err((format!("{failure}, with its cut taken"), left.cut)),
         (_, Some(left)) => Ok(left),
         (Ok(Ok(Some(left))), None) => Ok(left),
         (Ok(Ok(None)), None) => Err(("the tenure ended before the cut's round".to_owned(), false)),
