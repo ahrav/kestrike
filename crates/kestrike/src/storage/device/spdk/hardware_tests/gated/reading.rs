@@ -154,8 +154,8 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
 use super::hold::{
-    Header, LINE_LIMIT, PIECE, PUBLICATION, TRIP, Taken, Trip, WRITES, attested, placed,
-    publications, refuted, summary,
+    Header, LINE_LIMIT, PIECE, PUBLICATION, TRIP, Taken, Trip, WRITES, attested, publications,
+    refuted, summary,
 };
 use super::instant::Instant;
 use super::owner::{Admitting, Attacher, Inside, Restarting, Stored};
@@ -1135,7 +1135,9 @@ impl Retained {
 /// for a record whose last line states a hold and that states no regions its hold was armed by, and
 /// for a record whose last line states a hold behind a
 /// write, stated ahead of the hold's write with its completion, that the hold's state names ahead of it
-/// under those regions ([`preempted`]): the wrapper's hold takes the first write its state names.
+/// under those regions, and for a record with no point whose last line states the hold of a kept write
+/// behind such a write whatever its terminal ([`preempted`]): the wrapper's hold takes the first write
+/// its state names, and a kept one ahead of that write's line.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1265,7 +1267,9 @@ pub(crate) fn replay_within(
     // by. A record of a hold that states no regions gives the rule nothing to hold the hold to, and does
     // not replay. A held write that lies elsewhere than its state names its write under those regions
     // is none the wrapper's hold would have taken. A write stated ahead of the held one, with its
-    // completion's line, that the state names ahead of it is one the wrapper's hold would have taken.
+    // completion's line, that the state names ahead of it is one the wrapper's hold would have taken,
+    // and so is a write stated ahead of a kept hold with no point, whatever its terminal: that hold
+    // takes its write ahead of the write's line.
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
     // one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
@@ -1286,11 +1290,7 @@ pub(crate) fn replay_within(
                      behind a publication"
                 ));
             }
-        } else if preempted(&header, regions, hold, ahead) {
-            let why = match placed(header.instant, regions, (hold.start, hold.len)) {
-                true => "a write stated ahead of it, with its completion, is one the state names",
-                false => "it lies outside the region its state names its write in",
-            };
+        } else if let Some(why) = preempted(&header, regions, hold, ahead) {
             return Err(format!(
                 "{WRITES} states the hold of a write that is not the first its state names: {why}"
             ));
@@ -1394,20 +1394,31 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
     (0..held.digests.len()).map(piece).collect()
 }
 
-/// Whether the hold of the write of `hold` is refuted under `regions`, the regions the record states
-/// its hold was armed by ([`refuted`]): the held write lies elsewhere than the state of the record's
+/// Why the hold of the write of `hold` is refuted under `regions`, the regions the record states
+/// its hold was armed by ([`refuted`]), or `None`: the held write lies elsewhere than the state of the
+/// record's
 /// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
 /// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
 /// hold, applied
 /// in the record's order to the writes a driver took for sure: those with a completion's line, whole or
 /// failed, and a completion that states `unsent` is a failed one. A write the driver refused is none of
-/// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
+/// them, and neither is a write with no terminal. A hold that keeps its write, under a record with no
+/// point, is asked of each write of `ahead` all the same, whatever its terminal: the wrapper's hold
+/// takes a kept write ahead of that write's line, so a write the state names has no line ahead of
+/// the hold's. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
-fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) -> bool {
-    let completed = |write: &&Stated| matches!(write.fate, Fate::Completed(_));
+fn preempted(
+    of: &Header,
+    regions: (u64, u64),
+    hold: &Parked,
+    ahead: &[Stated],
+) -> Option<&'static str> {
     // `lined` admitted each write's length as a device range's, which fits.
-    let range = |write: &Stated| (write.start, write.len as u32);
-    let ahead: Vec<_> = ahead.iter().filter(completed).map(range).collect();
+    let stated = |write: &Stated| {
+        let completed = matches!(write.fate, Fate::Completed(_));
+        ((write.start, write.len as u32), completed)
+    };
+    let ahead: Vec<_> = ahead.iter().map(stated).collect();
     refuted(of, regions, &ahead, (hold.start, hold.len))
 }
 
