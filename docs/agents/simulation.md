@@ -815,13 +815,20 @@ documentation states what each returns and where it panics:
 1. The client's acceptances over the whole history (`check_clients`), since the
    route's high-water spans every key of the shard.
 2. The oracle's preservation rule over each group of at most `MAX_KEYS` objects
-   (`World::key_groups`): each member of a retained set is served or lies on
-   damage that a row records. A row that names no object stands in every group.
+   (`World::key_groups`): each member of a retained set is served, is excused by
+   damage that a row records, or counts as omitted for its saturated coverage
+   page. A row that names no object stands in every group, but for the row of a
+   load's commit, which stands in a group's history beside a same-tenure,
+   same-cut refusal or drop for admission, or where the load has its credit
+   (`report_match::credited`): one decision over the whole history and the notes
+   of its loads.
 3. The ownership monitor over the steps that the volume's tenures emitted
    (`World::ownership`).
-4. The two legs of `report_match`, which hold each load's own report to the
-   rows: its `installed` count to the restores, and its `failed_units` to the
-   damaged units that the load read.
+4. The three legs of `report_match`, which compare, where applicable,
+   `installed` to the restores and `failed_units` to the counted damaged
+   checkpoint units that the load read. Each recorded commit must be unique for
+   its tenure, with a single earlier activation naming its cut and a single
+   staged note matching cut and net count (`omitted` less `omitted_places`).
 
 `World::judged_history` runs the first two alone, and `World::judged_group` the
 second over one group, so a history judged by either is held to no monitor and
