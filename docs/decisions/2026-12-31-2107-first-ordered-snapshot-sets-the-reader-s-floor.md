@@ -10,9 +10,34 @@ that entry differ, this file holds. The reader is `Reader` of
 reading that judges an ordered snapshot, on a host with no recorded writer as
 on one that admits its writer: `Reader::new` starts `admitting` as `true`,
 whatever `Host::writer` reads. The reader trusts only a snapshot whose `as_of`
-lies at or after that floor. Until an ordered snapshot is judged, the floor
-stands at the bracket that construction takes, where it decides only the cause
-that an unordered snapshot reports.
+lies at or after that floor, and no reading trusts the generation and body
+whose judgment set the floor while the reader keeps that pair. Until an
+ordered snapshot is judged, the floor stands at the bracket that construction
+takes, where it decides only the cause that an unordered snapshot reports.
+
+**The pair that set the floor.** The reader keeps the generation and body of
+the ordered snapshot whose judgment set the floor, in its field `floored`,
+beside the pair it last found ahead of the clock, which stays as it is. No
+reading trusts the kept generation and body while the reader keeps them: not
+the reading that set the floor, and not a later one. The floor is the second
+monotonic sample of the bracket that judged the pair. A pair that its attempt
+did not find ahead of the clock is dated at or below that floor, and at it
+where the closing sample of the attempt and both samples of the bracket equal
+the pair's `as_of`: the floor alone then passes a body that stood in the
+segment before the reading. The verdict refuses the pair at the check
+that refuses the pair found ahead, with the same causes: `Suspended` where a
+bracket has shown a suspend and `NoWriterUpdate` otherwise, and each earlier
+cause comes first. The floor is not raised: another update dated at the floor,
+one that differs in its generation or in one field of its body, is trusted.
+
+The refusal lasts while the reader keeps the pair. A later reading puts
+another pair in its place only where it sets the floor over an ordered
+snapshot: the first reading that judges one behind an attempt that was
+unordered or read a wiped header. That reading keeps the generation and body
+it judges, and the earlier pair is judged by its `as_of` against the new floor
+if it returns. An unordered attempt alone keeps the pair. A reading behind a
+detected suspend keeps it as well: the bracket that shows the suspend moves
+the floor and replaces no pair, and the pair then reads `Suspended`.
 
 **Reason.** Construction takes a clock bracket and reads no segment. On a host
 with no recorded writer the floor stood at that bracket until an attempt read
@@ -28,7 +53,9 @@ stands behind every body that the segment held before it.
 
 **Cost.** One more publication of the daemon stands ahead of a reader's first
 trusted reading on x86-64, as one already did on AArch64: the first reading of
-every reader sets the floor and is trusted by none. A start that waits
+every reader that judges an ordered snapshot sets the floor and is not
+trusted, and the generation and body it judges are trusted by no reading while
+the reader keeps the pair. A start that waits
 (`SegmentV2::open_waiting`) reads again 10 ms apart and takes the daemon's
 next publication. A caller that takes one reading of a fresh reader gets no
 trusted reading: the two modes of one reading of `kestrike-inspect
@@ -56,13 +83,23 @@ suspend. The entry's other statements stand.
 of `segment_v2_tests.rs` holds the rule on both kinds of host: a body dated 35
 ms behind construction and first read 1 s behind it reads `NoWriterUpdate`, an
 update dated 1 ns below that reading's bracket reads the same, and one dated
-at it is trusted. The cases that took trust at a reader's first reading take
-it behind one: over the scripted host through `reader_over`, and over a real
-file through `Live::updated`, whose update goes in through a shared mapping
-that stored before the reader opened, since a write call moves the file's
-status-change time.
+at it is trusted.
+`the_body_that_set_the_floor_is_trusted_by_no_reading_and_an_update_dated_at_the_floor_is_trusted`
+holds the kept pair on both kinds of host: generation 4 dated 35 ms behind
+construction and first read at exactly that instant reads `NoWriterUpdate` at
+that reading and at the next, and generation 6 with the same date is then
+trusted. The cases that took trust at a reader's first reading take it behind
+one: over the scripted host through `reader_over`, over a start's wait through
+a first reading that the case takes ahead of it
+(`the_start_s_wait_passes_a_trusted_reading_wider_than_its_caller_admits` and
+`a_kept_reader_whose_reading_turns_inside_its_wait_is_replaced_at_once_and_waits_one_bound`),
+and over a real file through `Live::updated`, whose update goes in through a
+shared mapping that stored before the reader opened, since a write call moves
+the file's status-change time.
 
-**Limits.** No x86-64 host ran the change. The case
+**Limits.** No case reads the kept pair behind a detected suspend or through
+an unordered attempt, and none puts another pair in its place. No x86-64 host
+ran the change. The case
 `the_production_reader_trusts_a_fresh_segment_on_the_host_clocks` compiles on
 x86-64 alone, and the x86-64 arm of the inspector's case
 `a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64`

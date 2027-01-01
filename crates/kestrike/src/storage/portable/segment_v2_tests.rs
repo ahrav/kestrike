@@ -1814,6 +1814,41 @@ fn a_body_that_stood_at_construction_is_trusted_at_no_first_reading_with_or_with
     }
 }
 
+/// No reading trusts the generation and body whose judgment set the reader's floor, on a host with no recorded writer as on one that admits its writer. The segment holds generation 4 dated 35 ms behind construction, and the first reading comes at exactly that instant on a clock that stands through it. The attempt's closing sample equals the body's `as_of`, so the attempt finds nothing ahead of the clock, and both samples of the bracket equal it, so the floor stands at the body's own date. That reading and the next, 1 ms on, read the body as no writer update. Generation 6 with the same date is then trusted: the floor is not raised, and another update dated at it passes. A reader that judges the body by its `as_of` against the floor alone trusts it at the first reading.
+#[test]
+fn the_body_that_set_the_floor_is_trusted_by_no_reading_and_an_update_dated_at_the_floor_is_trusted()
+ {
+    const DATED: u64 = CONSTRUCTED + 35 * MS;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let now = Rc::new(Cell::new(CONSTRUCTED));
+        let host = Fake {
+            recorded,
+            ..ticking(update(4, DATED), &now)
+        };
+        let mut reader =
+            Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        now.set(DATED);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the reading that sets the floor at the body's own `as_of`"
+        );
+        now.set(DATED + MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the same bytes at the next reading"
+        );
+        reader.host_mut().current = Some(image(update(6, DATED)));
+        now.set(DATED + 2 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: another generation dated at the floor"
+        );
+    }
+}
+
 #[test]
 fn a_restarted_writer_is_trusted_only_behind_its_own_admission_and_update() {
     let (mut reader, now) = trusting();
@@ -2592,30 +2627,43 @@ fn the_start_s_wait_passes_a_trusted_reading_wider_than_its_caller_admits() {
         ..update(generation, MONO)
     };
     let (wide, narrow) = (bounded(6 * MS, 6), bounded(MS, 8));
-    let unrecorded = |fields: Fields, now: &Rc<Cell<u64>>| Fake {
-        recorded: None,
-        ..ticking(fields, now)
+    // Each reader takes its first reading ahead of its wait, over `SYNCED`, which is dated a second before it: that reading sets the floor at `MONO` and trusts nothing. The wait then judges the bodies of `updates`, one for each segment read and each dated at the floor.
+    let waited = |updates: Vec<Fields>, bound: Duration| {
+        let now = Rc::new(Cell::new(MONO));
+        let host = Fake {
+            recorded: None,
+            ..ticking(SYNCED, &now)
+        };
+        let mut reader =
+            Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "premise: the first reading sets the floor over the body that stood before it"
+        );
+        let updates = updates.into_iter().map(|fields| Some(image(fields)));
+        reader.host_mut().then(updates);
+        let mut pauses = Vec::new();
+        let pause = |time: Duration| {
+            pauses.push(time);
+            now.set(now.get() + time.as_nanos() as u64);
+        };
+        let reader = opened_waiting(reader, bound, pause, || false, WIDTH);
+        (reader, pauses)
     };
-    let narrows = |now: &Rc<Cell<u64>>| {
-        let mut host = unrecorded(wide, now);
-        host.then(std::iter::repeat_n(Some(image(wide)), 6).chain([Some(image(narrow))]));
-        host
-    };
-    let (mut reader, pauses) = waited_within(narrows, thirty, true, None, WIDTH);
+    let (mut reader, pauses) = waited([vec![wide; 6], vec![narrow]].concat(), thirty);
     assert_eq!(pauses, vec![SHORT; 2], "two readings 12 ms wide");
     let reading = reader.read();
     assert_eq!(reading.trust, Trust::Trusted);
     assert!(reading.latest - reading.earliest <= WIDTH, "{reading:?}");
 
-    let stays = |now: &Rc<Cell<u64>>| unrecorded(wide, now);
-    let (mut reader, pauses) = waited_within(stays, Duration::from_millis(30), true, None, WIDTH);
+    let (mut reader, pauses) = waited(vec![wide], Duration::from_millis(30));
     assert_eq!(pauses, vec![SHORT; 3], "the bound ends the wait");
     let reading = reader.read();
     assert_eq!(reading.trust, Trust::Trusted);
     assert!(reading.latest - reading.earliest > WIDTH, "{reading:?}");
 
-    let exact = |now: &Rc<Cell<u64>>| unrecorded(bounded(5 * MS, 6), now);
-    let (_, pauses) = waited_within(exact, thirty, true, None, WIDTH);
+    let (_, pauses) = waited(vec![bounded(5 * MS, 6)], thirty);
     assert_eq!(pauses, Vec::new(), "a reading exactly 10 ms wide");
 }
 
@@ -4157,10 +4205,13 @@ fn a_kept_reader_whose_reading_turns_inside_its_wait_is_replaced_at_once_and_wai
     let now = Rc::new(Cell::new(MONO));
     let hosts = |now: &Rc<Cell<u64>>, open: u32| {
         let opened = now.get();
+        let stood = update(4, opened - NANOS_PER_SECOND);
         let mut host = Fake {
             recorded: None,
-            ..ticking(update(4, opened - NANOS_PER_SECOND), now)
+            ..ticking(stood, now)
         };
+        // Each reader's first reading reads the body that stood when it opened: it sets the floor and trusts nothing.
+        host.then(std::iter::repeat_n(Some(image(stood)), 3));
         let synced = match open {
             1 => 100,
             _ => 0,
@@ -4175,6 +4226,13 @@ fn a_kept_reader_whose_reading_turns_inside_its_wait_is_replaced_at_once_and_wai
         host
     };
     let (mut start, opens) = opening(&now, hosts);
+    let first = start.read();
+    assert_eq!(
+        (cause(first.reading), first.waits),
+        (Some(Untrusted::NoWriterUpdate), true),
+        "premise: the first reader's first reading sets its floor over the body that stood when it opened"
+    );
+    now.set(now.get() + 10 * MS);
     let mut trusted = 0;
     let turned = loop {
         let read = start.read();
