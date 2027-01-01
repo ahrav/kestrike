@@ -1955,13 +1955,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Adopts a Publish's completion as the turn's one transition, to `Finishing`. A store error may follow a request that
-    /// committed, so the next view's read of this tenure replaces the duties' read, and after a first Publish over a
-    /// record that named no checkpoint the open runs again from the view: a Confirm settles the set and the suffix
-    /// opens when the Publish committed. A first Publish refused before any request leaves the suffix required and
-    /// closed, so the tenure's FILLs and removals refuse until the next pass publishes. A tenure whose open settled
+    /// committed, so the next view's read of this tenure replaces the duties' read. After a first Publish, one over a
+    /// record that named no checkpoint, the open runs again: from `Opening` when the Publish returned a read, and from
+    /// the view after a store error, where a Confirm settles the set and the suffix opens when the Publish committed. A
+    /// first Publish refused before any request leaves the suffix required and closed, so the tenure's FILLs and
+    /// removals refuse until the next pass publishes. A tenure whose open settled
     /// with the log closed runs its open again after this Publish: from `Opening` when the Publish returns
     /// `Ok(read)`, and from the view after a store error, as after a first Publish; a Publish refused before any
-    /// request keeps the log closed until a later Publish.
+    /// request keeps that reopening owed and the log closed until a later Publish.
     pub(super) fn published(
         &mut self,
         mut possible: PossiblyNamed,

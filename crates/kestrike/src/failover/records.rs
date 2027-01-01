@@ -1133,10 +1133,11 @@ impl<'a> Reader<'a> {
     }
 
     /// The ancestry field of a shard record at generation `generation`, attempt counter `attempts` and cut `cut`,
-    /// checked against BOUNDED-MANIFEST: `Length` for a count above [`MAX_CHAIN`], `Flag` for a nonzero suffix past
-    /// the count, and `Field` for a suffix outside its generation, an epoch that is odd, zero or above `2E`, an
-    /// empty range, a certified end outside `start..=end`, a first suffix ending at or
-    /// below the cut, or a suffix whose session or start does not follow the one before it.
+    /// checked against BOUNDED-MANIFEST: `Length` for a count above [`MAX_CHAIN`], `Flag` for a nonzero slot at or past
+    /// the count where every counted slot was admitted, since a malformed counted slot returns `Field` first, and
+    /// `Field` for a suffix outside its generation, an epoch that is odd, zero or above `2E`, an empty range, a
+    /// certified end outside `start..=end`, a first suffix ending at or below the cut, or a suffix whose session or
+    /// start does not follow the one before it.
     #[inline(always)]
     fn ancestry(
         &mut self,

@@ -3848,6 +3848,11 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
     use crate::native::{Environment, registration_tests};
     use crate::storage::{ReservationLimits, SpdkAttachError, SpdkConfig, SpdkDisk};
     let setup = Setup::new();
+    let bdf = "0000:af:1e.0";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    crate::storage::device::bind_driver(setup.host(), bdf, "nvme");
     fs::remove_file(setup.state.join("host.key")).unwrap();
     let before = fs::read(setup.state.join("authority")).unwrap();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());

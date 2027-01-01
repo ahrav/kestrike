@@ -256,8 +256,13 @@ pub(super) fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
+/// The path's field is its `Debug` form between double quotes: each byte of a sequence that is no
+/// UTF-8 as `\x` and two hex digits, a line feed as `\n` and a backslash doubled. Two paths that
+/// differ give two fields, and the field holds no line feed; `error` stands behind it as it displays.
+/// The form is the standard library's, as the toolchain that builds this file writes it. A search of
+/// a sentence for a path's own bytes is unreliable where the form escapes a character of the path.
 pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
-    format!("{}: {error}", path.display())
+    format!("{path:?}: {error}")
 }
 
 pub(super) fn mkdir(path: &Path) -> Result<(), String> {
@@ -281,12 +286,21 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(
     result.map_err(|e| at(path, e))
 }
 
+/// The variable that gives the session replay's test its instance. The test in the `kestrike` crate reads the same name.
+const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
+
 /// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
 /// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
 /// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
 /// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
 /// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
 /// making of `bin`.
+///
+/// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
+/// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,
+/// the two texts whose digests the case's record holds. A direct run of the test with the variable unset reads the
+/// checkout's file. One with it set by hand reads the file it names and writes no record. `directory` is absolute: the
+/// test's process starts in another directory.
 fn replay_environment(
     quint: &OsStr,
     session: bool,
@@ -296,6 +310,13 @@ fn replay_environment(
     let mut environ = first_on_path(directory, "quint", &shim(quint, session), environ)?;
     environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
     environ::remove(&mut environ, "TMPDIR");
+    if session {
+        environ::set(
+            &mut environ,
+            REPLAY_SPEC,
+            directory.join("replay.qnt").into(),
+        );
+    }
     Ok(environ)
 }
 
@@ -321,6 +342,29 @@ fn first_on_path(
     script: &OsStr,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    first_on_path_then(directory, name, script, environ, |_| ())
+}
+
+/// Writes `script` as the shim `name` of a new directory `bin` under `directory`, and returns
+/// `environ` with `bin` first on its `PATH`.
+///
+/// A search for the bare `name` passes over a candidate that it cannot execute and starts a later
+/// one of the inherited path. So a shim that the kernel does not let this process execute is refused
+/// ahead of every start of the case, and so is one whose probe the kernel or a sandbox does not
+/// answer. The refusal covers the session replay, whose `quint` a dependency starts by the C
+/// library's search.
+///
+/// Two states of a host pass the probe. With no executable `/bin/sh` the shim's start fails for its
+/// missing interpreter and the search passes on, and a toolchain proxy can put a directory of its
+/// own ahead of `bin` on the path it hands on. No case of this module tells the kernel's answer from
+/// a read of the mode bits, since a `noexec` mount alone tells the two apart.
+fn first_on_path_then(
+    directory: &Path,
+    name: &str,
+    script: &OsStr,
+    environ: &Environ,
+    after_write: impl FnOnce(&Path),
+) -> Result<Environ, String> {
     if directory.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(at(
             directory,
@@ -329,7 +373,13 @@ fn first_on_path(
     }
     let bin = directory.join("bin");
     mkdir(&bin)?;
-    write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
+    let shim = bin.join(name);
+    write_new(&shim, script.as_encoded_bytes(), true)?;
+    after_write(&shim);
+    crate::ownership::execute_access(&shim).map_err(|error| {
+        let passed = "cannot be executed, so the search of the case's PATH would pass it over";
+        at(&shim, format!("{passed}: {error}"))
+    })?;
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
@@ -554,8 +604,21 @@ impl<'a> Runner<'a> {
         let status = Value::Integer(Integer::from(
             u64::try_from(status).map_err(|e| e.to_string())?,
         ));
+        let staged = |name: &str| {
+            let path = plain(name)?;
+            read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
+                .map_err(|e| at(&directory.join(path), e))
+        };
+        // The session replay's roster and the digest of its model come from this one read.
+        let mut model = None;
         let session = match (f.family.as_str(), f.command) {
-            ("session", Command::Replay | Command::Simulate) => {
+            ("session", Command::Replay) => {
+                let path = directory.join(super::session::MODEL);
+                let read = model.insert(staged(super::session::MODEL)?);
+                let text = str::from_utf8(read.bytes()).map_err(|e| at(&path, e))?;
+                super::SessionModel::new(text, &path).map_err(|e| e.0)?
+            }
+            ("session", Command::Simulate) => {
                 let model = loaded
                     .model("session")
                     .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
@@ -613,9 +676,10 @@ impl<'a> Runner<'a> {
         }
         let mut digests = Object::new();
         for (name, _) in &inputs {
-            let path = plain(name)?;
-            let read = read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
-                .map_err(|e| at(&directory.join(path), e))?;
+            let read = match model.take_if(|_| name == super::session::MODEL) {
+                Some(read) => read,
+                None => staged(name)?,
+            };
             digests.insert(name.as_str(), string(read.digest()));
         }
         record.insert("inputs", Value::Object(digests));

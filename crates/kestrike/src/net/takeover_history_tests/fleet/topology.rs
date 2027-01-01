@@ -5,13 +5,114 @@
 //! when such a host exists. Under [`Placing::Small`], [`Placing::Tiny`], [`Placing::Az`], [`Placing::Trio`] and
 //! [`Placing::Large`] it builds the fixed `small`, `tiny`, `az`, `trio` and `large` layouts with no decision.
 
+use std::cell::{Cell, RefCell};
+
 use crate::failover::arbiter::Partition;
 use crate::failover::attachments::InstanceId;
+use crate::failover::detect::host::WatchCensus;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
 use crate::net::ownership::Shard;
 
 use super::draws::{self, Draws, Refusal, Tag};
+
+/// What a case changes of the placement of the fleets the calling thread seeds, and whether their agents' turns fill
+/// the thread's [`DetectorLog`]. A run's configuration and its identity name no knob, so a case plays a fleet of its
+/// own while the knobs are set and reads no shared run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Knobs {
+    /// The owner and standby host indices of the six shards of `small` or `trio`, in place of [`Placing::SMALL`] or
+    /// [`Placing::TRIO`].
+    pub(crate) pairs: Option<[(usize, usize); 6]>,
+    /// The cells whose records name no standby at the start, so the zone loop names each one's first.
+    pub(crate) bare: &'static [usize],
+    pub(crate) detector_log: bool,
+}
+
+/// One agent turn's reading of its detector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DetectorRow {
+    /// The rounds since the hosts started.
+    pub(crate) round: u64,
+    pub(crate) host: u64,
+    pub(crate) census: WatchCensus,
+    /// Whether the turn returned a repair demand.
+    pub(crate) demand: bool,
+    /// The hosts the detector tracks, in member order, each with whether it reads dead.
+    pub(crate) tracks: Vec<(u64, bool)>,
+}
+
+/// The rows of a run in turn order, each one a host's first or one that differs from the host's row before it in
+/// more than its round.
+pub(crate) type DetectorLog = Vec<DetectorRow>;
+
+thread_local! {
+    static KNOBS: Cell<Knobs> = const { Cell::new(Knobs::OFF) };
+    static DETECTOR_LOG: RefCell<DetectorLog> = const { RefCell::new(Vec::new()) };
+}
+
+impl Knobs {
+    pub(crate) const OFF: Self = Self {
+        pairs: None,
+        bare: &[],
+        detector_log: false,
+    };
+
+    pub(crate) fn now() -> Self {
+        KNOBS.get()
+    }
+
+    /// Sets the calling thread's knobs for the life of the guard, which starts with an empty log.
+    pub(crate) fn set(self) -> KnobsSet {
+        assert_eq!(Self::now(), Self::OFF, "a case set the knobs already");
+        KNOBS.set(self);
+        KnobsSet(std::marker::PhantomData)
+    }
+}
+
+#[must_use = "the knobs turn off when the guard drops"]
+pub(crate) struct KnobsSet(std::marker::PhantomData<*const ()>);
+
+impl KnobsSet {
+    pub(crate) fn take_log(&self) -> DetectorLog {
+        DETECTOR_LOG.take()
+    }
+}
+
+impl Drop for KnobsSet {
+    fn drop(&mut self) {
+        KNOBS.set(Knobs::OFF);
+        DETECTOR_LOG.take();
+    }
+}
+
+pub(crate) fn refuse_armed(entry: &str) {
+    let knobs = Knobs::now();
+    assert!(
+        knobs == Knobs::OFF,
+        "the topology's knobs are set, and {entry} stands for a run with none: {knobs:?}"
+    );
+}
+
+/// Adds the row `read` returns where the log is on and the host's last row differs from it.
+pub(super) fn log_detector(read: impl FnOnce() -> DetectorRow) {
+    if !Knobs::now().detector_log {
+        return;
+    }
+    let row = read();
+    DETECTOR_LOG.with_borrow_mut(|rows| {
+        let last = rows.iter().rev().find(|kept| kept.host == row.host);
+        let round = row.round;
+        if last.is_none_or(|kept| {
+            DetectorRow {
+                round,
+                ..kept.clone()
+            } != row
+        }) {
+            rows.push(row);
+        }
+    });
+}
 
 /// A fleet's counts: `partitions`, `hosts` and `reconcilers` per zone, `objects` per shard, and how the shards are
 /// placed. `cap` limits the number of shards each zone's standby census lists. `roles_max` is the one static bound
@@ -82,10 +183,23 @@ impl Placing {
     /// The `small` layout's partition of each host, and its placements as owner and standby host indices.
     pub(crate) const SMALL_PARTITIONS: [u32; 6] = [0, 0, 1, 1, 2, 3];
     pub(crate) const SMALL: [(usize, usize); 6] = [(0, 3), (0, 3), (0, 5), (3, 0), (2, 5), (4, 1)];
+    /// [`Placing::SMALL`] with H2 as s2's standby, so the partition (H2, H3) holds every standby of H0's shards.
+    pub(crate) const SMALL_ONE_PARTITION: [(usize, usize); 6] =
+        [(0, 3), (0, 3), (0, 2), (3, 0), (2, 5), (4, 1)];
+    /// The pairs of the `small` layout's owners with the standbys the zone loop names from an empty census.
+    pub(crate) const SMALL_LOOP: [(usize, usize); 6] =
+        [(0, 2), (0, 3), (0, 4), (3, 0), (2, 1), (4, 5)];
     pub(crate) const TINY_PARTITIONS: [u32; 4] = [0, 1, 1, 2];
     pub(crate) const TINY: [(usize, usize); 2] = [(0, 1), (3, 2)];
     pub(crate) const TRIO_PARTITIONS: [u32; 8] = [0, 0, 0, 1, 1, 2, 2, 3];
     pub(crate) const TRIO: [(usize, usize); 6] = [(0, 3), (1, 5), (4, 2), (5, 7), (6, 4), (7, 3)];
+    /// The `trio` owners with s2 placed H2 to H4, so each host of the largest partition owns one shard and none of
+    /// the three stands by for another.
+    pub(crate) const TRIO_OWNERS: [(usize, usize); 6] =
+        [(0, 3), (1, 5), (2, 4), (5, 7), (6, 4), (7, 3)];
+    /// [`Placing::TRIO`] with H2 as s3's standby, so H7 stands by for no shard and s5's record alone names it.
+    pub(crate) const TRIO_H7_OWNER: [(usize, usize); 6] =
+        [(0, 3), (1, 5), (4, 2), (5, 2), (6, 4), (7, 3)];
     /// The hosts of the `trio` layout's largest partition, whose loss the at-threshold partition arms run.
     pub(crate) const TRIO_LOST: [usize; 3] = [0, 1, 2];
     pub(crate) const LARGE: [(usize, usize); 8] = [
@@ -157,8 +271,8 @@ impl Placing {
                 let (owner, standby) = Self::LARGE[j];
                 (Zone(zone as u16 + 1), (owner + hosts, standby + hosts))
             }
-            Self::Trio => (Zone(1), Self::TRIO[i]),
-            _ => (Zone(1), Self::SMALL[i]),
+            Self::Trio => (Zone(1), Knobs::now().pairs.unwrap_or(Self::TRIO)[i]),
+            _ => (Zone(1), Knobs::now().pairs.unwrap_or(Self::SMALL)[i]),
         }
     }
 }
