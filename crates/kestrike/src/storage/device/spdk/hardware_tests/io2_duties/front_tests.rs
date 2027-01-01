@@ -644,7 +644,9 @@ fn a_fill_that_a_miss_asks_for_starts_ahead_of_a_row_that_is_due() {
 
 /// Two gets that miss are due at once, and the front is stepped again once the frames that end both stand in the link. One
 /// poll reads both, so both samples end at the one reading behind it, whatever the first of them costs the front's caller.
-/// The two samples are of the two keys, one of each, and so are the fills that the two misses ask for.
+/// The two samples are of the two keys, one of each, and so are the fills that the two misses ask for. The gets that leave
+/// name key 0 and key 1, in the order of their rows, each under a wire ID of its own. The step that reads the two ends comes
+/// behind an error frame of status `Missing` for each of the two IDs, which names that ID's own key.
 /// That reading is the step's second, behind the one that opens the turn, so no start of the step stands ahead of it. The
 /// fills that the two misses ask for start behind it and leave in the same step. Both gets start at the reading that opened
 /// the turn which sent them, by the clock's own list of its readings: the step that sends them reads twice for its first
@@ -662,6 +664,8 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
     let (plan, tape) = (planned(&sized), Tape::checked(&rows).unwrap());
     let mut front = None;
     let (mut read, mut sent_us, mut read_us) = (Vec::new(), 0, 0);
+    // By the wire ID of each get that left, the key and the status of the frame that is to end it.
+    let mut misses = BTreeMap::new();
     watched_over(&plan, &mut |_| {}, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let front = front.get_or_insert_with(|| {
@@ -669,9 +673,14 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
             Front::tape((tape, begin_us), objects, &mut client).unwrap()
         });
         let ends = frames(&client.net, 0).into_iter();
-        let ends = ends.filter(|frame| frame.kind == Kind::Error).count();
-        if client.in_flight() == 2 && ends < 2 && read.is_empty() {
-            return false;
+        let ends = ends.filter(|frame| frame.kind == Kind::Error);
+        let ends = ends.map(|frame| (frame.request, (frame.key, frame.status)));
+        let ends: BTreeMap<_, _> = ends.collect();
+        if client.in_flight() == 2 && read.is_empty() {
+            if ends.len() < 2 {
+                return false;
+            }
+            assert_eq!(ends, misses, "the ends of the two gets");
         }
         if read.len() == 2 {
             let sunk = Err(Cut::new("the caller's own"));
@@ -703,7 +712,16 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
         let step = front.step(&mut client, clock, take);
         assert_eq!(step, Ok(false));
         match (stood, client.in_flight(), read.len()) {
-            (0, 2, 0) => sent_us = readings.borrow()[5],
+            (0, 2, 0) => {
+                sent_us = readings.borrow()[5];
+                let gets = frames(&client.net, 1).into_iter();
+                let gets = gets.filter(|frame| frame.kind == Kind::Get);
+                let gets: Vec<_> = gets.map(|frame| (frame.request, frame.key)).collect();
+                let keys: Vec<_> = gets.iter().map(|&(_, key)| key).collect();
+                assert_eq!(keys, [0, 1].map(key_bytes), "the keys of the two gets");
+                let missing = |(id, key)| (id, (key, Status::Missing as u16));
+                misses = gets.into_iter().map(missing).collect();
+            }
             (2, 2, 2) => read_us = readings.borrow()[1],
             stands => assert_eq!(stands, (0, 0, 0), "ahead of the session"),
         }
