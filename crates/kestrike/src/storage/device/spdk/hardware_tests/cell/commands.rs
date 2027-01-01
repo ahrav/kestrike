@@ -90,18 +90,20 @@ const PASSED: [&str; 10] = [
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 
-/// A caller's witness that no `fill` could run ahead of the open the check judges: it is handed the exercise, with
+/// A caller's witness that the cycle's first tenure was held ahead of its open: it is handed the exercise, with
 /// the state directory the check holds, and the judged start, and reads true where the caller's own records of
 /// that directory show that the cycle's first tenure was held ahead of its open and left no open record, and
 /// that no start between it and the judged one entered a tenure. The judged start's
-/// open is then the cycle's first, and a `fill` connects only behind an open record.
+/// open is then the cycle's first. A `fill` connects only behind an open record, and the exercise's steps send
+/// none behind that open.
 pub(crate) type Unfilled<'p> = &'p dyn Fn(&Exercise, u64) -> bool;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. A caller whose records can show a
-/// cycle that no `fill` could run in hands its witness of that ([`Seam::unfilled`]); every other seam holds none.
+/// cycle whose first tenure was held ahead of its open hands its witness of that ([`Seam::unfilled`]); every
+/// other seam holds none.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
@@ -135,9 +137,10 @@ impl<'p> Seam<'p> {
         }
     }
 
-    /// The seam of a caller that hands no publisher and keeps no hold, with `held`, its witness of a cycle that
-    /// no `fill` could run in: `checked` asks it only behind a warm or cold open with no pattern record, under
-    /// no event and beside no takeover boundary that inherits a former owner's ledger ([`unsent`]).
+    /// The seam of a caller that hands no publisher and keeps no hold, with `held`, its witness of a cycle
+    /// whose first tenure was held ahead of its open: `checked` asks it only behind a warm or cold open with no
+    /// pattern record, under no event and beside no takeover boundary that inherits a former owner's ledger
+    /// ([`unsent`]).
     pub(crate) fn unfilled(held: Unfilled<'p>) -> Self {
         Self {
             unfilled: Some(held),
@@ -3747,17 +3750,19 @@ const CHECK_FORM: u64 = 1;
 
 /// `unsent` is the pattern by which a check judges the warm or cold open of the start `last` where no pattern
 /// record stands and no takeover boundary inherits a former owner's ledger: `pattern` with no act
-/// ([`Pattern::unsent`]), for a cycle that sent none. Three things show such a cycle. The check runs under no
-/// event, whose rules would read a generation from a ledger's rows. `held`, the caller's witness, reads that no
-/// `fill` could run ahead of that open ([`Unfilled`]). And the ledger holds no row, or none stands, so no `fill`
-/// has acted behind it. A `fill` publishes the pattern record ahead of its first act, so no act of the pattern
-/// was sent in such a cycle, and under the pattern with no act rule 1 fails a hit of any key.
+/// ([`Pattern::unsent`]). It gives that pattern where three readings hold. The check runs under no event, whose
+/// rules would read a generation from a ledger's rows. `held`, the caller's witness, reads that the cycle's
+/// first tenure was held ahead of its open, so that the judged open is the cycle's first ([`Unfilled`]). And the
+/// ledger holds no row, or none stands ([`rowless`]). The exercise's steps send no `fill` behind that open, and
+/// these readings do not show that none was sent: a `fill` sent there against the steps is told by the pattern
+/// record it publishes ahead of its first act, by a row of the ledger, or by a hit, which rule 1 fails for any
+/// key under the pattern with no act.
 ///
 /// # Errors
 ///
-/// The refusal of a cycle whose `fill` never ran or whose pattern record is lost, for every other cycle: one
-/// under an event, one with no witness or whose witness reads false, and one whose ledger holds a row. It
-/// returns as well the refusal of a ledger that does not open.
+/// The refusal of an open with no pattern record, for every other cycle: one under an event, one with no
+/// witness or whose witness reads false, and one whose ledger holds a row. It returns as well the refusals of
+/// [`rowless`], for a ledger that does not read or that ends in an unterminated row.
 fn unsent(
     exercise: &Exercise,
     last: u64,
@@ -3765,15 +3770,40 @@ fn unsent(
     held: Option<Unfilled<'_>>,
 ) -> Result<Pattern, String> {
     let held = exercise.event == Event::Plain && held.is_some_and(|held| held(exercise, last));
-    let rowless = |dir: &Path| {
-        let ledger = Book::open(dir, &exercise.header())?;
-        Ok::<_, String>(ledger.is_none_or(|(ledger, _)| ledger.lines.is_empty()))
-    };
-    match held && rowless(&exercise.base.state)? {
+    match held && rowless(exercise)? {
         true => Ok(pattern.unsent()),
         false => Err(format!(
             "the owner of start {last} opened and no pattern record stands"
         )),
+    }
+}
+
+const UNTERMINATED: &str = "the ledger ends in an unterminated row, and no pattern record stands";
+
+/// `rowless` is whether the ledger of the exercise's state directory holds no row, by a read that takes no lock
+/// and writes nothing: true where no ledger stands and where a whole ledger holds its header alone.
+/// [`Book::open`] cuts an unterminated tail and writes the last whole row again; this read leaves the file's
+/// bytes as they stand, so a check that ends behind it leaves the ledger as it stood.
+///
+/// # Errors
+///
+/// The reader's refusal of a ledger that does not read or whose rows it refuses ([`super::ledger::refusal`]),
+/// the refusal of an entry at the ledger's name that is no regular file, and [`UNTERMINATED`] for a ledger that
+/// holds bytes with no line feed behind its last whole row.
+fn rowless(exercise: &Exercise) -> Result<bool, String> {
+    let unread = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+    let Some(file) = state::unfollowed(&exercise.base.state, LEDGER).map_err(unread)? else {
+        return Ok(true);
+    };
+    if !file.metadata().map_err(unread)?.is_file() {
+        return Err("the ledger is no regular file".to_owned());
+    }
+    let rows = std::io::BufReader::new(file);
+    let read = streamed(rows, Some(&exercise.header()), BOUNDS, &mut Vec::new());
+    let read = read.map_err(super::ledger::refusal)?;
+    match read.taken == read.whole {
+        true => Ok(read.ledger.lines.is_empty()),
+        false => Err(UNTERMINATED.to_owned()),
     }
 }
 
@@ -3818,8 +3848,8 @@ pub(crate) fn check_report(
 /// crash exercise's.
 ///
 /// Behind a warm or cold open with no pattern record it exits 2, but for two cycles: one whose takeover boundary
-/// inherits a former owner's ledger, and one that sent no act, which it judges by the pattern with no act
-/// ([`unsent`]).
+/// inherits a former owner's ledger, and one whose first tenure its caller's witness reads as held ahead of its
+/// open, over a ledger with no row, which it judges by the pattern with no act ([`unsent`]).
 ///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and

@@ -109,9 +109,9 @@ pub(crate) fn connected<C>(
     }
 }
 
-/// `held_ahead` is the third seam of the cell's check, its witness of a cycle that no `fill` could run in
-/// ([`Unfilled`]): whether the first tenure of the cycle in the exercise's state directory was held ahead of
-/// its open, by the records of that directory and the instant `seen` was given ([`Witness::held_ahead`]). The
+/// `held_ahead` is the third seam of the cell's check, its witness of a cycle whose first tenure was held
+/// ahead of its open ([`Unfilled`]): whether the first tenure of the cycle in the exercise's state directory
+/// was held so, by the records of that directory and the instant `seen` was given ([`Witness::held_ahead`]). The
 /// cell's check asks it from inside its invocation, with the directory it holds and the start it judges.
 pub(crate) fn held_ahead(seen: &Witness) -> impl Fn(&Exercise, u64) -> bool + '_ {
     move |exercise: &Exercise, last: u64| seen.held_ahead(&exercise.base, last)
@@ -159,7 +159,8 @@ impl Witness {
     /// `held_ahead` is whether the first tenure of the cycle of `base` was held ahead of its open, so that no
     /// `fill` could run ahead of the open of the start `last`. It reads true where each of these holds. The
     /// instant the case judges by names a write the open issues ([`Instant::opens`]). The cycle's writes record
-    /// replays for `last` as the check admits it ([`replayed`]): it states that instant, and its writer is the
+    /// replays for `last` as the check admits it, with each line that states a range held to the bytes of the
+    /// exercise, the cap the start's reading takes ([`replayed`]): it states that instant, and its writer is the
     /// cycle's first tenure, bound by the digest of its start record, with no entered tenure between it and
     /// `last`. The trip record stands as the check takes it ([`reading::tripped`]): its publish is confirmed,
     /// it is of that tenure, and it states the hold that the writes record's last line states. And the writer
@@ -174,7 +175,7 @@ impl Witness {
             cycle: base.cycle,
             ordinal: last,
         };
-        replayed(dir, &by, instant).is_some_and(|replay| {
+        replayed(dir, &by, instant, base.bytes).is_some_and(|replay| {
             let held = matches!(reading::tripped(dir, &replay), Ok(Some(_)));
             held && matches!(opening(dir, replay.header.ordinal, base), Ok(None))
         })
@@ -437,7 +438,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     // The digest the report must state is the one the hold read ahead of the cell's check, which the tie has
     // just found standing still.
     let launch = &held.launch;
-    let replayed = replayed(&dir, by, instant).filter(|replay| {
+    let replayed = replayed(&dir, by, instant, u64::MAX).filter(|replay| {
         report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()
             && report.started == *launch
@@ -453,18 +454,20 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
 }
 
 /// `replayed` is the writes record of `dir` as the check of the start `by` under `instant` admits it, as the
-/// cycle's second start does, or `None` where it admits none: the record replays for `by`
-/// ([`reading::record`]), its header states `instant`, no point armed it, and its writer left its start record,
-/// the one the header states by its digest, and its tenure record ([`written`]). The reading that made a
-/// report held each line of the record to the bytes of its exercise; the check holds a report to the record
-/// by its digest, and so takes the record's lines as that reading did, under no cap of its own.
-fn replayed(dir: &Path, by: &Start, instant: Instant) -> Option<Replay> {
+/// cycle's second start does, or `None` where it admits none: the record replays for `by` with each line that
+/// states a range held to `cap` ([`reading::record`]), its header states `instant`, no point armed it, and its
+/// writer left its start record, the one the header states by its digest, and its tenure record ([`written`]).
+/// The reading that made a report held each line of the record to the bytes of its exercise. The check of a
+/// report holds the report to the record by its digest, so it takes the record's lines as that reading did
+/// and passes `u64::MAX`. The witness of a hold ahead of the first open reads the record ahead of any report,
+/// and passes the bytes of the exercise.
+fn replayed(dir: &Path, by: &Start, instant: Instant, cap: u64) -> Option<Replay> {
     let base = Base {
         run: by.run.clone(),
         cycle: by.cycle,
         ..super::authority::based(dir.to_path_buf())
     };
-    reading::record(dir, by, u64::MAX).ok().filter(|replay| {
+    reading::record(dir, by, cap).ok().filter(|replay| {
         let writer = Armed::Later(instant, replay.header.ordinal);
         replay.header.instant == instant && !replay.pointed && written(writer, &base).is_ok()
     })

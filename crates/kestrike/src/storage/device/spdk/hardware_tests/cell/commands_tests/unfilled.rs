@@ -1,6 +1,7 @@
-//! `check` judges a cycle that sent no act. Behind a warm or cold open with no pattern record it takes its
-//! caller's witness that no `fill` could run ahead of that open, holds the ledger to no row, and judges the
-//! cycle by the pattern with no act; every other such cycle keeps the refusal.
+//! `check` judges a cycle whose first tenure was held ahead of its open. Behind a warm or cold open with no
+//! pattern record it takes its caller's witness that no `fill` could run ahead of that open, reads the ledger
+//! for a row with no write, and judges the cycle by the pattern with no act; every other such cycle keeps the
+//! refusal.
 
 use std::path::Path;
 
@@ -108,7 +109,7 @@ fn failed(rule: &str) -> Option<(bool, String)> {
     Some((false, format!("check:{rule}")))
 }
 
-/// On its caller's witness of a cycle that no `fill` could run in, over no ledger, `check` exits 0 and prints
+/// On its caller's witness of a first tenure held ahead of its open, over no ledger, `check` exits 0 and prints
 /// one `RESULT`. It reads each key once, sends no fill, writes no pattern record, creates the ledger with no
 /// row and publishes the report of the judged start with the result it prints. Rule 3 judges the open as it
 /// stands: a cold open passes where the start's record names no checkpoint and reads `check:3` where it names
@@ -157,7 +158,7 @@ fn check_judges_a_cycle_that_no_fill_could_run_in_by_its_open_and_sends_no_fill(
     }
 }
 
-/// No act of the pattern was sent in such a cycle, so rule 1 credits none: a hit of any key reads `check:1`.
+/// The cycle is judged by the pattern with no act, so rule 1 credits none: a hit of any key reads `check:1`.
 /// The pattern's first act fills key 0 at version 1. In a cycle whose pattern record stands, over a ledger
 /// with no row, rule 1 credits a hit of that act as one whose row a cut `fill` lost, and the check passes;
 /// in the cycle that sent no act the same hit fails. A hit of another key's first fill fails in both.
@@ -184,8 +185,8 @@ fn a_hit_in_a_cycle_that_sent_no_act_reads_check_1_also_at_the_pattern_s_first_a
     }
 }
 
-/// `check` keeps its refusal of a warm or cold open with no pattern record wherever the cycle is not shown to
-/// have sent no act: with no witness, with a witness that reads false, under each event, whose rule the
+/// `check` keeps its refusal of a warm or cold open with no pattern record wherever the three readings of its
+/// arm do not hold: with no witness, with a witness that reads false, under each event, whose rule the
 /// witness is not asked for, and over a ledger that holds a row. Each exits 2 with the refusal's words and no
 /// `RESULT`, sends no request, and leaves the state directory as it stood.
 #[test]
@@ -218,4 +219,54 @@ fn check_keeps_its_refusal_of_an_open_with_no_pattern_record_without_a_hold_s_wi
     book.append(Op::Fill, 0, 1, OWN).unwrap();
     drop(book);
     refused(&cell, &mut mem, Some(true), 1, "a ledger that holds a row");
+}
+
+/// Ahead of its judgment `check` reads the ledger of such a cycle for a row and writes nothing. A ledger whose
+/// header stands whole with an unterminated row behind it, and one with a whole row that is no UTF-8 text, are
+/// each refused with status 2 in words of their own, with no `RESULT` and no request, and the ledger holds the
+/// same bytes behind the check: an open of the ledger for writing would cut the unterminated row and leave a
+/// ledger with no row. A whole ledger with no row passes as the cycle with no ledger does.
+#[test]
+fn check_reads_the_ledger_of_a_held_cycle_with_no_write_and_refuses_a_torn_or_unread_one() {
+    let rows: [(&str, &[u8], &str); 2] = [
+        (
+            "an unterminated row behind the header",
+            b"{\"op\":\"fill\",\"key\":0",
+            "the ledger ends in an unterminated row, and no pattern record stands",
+        ),
+        (
+            "a whole row that is no UTF-8 text",
+            b"\xff\xfe\n",
+            "the ledger's lines are no UTF-8 text",
+        ),
+    ];
+    let text =
+        |ledger: &Path| String::from_utf8_lossy(&std::fs::read(ledger).unwrap()).into_owned();
+    for (row, tail, words) in rows {
+        let (cell, mut mem) = unfilled(Opened::Cold, false);
+        drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+        let ledger = cell.dir().join(LEDGER);
+        let whole = std::fs::read(&ledger).unwrap();
+        assert_eq!(whole.last(), Some(&b'\n'), "{row}: the header's line");
+        std::fs::write(&ledger, [&whole[..], tail].concat()).unwrap();
+        let before = (text(&ledger), tree(cell.dir()), mem.asked);
+        let kept = judged(&cell, &mut mem, Some(true));
+        let after = (text(&ledger), tree(cell.dir()), mem.asked);
+        assert_eq!(after, before, "{row}: the ledger behind the check");
+        assert_eq!((kept.exit, kept.result), (2, None), "{row}");
+        assert_eq!(kept.told.as_deref(), Some(words), "{row}");
+        assert_eq!((kept.out.as_str(), kept.asked), ("", 1), "{row}");
+    }
+    let (cell, mut mem) = unfilled(Opened::Cold, false);
+    drop(Book::create(cell.dir(), &cell.exercise.header()).unwrap());
+    let ledger = cell.dir().join(LEDGER);
+    let whole = text(&ledger);
+    let over = judged(&cell, &mut mem, Some(true));
+    let verdict = (over.exit, over.result);
+    assert_eq!(
+        verdict,
+        (0, passed("opened cold")),
+        "a whole ledger with no row"
+    );
+    assert_eq!(text(&ledger), whole, "a whole ledger with no row");
 }

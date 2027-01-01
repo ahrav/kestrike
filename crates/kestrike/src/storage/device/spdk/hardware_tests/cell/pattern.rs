@@ -123,7 +123,8 @@ impl Pattern {
     }
 
     /// `unsent` is the pattern of a cycle in which no act was sent: the same seed, keys and classes, with no act
-    /// of the current round scheduled. `check` judges by it a cycle that no `fill` could run in. No ledger row is
+    /// of the current round scheduled. `check` judges by it a cycle whose first tenure was held ahead of its open
+    /// and whose steps send no `fill`. No ledger row is
     /// then the pattern's, and no act stands unwritten, so rule 1 credits no hit as the act of a row that was lost.
     pub(crate) fn unsent(self) -> Self {
         Self {

@@ -217,8 +217,9 @@ fn rechecked(exercise: &Exercise, open: &Opening) -> Result<bool, String> {
 
 /// `checked` is the cell's check as the gated check's command runs it: the cell's own check under its two seams
 /// and, for a `replace` in the event arm, the step of [`covered_as`] behind it, over the connection `connect`
-/// gives. Every other check goes to the cell's own with `unfilled`, the command's witness of a cycle that no
-/// `fill` could run in, which the cell's check asks behind an open with no pattern record ([`Seam::unfilled`]).
+/// gives. Every other check goes to the cell's own with `unfilled`, the command's witness of a cycle whose first
+/// tenure was held ahead of its open, which the cell's check asks behind an open with no pattern record
+/// ([`Seam::unfilled`]).
 /// The step's check hands the cell its own seam and no witness: a `replace` judges a cycle that was filled.
 pub(crate) fn checked<C: Call, D: Call>(
     var: Var<'_>,

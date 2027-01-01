@@ -25,9 +25,9 @@ use super::super::cell::exercise::{
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{Steps, Stopped, clock_us, marked, tagged};
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{OpenRecord, Opened};
 use super::super::cell::record::{IDENTITY, identity};
-use super::super::cell::rules::{Arm, Event};
+use super::super::cell::rules::{Arm, Composition, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
@@ -39,8 +39,8 @@ use super::commands::{
 };
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{
-    FIRST_BOOT, KEYS, Lingering, Raised, SECOND_BOOT, SPAN, UNBOUNDED_US, acts, awaiting, based,
-    judge, killed, ledger, rebooted, served,
+    FIRST_BOOT, KEYS, LAUNCH, Lingering, Raised, SECOND_BOOT, SPAN, UNBOUNDED_US, acts, awaiting,
+    based, judge, killed, ledger, rebooted, served,
 };
 use super::hold::{
     self, Armed, Arming, Header, PIECE, Recording, TRIP, Tenure, Trip, WRITES, Writes,
@@ -8938,6 +8938,7 @@ fn checked_beside(
             pattern: counted(&acts()),
             requested: Some(&requested),
             stops_at_open: false,
+            launch: Some(LAUNCH.to_owned()),
             ..Run::of(2)
         };
         let tenured = tenured_by(rig, doubled, setup, run);
@@ -8953,8 +8954,10 @@ fn checked_beside(
 /// unit's state at the park, the case removes the refused open record in both cycles and the
 /// retained-refusal marker in the `activation-write` cycle.
 ///
-/// No `fill` could run in either cycle: the held start left no open record, so the check finds no pattern
-/// record and no ledger. Behind `root-slot-write` and behind `activation-write` the second start opens cold,
+/// No `fill` ran in either cycle: the held start left no open record and the case sends none behind the
+/// second open, so the check finds no pattern record and no ledger. The second tenure is served under the
+/// fixture's launch, whose id its open record states. Behind `root-slot-write` and behind `activation-write`
+/// the second start opens cold,
 /// and the check exits 0 with one `RESULT`, which passes: the cell's check judges the cycle on the witness
 /// of the hold, with no fill sent, and the held unit reads as it stood. It leaves the ledger with no row and
 /// writes no pattern record.
@@ -9013,6 +9016,12 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         let cycle = (&exercise, instant);
         let (second, (ended, out)) = checked_beside(&setup, &mut rig, &mut doubled, cycle);
         assert_eq!(second.open, Opened::Cold, "{second:?}");
+        let open = state::read(&dir, &record_name("open", 2)).unwrap();
+        let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+        assert_eq!(
+            open["launch"], LAUNCH,
+            "{name}: the launch the open was served under"
+        );
         assert_eq!(ended, 0, "{name}: the check's exit");
         let (result, tags) = lines_of(out);
         assert_eq!(verdict(&result), (true, "opened cold"), "{name}");
@@ -9022,6 +9031,10 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
         assert_eq!(ledger(&dir).lines, [], "{name}: no fill was sent");
     }
 }
+
+/// The bytes of the exercise under which [`witnessed`] asks the witness: the cap its replay of the writes
+/// record holds each stated range to.
+const BYTES: u64 = 1 << 30;
 
 /// Lays in `dir` the records a cycle leaves whose first tenure held the write of `instant`, kept, ahead of
 /// any other write: the start 1 with its tenure record and no open record, the writes record of that tenure
@@ -9042,7 +9055,8 @@ fn held_first(dir: &Path, instant: Instant) {
 }
 
 /// What the gated check's witness of a hold ahead of the first open reads for the start `last` of `dir`, as
-/// the cell's check asks it: the check runs under `word` as its instant's word and under `arm`, and a
+/// the cell's check asks it: the check runs under `word` as its instant's word and under `arm`, over an
+/// exercise of [`BYTES`] bytes, and a
 /// stand-in for the cell's check asks the seam from inside the invocation and ends as the cell's refusal
 /// does.
 fn witnessed(dir: &Path, word: Option<Instant>, arm: Option<&'static str>, last: u64) -> bool {
@@ -9052,7 +9066,10 @@ fn witnessed(dir: &Path, word: Option<Instant>, arm: Option<&'static str>, last:
         name => held(name),
     };
     let exercise = Exercise {
-        base: base(dir),
+        base: Base {
+            bytes: BYTES,
+            ..base(dir)
+        },
         workload: std::path::PathBuf::new(),
         seed: SEED,
         keys: KEYS,
@@ -9079,7 +9096,9 @@ fn witnessed(dir: &Path, word: Option<Instant>, arm: Option<&'static str>, last:
 /// with no word and under the other state's word; where no trip record stands, where the trip record stands
 /// beside the mark of a pending publish, and where the start record at the writer's ordinal is another
 /// start's than the one the writes record's header states; where the held start left an entry at its open
-/// record's name; and where a start between the two entered a tenure. A state of a fill, whose hold stands
+/// record's name, and where it left an open record that reads; where the writes record states a read past
+/// the bytes of the exercise, which replays under no cap and not under the exercise's; and where a start
+/// between the two entered a tenure. A state of a fill, whose hold stands
 /// behind an open, reads false over the same records.
 #[test]
 fn the_check_s_witness_reads_a_hold_ahead_of_the_first_open_only_by_the_cycle_s_own_records() {
@@ -9111,7 +9130,7 @@ fn the_check_s_witness_reads_a_hold_ahead_of_the_first_open_only_by_the_cycle_s_
         let entered = witnessed(dir, Some(instant), None, 3);
         assert!(!entered, "{name}: behind a start that entered a tenure");
         type Plant = fn(&Path);
-        let plants: [(&str, Plant); 4] = [
+        let plants: [(&str, Plant); 6] = [
             ("no trip record", |dir| {
                 std::fs::remove_file(dir.join(TRIP)).unwrap();
             }),
@@ -9127,6 +9146,39 @@ fn the_check_s_witness_reads_a_hold_ahead_of_the_first_open_only_by_the_cycle_s_
             }),
             ("an entry at the held start's open record", |dir| {
                 std::fs::write(dir.join(record_name("open", 1)), b"{}\n").unwrap();
+            }),
+            ("a valid open record of the held start", |dir| {
+                use super::super::cell::exercise::{composing, open_record, opening};
+                let _words = composing(Composition::Cache { named: None });
+                let cold = OpenRecord {
+                    open: Opened::Cold,
+                    reason_code: "opened cold".to_owned(),
+                    reason: None,
+                    generation: Some(3),
+                    session: Some((3 << 32) + 2),
+                    owner_file: false,
+                    fallback: false,
+                    unproven: false,
+                    stop: None,
+                    cut: None,
+                };
+                let text = open_record(&base(dir), 1, &cold);
+                state::publish(dir, &record_name("open", 1), text.as_bytes()).unwrap();
+                let read = opening(dir, 1, &base(dir));
+                assert!(matches!(read, Ok(Some(_))), "the record reads: {read:?}");
+            }),
+            ("a read past the bytes of the exercise", |dir| {
+                let text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+                let (ahead, hold) = text.trim_end().rsplit_once('\n').expect("the hold's line");
+                let read = json!({ "read": { "start": 0, "len": BYTES + UNIT } });
+                std::fs::write(dir.join(WRITES), format!("{ahead}\n{read}\n{hold}\n")).unwrap();
+                let uncapped = reading::record(dir, &start(2), u64::MAX);
+                let uncapped = uncapped.expect("the record replays under no cap");
+                let tripped = reading::tripped(dir, &uncapped);
+                assert!(matches!(tripped, Ok(Some(_))), "{tripped:?}");
+                let capped = reading::record(dir, &start(2), BYTES).map(|_| ());
+                let capped = capped.unwrap_err();
+                assert!(capped.contains("past the 1073741824 bytes"), "{capped}");
             }),
         ];
         for (row, plant) in plants {
@@ -9162,7 +9214,8 @@ fn the_guide_states_the_check_of_a_cycle_held_in_its_first_start() {
         "its header states the start that wrote it by the digest of that start's record, that start is the cycle's first tenure, and no start between it and the judged one entered a tenure",
         "the held start left no open record",
         "the ledger holds no row, or no ledger stands",
-        "no act of the pattern was sent, so rule 1 credits none, and a hit of any key reads `check:1`",
+        "the cycle is judged by the pattern with no act, so rule 1 credits none, and a hit of any key reads `check:1`",
+        "The check does not show that no `fill` was sent behind that open",
         "The cell's own case `cell::commands::check`, and the `check` of the measure binary, read no instant's word behind a gated owner's open record and no record of a hold, and refuse each of these cycles",
     ] {
         assert_eq!(words.matches(sentence).count(), 1, "{sentence}");
