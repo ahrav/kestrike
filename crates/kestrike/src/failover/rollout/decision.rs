@@ -458,7 +458,7 @@ impl Authorization {
         named(decision.taken(self.wave, self.until_us), MADE_ROLLBACK)
     }
 
-    /// The same decision read again for the end `until_us`.
+    /// Sets the end `until_us` on a decision of the tests, whose own end is far away, and reads no file again.
     pub(crate) fn ending(mut self, until_us: u64) -> Self {
         self.until_us = until_us;
         self

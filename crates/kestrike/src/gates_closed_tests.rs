@@ -5208,11 +5208,17 @@ const AUTHORIZED: [&str; 9] = [
     "describes",
 ];
 
+/// The derives that `Authorization` may have. None of them makes a value from nothing.
+const DERIVED: [&str; 5] = ["Debug", "Clone", "Copy", "PartialEq", "Eq"];
+
 /// The findings on the deploy gate's `Authorization` in `files`, read over what a build without `test` compiles of its
-/// file: a field that is not private, a function that [`AUTHORIZED`] does not list, a construction outside
-/// `Authorization::read` or another count of them than one, and a module, which could construct the type below it.
+/// file: a field that is not private, a derive that [`DERIVED`] does not list, any other attribute on the declaration,
+/// a function that [`AUTHORIZED`] does not list, a construction outside `Authorization::read` or another count of them
+/// than one, and a module, which could construct the type below it.
 /// A `type` alias of `Authorization` counts as a construction where it stands ([`constructs`]), since a literal under
 /// the other name does not state the type.
+///
+/// This is a check of the source. It proves nothing of what an arbitrary macro expands to.
 fn authorization_findings(files: &Files) -> Vec<String> {
     let source = &files[DECISION];
     let shipped = without(source, |_, predicate| *predicate == ["test"]);
@@ -5224,6 +5230,19 @@ fn authorization_findings(files: &Files) -> Vec<String> {
         found.push(format!(
             "{DECISION}: a field of Authorization is not private"
         ));
+    }
+    let attributes = declared.map_or_else(Vec::new, |at| attributes(&shipped, at));
+    for attribute in attributes.into_iter().rev() {
+        let ["derive", "(", derives @ .., ")"] = attribute else {
+            let text = attribute.concat();
+            found.push(format!("{DECISION}: Authorization stands under #[{text}]"));
+            continue;
+        };
+        for derive in derives.split(|token| *token == ",").map(<[_]>::concat) {
+            if !derive.is_empty() && !DERIVED.contains(&derive.as_str()) {
+                found.push(format!("{DECISION}: Authorization derives {derive}"));
+            }
+        }
     }
     for function in &functions {
         let name = function.qualified();
@@ -5254,8 +5273,8 @@ fn authorization_findings(files: &Files) -> Vec<String> {
 
 /// The gate takes its authorization from a decision file alone: [`authorization_findings`] finds nothing over the
 /// tree, and each plant of a second way to make one is found: a lab constructor, the tests' constructor outside
-/// `#[cfg(test)]`, a field that any module can state, a function of another type of the file that constructs one, and
-/// such a function that names the type by an alias of its own.
+/// `#[cfg(test)]`, a field that any module can state, a derive that makes one from nothing, a function of another type
+/// of the file that constructs one, and such a function that names the type by an alias of its own.
 #[test]
 fn the_gate_s_authorization_is_made_by_the_reader_of_a_decision_file_alone() {
     let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -5290,6 +5309,11 @@ fn the_gate_s_authorization_is_made_by_the_reader_of_a_decision_file_alone() {
             vec![format!(
                 "{DECISION}: a field of Authorization is not private"
             )],
+        ),
+        (
+            "PartialEq, Eq)]\npub struct Authorization {\n",
+            "PartialEq, Eq, Default)]\npub struct Authorization {\n".to_owned(),
+            vec![format!("{DECISION}: Authorization derives Default")],
         ),
         (
             at,
