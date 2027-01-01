@@ -4,7 +4,7 @@
 
 **A: A known write of the watermark.** Apply this rule before every other instruction in this guide and the control-plane runbook, including a pasted block, a linked procedure, a retry and a rollback. If an outside write of the watermark is known, or a reading in [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) shows a sign of one under any name or by replacement, then until the settling party's record in `{evidence_store}` settles this file for the act, leave the unit, its running process and every holder of its state directory's lock as found. Do not stop, restart, signal, enable or start any of them. But for step 3's bar of the live restart and its disable, change no executable, service input, unit setting, drop-in or boot link. Do not begin or continue a repair, takeover, zone removal, zone return or planned restore. Leave a running process running. Every instruction to act yields to this rule. Record only the permitted readings for this case. Send them to `{escalation_owner}`, the party that settles the file and the party that deploys; include the table and Region if the table is in doubt. Use the escalation of step W1 of RB-store-degraded for a known write. Do not stop a holder to meet W1's precondition.
 
-**B: A start needs a positive reading.** Before a start, restart or enable with a start, match the actual last run and its ending by step 3's unit, manager journal and history reads. For a used directory require evidence read after that ending that this watermark holds every raise through the final tick: the bytes the service last wrote, with successful writeback on the stated storage and outside writers excluded, or step W1's record proving every raise for this run and file. With rule A not in force and the file's other writers held as step 3 states, an ending that step 3 reads as its row 7 permits the start without that evidence, and it proves no byte of the file: a run whose raise failed and that reached its own end ends by exit 3, and the ending says no more than that. Trace every run back to the last start that this rule cleared. Where no such start is on record, trace back to the service's recorded first use, or as far as a ruling that step 3 records covers the history. Each of those runs has to have ended by row 7, or by exit 2 or 126, which made no raise and whose own branches still govern; another ending, or a gap in the history, withholds this permission. Where the service manager still holds the result of a run that ended by row 7, it has to read `ExecMainCode=1` with an `ExecMainStatus` of 0 or 1; where the journal alone holds the end, step 3's reading of it as row 7 stands. Two things no reading of this rule shows, and the start goes on over both: a write by another writer ahead of the hold that left no sign, and a signal inside the last tick of a stop. Apply the existing table, mount, writer and hold checks as well. For the zone's first run require the first-deployment record and the recorded first watermark; a new host is not a new zone. A missing diagnostic, exit status or line of history clears nothing. Do not issue a combined restart or an enable with a start on a running unit; do not stop it to get the reading. If the final tick was interrupted, history does not reach the run's start, a reply was not read or the proof is missing, change nothing but by step 3's disable. Record the permitted readings and the unknowns and escalate to `{escalation_owner}`. Wait for a ruling in `{evidence_store}` covering this run, file and act. A ruling does not turn silence into proof or override rule A.
+**B: A start needs a positive reading.** Before a start, restart, enable with a start or an enable alone that gives a stopped unit its boot link back, match the actual last run and its ending by step 3's unit, manager journal and history reads. A boot starts an enabled unit with no reading ahead of it, so that enable needs all that this rule asks of a start, also where no start follows it now. Without that give the unit no boot link back, and hand on the setting as read and the return that is owed with the escalation below. For a used directory require evidence read after that ending that this watermark holds every raise through the final tick: the bytes the service last wrote, with successful writeback on the stated storage and outside writers excluded, or step W1's record proving every raise for this run and file. With rule A not in force and the file's other writers held as step 3 states, an ending that step 3 reads as its row 7 permits the start without that evidence, and it proves no byte of the file: a run whose raise failed and that reached its own end ends by exit 3, and the ending says no more than that. Trace every run back to the last start that this rule cleared. Where no such start is on record, trace back to the service's recorded first use, or as far as a ruling that step 3 records covers the history. Each of those runs has to have ended by row 7, or by exit 2 or 126, which made no raise and whose own branches still govern; another ending, or a gap in the history, withholds this permission. Where the service manager still holds the result of a run that ended by row 7, it has to read `ExecMainCode=1` with an `ExecMainStatus` of 0 or 1; where the journal alone holds the end, step 3's reading of it as row 7 stands. Two things no reading of this rule shows, and the start goes on over both: a write by another writer ahead of the hold that left no sign, and a signal inside the last tick of a stop. Apply the existing table, mount, writer and hold checks as well. For the zone's first run require the first-deployment record and the recorded first watermark; a new host is not a new zone. A missing diagnostic, exit status or line of history clears nothing. Do not issue a combined restart or an enable with a start on a running unit; do not stop it to get the reading. If the final tick was interrupted, history does not reach the run's start, a reply was not read or the proof is missing, change nothing but by step 3's disable. Record the permitted readings and the unknowns and escalate to `{escalation_owner}`. Wait for a ruling in `{evidence_store}` covering this run, file and act. A ruling does not turn silence into proof or override rule A.
 
 Read this before you deploy, configure or run the zone reconciler service,
 or change `crates/kestrike-reconciler`. The service runs one zone's
@@ -6268,11 +6268,36 @@ where none stands: the disable of that step
 writes no hold, but it bars this act until the party that settles the file has
 recorded its leave for this act, also where the step found the unit disabled or
 left its boot protection unproved. Where you are unsure, do not act: escalate.
-Last, make the service manager read the unit file and enable the unit,
-which also starts it:
+
+Save that step's unit reply in the deployment record, with the last run's whole
+`Started` line and its ending where it ended, or with the evidence that this
+unit never ran on this host. Have the party that deploys exclude other requests
+to start the unit, by hand or by another job or unit, and have outside writers
+of the watermark held as in step 3, from here through the new run's opening or
+first status line. The lock does not do this. If these conditions cannot be
+kept, run neither command and escalate to `{escalation_owner}`. Then make the
+service manager read the unit file:
 
 ```sh
 systemctl daemon-reload
+```
+
+The clearance is of the run that is the unit's last one at the request itself.
+Behind the reload, with the lock still held, make that step's unit, manager
+journal and history reads again. Require `inactive` or `failed` with an empty
+`Job`. Match the last `Started` line and its ending to the run that the first
+reads cleared, by its `InvocationID` where retained and by the saved `Started`
+line where the unit lost the ID. For a unit that never ran on this host,
+require that these reads still show no run. Apply the checks above again to
+that run and its ending. For a unit that never ran on this host, read the
+zone's watermark evidence again, and take the case of a first deployment only
+for the zone's first run. On an intervening run, an unread or unsettled
+ending, a new write or loss of control over other starts or writers, enable
+nothing, leave the unit as found and escalate with the replies to
+`{escalation_owner}` as in step 3.
+Otherwise enable the unit, which also starts it:
+
+```sh
 systemctl enable --now kestrike-reconciler
 ```
 
