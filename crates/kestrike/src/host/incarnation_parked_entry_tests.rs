@@ -1,3 +1,16 @@
+//! These cases run an incarnation to an end that publishes a status in the phase `Parked` or `Held`, with its
+//! host's agent on the link, and read the owner's entry in each report the agent seals behind it. The roads
+//! that the tree's own programs take publish no entry that reads `Serving` under a park or a hold. A served
+//! tenure that its duties or its owner's state end withdraws its authority ahead of the park. A park with no
+//! served tenure behind it carries no entry, an entry with no serving state, or the state of an authority that
+//! did not serve, `Recovering` or `Withdrawn`. A held status carries no serving state. One road publishes such
+//! an entry: the hook that `incarnate` takes from its caller can return an exit that parks on a serving turn,
+//! and the park then keeps that turn's entry with the state `Serving`, since a parked status keeps the entry
+//! of the tenure that ended with the serving state its last turn left ([`VolumeEntry::in_service`] states the
+//! rule). The hook of each caller of `incarnate` in the tree returns one exit alone, a fault, which parks
+//! nothing. A reader that asks for present service reads [`VolumeEntry::in_service`], which reads the phase
+//! ahead of the serving state and is false for each entry of a park or a hold.
+
 use super::unheld_park::{Turns, sealed, watched};
 use super::*;
 use crate::failover::attachments::{ControlPlane, Unlisted};

@@ -4131,7 +4131,12 @@ fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
 
 /// Whether `entry` reads the serving state `Serving` under the phase `Parked` or `Held`. A reader that takes
 /// the serving state for present service and reads no phase takes such an entry for an owner in service,
-/// while its process holds no device or serves nothing.
+/// while its process holds no device or serves nothing. A reader that asks for present service reads
+/// [`VolumeEntry::in_service`], which reads the phase first and is false for every entry this comparison
+/// names. The roads that the tree's own programs take to a park or a hold publish no such entry: the cases
+/// that drive them count none. One road publishes it: a park that the hook of `incarnate`'s caller orders on
+/// a serving turn keeps the entry of the tenure that ended, with the serving state its last turn left, which
+/// is the rule the text of `VolumeEntry::in_service` states for a parked status.
 pub(crate) fn serves_under_a_park_or_a_hold(entry: &VolumeEntry) -> bool {
     matches!(entry.phase, Some(Phase::Parked | Phase::Held))
         && entry.serving == Some(State::Serving)
