@@ -595,23 +595,34 @@ pub(super) fn ran<H: Hosted>(
     (lines, ended)
 }
 
+/// Writes `lines`, the lines of a run, on `out`: every byte of them and a flush behind them.
+/// A run with no line makes no call of `out`.
+fn written(lines: &str, out: &mut dyn Write) -> io::Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    out.write_all(lines.as_bytes()).and_then(|()| out.flush())
+}
+
 /// Writes `lines`, the lines of a run, on `out` and gives the run's end behind them: `ended`
 /// where `out` took them whole, and status 1 with the output's word in its place where it
-/// did not.
+/// did not. A run with no line keeps its end whatever `out` does, since [`written`] makes no
+/// call of `out` for it.
 pub(super) fn printed(lines: &str, ended: Ended, out: &mut dyn Write) -> Ended {
-    match out.write_all(lines.as_bytes()).and_then(|()| out.flush()) {
+    match written(lines, out) {
         Ok(()) => ended,
         Err(error) => (1, Some(format!("a line is not written whole: {error}"))),
     }
 }
 
 /// One attempt at the report of a run behind a stop whose report holds no release, where the
-/// process gives no exit status: `lines`, the run's lines, on `out`, and `said`, the line of
-/// the run's sentence, on `err`. Every byte of both was formed ahead of the call of that
-/// stop. The result of each attempt is dropped and no text is formed here: a write that is
-/// refused changes neither the attempt behind it nor what the caller does next.
+/// process gives no exit status: `lines`, the run's lines, on `out`, as [`written`] writes
+/// them, and `said`, the line of the run's sentence, on `err`. Every byte of both was formed
+/// ahead of the call of that stop. The result of each attempt is dropped and no text is
+/// formed here: a write that is refused changes neither the attempt behind it nor what the
+/// caller does next.
 fn attempted(lines: &str, said: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) {
-    let _ = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
+    let _ = written(lines, out);
     if let Some(said) = said {
         let _ = err.write_all(said.as_bytes()).and_then(|()| err.flush());
     }
@@ -718,7 +729,9 @@ impl Running for Runtime {
 /// installs as the library's `StopRequest::install` does, the starts as [`started`] orders
 /// them around `start`, the run of the order over the client's handle with the children of
 /// `page_command`, the client's stop and, behind it, the run's report: its lines on `out`
-/// and its sentence on `err`, where each other sentence goes as well.
+/// and its sentence on `err`, where each other sentence goes as well. A run with no line
+/// makes no call of `out`, so a refusal keeps its status and its sentence whatever the
+/// output does.
 ///
 /// THE STOP STANDS AHEAD OF THE REPORT: behind a client that started, no byte of the run's
 /// lines or of its sentence is written ahead of the return of that client's stop, so a

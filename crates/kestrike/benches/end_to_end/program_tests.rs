@@ -1953,6 +1953,10 @@ const MISSED: &str =
     "kestrike-end-to-end: the run stopped in read_back at the GET of key 8: miss\n";
 const BEGAN: &str = "statuses load {}\nstatuses steady {}\n";
 
+/// The sentence of a run whose wait finds a peer row and no active session.
+const UNSEEN: &str = "kestrike-end-to-end: no peer row of the handle's counters shows an active \
+                      session inside start_wait_us, so no request was submitted\n";
+
 /// The child of the case below, for a stop that leaves the process no exit status: the
 /// program's body under `load` over [`missing_a_read_back`] in `room`, whose client's stop
 /// ends as `row` names it, `unwinding` by a panic and `unreleased` with a report that holds
@@ -2031,8 +2035,6 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
         left.push((row, ended, took(&out), took(&err)));
         files.push(fs::read(dir.0.join("samples")).unwrap_or_default());
     }
-    let unseen = "kestrike-end-to-end: no peer row of the handle's counters shows an active \
-                  session inside start_wait_us, so no request was submitted\n";
     let digest: String = (Sha256::digest(&files[1]).iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -2040,7 +2042,7 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
     let (stopped, untouched) = (Some(true), (None, String::new()));
     let (ends, said) = (Behind::Ends, |text: &str| (stopped, text.to_owned()));
     let stated = [
-        ("unseen", Some(ends(2)), untouched.clone(), said(unseen)),
+        ("unseen", Some(ends(2)), untouched.clone(), said(UNSEEN)),
         ("closing", Some(ends(0)), said(&closed), untouched),
     ];
     assert_eq!(left, stated);
@@ -2096,6 +2098,48 @@ fn behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_
     let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
     assert_eq!(ended, (Some(3), None), "{}", left("stdout"));
     assert_eq!(left("err"), MISSED);
+}
+
+/// An output that counts the calls made of it and refuses each.
+struct Refusing(usize);
+
+impl io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0 += 1;
+        Err(io::Error::other("refused"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0 += 1;
+        Err(io::Error::other("refused"))
+    }
+}
+
+/// A run with no line makes no call of its output, so a refusal keeps its status and its
+/// sentence whatever the output does. The body of a run whose wait finds no session goes
+/// over an output that counts the calls made of it and refuses each: the run ends at status
+/// 2 with the wait's sentence on the error stream, and the output counts no call.
+///
+/// A body that flushed its output behind a run with no line ends this run at status 1, with
+/// `a line is not written whole: refused` in the place of the wait's sentence.
+#[test]
+fn a_run_with_no_line_makes_no_call_of_its_output() {
+    let dir = scratch("lineless");
+    let (mut out, mut err) = (Refusing(0), Vec::new());
+    let double = serving(&[Some(false)]);
+    let ended = bodied(
+        &dir.0,
+        double,
+        "measure",
+        Stops::Released,
+        &mut out,
+        &mut err,
+    );
+    let said = String::from_utf8(err).expect("the sentence is text");
+    assert_eq!(
+        (ended, &said[..], out.0),
+        (Some(Behind::Ends(2)), UNSEEN, 0)
+    );
 }
 
 /// The ignored arm of the case below, in a process that was started with `SIGCHLD` ignored,
