@@ -12,16 +12,17 @@
 //! `host_form.rs`, which the `mod` line names, holds each call whose form differs between the two trees in this
 //! tree's form, and `host_form.start.rs`, which no `mod` line names, holds the same functions with the same
 //! signatures in the start commit's form. The lay is by hand, beside the one of `io2`'s recipe: it adds this directory
-//! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
+//! without its two ceiling files, and its `mod` line, to the start commit's tree, takes the `mod` lines of `ceiling` and
+//! `ceiling_tests` out of the copy of this file, copies the second form over the first and every other file unchanged.
 //! No `cfg`, feature or environment variable selects a form.
 //!
-//! `ceiling` calls the sibling `io2_ceiling`, which that tree does not hold, so the lay above does not build it. The two
-//! ceiling files are laid there by themselves, on the lay that the doc of `io2_ceiling` states for its own files:
-//! beside the whole `io2` directory of commit `70364d3588b8`, its case files included, and not this tree's later `io2`,
-//! which calls cell items that the start tree lacks, and beside this tree's `io2_ceiling`, each of the two with its
-//! `cell_form.start.rs` copied over its `cell_form.rs`, with the `mod` lines of the three modules and a root of this
-//! one that declares `ceiling` and `ceiling_tests` alone. A build of that lay shows nothing of the lay of the whole
-//! directory.
+//! `ceiling` calls the sibling `io2_ceiling`, which that tree does not hold, so a copy of this file that declares it does
+//! not build there. The two ceiling files are laid there by themselves, on the lay that the doc of `io2_ceiling` states
+//! for its own files: beside the whole `io2` directory of commit `70364d3588b8`, its case files included, and not this
+//! tree's later `io2`, which calls cell items that the start tree lacks, and beside this tree's `io2_ceiling`, each of
+//! the two with its `cell_form.start.rs` copied over its `cell_form.rs`, with the `mod` lines of the three modules and a
+//! root of this one that declares `ceiling` and `ceiling_tests` alone. A build of that lay shows nothing of the lay of
+//! the whole directory.
 //!
 //! The cases of `tenure_tests` run over the simulated rig, and those of `sizing_tests` hold the plan by its figures and
 //! against such a rig. The case of `host_form_tests` and the third of `ceiling_tests` compare two source files each and
