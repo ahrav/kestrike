@@ -1,8 +1,9 @@
 //! A checkpoint whose unit 0 states the eviction hand carries each member's read mark in the member's first row.
 
-use super::capture::CaptureEntry;
+use super::capture::{CaptureEntry, Captured};
 use super::checkpoint::{
     Checkpoint, Cut, SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode_counted, layout, run,
+    stated_version,
 };
 use super::checkpoint_tests::{Fed, SESSION, checkpoint, entries, limits};
 use super::delta::{Cause, Record, identity_of};
@@ -28,7 +29,12 @@ pub(crate) fn encoded(
 ) -> Units {
     let (mut cut, budget) = (Cut::new(), EngineBudget::unlimited());
     for (at, entry) in entries.iter().enumerate() {
-        (cut.push_marked(entry, third(at), &budget)).expect("an unlimited budget");
+        let visited = third(at);
+        let captured = Captured {
+            visited,
+            ..Captured::default()
+        };
+        (cut.push_captured(entry, captured, &budget)).expect("an unlimited budget");
     }
     if let Some(pair) = pair {
         cut.key(pair);
@@ -224,6 +230,51 @@ fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mar
 }
 
 #[test]
+fn a_slot_s_version_is_the_one_its_unit_0_states_and_a_later_or_unread_unit_0_gives_none() {
+    let (entries, pair) = (entries(50), Some(writer()));
+    for write in BOTH {
+        let rows = |stated| encoded(write, checkpoint(5), &entries, stated);
+        let least = if write == BlockWrite::Atomic { 48 } else { 46 };
+        let plan = [(0, least), (0, least), (0, 99 - 2 * least)];
+        let compact =
+            super::compact_unit_tests::compact_slot(write, checkpoint(5), &entries, &plan);
+        for (units, version) in [
+            (rows((None, false)), 0),
+            (compact, 1),
+            (rows((pair, false)), 2),
+            (rows((None, true)), 3),
+            (rows((pair, true)), 3),
+        ] {
+            let load = landed(write, &units);
+            let read = (load.verdict, load.version, stated_version(&units[0]));
+            let expected = (Ok(()), Some(version), Some(version));
+            assert_eq!(read, expected, "{write:?}");
+        }
+        let units = rows((pair, true));
+        let mut fed = Fed::reading_under(
+            write,
+            units.len(),
+            (limits(), units.len() as u32),
+            4,
+            (SESSION, 5),
+        );
+        for (at, unit) in units.iter().enumerate().skip(1) {
+            fed.land(at, &unit[..]);
+        }
+        assert_eq!(fed.finish().version, None, "{write:?}: unit 0 went unread");
+    }
+    let start = layout().1.header_bytes();
+    for (at, byte, version) in [(20, 2, Some(4)), (20, 3, None), (24, 7, None)] {
+        let mut units = encoded(BlockWrite::Atomic, checkpoint(5), &entries, (pair, true));
+        units[0][start + at] = byte;
+        super::checkpoint_tests::reseal(&mut units[0], 0);
+        let load = landed(BlockWrite::Atomic, &units);
+        let read = (load.version, stated_version(&units[0]));
+        assert_eq!(read, (version, version), "byte {at} at {byte}");
+    }
+}
+
+#[test]
 fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_the_cause_later() {
     use super::{LoadCause, LoadRefusal};
     type Change = fn(&mut [u8]);
@@ -231,10 +282,10 @@ fn a_unit_0_that_states_a_form_or_a_part_above_this_build_s_reads_refuses_with_t
     let cases: [(&str, Change, Option<LoadCause>); 6] = [
         ("bit 2 of the parts word", |unit| unit[24] |= 4, later),
         ("bit 63 of the parts word", |unit| unit[31] |= 0x80, later),
-        ("form 2", |unit| unit[20] = 2, later),
+        ("form 3", |unit| unit[20] = 3, later),
         (
-            "form 2 beside another unit count",
-            |unit| (unit[20], unit[16]) = (2, unit[16] + 1),
+            "form 3 beside another unit count",
+            |unit| (unit[20], unit[16]) = (3, unit[16] + 1),
             later,
         ),
         (

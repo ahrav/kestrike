@@ -36,7 +36,8 @@ CONSTANTS
     PeerPutCap, \* live PUT records one peer may hold
     Cores,   \* client board core numbers 1..C, one per namespace attachment
     Leases,  \* leases one GET hands the application
-    Linger   \* clock ticks a retained row answers after its request ended
+    Linger,  \* clock ticks a retained row answers after its request ended
+    GiveUps  \* times the owner may give up the ended GET record of one wire identity
 
 Ops == {"GET", "PUT"}
 Limit == Cardinality(Gens)
@@ -50,7 +51,8 @@ VARIABLES
     wire,      \* each peer's wire slots: mark (watermark, 0 for none), active handle (0 for none), row
     table,     \* each table handle's record: peer, operation, wire slot and generation, ended, unbound, or Free
     tgen,      \* each table handle's generation
-    admits,    \* admissions per epoch, peer, wire slot and generation
+    admits,    \* admissions per epoch, peer, wire slot, generation and operation
+    given,     \* ended GET records given up per epoch, peer, wire slot and generation
     net,       \* frames sent; delivery is repeatable
     counts,    \* saturating counters: refusals, share-pressure refusals and refusals by the global or per-peer PUT cap,
                \* wrong operations, conflicts, UnknownOutcome
@@ -63,8 +65,8 @@ VARIABLES
     leases     \* client GET leases per client handle: board core and generation of the open request, the handle's
                \* live generation, handed leases, open, and the stale leases of one closed request with their core and generation
 
-vars == <<epoch, wire, table, tgen, admits, net, counts, clock, upload, board, leases>>
-ownerVars == <<epoch, wire, table, tgen, admits, counts, clock>>
+vars == <<epoch, wire, table, tgen, admits, given, net, counts, clock, upload, board, leases>>
+ownerVars == <<epoch, wire, table, tgen, admits, given, counts, clock>>
 clientVars == <<upload, board, leases>>
 
 Live == {h \in 1..Table : table[h] # Free}
@@ -78,7 +80,8 @@ Init ==
     /\ epoch = [p \in Peers |-> 1]
     /\ wire = [p \in Peers |-> [s \in Slots |-> [mark |-> 0, active |-> 0, row |-> NoRow]]]
     /\ table = [h \in 1..Table |-> Free] /\ tgen = [h \in 1..Table |-> 1]
-    /\ admits = [e \in Epochs |-> [p \in Peers |-> [s \in Slots |-> [g \in Gens |-> 0]]]]
+    /\ admits = [e \in Epochs |-> [p \in Peers |-> [s \in Slots |-> [g \in Gens |-> [op \in Ops |-> 0]]]]]
+    /\ given = [e \in Epochs |-> [p \in Peers |-> [s \in Slots |-> [g \in Gens |-> 0]]]]
     /\ net = {} /\ counts = [refused |-> 0, pressure |-> 0, capped |-> 0, peercapped |-> 0, wrong |-> 0, conflict |-> 0, unknown |-> 0, expired |-> 0,
                              dropped |-> 0, replays |-> 0, late |-> 0, crossed |-> 0, oldlease |-> 0, stalerel |-> 0, freed |-> 0]
     /\ clock = 0
@@ -108,8 +111,8 @@ Admit(p, s, g, op) ==
         /\ table[h] = Free
         /\ table' = [table EXCEPT ![h] = [peer |-> p, op |-> op, slot |-> s, gen |-> g, ended |-> FALSE, unbound |-> FALSE, tg |-> tgen[h]]]
         /\ wire' = [wire EXCEPT ![p][s] = [mark |-> g, active |-> h, row |-> NoRow]]
-    /\ admits' = [admits EXCEPT ![epoch[p]][p][s][g] = @ + 1]
-    /\ UNCHANGED <<epoch, tgen, net, counts, clock, clientVars>>
+    /\ admits' = [admits EXCEPT ![epoch[p]][p][s][g][op] = @ + 1]
+    /\ UNCHANGED <<epoch, tgen, given, net, counts, clock, clientVars>>
 
 Refuse(p, s, g, op) ==
     /\ ~(Fresh(p, s, g) /\ Admissible(p, op)) /\ counts.refused < 1
@@ -118,7 +121,7 @@ Refuse(p, s, g, op) ==
                   !.capped = @ + (IF Fresh(p, s, g) /\ op = "PUT" /\ Room(p) /\ Cardinality(LivePuts) >= PutCap THEN 1 ELSE 0),
                   !.peercapped = @ + (IF Fresh(p, s, g) /\ op = "PUT" /\ Room(p) /\ Cardinality(LivePuts) < PutCap
                                          /\ Cardinality(HeldPuts(p)) >= PeerPutCap THEN 1 ELSE 0)]
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, net, clock, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, net, clock, clientVars>>
 
 \* A request ends in one step: the row retains its operation under the
 \* request's epoch until Linger ticks pass, and a RESULT goes out. The row
@@ -134,7 +137,7 @@ End(p, s) ==
              /\ table' = [table EXCEPT ![h].ended = TRUE]
              /\ Send([peer |-> p, slot |-> s, gen |-> table[h].gen, op |-> table[h].op,
                       epoch |-> epoch[p], kind |-> "RESULT"])
-    /\ UNCHANGED <<epoch, tgen, admits, counts, clock, clientVars>>
+    /\ UNCHANGED <<epoch, tgen, admits, given, counts, clock, clientVars>>
 
 \* A GET or PUT whose RESULT went out under its session frees its wire slot
 \* while its record drains: the binding clears, the record stays live and
@@ -147,7 +150,36 @@ Unbind(p, s) ==
         /\ table[h].ended
         /\ wire' = [wire EXCEPT ![p][s].active = 0]
         /\ table' = [table EXCEPT ![h].unbound = TRUE]
+    /\ UNCHANGED <<epoch, tgen, admits, given, net, counts, clock, clientVars>>
+
+\* The owner gives up a GET whose answer went out: the binding and the row
+\* clear, the record drains marked unbound, and the watermark falls below the
+\* GET's generation, so its client's repeat routes as fresh and is admitted
+\* again. A PUT and a record that has not ended keep their identity.
+GiveUp(p, s) ==
+    /\ wire[p][s].active # 0 /\ wire[p][s].row # NoRow /\ table[wire[p][s].active].ended
+    /\ LET h == wire[p][s].active IN
+        /\ table[h].op = "GET"
+        /\ given[epoch[p]][p][s][table[h].gen] < GiveUps
+        /\ wire' = [wire EXCEPT ![p][s] = [mark |-> table[h].gen - 1, active |-> 0, row |-> NoRow]]
+        /\ given' = [given EXCEPT ![epoch[p]][p][s][table[h].gen] = @ + 1] /\ table' = [table EXCEPT ![h].unbound = TRUE]
     /\ UNCHANGED <<epoch, tgen, admits, net, counts, clock, clientVars>>
+
+\* A client holds one live request on a wire slot and raises the slot's
+\* generation with each request, so a GET or a PUT BEGIN of a generation
+\* above the slot's watermark shows that the client left the GET the slot
+\* binds. The owner ends that GET with no row and no RESULT and frees its
+\* wire slot while its record drains, marked unbound; the watermark and any
+\* row the GET's own end retained stay, and the fresh generation then meets
+\* admission on a free binding. The rule reads the route alone and compares
+\* no generation of the bound record: behind a replacement a draining record
+\* may carry a generation above the new session's. A bound PUT keeps its
+\* binding, and the fresh generation is refused.
+Supersede(p, s, g) ==
+    /\ g > wire[p][s].mark /\ wire[p][s].active # 0 /\ table[wire[p][s].active].op = "GET"
+    /\ LET h == wire[p][s].active IN
+        /\ wire' = [wire EXCEPT ![p][s].active = 0] /\ table' = [table EXCEPT ![h].ended = TRUE, ![h].unbound = TRUE]
+    /\ UNCHANGED <<epoch, tgen, admits, given, net, counts, clock, clientVars>>
 
 \* Release drops the record once its custody drained. A release names the
 \* handle it frees and a table generation: it acts only on the handle the
@@ -164,7 +196,7 @@ Release(p, s, h, tg) ==
             /\ counts' = [counts EXCEPT !.freed = @ + (IF table[h].tg = tg THEN 0 ELSE 1)]
        ELSE /\ counts.stalerel < 1 /\ counts' = [counts EXCEPT !.stalerel = @ + 1]
             /\ UNCHANGED <<table, tgen, wire>>
-    /\ UNCHANGED <<epoch, admits, net, clock, clientVars>>
+    /\ UNCHANGED <<epoch, admits, given, net, clock, clientVars>>
 
 \* Routing. A frame of the peer's current session epoch at the watermark that
 \* meets another operation's live request or row counts WrongOperation and
@@ -181,7 +213,7 @@ WrongOp ==
     /\ f.kind \in {"RETRY", "RETRY2", "DATA"} /\ f.epoch = epoch[f.peer]
     /\ At(wire[f.peer][f.slot], f.gen) /\ Other(wire[f.peer][f.slot], f.op) /\ counts.wrong < 1
     /\ Count("wrong")
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, net, clock, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, net, clock, clientVars>>
 
 \* A PUT retry at the watermark with no live or draining request of its own
 \* generation: a matching one replays the retained outcome under the row's
@@ -199,13 +231,13 @@ Replay ==
     /\ counts' = [counts EXCEPT !.replays = @ + 1,
                   !.late = @ + (IF w.row.epoch = epoch[f.peer] /\ w.row.expires > clock THEN 0 ELSE 1),
                   !.crossed = @ + (IF w.row.op = f.op THEN 0 ELSE 1)]
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, clock, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, clock, clientVars>>
 
 Conflict ==
     \E f \in net : LET w == wire[f.peer][f.slot] IN
     /\ Answers(f, w) /\ f.kind = "RETRY2" /\ At(w, f.gen) /\ Current(w, f.peer) /\ counts.conflict < 1
     /\ Count("conflict")
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, net, clock, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, net, clock, clientVars>>
 
 UnknownAnswer ==
     \E f \in net : LET w == wire[f.peer][f.slot] IN
@@ -214,7 +246,7 @@ UnknownAnswer ==
     /\ Send([f EXCEPT !.kind = "UNKNOWN"])
     /\ counts' = [counts EXCEPT !.unknown = @ + 1,
                   !.expired = @ + (IF At(w, f.gen) /\ w.row # NoRow /\ w.row.op = f.op /\ w.row.expires <= clock THEN 1 ELSE 0)]
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, clock, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, clock, clientVars>>
 
 \* Stale DATA: a frame of an older generation reaches no request and counts
 \* as dropped.
@@ -223,7 +255,7 @@ Stale ==
     /\ f.kind = "DATA" /\ f.op = "PUT"
     /\ f.gen < wire[f.peer][f.slot].mark /\ f.epoch = epoch[f.peer] /\ counts.dropped < 1
     /\ Count("dropped")
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, net, clock, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, net, clock, clientVars>>
 
 \* The clock runs to Linger + 1 and on while any retained row is current, so
 \* every row reaches its expiry. Rows come only from admissions, at most
@@ -233,7 +265,7 @@ ClockBound == Linger + 1 + Linger * Cardinality(Epochs) * Cardinality(Peers) * C
 Tick ==
     /\ clock < Linger + 1 \/ \E p \in Peers, s \in Slots : wire[p][s].row.expires > clock
     /\ clock' = clock + 1
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, net, counts, clientVars>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, net, counts, clientVars>>
 
 \* Session replacement retires the peer: watermarks and rows clear, live
 \* bindings and their charges stay until each request drains and releases.
@@ -241,14 +273,14 @@ Replace(p) ==
     /\ epoch[p] < Cardinality(Epochs)
     /\ epoch' = [epoch EXCEPT ![p] = @ + 1]
     /\ wire' = [wire EXCEPT ![p] = [s \in Slots |-> [mark |-> 0, active |-> wire[p][s].active, row |-> NoRow]]]
-    /\ UNCHANGED <<table, tgen, admits, net, counts, clock, clientVars>>
+    /\ UNCHANGED <<table, tgen, admits, given, net, counts, clock, clientVars>>
 
 -----------------------------------------------------------------------------
 \* The client's PUT. It names the owner's admitted identity, sends retries
 \* with its shape or another, and keeps an outcome a matching RESULT or
 \* UNKNOWN decides; a RESULT resolves Unknown while the upload is held.
 UBegin(p, s, g) ==
-    /\ Upload /\ upload.peer = 0 /\ admits[epoch[p]][p][s][g] > 0
+    /\ Upload /\ upload.peer = 0 /\ \E op \in Ops : admits[epoch[p]][p][s][g][op] > 0
     /\ upload' = [upload EXCEPT !.peer = p, !.slot = s, !.gen = g, !.epoch = epoch[p]]
     /\ UNCHANGED <<ownerVars, net, board, leases>>
 
@@ -332,7 +364,7 @@ CReturnStale(h) ==
     /\ leases' = [leases EXCEPT ![h].stale = @ - 1]
     /\ IF Credits(h) THEN UNCHANGED board ELSE board' = [board EXCEPT !.orphans = @ - 1]
     /\ counts' = [counts EXCEPT !.oldlease = @ + (IF leases[h].score < board.core /\ counts.oldlease < 1 THEN 1 ELSE 0)]
-    /\ UNCHANGED <<epoch, wire, table, tgen, admits, clock, net, upload>>
+    /\ UNCHANGED <<epoch, wire, table, tgen, admits, given, clock, net, upload>>
 
 CClose(h) ==
     /\ leases[h].open /\ leases[h].stale = 0
@@ -367,9 +399,11 @@ Done ==
 
 Next ==
     \/ \E p \in Peers, s \in Slots, g \in Gens, op \in Ops : Admit(p, s, g, op) \/ Refuse(p, s, g, op)
-    \/ \E p \in Peers, s \in Slots : End(p, s) \/ Unbind(p, s)
-    \* A handle's generation grows once per release, at most Limit + 1 times at the shipped bounds.
-    \/ \E p \in Peers, s \in Slots, h \in 1..Table, tg \in 1..(Limit + 1) : Release(p, s, h, tg)
+    \/ \E p \in Peers, s \in Slots : End(p, s) \/ Unbind(p, s) \/ GiveUp(p, s)
+    \/ \E p \in Peers, s \in Slots, g \in Gens : Supersede(p, s, g)
+    \* A handle's generation grows once per release, at most Limit + 1 times at the shipped bounds and once more for
+    \* each give-up.
+    \/ \E p \in Peers, s \in Slots, h \in 1..Table, tg \in 1..((Limit + 1) * (1 + GiveUps)) : Release(p, s, h, tg)
     \/ WrongOp \/ Replay \/ Conflict \/ UnknownAnswer \/ Stale \/ UReply
     \/ \E p \in Peers : Replace(p)
     \/ \E p \in Peers, s \in Slots, g \in Gens : UBegin(p, s, g)
@@ -405,9 +439,12 @@ OneBindingPerHandle ==
         wire[p][s].active # 0 /\ wire[p][s].active = wire[q][t].active => p = q /\ s = t
     /\ \A h \in Live : (Bound(h) <=> ~table[h].unbound) /\ (table[h].unbound => table[h].ended)
 
-\* Each wire identity admits at most once per session, so a replay never
-\* admits a second request.
-OneAdmission == \A e \in Epochs, p \in Peers, s \in Slots, g \in Gens : admits[e][p][s][g] <= 1
+\* Each PUT's wire identity admits at most once per session, and a GET's
+\* again only behind the give-up of its own ended record.
+OneAdmission ==
+    \A e \in Epochs, p \in Peers, s \in Slots, g \in Gens :
+        /\ admits[e][p][s][g]["PUT"] <= 1
+        /\ admits[e][p][s][g]["GET"] <= 1 + given[e][p][s][g]
 
 \* The shared capacity holds across operations, and PUT records, ended ones
 \* included, stay within the global and per-peer PUT caps.
@@ -422,7 +459,7 @@ Headroom == Cardinality(LivePuts) < Table /\ \A p \in Peers : Cardinality(HeldPu
 
 \* A RESULT in flight names an identity the owner admitted under that epoch,
 \* and the client's Published needs a RESULT under its exact identity and epoch.
-ResultHasAdmission == \A f \in net : f.kind = "RESULT" => admits[f.epoch][f.peer][f.slot][f.gen] = 1
+ResultHasAdmission == \A f \in net : f.kind = "RESULT" => admits[f.epoch][f.peer][f.slot][f.gen][f.op] > 0
 PublishedNeedsResult ==
     upload.outcome = "Published" =>
         /\ upload.by = upload.gen /\ upload.bye = upload.epoch

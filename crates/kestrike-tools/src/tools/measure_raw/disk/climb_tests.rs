@@ -53,9 +53,13 @@ fn queues_of_one_half_end_the_climb_only_behind_two_doublings_that_raise_nothing
 }
 
 fn drawn(rates: &[u64]) -> (Bound, Vec<(u64, u64)>, usize) {
+    drawn_on(2, rates)
+}
+
+fn drawn_on(queues_max: u64, rates: &[u64]) -> (Bound, Vec<(u64, u64)>, usize) {
     let (mut left, mut rungs) = (rates.iter(), Vec::new());
     let bound = climbed(
-        2,
+        queues_max,
         |_, _| true,
         |_, _| true,
         |depth, queues| {
@@ -143,6 +147,72 @@ fn a_list_of_both_halves_ends_no_climb_on_one_of_them() {
 }
 
 #[test]
+fn a_list_of_both_halves_ends_no_climb_with_a_further_queue_out_of_reach() {
+    let mut rungs = Vec::new();
+    let pair = |depth: u64, queues: u64| 9_500 * depth.min(2) * queues.min(2);
+    let ninth = |from: u64, to: u64| (from < 2 && to >= 2) || to > 8;
+    let bound = climbed(9, ninth, ninth, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok::<_, ()>(pair(depth, queues))
+    });
+    assert_eq!(bound, Ok(Bound::Unsettled("processors")));
+    assert_eq!(rungs[3..], [(2, 2), (4, 2), (2, 4), (2, 8)]);
+}
+
+#[test]
+fn a_doubling_that_rises_over_the_one_ahead_of_it_ends_no_climb_on_both_halves() {
+    let mut rungs = Vec::new();
+    let dips = |queues: u64| [1_000, 800, 1_000][u64::ilog2(queues) as usize];
+    let adds = |from: u64, to: u64| from < 3 && to > 2;
+    let bound = climbed(4, adds, adds, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok::<_, ()>(dips(queues))
+    });
+    assert_eq!(bound, Ok(Bound::Unsettled("processors")));
+    assert_eq!(rungs, [(1, 1), (2, 1), (1, 2), (1, 4)]);
+}
+
+const DIPS: [u64; 5] = [1_000, 800, 1_000, 1_000, 1_000];
+
+/// `map[i]` is the device queue of processor `i`, and `DIPS[n]` the rate at `2^n` queues.
+fn dipped(map: &[u64], listed: u64) -> (Result<Bound, ()>, Vec<(u64, u64)>) {
+    let used = |count: u64| {
+        let used = map[..count as usize].iter().copied();
+        used.collect::<std::collections::BTreeSet<u64>>()
+    };
+    let adds = |from: u64, to: u64| used(to).len() > used(from).len();
+    let whole = |from: u64, to: u64| used(to).contains(&1) && adds(from, to);
+    let mut rungs = Vec::new();
+    let bound = climbed(listed, whole, adds, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok(DIPS[u64::ilog2(queues) as usize])
+    });
+    (bound, rungs)
+}
+
+#[test]
+fn a_doubling_that_adds_no_queue_over_the_one_ahead_of_it_ends_no_climb_on_both_halves() {
+    let map = [[0, 0, 1, 1, 1, 1, 1, 1], [2; 8]].concat();
+    let tried = [(1, 1), (2, 1), (1, 2), (1, 4), (1, 8)];
+    let short = (Ok(Bound::Unsettled("processors")), tried.to_vec());
+    let behind = "queue 2 stands behind the last doubling";
+    assert_eq!(dipped(&map, 9), short, "{behind}");
+    let whole_list = [&tried[..], &[(1, 16), (1, 1)]].concat();
+    assert_eq!(dipped(&map, 16), (Ok(Bound::Drive), whole_list));
+}
+
+#[test]
+fn two_flat_doublings_behind_a_dip_end_a_climb_that_tried_every_queue_of_its_list() {
+    let map = [[0; 2].as_slice(), &[1; 14]].concat();
+    let tried = [(1, 1), (2, 1), (1, 2), (1, 4), (1, 8)];
+    let short = (Ok(Bound::Unsettled("processors")), tried.to_vec());
+    let one = "one flat doubling behind the dip";
+    assert_eq!(dipped(&map, 8), short, "{one}");
+    let both = [&tried[..], &[(1, 16), (1, 1)]].concat();
+    assert_eq!(dipped(&map, 16), (Ok(Bound::Drive), both));
+}
+
+#[test]
 fn a_list_of_one_half_tries_its_further_queue_ahead_of_its_end() {
     let mut rungs = Vec::new();
     let queue = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues > 4 { 2 } else { 1 };
@@ -196,6 +266,31 @@ fn two_repeats_leave_a_climb_its_step_to_half_the_greatest_depth() {
     });
     assert_eq!(bound, Bound::Drive);
     assert_eq!(rungs.last(), Some(&(128, 1)));
+}
+
+#[test]
+fn the_step_to_half_the_greatest_depth_runs_once_for_each_count_of_queues() {
+    let deeper = (0..=8).map(|double| 100_u64 << double);
+    let behind = [
+        25_600, 25_600, 25_600, 26_200, 25_600, 25_600, 25_600, 25_600, 25_600, 25_600,
+    ];
+    let rates: Vec<u64> = deeper.chain(behind).collect();
+    let (bound, rungs, left) = drawn_on(4, &rates);
+    assert_eq!((bound, left), (Bound::Drive, 0));
+    let ends = [
+        (256, 1),
+        (256, 2),
+        (256, 1),
+        (128, 1),
+        (256, 1),
+        (256, 2),
+        (256, 1),
+        (128, 2),
+        (256, 2),
+        (128, 4),
+        (128, 2),
+    ];
+    assert_eq!(rungs[8..], ends);
 }
 
 #[test]

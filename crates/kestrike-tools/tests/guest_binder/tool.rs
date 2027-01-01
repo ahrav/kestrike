@@ -145,6 +145,7 @@ fn run(scratch: &Stage, qemu: &str, kernel: &Path) -> (std::process::Output, Pat
         .env("GITHUB_RUN_ATTEMPT", "2")
         .env("FAKE_STATE", &state)
         .env("FAKE_GUEST", "pass")
+        .env("FAKE_NAMESPACE_CASE", super::LATER_CASE)
         .env("FAKE_TEST", TEST)
         .stdin(Stdio::null());
     (bounded(command, LIMIT), artifacts)

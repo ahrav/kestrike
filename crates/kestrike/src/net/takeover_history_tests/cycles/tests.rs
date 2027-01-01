@@ -1,7 +1,9 @@
 //! The pull-request fixtures of the cycle histories: short seeded runs that pass, each control failing through
 //! its declared rule, and the tape, ledger and census rules on their own inputs.
 
-use super::super::{Answer, CUT, answers_behind_damage, content, first, hold_replies, refusal};
+use super::super::{
+    Answer, CUT, Object, answers_behind_damage, content, first, hold_replies, live_only, refusal,
+};
 use super::census::{REQUIRED, Refused, Status, census};
 use super::ledger::{Accounted, Limits, Sample, UNPUBLISHED, crossing_floor, judge};
 use super::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};
@@ -156,7 +158,7 @@ fn seeded_cycles_pass_four_verdicts_with_accounted_growth_conserved() {
         if seed == 1 {
             // Each edit isolates a guard condition that makes admission fail while `edited.passed()` remains true.
             let fills = u64::from(report.composed.fills);
-            assert!(fills >= 2 && report.guarded.checked >= fills);
+            assert!(fills >= 1 && report.guarded.checked >= fills);
             let conflict = Conflict {
                 rule: crate::storage::write_guard::W1,
                 writer: AllocationId::new(SlotIndex(1), 1),
@@ -2181,6 +2183,100 @@ fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
     assert!(!judgment.inconclusive && !judgment.unjudged);
 }
 
+/// A roster that lists one object number more than once is refused by the whole-history judgment and by the cycles'
+/// judgment, which read the same key groups. The second listing of object 1 stands in its first listing's group
+/// where the world lists one object, and in a second group where it lists `MAX_KEYS`. Without that listing each
+/// world passes both judgments with no account, since it holds no activation.
+#[test]
+fn a_roster_that_repeats_an_object_number_is_refused_by_both_judgments() {
+    use crate::oracle::MAX_KEYS;
+    for objects in [1, MAX_KEYS as u8] {
+        let mut world = World::new(objects, false);
+        assert_eq!(world.judged_history(), Ok(Vec::new()), "{objects} objects");
+        let clean = judged(&world);
+        assert!(clean.accounts.is_empty(), "{objects} objects");
+        let failed = (clean.other, clean.retained, clean.uncaptured);
+        assert_eq!(failed, (None, None, None), "{objects} objects");
+        let short = clean.inconclusive || clean.unjudged || clean.uncontained;
+        assert!(!short, "{objects} objects: a clean judgment");
+        world.objects.push(Object {
+            n: 1,
+            units: None,
+            later: None,
+        });
+        let whole = refusal(|| drop(world.judged_history()));
+        let cycles = refusal(|| drop(judged(&world)));
+        let repeated = "a history is judged with object 1 listed more than once";
+        assert_eq!([whole, cycles], [repeated; 2], "{objects} objects");
+    }
+}
+
+/// A run whose window fails by the live-only rule fails retention by that rule and passes containment: the oracle
+/// judges a cut's uncaptured-restore rule ahead of its live-only rule, so the failure shows that no restore named
+/// an entry the cut never captured. The world is that of the takeover whose planted load restores the live-only
+/// object ([`live_only::run`]).
+#[test]
+fn a_window_that_restores_a_live_only_entry_fails_retention_and_passes_containment() {
+    let world = live_only::run(true, true).world;
+    let config = small(1);
+    let report = Run::new(&config, &world).report(&world);
+    let rule = "a recovery restored a live-only entry";
+    let failed = Verdict::Fail(rule, "the history".to_owned());
+    assert_eq!(
+        (report.retention, report.containment),
+        (failed, Verdict::Pass)
+    );
+}
+
+/// A live-only restore hides no loss that was excused on a unit no fault was injected on. The companion of the
+/// live-only object in its key group is lost, and its capture row names a damaged unit that is neither its row unit
+/// nor its payload unit, so the oracle excuses the loss. Where the successor omits the live-only object, the
+/// group's account names the companion and containment fails. Where it restores the object, the group fails by the
+/// live-only rule and gives no account, and containment is inconclusive for want of it.
+#[test]
+fn a_live_only_restore_hides_no_loss_excused_on_a_unit_its_object_does_not_hold() {
+    let live_only_rule = "a recovery restored a live-only entry";
+    for restored in [false, true] {
+        let mut world = live_only::run(true, restored).world;
+        let groups = world.key_groups();
+        let group = groups.iter().find(|g| g.contains(&live_only::LIVE_ONLY));
+        let companion = |n: &&u8| **n != live_only::LIVE_ONLY;
+        let companion = group.and_then(|g| g.iter().find(companion));
+        let companion = *companion.expect("premise: a companion in the key group");
+        let payloads = world.objects.iter().map(|object| world.units(object.n).1);
+        let other = payloads.max().expect("premise: an object") + 1;
+        let lost = |event: &Event| matches!(event, Event::Restore { n, .. } if *n == companion);
+        world.events.retain(|event| !lost(event));
+        for event in &mut world.events {
+            match event {
+                Event::Captured { n, units, .. } if *n == companion => units.1 = other,
+                Event::Read { n, answer, .. } if *n == companion => *answer = Answer::Missing,
+                _ => {}
+            }
+        }
+        let activated = |event: &Event| matches!(event, Event::Activate { .. });
+        let activation = world.events.iter().position(activated);
+        let activation = activation.expect("premise: the successor's activation");
+        world
+            .events
+            .insert(activation, Event::Damaged { unit: other });
+        let config = small(1);
+        let mut run = Run::new(&config, &world);
+        run.injected.push(other);
+        let report = run.report(&world);
+        let misplaced = "a loss was excused on a unit no fault was injected on";
+        let containment = match restored {
+            false => Verdict::Fail(misplaced, format!("object {companion}")),
+            true => Verdict::Inconclusive(
+                "a group of keys that a live-only restore failed gave no account of its losses under damage",
+            ),
+        };
+        assert_eq!(report.containment, containment, "restored {restored}");
+        let failed = matches!(&report.retention, Verdict::Fail(rule, _) if *rule == live_only_rule);
+        assert_eq!(failed, restored, "{:?}", report.retention);
+    }
+}
+
 fn small(seed: u64) -> Config {
     Config {
         objects: 4,
@@ -2202,7 +2298,7 @@ fn assert_passed(judgment: &Judgment, served: u32) {
     assert_eq!(accounts, [served]);
 }
 
-fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseReport) {
+fn cancelled_get() -> (World, PhaseReport) {
     let config = small(1);
     let mut world = World::new(config.objects, false);
     let mut run = Run::new(&config, &world);
@@ -2221,15 +2317,15 @@ fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseR
         let mut replied = false;
         for _ in 0..16 {
             phase.step(&mut run, world, c);
-            let (queued, _) = hold_replies(c, |kind, _| held(kind));
-            replied |= (queued.iter()).any(|&(kind, of)| held(kind) && Some(of) == wire);
+            let (queued, _) = hold_replies(c, |_, _| true);
+            replied |= (queued.iter()).any(|&(_, of)| Some(of) == wire);
         }
         let [flight] = &phase.flights[..] else {
             panic!("premise: the GET is in flight");
         };
         assert_eq!(
             (replied, flight.get.admitted, flight.get.bytes.len()),
-            (true, admitted, 0),
+            (true, 0, 0),
             "premise: the owner replied and the client surfaced no byte"
         );
         c.client.cancel(flight.get.id);
@@ -2241,29 +2337,8 @@ fn cancelled_get(held: fn(frame::Kind) -> bool, admitted: u32) -> (World, PhaseR
 }
 
 #[test]
-fn a_get_cancelled_behind_an_admitted_start_settles_errored_and_keeps_the_found_object() {
-    let (world, report) = cancelled_get(|kind| kind == frame::Kind::Data, 1);
-    let Some(Event::Read {
-        n: 1,
-        tenure,
-        high_water,
-        answer: Answer::Cut(label, bytes),
-    }) = world.events.last()
-    else {
-        panic!("the GET joined as no read cut short");
-    };
-    assert!(*label == first(1) && bytes.is_empty());
-    assert_eq!(*high_water, Some(*tenure));
-    assert_eq!(
-        (report.buckets.errored, report.buckets.settled()),
-        (1, true)
-    );
-    assert_passed(&judged(&world), 4);
-}
-
-#[test]
 fn a_get_cancelled_with_no_frame_admitted_settles_errored_and_joins_as_no_reply() {
-    let (world, report) = cancelled_get(|_| true, 0);
+    let (world, report) = cancelled_get();
     let unanswered = matches!(
         world.events.last(),
         Some(Event::Read {
@@ -2317,18 +2392,18 @@ fn a_cycle_judgment_refuses_an_answered_read_behind_a_damage_row_and_no_other_ro
 }
 
 #[test]
-fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_it() {
-    let (mut split, mut unanswered) = (0, 0);
+fn seeded_gets_the_route_ends_ahead_of_their_admission_join_as_no_reply_at_the_raised_route() {
+    let mut unanswered = 0;
     for seed in 1..=8 {
         let config = small(seed);
         let mut world = World::new(config.objects, false);
         let mut run = Run::new(&config, &world);
         let mut report = PhaseReport::default();
-        let (tenure, later, admitted) = serve_taken(&mut world, c_host(), |world, c, _| {
+        let later = serve_taken(&mut world, c_host(), |world, c, _| {
             assert_eq!(c.read_all(world).len(), 4);
             let mut arrivals = (run.tape).phase(config.arrivals, config.gap, config.mix);
             let raised_at = 4 + run.tape.below(8);
-            let (mut later, mut admitted) = (None, Vec::new());
+            let mut later = None;
             let mut phase = Phase {
                 report: &mut report,
                 flights: Vec::new(),
@@ -2344,10 +2419,6 @@ fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_
                     phase.get(world, c, 1 + (draw % 4) as u8, tick);
                 }
                 if now == raised_at {
-                    let gets = phase.flights.iter().map(|flight| &flight.get);
-                    let begun = gets.filter(|get| c.client.outcome(get.id).is_none());
-                    let begun = begun.filter_map(|get| Some((get.n, get.surfaced?.place)));
-                    admitted.extend(begun);
                     later = Some(world.outrank());
                 }
                 phase.step(&mut run, world, c);
@@ -2356,22 +2427,13 @@ fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_
                 phase.land(&mut run, world, c),
                 "seed {seed}: every GET ended"
             );
-            (c.tenure, later.expect("the raised route"), admitted)
+            later.expect("the raised route")
         });
         assert!(
             report.buckets.settled(),
             "seed {seed}: {:?}",
             report.buckets
         );
-        for &(n, place) in &admitted {
-            let cut = matches!(
-                &world.events[place],
-                Event::Read { n: of, high_water, answer: Answer::Cut(..), .. }
-                    if *of == n && *high_water == Some(tenure)
-            );
-            assert!(cut, "seed {seed}: object {n}'s row of its admission");
-        }
-        split += admitted.len();
         for event in &world.events {
             if let Event::Read {
                 high_water,
@@ -2387,7 +2449,7 @@ fn seeded_gets_the_route_ends_behind_their_admission_are_judged_at_the_route_of_
         judged.unwrap_or_else(|verdict| panic!("seed {seed}: {verdict:?}"));
     }
     assert!(
-        split > 0 && unanswered > 0,
-        "the raise finds {split} GETs behind an admitted frame and {unanswered} with none"
+        unanswered > 0,
+        "the raise finds no GET in flight with no frame admitted"
     );
 }

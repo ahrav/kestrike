@@ -3,7 +3,7 @@
 //! A driver reports status exactly as the device produced it; classification happens once, here, so no driver can call a short transfer a success.
 //! A successful write status records the device's acknowledgement of the transfer. The only route from a completion to a durability fact is a [`PersistenceProfile`](super::PersistenceProfile) derived for the attached device: under it, persistence evidence for a write must be an explicit event recorded after the write's completion is delivered and before the write's object is published, and after the event of each write it depends on.
 
-use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
+use super::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 
 /// A completion's status exactly as the device wrote it.
 ///
@@ -15,6 +15,8 @@ pub enum DeviceStatus {
     Nvme(u16),
     /// A kernel I/O result: bytes transferred when non-negative, a negated `errno` otherwise.
     Kernel(i32),
+    /// The device accepted only a prefix of a command's parts, and every part of that prefix finished.
+    Unsent,
 }
 
 /// What a completion means for its command.
@@ -36,7 +38,7 @@ impl DeviceStatus {
     pub fn generic_code(self) -> Option<u16> {
         match self {
             Self::Nvme(raw) if raw & 0x0E00 == 0 => Some((raw >> 1) & 255),
-            Self::Nvme(_) | Self::Kernel(_) => None,
+            Self::Nvme(_) | Self::Kernel(_) | Self::Unsent => None,
         }
     }
 
@@ -53,6 +55,13 @@ impl DeviceStatus {
         matches!(self, Self::Nvme(raw) if raw & NVME_STATUS_MASK == (2 << 9) | (0x81 << 1))
     }
 
+    /// The driver treats Invalid Log Page (command-specific 0x09) and Invalid Field in Command (generic 0x02) as log page refusals.
+    pub(crate) fn refuses_log_page(self) -> bool {
+        const INVALID_LOG_PAGE: u16 = (1 << 9) | (0x09 << 1);
+        const INVALID_FIELD: u16 = 0x02 << 1;
+        matches!(self, Self::Nvme(raw) if matches!(raw & NVME_STATUS_MASK, INVALID_LOG_PAGE | INVALID_FIELD))
+    }
+
     /// Classifies a completion for a command that requested `requested` bytes.
     /// NVMe succeeds only when status code and status code type are both zero, and has no partial success.
     /// A kernel result succeeds only when it equals `requested`; a smaller non-negative result is `Short`; a negative or larger one is `Failed`.
@@ -60,7 +69,7 @@ impl DeviceStatus {
     pub fn classify(self, requested: u32) -> Classification {
         match self {
             Self::Nvme(raw) if raw & NVME_STATUS_MASK == 0 => Classification::Success,
-            Self::Nvme(_) => Classification::Failed,
+            Self::Nvme(_) | Self::Unsent => Classification::Failed,
             Self::Kernel(result) => match u32::try_from(result) {
                 Ok(done) if done == requested => Classification::Success,
                 Ok(transferred) if transferred < requested => Classification::Short { transferred },

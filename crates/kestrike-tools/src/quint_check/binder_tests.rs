@@ -207,7 +207,7 @@ fn every_case_builds_its_inputs_and_argv_and_each_declared_edit_changes_the_mode
         edited += usize::from(!f.mutations.is_empty());
         argv(&case, (f.command == Command::Tlc).then_some(7));
     }
-    assert_eq!(edited, 10);
+    assert_eq!(edited, 15);
 }
 
 #[test]
@@ -219,14 +219,15 @@ fn the_reach_tables_and_the_campaign_name_every_action_and_outcome_of_the_model(
         .filter_map(|rest| rest.split(['(', ' ', ':']).next())
         .filter(|name| !["init", "commit", "step"].contains(name))
         .collect();
-    assert_eq!(declared, ACTIONS);
+    assert_eq!(declared, [&ACTIONS[..], &BOOT_ACTIONS[..]].concat());
     let literals: std::collections::BTreeSet<&str> = model
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(|line| line.split('"').skip(1).step_by(2))
-        .filter(|text| !text.is_empty() && *text != "init" && !ACTIONS.contains(text))
+        .filter(|text| !text.is_empty() && *text != "init" && !declared.contains(text))
         .collect();
-    assert_eq!(literals, OUTCOMES.into_iter().collect());
+    let outcomes = OUTCOMES.into_iter().chain(BOOT_OUTCOMES);
+    assert_eq!(literals, outcomes.collect());
     let taken: std::collections::BTreeSet<String> = campaign()
         .iter()
         .filter_map(|action| action.split('(').next())

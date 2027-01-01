@@ -788,9 +788,10 @@ fn a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserv
 #[test]
 fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeover_s_bound() {
     use super::takeover_fence::{FRESH_US, nominated_tick};
-    for (settle_s, takeover_s) in [(300, 960), (600, 1_860)] {
+    for (settle_s, takeover_s, late_ticks) in [(300, 960, 0), (600, 1_860, 0), (600, 1_860, 2)] {
         let mut config = super::config::config_of(8);
         config.detach_settle_us = settle_s * S;
+        config.standby_target_us = 601 * S;
         let (mut cell, standby) = protected_under(6, config.validate().unwrap());
         let refusals = [AttachFault::Refuse; 2048];
         cell.fixture.world.faults.attach.extend(refusals);
@@ -800,6 +801,9 @@ fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeo
         let past = failed + takeover_s / 10 + 1;
         let mut reserved = None;
         for tick in 0..=past + 12 {
+            if tick == past {
+                cell.now_us += late_ticks * 10 * S;
+            }
             let (survey, _) = nominated_tick(&mut cell, standby, FRESH_US);
             let verdict = super::takeover_fence::verdict_of(&survey, owner);
             assert_eq!(verdict, HostEvidence::Live, "{settle_s} s: tick {tick}");

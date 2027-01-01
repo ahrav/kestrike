@@ -1,4 +1,4 @@
-//! One acquired anonymous mapping: its original base, its full extent and
+//! One acquired mapping: its original base, its full extent and
 //! whether the kernel still holds it.
 //!
 //! A [`Mapping`] is released through the platform exactly once. Release moves
@@ -57,7 +57,8 @@ pub(crate) struct Mapping {
 
 impl Mapping {
     /// Takes ownership of `len` bytes at `base` as returned by
-    /// [`Platform::map_inaccessible`] or [`Platform::map_hugepages`].
+    /// [`Platform::map_inaccessible`], [`Platform::map_hugepages`] or
+    /// [`Platform::map_held_hugepages`].
     pub(crate) fn owned(region: Region, base: NonNull<u8>, len: usize) -> Self {
         Self {
             region,

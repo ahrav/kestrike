@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i1-ebs-record-of-another-identity-exposes-nothing",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i1-ebs-record-of-another-identity-exposes-nothing",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::volume::read_tests::stale_attempt_over_named_unit_misses"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/read_tests.rs": "49048690545ae375154289e2213cf684529b2a886bb1b0e9af9d143a6449ea8d"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::read_tests::stale_attempt_over_named_unit_misses ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:58:01Z",
+    "seconds": 22.652,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}

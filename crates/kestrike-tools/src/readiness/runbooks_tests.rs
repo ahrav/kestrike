@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{check_alarms, check_runbooks, entry_digest, monitors, runbooks_with};
+use super::{
+    check_alarms, check_runbooks, entry_digest, monitors, reasons, runbooks_with, unstaged,
+};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
@@ -1447,4 +1449,84 @@ fn an_action_source_over_the_input_limit_is_refused_before_its_read() {
             .contains(&Text::from(format!("{INPUT_LIMIT}").as_str())),
         "{refusal:?}"
     );
+}
+
+fn parsed(text: &str) -> Value {
+    crate::json::parse(text).unwrap_or_else(|why| panic!("{text}: {why:?}"))
+}
+
+#[test]
+fn a_game_day_rung_counts_only_beside_a_free_package_that_injects_a_fault_and_lists_the_runbook() {
+    let rows = rows();
+    let mut ctx = context(
+        named(&rows, "no catalog bytes give none"),
+        Path::new(NO_ROOT),
+    );
+    let both = r#"["tabletop", "game-day"]"#;
+    let cases = [
+        ("VERIFIED", both, "causal", "[]", "RB-a", 0),
+        ("VERIFIED", both, "rehearsal", "[]", "RB-a", 0),
+        ("VERIFIED", both, "tabletop", "[]", "RB-a", 1),
+        (
+            "VERIFIED",
+            both,
+            "causal",
+            r#"["budget x is null"]"#,
+            "RB-a",
+            1,
+        ),
+        ("VERIFIED", both, "causal", "[]", "RB-b", 1),
+        ("VERIFIED WITH LIMITATIONS", both, "causal", "[]", "RB-b", 1),
+        ("STALE", both, "causal", "[]", "RB-b", 0),
+        ("VERIFIED", r#"["tabletop"]"#, "causal", "[]", "RB-b", 0),
+    ];
+    for (status, rungs, mode, blocked, listed, count) in cases {
+        let index = format!(
+            r#"{{"index": "failover-runbooks", "version": 2, "sections": [],
+                "entries": [{{"id": "RB-a", "rungs": {rungs}}}]}}"#
+        );
+        ctx.files = vec![("runbooks_sha256", Some(index.into_bytes()))];
+        let of = |text: String| match parsed(&text) {
+            Value::Object(object) => object,
+            other => panic!("{other:?}"),
+        };
+        ctx.packages = Some(of(format!(r#"{{"GD-1": {{"runbooks": ["{listed}"]}}}}"#)));
+        let statuses = of(format!(r#"{{"RB-a": "{status}"}}"#));
+        let gamedays = of(format!(
+            r#"{{"GD-1": {{"mode": "{mode}", "blocked": {blocked}}}}}"#
+        ));
+        let found = unstaged(&ctx, &statuses, &gamedays).expect("the documents read");
+        let case = (status, rungs, mode, blocked, listed);
+        assert_eq!(found.len(), count, "{case:?}: {found:?}");
+        ctx.packages = None;
+        let absent = unstaged(&ctx, &statuses, &Object::new()).expect("the documents read");
+        let climbed = status != "STALE" && rungs == both;
+        assert_eq!(absent.len(), usize::from(climbed), "{case:?}: {absent:?}");
+    }
+}
+
+#[test]
+fn a_live_rung_over_a_step_that_names_no_command_keeps_the_gate_open() {
+    let unnamed = "### Step 1: x\n\n- **Action:** `TBD - BLOCKS EXECUTION`. The act is `retire`.\n";
+    let behind = "### Step 1: x\n\n- **Action:** stop it: `TBD - BLOCKS EXECUTION` (no unit).\n";
+    let named = "### Step 1: x\n\n- **Action:** run `true`. Its log's read is\n  `TBD - BLOCKS EXECUTION`.\n";
+    let live = r#"["tabletop", "isolated-live"]"#;
+    let cases = [
+        ("VERIFIED", live, unnamed, 1),
+        ("VERIFIED", live, behind, 1),
+        ("VERIFIED", r#"["tabletop", "game-day"]"#, unnamed, 1),
+        ("VERIFIED", r#"["tabletop"]"#, unnamed, 0),
+        ("VERIFIED", live, named, 0),
+    ];
+    for (status, rungs, page, count) in cases {
+        let entry = parsed(&format!(
+            r#"{{"id": "RB-a", "file": "a.md", "status": "{status}", "rungs": {rungs}, "limitations": []}}"#
+        ));
+        let pages = BTreeMap::from([(Text::from("a.md"), page.to_owned())]);
+        let found = reasons(&[(&entry, None)], &BTreeMap::new(), &pages).expect("the entry reads");
+        assert_eq!(found.len(), count, "{status} {rungs}: {found:?}");
+        let stale = [(&entry, Some(Text::from("stale")))];
+        let stale = reasons(&stale, &BTreeMap::new(), &pages).expect("the entry reads");
+        assert_eq!(stale, [Text::from("stale")]);
+    }
 }

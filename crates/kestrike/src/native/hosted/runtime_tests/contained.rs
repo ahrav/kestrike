@@ -1,5 +1,6 @@
 //! Cases of the hosted runtime's containment over the bring-up's scripted stages, under a supervisor that holds the thread that asks it until the case lets it go. While it holds, a case reads what the callers were told: each request's outcome, the start's or the stop's return, and what the release did and did not run. One case runs over the simulated link beside an owner in place of the scripted stages: a turn's unwind with a get in flight, which reads the frames that link took.
 
+use std::mem::ManuallyDrop;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
@@ -11,11 +12,13 @@ use super::super::handle::{Handle, Refusal, Shell, Taken, Ticket};
 use super::super::runtime::{Plant, Runtime, StartError, StopReport};
 use super::{
     Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done, get,
-    link_up,
+    link_up, stop_returned,
 };
 use crate::native::bringup::{self, ReleaseStage};
-use crate::native::bringup_tests::{self, UP};
+use crate::native::bringup_tests::{self, UP, run_in_scratch};
+use crate::native::dma::DmaPolicy;
 use crate::native::env::Environment;
+use crate::native::pin_tests::{Event, Made};
 use crate::native::registration::RegistrationStep;
 use crate::native::registration_tests::{new_arena, ready};
 use crate::native::watchdog::Supervisor;
@@ -93,10 +96,19 @@ fn held_over(staged: bringup_tests::Plant) -> (Arc<Scripted>, LetGo) {
     (Arc::new(scene), LetGo(supervisor))
 }
 
-/// `stopping` moves `runtime.stop()` to a spawned thread, so a case bounds its wait for the report with `recv_timeout`.
+/// Runs `then` over `runtime` on a thread of its own. The runtime reaches that thread's closure inside a `ManuallyDrop` and leaves it on that thread alone. Where the system refuses the thread, `thread::spawn` drops the closure on the thread that called it and panics; a contained runtime dropped there would park that thread, so a refused thread leaks the runtime and the spawn's panic fails the case.
+fn handed<T: Send + 'static>(
+    runtime: Runtime,
+    then: impl FnOnce(Runtime) -> T + Send + 'static,
+) -> thread::JoinHandle<T> {
+    let runtime = ManuallyDrop::new(runtime);
+    thread::spawn(move || then(ManuallyDrop::into_inner(runtime)))
+}
+
+/// `stopping` moves `runtime.stop()` to a spawned thread, so a case bounds its wait for the report with `recv_timeout`. The runtime reaches that thread through [`handed`], for that function's reason.
 fn stopping(runtime: Runtime) -> mpsc::Receiver<StopReport> {
     let (tell, told) = mpsc::channel();
-    thread::spawn(move || {
+    handed(runtime, move |runtime| {
         let _ = tell.send(runtime.stop());
     });
     told
@@ -262,6 +274,65 @@ fn negative_control_a_containment_that_omits_the_wake_leaves_a_waiter_to_its_dea
     an_unproven_stop_contains(Some(Plant::OmitsTheWake), 500_000);
 }
 
+const PINNED: &str =
+    "native::hosted::runtime_tests::contained::the_pin_stands_behind_a_containment";
+
+/// On a host with no guest IOMMU a hosted start pins its arena and each page its library takes, here over the made kernel and library, whose journal holds each pin, each unpin and the ring's end. A stop whose port's stop stays unproven contains the runtime: the stop returns on the notice while the supervisor holds the polling thread, and the release is held at the port's stop. The journal reads as it read where the start returned, with each range pinned and the ring standing, while the supervisor holds and again behind its return and the polling thread's end, where the stages drop.
+///
+/// The case rejects a release, and a drop of the stages, that takes a range out of the ring or ends the ring behind a stop that is not proven. It runs in a child of its own, since the pin's table is the process's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_pin_stands_behind_a_containment() {
+    run_in_scratch(PINNED, Duration::from_secs(120), || {
+        let made = Made::new();
+        let supervisor = Arc::new(Holding::default());
+        let given: Arc<dyn Supervisor> = supervisor.clone();
+        let scene = Scripted {
+            staged: Some(bringup_tests::Plant::Refuse(ReleaseStage::PortStop)),
+            supervisor: Some(given),
+            made: Some(made.clone()),
+            ..Scripted::new()
+        };
+        let held = LetGo(supervisor);
+        let mut admitting = config();
+        admitting.dataplane.dma = DmaPolicy {
+            allow_no_iommu: true,
+        };
+        let runtime = scene.start(admitting, None, None);
+        let runtime = runtime.expect("the start needs no owner");
+        let pinned = made.journal.events();
+        let pins = pinned
+            .iter()
+            .filter(|event| matches!(event, Event::Pin(..)));
+        assert!(
+            pins.count() > 1,
+            "premise: the arena and a page of the library are pinned: {pinned:?}"
+        );
+        let given_back = |event: &Event| matches!(event, Event::Unpin(..) | Event::End);
+        assert!(!pinned.iter().any(given_back), "premise: {pinned:?}");
+        let stopped = stopping(runtime);
+        assert_eq!(held.0.asked(), [None], "the port asked the supervisor once");
+        let report = stopped.recv_timeout(PROMPT);
+        assert_eq!(
+            report,
+            Ok(on_the_notice()),
+            "the stop joined no held thread"
+        );
+        assert_eq!(made.journal.events(), pinned, "while the supervisor holds");
+        held.0.let_go();
+        ended(&scene);
+        assert_eq!(released(&scene), (0, 0, 1), "the release is held");
+        assert_eq!(
+            made.journal.events(),
+            pinned,
+            "behind the supervisor's return"
+        );
+    });
+}
+
 /// `start` returns `StartError::Contained` while `Holding` still blocks the polling thread in its release.
 #[cfg_attr(
     miri,
@@ -335,11 +406,19 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
     let ticket = get(&handle, KEY);
     *scene.gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
     drop(shut);
-    let ended_as = done(handle.wait(ticket)).outcome();
+    // The wait's word is kept as it came and asserted behind the stop: an assertion that failed here would drop the contained runtime on this thread.
+    let ended_as = match handle.wait(ticket) {
+        Taken::Done(completion) => Some(completion.outcome()),
+        Taken::Pending | Taken::Gone => None,
+    };
     let later = handle.get(KEY, 0, handle.now_us() + FAR_US);
-    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread.
-    let report = runtime.stop();
-    assert_eq!(ended_as, Outcome::Contained, "the request the turn started");
+    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread. The get that the turn started ended `Contained` and keeps its entry of the table in use, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&scene.gate, handed(runtime, Runtime::stop));
+    assert_eq!(
+        ended_as,
+        Some(Outcome::Contained),
+        "the request the turn started"
+    );
     let refused = later.unwrap_err();
     assert_eq!(refused.cause, Refusal::Contained);
     assert_eq!(report, on_the_notice());
@@ -357,7 +436,7 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
 }
 
 /// A get of [`KEY`] in flight over the simulated link, behind a gate its caller holds shut: the owner takes no turn from here on, the polling thread is stepped until the link took the GET, and the get has no terminal. The gate stays shut behind the premise, so no turn runs the client's retry ladder and the get does not end by itself.
-fn get_in_flight(handle: &Handle, gate: &Gate) -> Ticket {
+pub(super) fn get_in_flight(handle: &Handle, gate: &Gate) -> Ticket {
     gate.silent.store(true, Ordering::SeqCst);
     let sent = gate.requests.load(Ordering::SeqCst);
     let ticket = get(handle, KEY);
@@ -396,7 +475,7 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
         thread::yield_now();
     }
     drop(shut);
-    let report = stopper.join().expect("the stop returns");
+    let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
     assert_eq!(
@@ -411,9 +490,13 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
     let ticket = get_in_flight(&handle, &gate);
     *gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
     drop(shut);
-    let ended_as = done(handle.wait(ticket)).outcome();
-    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread.
-    let report = runtime.stop();
+    // The wait's word is kept as it came and asserted behind the stop: an assertion that failed here would drop the contained runtime on this thread.
+    let ended_as = match handle.wait(ticket) {
+        Taken::Done(completion) => Some(completion.outcome()),
+        Taken::Pending | Taken::Gone => None,
+    };
+    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread. The get in flight ended `Contained` and keeps its entry of the table in use, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     let began = Instant::now();
     while handle.left_behind().is_none() {
         assert!(
@@ -422,7 +505,7 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
         );
         thread::yield_now();
     }
-    assert_eq!(ended_as, Outcome::Contained, "the get in flight");
+    assert_eq!(ended_as, Some(Outcome::Contained), "the get in flight");
     assert_eq!(report.outcome, Outcome::Contained);
     assert_eq!(
         cancels(&gate),

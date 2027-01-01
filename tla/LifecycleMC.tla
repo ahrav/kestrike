@@ -22,4 +22,9 @@ NoLossAfterSubmit == ~(o.lost /\ Writing(1) # {})
 NoReadBesideUpload == ~(r.phase = "reading" /\ o.stage = "ready" /\ o.succ # "none")
 NoHeldUnknown == ~(c.outcome = "Unknown" /\ ~c.abandoned /\ ~c.closed /\ o.stage = "ended")
 NoHeldStop == ~Held
+NoResultWithNoReady == ~(c.outcome = "Published" /\ c.phase = "prepared" /\ N > 0)
+NoHeldAdmitted == ~(o.stage = "ready" /\ o.kept # {})
+NoHeldRevoked == ~(o.stage = "claiming" /\ o.revoked /\ o.kept # {})
+NoHeldTimeout == ~(o.stage = "ended" /\ c.supplied = Frags /\ c.phase = "prepared" /\ [t |-> "ERROR", st |-> "TimedOut"] \in net)
+NoLateCancel == ~(c.outcome = "Published" /\ ~c.cancelled /\ [t |-> "CANCEL"] \in net)
 =============================================================================

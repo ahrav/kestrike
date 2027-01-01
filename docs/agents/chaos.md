@@ -87,6 +87,11 @@ It prints one finding a line as `<row>: <code>: <detail>` and exits 1, or prints
 nothing and exits 0. Exit 2 means an input was unreadable, a flag lacks its
 companion, or the check itself failed.
 
+For a change under `chaos/` at a tip that holds the ledger, also run `bash scripts/tool.sh chaos-receipt-replay`,
+which runs each run receipt's judge again on its evidence, compares the
+receipt it writes with the stored one and must exit 0. It runs on Linux
+alone; from another host, run it on a Linux host on the same tree.
+
 A fence probe runs with the tool `probe-fence`, as
 the identity the campaign runs as, and writes the fence's receipt. The tool starts
 the row's `probe.identity` and `probe.command` as written, with the campaign's
@@ -256,6 +261,9 @@ bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
   --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md
 ```
 
+After a change to the ledger, the project file or a receipt, render the claim again: into a
+new file that `mktemp` makes in `chaos/`, which `chmod 644` and
+`mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
 The first command writes the claim to a new file that `mktemp` creates in `chaos/`
 and, only when the validator exits 0, replaces the claim entry itself with it
 (`mv -T`); a directory at `chaos/READINESS.md` makes the render fail. The render runs under
@@ -313,6 +321,11 @@ among them, and where the delegated-scope case of `chaos_recorded::` fails.
 The rule for a chaos change stands in `AGENTS.md`, and its contract
 check is
 `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md`.
+Before you read a finding of a run by hand as the change's, compare it with
+the same command's output at the ref's base, as the hook does: a finding that
+the base's output lacks is the change's, you still report a finding that both
+print, and an incomplete comparison is no pass.
+
 With `git config --local core.hooksPath .githooks`, the pre-push hook runs
 three rows on the pushed tips that need them: the contract check
 (`bash scripts/tool.sh chaos-validate-contract` with the arguments above)

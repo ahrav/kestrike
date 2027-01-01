@@ -909,9 +909,6 @@ struct Boundary {
     released: Result<bool, ReceiveError>,
 }
 
-/// A one-command budget submits the first extent's final payload segment and leaves its header staged. With the
-/// pool gate held, the retry returns `Lost` if accepting the staged header latches loss; otherwise, the gate blocks
-/// the next extent and the retry returns `TableFull`.
 fn extent_boundary(latched: bool) -> (Boundary, usize) {
     use super::super::geometry::EXTENT_PAYLOAD;
     use super::super::sequence_write_tests::{payload, reserve, storage as sequence_storage};
@@ -964,7 +961,7 @@ fn a_fill_behind_a_latched_loss_takes_the_bytes_through_the_latched_segment_alon
                 false => Err(ReceiveError::TableFull),
                 true => Err(ReceiveError::Lost),
             },
-            accepted: 1,
+            accepted: if latched { 1 } else { 2 },
             received: end as u64,
             released: match latched {
                 false => Ok(true),

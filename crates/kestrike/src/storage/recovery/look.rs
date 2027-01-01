@@ -11,7 +11,7 @@ use super::super::record::Crc32c;
 use super::block::{BLOCK_BOUND, PATTERN_BLOCK, Pattern, SECTOR_BOUND, patterned};
 use super::layout::UNIT_BYTES;
 use super::persisted::Area;
-use super::root::{self, Decision, Labeled, Probe, Probed, StoreLabel};
+use super::root::{self, Decision, HeadSlots, Labeled, Probe, Probed, StoreLabel};
 use super::{MetadataOutcome, Session, Slot};
 
 pub(crate) const SPAN: u64 = 262_144;
@@ -111,6 +111,55 @@ pub enum Unwritten {
     Area,
 }
 
+fn area(facts: &AttachFacts, units: u64) -> Option<Area> {
+    let profile = PersistenceProfile::derive(facts).ok()?;
+    Area::new(profile, units, facts.block_write).ok()
+}
+
+/// `slot_bytes` calls `read` once per [`UNIT_BYTES`] unit of root slot `slot` in `area`.
+fn slot_bytes<E>(
+    area: &Area,
+    slot: Slot,
+    read: &mut impl FnMut(u64) -> Result<Vec<u8>, E>,
+) -> Result<Vec<u8>, E> {
+    let unit = area.layout().unit;
+    let per = u64::from(unit) / UNIT_BYTES;
+    let first = slot.block() * per;
+    let mut bytes = Vec::with_capacity(unit as usize);
+    for unit in first..first + per {
+        bytes.extend_from_slice(&read(unit)?);
+    }
+    Ok(bytes)
+}
+
+fn probed(crc: Crc32c, area: &Area, slot: Slot, bytes: &[u8]) -> Probed {
+    match root::probe(crc, area, bytes, slot, false) {
+        Probe::Decoded(decoded) => Some(decoded),
+        Probe::Read(_) => None,
+    }
+}
+
+impl HeadSlots {
+    /// Classifies both root slots in the split drive's first range under that range's metadata prefix of
+    /// `units` units. `read` returns one [`UNIT_BYTES`] unit of drive data or an error.
+    pub fn read<E>(
+        facts: &AttachFacts,
+        units: u64,
+        mut read: impl FnMut(u64) -> Result<Vec<u8>, E>,
+    ) -> Self {
+        let Some(area) = area(facts, units) else {
+            return Self::Other;
+        };
+        let crc = Crc32c::detect();
+        let mut slot = |slot: Slot| -> Probed {
+            let bytes = slot_bytes(&area, slot, &mut read).ok()?;
+            probed(crc, &area, slot, &bytes)
+        };
+        let (a, b) = (slot(Slot::A), slot(Slot::B));
+        Self::of(&a, &b)
+    }
+}
+
 pub(crate) fn first<E>(
     crc: Crc32c,
     (facts, units): (Option<&AttachFacts>, u64),
@@ -120,29 +169,13 @@ pub(crate) fn first<E>(
     let Some(facts) = facts else {
         return Ok(None);
     };
-    let area = PersistenceProfile::derive(facts)
-        .ok()
-        .and_then(|profile| Area::new(profile, units, facts.block_write).ok());
-    let Some(area) = area else {
+    let Some(area) = area(facts, units) else {
         return Ok(Some(Unwritten::Area));
     };
-    let (write, layout) = (area.block_write(), area.layout());
-    let per = u64::from(layout.unit) / UNIT_BYTES;
-    let mut slot = |slot: Slot| -> Result<Vec<u8>, E> {
-        let first = slot.block() * per;
-        let mut bytes = Vec::with_capacity(layout.unit as usize);
-        for unit in first..first + per {
-            bytes.extend_from_slice(&read(unit)?);
-        }
-        Ok(bytes)
-    };
-    let slots = [(Slot::A, slot(Slot::A)?), (Slot::B, slot(Slot::B)?)];
-    let probed = |(slot, bytes): &(Slot, Vec<u8>)| -> Probed {
-        match root::probe(crc, &area, bytes, *slot, false) {
-            Probe::Decoded(decoded) => Some(decoded),
-            Probe::Read(_) => None,
-        }
-    };
+    let write = area.block_write();
+    let mut slot = |slot: Slot| Ok((slot, slot_bytes(&area, slot, &mut read)?));
+    let slots = [slot(Slot::A)?, slot(Slot::B)?];
+    let probed = |(slot, bytes): &(Slot, Vec<u8>)| probed(crc, &area, *slot, bytes);
     let (a, b) = (probed(&slots[0]), probed(&slots[1]));
     let decided = root::decide_under(&a, &b, session, Labeled::Shared);
     match root::decide_kept(decided, (&a, &b), session, StoreLabel::Unstated) {

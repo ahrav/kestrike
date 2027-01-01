@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-census-slot-s-failure-outlasts-the-takeover-s-bound-by-the-detach-settle-time",
+  "kind": "contract-change",
+  "changed": "One clause of zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry. It read: the failure stands for the longer of twice attach_stuck_us and two ticks past the takeover's bound, fence_us + silent_us. It reads: the longer of twice attach_stuck_us and one detach settle time past that bound. The plan reserves another host only on a survey that reads the failure past the takeover's bound, beside a whole listing of the volume. With two ticks between the two, a survey that came 20 s late, or one with no listing, let the failure end unread; the slot's clock then began again and the named standby kept its slot for another attach_stuck_us and takeover's bound, 2,760 s at a detach_settle_us of 600 s. Under the default settle time of 300 s the longer span stays twice attach_stuck_us, 1,800 s, and nothing changes. At 600 s a failure stands 2,460 s where it stood 1,880 s, for each host that failed for a slot. Case, of failover::zone_loop::tests::unlisted_standby: a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeover_s_bound, whose third row takes the first survey past the bound 20 s late.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-standby-silent-for-a-standby-with-no-wait-entry",
+    "reason": "That record holds how long a census slot's failure stands, which the change lengthens at a detach settle time above 435 s."
+  }
+}

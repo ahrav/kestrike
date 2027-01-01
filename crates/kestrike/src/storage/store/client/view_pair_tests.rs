@@ -145,6 +145,10 @@ impl Store for Drawn {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 const SENT_AT: u64 = 7;

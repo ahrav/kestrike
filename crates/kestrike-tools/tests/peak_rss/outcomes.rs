@@ -196,3 +196,42 @@ fn the_runner_hands_a_log_to_a_hashed_name_outside_the_manifest_s_own_harnesses_
         assert_eq!(left, 0, "{name}");
     }
 }
+
+#[test]
+fn the_runner_gives_the_named_target_s_program_its_test_threads_and_no_other_program() {
+    let dir = files();
+    let words = "#!/bin/sh\nprintf '%s\\n' \"${PEAK_RSS_THREADS-unset}\" \"$@\"\n";
+    for name in [
+        "tools-0123abcf",
+        "tools_extra-0123abcf",
+        "extra-tools-0123abcf",
+        "tools",
+    ] {
+        executable(&dir.0.join(name), words);
+    }
+    for (name, setting, records, given) in [
+        ("tools-0123abcf", "tools=8", true, true),
+        ("tools-0123abcf", "tools=8", false, false),
+        ("tools-0123abcf", "", true, false),
+        ("tools_extra-0123abcf", "tools=8", true, false),
+        ("extra-tools-0123abcf", "tools=8", true, false),
+        ("tools", "tools=8", true, false),
+    ] {
+        let mut cmd = command(&dir.0, &["run", name, "last"]);
+        cmd.env("PEAK_RSS_THREADS", setting);
+        if records {
+            cmd.env("PEAK_RSS_OUTCOMES", &dir.0);
+        }
+        let out = run(cmd);
+        let printed = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{name}: {out:?}");
+        assert!(printed.starts_with("unset\n"), "{name}: {printed}");
+        let tail = "\n--test-threads\n8\nlast\n";
+        assert_eq!(printed.ends_with(tail), given, "{name}: {printed}");
+        assert_eq!(
+            printed.contains("--test-threads"),
+            given,
+            "{name}: {printed}"
+        );
+    }
+}

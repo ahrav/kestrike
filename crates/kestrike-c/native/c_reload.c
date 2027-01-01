@@ -26,7 +26,10 @@
  * up, which the line then shows as a failed probe. The program ends at 0 only
  * where the line reads `first=0 reload=ok second=3 stop=0 held=none` and
  * standard output took it whole, at 2 with its usage line for words it
- * refuses, ahead of any effect, and at 1 otherwise.
+ * refuses, ahead of any effect, and at 1 otherwise. A stop that returned on
+ * a containment's notice prints that line as well and the program then
+ * holds: the stop returned KESTRIKE_OK and its report names the start's
+ * stages, which the line does not show.
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second

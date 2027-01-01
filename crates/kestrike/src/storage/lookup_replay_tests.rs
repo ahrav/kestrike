@@ -10,7 +10,6 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::budget::WorkBudget;
 use super::lookup::LookupError;
@@ -20,8 +19,11 @@ use super::release::Outstanding;
 use super::tables::SlotState;
 use super::test_platform::TestPlatform;
 use super::{AllocationId, ExtentLease, RetireOutcome, SlotIndex};
+use crate::replay_trace::{self, Trace};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/lookup.qnt");
+/// The line of the model's `step`: the nine choices that `committed_lookup_traces_replay_against_a_live_storage` lists with their outcomes. The line names the actions and no outcome.
+const STEP: &str = "  action step = any {somePublish, someReplace, someRemove, someLookup, someDrop, expire, close, certify, service}";
 const STATE: &str = "lookupCase::lookup::st";
 /// Every object's deadline on the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
@@ -60,23 +62,6 @@ enum Driver {
     OtherKey,
     /// The model's dropped lease stays held.
     DropKept,
-}
-
-/// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
-                .into();
-        }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
-        _ => {}
-    }
 }
 
 fn n(v: &Value, key: &str) -> i64 {
@@ -135,25 +120,13 @@ fn modelled(model: &Value) -> Result<Held, String> {
 ///
 /// # Errors
 ///
-/// A trace that fails to parse or whose model digest or length is wrong; a step whose field the replay cannot read or that names an unknown action; otherwise the first step whose action name, storage return or storage state differ from the model's event and state, named with its index.
+/// A trace that fails to parse, whose model digest or length is wrong, or that holds a number the replay cannot take as an `i64`; a trace whose first state is another than `init`; a step whose field the replay cannot read or that names an unknown action; otherwise the first step whose action name, storage return or storage state differ from the model's event and state, named with its index.
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer, a recorded key or object lies outside the model's, a helper's own publication fails, or the storage gives no era report or slot state.
+/// If a number of a state that the replay reads is missing or is no number, a recorded key or object lies outside the model's, a helper's own publication fails, or the storage gives no era report or slot state.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let digest: String = Sha256::digest(MODEL)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"]["lookup"]["model_sha256"] != digest {
-        return Err("fixture model digest".into());
-    }
-    plain(&mut trace);
-    let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as i64 != n(&trace["#meta"]["lookup"], "steps") + 1 {
-        return Err("fixture length".into());
-    }
+    let Trace { states, .. } = replay_trace::opened::<i64>(json, MODEL, "lookup")?;
     let storage = ready(2 * OBJECTS);
     let mut reader = storage.register().map_err(|e| format!("{e:?}"))?;
     // What the replay itself did: each object's identity, the object each key names, the leases held on each object, and whether the clock passed the deadline.
@@ -169,6 +142,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ev["act"].as_str().ok_or("event action")?,
             ev["res"].as_str().ok_or("event outcome")?,
         );
+        if i == 0 && act != "init" {
+            return Err(format!("action 0: the trace starts at {act}, not at init"));
+        }
         // A trace of the model's `step` names the action or the wrapper that draws its key or object.
         let wrapper = match act {
             "publish" => "somePublish",
@@ -340,9 +316,13 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     Ok(reached)
 }
 
-/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes.
+/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
 #[test]
 fn committed_lookup_traces_replay_against_a_live_storage() {
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
+    );
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -398,6 +378,15 @@ fn a_perturbed_lookup_trace_fails_the_replay_at_the_changed_state() {
     assert!(error.starts_with("state at 4: "), "{error}");
 }
 
+/// A trace that starts past `init` is refused at state 0, and one of another length than its steps ahead of any state.
+#[test]
+fn negative_control_a_lookup_trace_that_is_not_whole_is_refused() {
+    let json = FIXTURES.iter().find(|(n, _)| *n == "step_a").unwrap().1;
+    replay_trace::refuses_a_partial_trace(json, ("lookup", STATE), |json| {
+        replay(json, Driver::Faithful)
+    });
+}
+
 /// The lookup replay requires `mbt::actionTaken` to match the model's action label exactly, including case and wrapper. A mismatch fails the replay at that state's index.
 #[test]
 fn negative_control_a_relabelled_lookup_state_fails_the_replay_at_its_state() {
@@ -418,6 +407,12 @@ fn negative_control_a_relabelled_lookup_state_fails_the_replay_at_its_state() {
         relabelled,
         rows.map(|(_, at, ..)| Err(format!("action {at}: the event names another action")))
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed line in a comment.
+#[test]
+fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// A trace that names another model text is refused before any state replays.

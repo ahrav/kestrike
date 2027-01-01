@@ -32,8 +32,8 @@ fn install_restored(
     capture.abandon();
     live.replaced();
     let len = live.records().len();
-    let mut lane =
-        (tables.lanes(live, &capture, len, &[1]).next()).expect("one reservation splits one lane");
+    let mut lane = (tables.lanes(live, &capture, len, &[1], None).next())
+        .expect("one reservation splits one lane");
     let installed = lane.install(restored, writer);
     let fold = lane.done();
     if tables.fold_lanes(live, &capture, [fold], None) {

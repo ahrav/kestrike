@@ -355,9 +355,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn settle_slots(&mut self, observation: &Observation, now_us: u64) {
         let config = self.bounds.config();
         let fresh_us = self.bounds.fresh_us();
-        // LISTED-STANDBY: `unlisted_standby` measures the takeover's bound from a slot's failure, so the failure
-        // stands two ticks past that bound and a survey past the bound reads it.
-        let past_us = (self.bounds.takeover_us()).saturating_add(config.tick_us.saturating_mul(2));
+        let past_us = (self.bounds.takeover_us()).saturating_add(config.detach_settle_us);
         let out_us = config.attach_stuck_us.saturating_mul(2).max(past_us);
         self.survey.slots.expire(now_us, out_us);
         let Slots { passed, walks, .. } = &mut self.survey.slots;

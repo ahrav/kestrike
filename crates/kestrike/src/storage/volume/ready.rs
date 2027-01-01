@@ -159,6 +159,12 @@ impl WaitingSet {
         &self.members.words
     }
 
+    /// Whether `slot`, below the count the set was built with, is a member.
+    #[inline]
+    pub(super) fn contains(&self, slot: u32) -> bool {
+        self.members.contains(slot)
+    }
+
     #[cfg(test)]
     pub(super) fn members(&self) -> u32 {
         self.members.members

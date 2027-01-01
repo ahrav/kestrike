@@ -875,6 +875,11 @@ fn a_restart_under_an_untrusted_shipped_reader_opens_emptied_and_takes_a_fill_ag
         (&restart["clock"], &restart["load"]),
         (&untrusted, &counted(0, 2))
     );
+    let recovery = &record(&setup, "cell-gated.2")["recovery"];
+    assert_eq!(
+        (&recovery["installed"], &recovery["omitted"]),
+        (&0.into(), &2.into())
+    );
     assert!(opening(&setup.state, 2).emptied());
     let seen = replied(&replies);
     assert_eq!(
@@ -1354,4 +1359,57 @@ fn a_refusal_of_the_owner_s_command_layer_names_the_segment_clock_with_an_unread
         served.contains("let _clocked = clocking(clock == Provider::Segment);"),
         "{served}"
     );
+}
+
+/// `clock::ahead` reports the reader's cause for an untrusted reading. If the provider fails to open, the tenure reports the open error.
+#[test]
+fn the_owner_reads_its_provider_once_ahead_of_its_first_write_and_ends_on_an_untrusted_reading() {
+    use super::clock::ahead;
+    let opened = std::cell::Cell::new(0u32);
+    let stale = || {
+        opened.set(opened.get() + 1);
+        let (clock, script) = ScriptedClock::with_script();
+        script.queue(&[Reading::untrusted(Untrusted::Missing)]);
+        Ok(clock)
+    };
+    fn source<'s>(open: &'s dyn Fn() -> Result<Box<dyn PhysicalClock>, String>) -> Source<'s> {
+        Source {
+            provider: Provider::Segment,
+            open,
+        }
+    }
+    let refused = ahead(source(&stale)).unwrap_err();
+    let named = "KESTRIKE_CELL_CLOCK: a provider whose reading ahead of the tenure is trusted: the reader gave Missing\n";
+    assert!(refused.starts_with(named), "{refused}");
+    assert!(
+        refused.ends_with(WORDS),
+        "the refusal carries the words of the clock"
+    );
+    assert_eq!(opened.get(), 1, "one reader");
+    assert_eq!(ahead(source(&|| Ok(ScriptedClock::trusted()))), Ok(()));
+    let unopened = || Err("the segment did not open".to_owned());
+    assert_eq!(
+        ahead(source(&unopened)),
+        Ok(()),
+        "the tenure's refused open states it"
+    );
+    assert_eq!(
+        ahead(Provider::Scripted.source()),
+        Ok(()),
+        "the scripted clock"
+    );
+
+    let served = include_str!("commands.rs");
+    let (_, served) = served.split_once("pub(crate) fn served(").unwrap();
+    let (served, _) = served.split_once("\n}\n").unwrap();
+    let read = "    if let Err(why) = clock::ahead(clock.source()) {\n        return usage(&why);\n    }\n";
+    let (ahead_of, behind) = served
+        .split_once(read)
+        .expect("the owner's command reads its provider");
+    for write in ["Armed::lodged(", "clock::entered(", "commands::owner_held("] {
+        assert!(
+            !ahead_of.contains(write) && behind.contains(write),
+            "{write}"
+        );
+    }
 }

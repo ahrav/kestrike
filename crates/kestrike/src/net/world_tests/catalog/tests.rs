@@ -181,7 +181,7 @@ fn the_listing_names_what_admission_accepts() {
         )
     );
     assert!(text.contains(
-        "\ncluster: cluster-broad generator=4 owners=2..4 keys=3..6 clients=2 sizes=4096,16384,24476 hot_slots=3 concurrency=2 phases=3 phase_ops=24 gap_us=0 window=1 compact=true faults=loss:10,duplicate:10,reorder:10,delay:2,stale:0,truncate:0,would_block:0,error:0 device=write_error:0,read_error:0,write_torn:0,read_partial:0 sustained=false delayed_returns=true invalidate=true versioned=false cancel=true minima=published:4,hits:1,cross:0,faults:1,healthy:3,reused:0 unavailable=node-lifecycle,session-lifecycle,membership,placement\n"
+        "\ncluster: cluster-broad generator=5 owners=2..4 keys=3..6 clients=2 sizes=4096,16384,24476 hot_slots=3 concurrency=2 phases=3 phase_ops=24 gap_us=0 window=1 compact=true faults=loss:10,duplicate:10,reorder:10,delay:2,stale:0,truncate:0,would_block:0,error:0 device=write_error:0,read_error:0,write_torn:0,read_partial:0 sustained=false delayed_returns=true invalidate=true versioned=false cancel=true minima=published:4,hits:1,cross:0,faults:1,healthy:3,reused:0 unavailable=node-lifecycle,session-lifecycle,membership,placement\n"
     ));
     assert!(text.contains(" phases=731 phase_ops=16 gap_us=86400000000 window=30 compact=true "));
     assert!(text.contains(" phases=12 phase_ops=24 gap_us=86400000000 window=2 compact=true "));

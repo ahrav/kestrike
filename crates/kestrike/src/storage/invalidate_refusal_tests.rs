@@ -1,6 +1,4 @@
-//! Why a key was not invalidated: no mapping, association or count changed; a failed gate
-//! try counts in the telemetry; only the late `Closed` and `History` move the sequence, each by one empty
-//! step in a serving shard; and the call is not an acknowledgement.
+//! Every refusal preserves the mapping and `visible` count; each failed gate try increments the failed-try count.
 //!
 //! Every test runs one scene: one shard of capacity 8 with a two-record fill table, one key with a
 //! published resident and a current fill attempt of serial 1. The scene makes three invalidations of that
@@ -14,8 +12,7 @@
 //! What is read after each call: the shard's sequence, its visible count, its free overflow buckets and its
 //! failed gate tries from the shard report, the allocations a reader's snapshot finds under the key, and the
 //! fill table's records. The expected values are written out from the property: a `History` refusal leaves
-//! the resident found, `visible` at 1 and the record live with serial 1, and moves the sequence by 2, one
-//! empty step; a `Contended` refusal moves nothing but the failed-try count, by the two tries the call was
+//! the resident visible in the snapshot, keeps `visible` at 1, and advances the sequence by 2; a `Contended` refusal moves nothing but the failed-try count, by the two tries the call was
 //! allowed. The control runs the same scene with no fault: the second call ends the mapping and revokes the
 //! attempt in one step, and the third finds nothing and commits its own step.
 //!
@@ -146,10 +143,10 @@ fn history_refused() -> Observed {
     })
 }
 
-/// The refusal is `History`, the snapshot still finds the resident, `visible` and
-/// the attempt's record are unchanged, and the sequence is the earlier even value plus 2.
+/// The snapshot still finds the resident, `visible` is unchanged, and the sequence is the earlier even value
+/// plus 2.
 #[test]
-fn a_history_refusal_keeps_the_mapping_the_count_and_the_record_and_moves_one_empty_step() {
+fn a_history_refusal_keeps_the_mapping_and_the_count_revokes_the_attempt_and_moves_one_step() {
     let observed = history_refused();
     let resident = observed.resident;
     assert_eq!(observed.start, untouched(resident));
@@ -160,6 +157,7 @@ fn a_history_refusal_keeps_the_mapping_the_count_and_the_record_and_moves_one_em
             Seen {
                 sequence_moved: 2,
                 failed_tries: TRIES,
+                records: vec![revoked(1), Record::Free],
                 ..untouched(resident)
             }
         )
@@ -167,9 +165,8 @@ fn a_history_refusal_keeps_the_mapping_the_count_and_the_record_and_moves_one_em
     assert_eq!(observed.committed[0], None);
 }
 
-/// A second refused call is a first call again: one more empty step, and still nothing ended.
 #[test]
-fn a_repeated_history_refusal_moves_one_more_empty_step_and_still_ends_nothing() {
+fn a_repeated_history_refusal_moves_one_more_step_and_changes_nothing_else() {
     let observed = history_refused();
     let resident = observed.resident;
     assert_eq!(
@@ -179,6 +176,7 @@ fn a_repeated_history_refusal_moves_one_more_empty_step_and_still_ends_nothing()
             Seen {
                 sequence_moved: 4,
                 failed_tries: TRIES,
+                records: vec![revoked(1), Record::Free],
                 ..untouched(resident)
             }
         )

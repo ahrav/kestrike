@@ -19,10 +19,10 @@ use super::exercise::{
     CHECK_RESERVE, FILL_RESERVE, OWNER_REMAINDER, OWNER_RESERVE, START_RESERVE, reserved,
 };
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, blank_book, caused_end_record, clean, composed, end_record,
-    end_status, identity_serial, in_host_time, last_start, last_start_of_all, open_record,
-    open_row, opening, record_name, serial_held, serial_named, serve, start_reading, start_record,
-    started, successor_pattern, tenure_record, unopened,
+    DISK, Ended, Exercise, OWNED, Scene, USAGE, blank_book, caused_end_record, clean, composed,
+    end_record, end_status, identity_serial, in_host_time, last_start, last_start_of_all,
+    open_record, open_row, opening, ordinals, record_name, serial_held, serial_named, serve,
+    start_reading, start_record, started, successor_pattern, tenure_record, unopened,
 };
 use super::extend::Extending;
 use super::inputs::{Base, Launch, Reader};
@@ -38,7 +38,7 @@ use super::measure::{
 };
 use super::owner::{
     Attach, Cut, ENGINE_BUDGET, FORM, OpenRecord, Opened, Refused, Shape, Storages, Turn, cpus,
-    open, startable, warm_reads_peak,
+    open, opened_row, startable,
 };
 use super::pattern::Pattern;
 #[cfg(test)]
@@ -68,6 +68,9 @@ const WITHHELD: [&str; 4] = [
     super::boundary::BOUNDARY,
 ];
 const ARM: &str = "ARM";
+/// The variable whose one value, [`IN_SERVICE`], names the launch that [`in_service`] admits.
+pub(crate) const EXERCISE: &str = "EXERCISE";
+pub(crate) const IN_SERVICE: &str = "volume-in-service";
 const LAUNCHED: [&str; 2] = ["LAUNCH", "STATE_ID"];
 /// `submitted` sets `NO_IOMMU` to `1` in the unit's environment when `no_iommu_allowed()` returns true.
 const NO_IOMMU: &str = "KESTRIKE_ALLOW_NO_IOMMU";
@@ -136,7 +139,7 @@ pub(crate) fn closed(why: &str, usage: &str) -> String {
     format!("{why}\n{usage}\ncell: refused with 2: {reason}")
 }
 
-fn usage(why: &str) -> i32 {
+pub(crate) fn usage(why: &str) -> i32 {
     told(format_args!("{}", closed(why, USAGE)));
     2
 }
@@ -1039,15 +1042,16 @@ fn took_cleared(dir: &Path, ordinal: u64) -> bool {
 
 /// `unentered` is `Ok` where no owner of start `ordinal` has run: no entry stands at the name of the start's
 /// tenure record or of a record that only an owner writes behind it, which are the open, ready, took and end
-/// records and a gated owner's endings record. An entry of any type at such a name counts by its presence,
-/// whatever it holds.
+/// records, a gated owner's endings, instant, loaded, successor, returned and gated records and its record of its last
+/// status, the pending, fence, overwrite, readback and late records of its recording disk, and the fixture owner's
+/// hold record. An entry of any type at such a name counts by its presence, whatever it holds.
 ///
 /// # Errors
 ///
 /// `unentered` returns an error where such an entry stands, and where the lookup of one of the names fails for
 /// another cause than that no entry stands.
 pub(crate) fn unentered(dir: &Path, ordinal: u64) -> Result<(), String> {
-    for kind in ["tenure", "open", "ready", "took", "end", "endings"] {
+    for kind in ["tenure"].into_iter().chain(OWNED) {
         match std::fs::symlink_metadata(dir.join(record_name(kind, ordinal))) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Err(format!("an owner of start {ordinal} has run")),
@@ -1335,6 +1339,10 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
     Extending::begin(socket.as_deref(), timeout)
 }
 
+/// What an owner's command has its entry do under the owner lock, ahead of the tenure record: one step, or none.
+/// Beside the step stands the count of the names that it can leave in the state directory.
+pub(crate) type Step<'s> = Option<(usize, &'s dyn Fn() -> Result<(), String>)>;
+
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
 /// The last start is the highest start record. An entry above it at the name of a record that only an owner
@@ -1342,14 +1350,22 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 /// the code `history`, tells the line of `none_above` and returns that line as the refusal's reason. It reads
 /// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
 /// the listing of `none_above` would refuse.
-pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
+/// `step` runs behind that admission and ahead of the tenure record. An owner whose step fails leaves no tenure
+/// record, and an owner that is refused ahead of it takes no step. The names that the step can leave count toward
+/// the owner's reserve, so an owner that enters is not refused behind its attach for the room they took.
+pub(crate) fn entered(
+    base: &Base,
+    ordinal: u64,
+    lock: OwnerLock,
+    step: Step<'_>,
+) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
         told(format_args!("{reason}"));
         return Err(Refused::new("lock"));
     }
     is_last(last_start(dir), ordinal)?;
-    unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
+    unentered(dir, ordinal).map_err(|why| Refused::because("entered", why))?;
     if let Err(reason) = super::units::none_above(dir, ordinal) {
         told(format_args!("{reason}"));
         return Err(Refused {
@@ -1357,18 +1373,26 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
             ..Refused::new("history")
         });
     }
-    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
+    let names = step.map_or(0, |(names, _)| names);
+    if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE + names) {
         drop(lock);
         told(format_args!("{reason}"));
         return Err(Refused::new("history"));
     }
+    if let Some(Err(reason)) = step.map(|(_, step)| step()) {
+        drop(lock);
+        told(format_args!("{reason}"));
+        return Err(Refused::new("step"));
+    }
     let line = tenure_record(base, ordinal);
     let entry = state::publish(dir, &record_name("tenure", ordinal), line.as_bytes());
-    entry.map(|()| lock).map_err(|_| Refused::new("entry"))
+    entry
+        .map(|()| lock)
+        .map_err(|error| Refused::because("entry", format!("{error:?}")))
 }
 
 fn is_last(last: std::io::Result<u64>, ordinal: u64) -> Result<(), Refused> {
-    match last.map_err(|_| Refused::new("history"))? {
+    match last.map_err(|error| Refused::because("history", format!("{error:?}")))? {
         0 => Err(Refused::new("history")),
         last if last == ordinal => Ok(()),
         _ => Err(Refused::new("superseded")),
@@ -1688,6 +1712,7 @@ impl From<bool> for Parted {
 pub(crate) fn owned<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
@@ -1699,7 +1724,9 @@ pub(crate) fn owned<P: Into<Parted>>(
             held.map(|_| lock)
                 .map_err(|cut| format!("start {ordinal}: {}", cut.what))
         })
-        .and_then(|lock| entered(base, ordinal, lock).map_err(|refused| another(&refused.code)));
+        .and_then(|lock| {
+            entered(base, ordinal, lock, step).map_err(|refused| another(&refused.code))
+        });
     match claimed {
         Ok(lock) => {
             let Parted { clean, cause } = tenure(lock).into();
@@ -1717,6 +1744,21 @@ pub(crate) fn owned<P: Into<Parted>>(
     }
 }
 
+/// `in_service` is true where `var` names the exercise `volume-in-service`, whose start opens a volume that a build of the binding file's start form stopped. That build's owner line states no format ID, and this launch alone loads such a line. `start` and the fixture owner call it with the object of their volume's kind.
+///
+/// # Errors
+///
+/// `in_service` refuses another word, and the word on an `owner` of another kind than `ebs`.
+pub(crate) fn in_service(var: Var<'_>, owner: &dyn Owner) -> Result<bool, String> {
+    let Some(word) = Reader(var).set(EXERCISE)? else {
+        return Ok(false);
+    };
+    let rule = "unset, or volume-in-service on a volume of the kind ebs";
+    let named = word == IN_SERVICE && owner.attached(super::binding::KIND).is_ok();
+    Reader::held(EXERCISE, &word, rule, named)?;
+    Ok(true)
+}
+
 /// `Windowed::of` computes the deadline before `open` begins.
 pub(crate) struct Windowed<'c> {
     clock: &'c mut dyn FnMut() -> Option<u64>,
@@ -1724,6 +1766,8 @@ pub(crate) struct Windowed<'c> {
     stop_asked: &'c dyn Fn() -> bool,
     /// The first `turn` starts stop checks for subsequent `admit` calls: each returns `stop-request` if the unit has requested a stop.
     waited: bool,
+    /// The answer of [`in_service`] for this owner's launch; `Windowed::of` sets `false`.
+    pub(crate) in_service: bool,
 }
 
 impl<'c> Windowed<'c> {
@@ -1738,6 +1782,7 @@ impl<'c> Windowed<'c> {
             until_us,
             stop_asked,
             waited: false,
+            in_service: false,
         }
     }
 
@@ -1767,6 +1812,10 @@ impl Attach for Windowed<'_> {
             None => Turn::Cut(Cut::new("clock")),
         }
     }
+
+    fn unstated(&self) -> bool {
+        self.in_service
+    }
 }
 
 fn tenure(
@@ -1774,7 +1823,7 @@ fn tenure(
     (ordinal, lock): (u64, OwnerLock),
     (serial, workload_sha256): (&str, &str),
     shape: &Shape,
-    binder: &dyn Owner,
+    (binder, in_service): (&dyn Owner, bool),
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut put);
@@ -1862,9 +1911,10 @@ fn tenure(
     let storages = Storages::default();
     let mut clock = clock_us;
     let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);
+    windowed.in_service = in_service;
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);
     reported(&mut rig.started);
-    let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
+    let row = opened_row(&record, tenure.as_ref());
     let noted = announced_row(base, ordinal, row, workload_sha256);
     let parting = hand.looked();
     let served = tended(&mut rig, tenure, noted.is_ok(), |rig, tenure| {
@@ -1951,8 +2001,12 @@ pub(crate) fn owner_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
 pub(crate) fn owner_with(var: Var<'_>, caller: (u32, (u32, &Host)), kind: Kind<'_>) -> i32 {
     owner_by(var, caller, kind, |exercise, given, binder| {
         let (ordinal, (_, loaded), _) = given;
-        match super::holds::arm(var, exercise, (ordinal, loaded)) {
-            Ok(_hold) => served(exercise, given, binder),
+        let armed = in_service(var, binder).and_then(|in_service| {
+            let hold = super::holds::arm(var, exercise, (ordinal, loaded))?;
+            Ok((hold, in_service))
+        });
+        match armed {
+            Ok((_hold, in_service)) => served(exercise, given, (binder, in_service)),
             Err(reason) => usage(&reason),
         }
     })
@@ -2013,16 +2067,17 @@ pub(crate) fn owner_by(
 fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
-    binder: &dyn Owner,
+    launch: (&dyn Owner, bool),
 ) -> i32 {
-    owner_held(&exercise.base, ordinal, |lock| {
-        tenure(exercise, (ordinal, lock), loaded, shape, binder)
+    owner_held(&exercise.base, ordinal, None, |lock| {
+        tenure(exercise, (ordinal, lock), loaded, shape, launch)
     })
 }
 
 pub(crate) fn owner_held<P: Into<Parted>>(
     base: &Base,
     ordinal: u64,
+    step: Step<'_>,
     tenure: impl FnOnce(OwnerLock) -> P,
 ) -> i32 {
     let (serving, banner) = super::binding::serving();
@@ -2032,7 +2087,7 @@ pub(crate) fn owner_held<P: Into<Parted>>(
     if let Some(banner) = banner {
         super::said::said(format_args!("{banner}"));
     }
-    let exit = owned(base, ordinal, tenure);
+    let exit = owned(base, ordinal, step, tenure);
     drop(said);
     drop(held);
     drop(serving);
@@ -3635,6 +3690,32 @@ pub(crate) fn ledgered(
     Ok((ledger, book, strayed))
 }
 
+/// `formless` is `Ok` where the directory lists no record of a takeover's cycle: no `cell-takeover.<start>`, which a gated
+/// owner that enters a start under a takeover's form leaves, and no pending, fence, overwrite, readback or late record of
+/// that owner's recording disk ([`DISK`]). A disk's record with no form record beside it is of a takeover's cycle that lost
+/// its form's record, since only a tenure that was given a form leaves one. The crash exercise's check judges such a
+/// cycle. A record counts by its name, whatever it holds, also above the last start. One listing of a kind answers for
+/// every start, whose ordinals can lie far apart.
+///
+/// # Errors
+///
+/// `formless` names the record of the first kind that stands, by its lowest start, and that check. It returns the words of
+/// [`ordinals`]' error: the listing's failure, an entry at such a name that is no regular file, and a name under the
+/// prefix with no ordinal.
+pub(crate) fn formless(dir: &Path) -> Result<(), String> {
+    for kind in ["takeover"].into_iter().chain(DISK) {
+        let starts = ordinals(dir, kind);
+        let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
+        if let Some(start) = starts.into_iter().min() {
+            return Err(format!(
+                "{} stands: the crash exercise's check judges the cycle of a takeover",
+                record_name(kind, start)
+            ));
+        }
+    }
+    Ok(())
+}
+
 const CHECK_FORM: u64 = 1;
 
 const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
@@ -3673,6 +3754,10 @@ pub(crate) fn check_report(
 /// A publication that fails, the check's own or the publisher's, exits 1 with the refusal `the check report:`
 /// and no `RESULT`. A publisher serves the one call it is handed to.
 ///
+/// With no `publisher` it refuses the cycle of a takeover ([`formless`]) with exit 2, ahead of the ledger, the
+/// connection and the report: this check knows no rule of a takeover, and its report would take the place of the
+/// crash exercise's.
+///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
@@ -3696,6 +3781,9 @@ pub(crate) fn checked<'p, C: Call>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
+        if publisher.is_none() {
+            formless(dir)?;
+        }
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;
         let (_, stands) = patterned(exercise, &workload)?;

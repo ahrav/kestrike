@@ -17,7 +17,7 @@ use super::{
     Committed, END, GATE_KEYS, GATES, HARDWARE, KEYS, KINDS, OWNER_INPUTS, PINS, PLATFORM,
     STANDING, STANDING_PINS, SUBJECT, check_alarms, check_classes, check_fis,
     check_gameday_catalog, check_gamedays, check_items, check_launch, check_pins, check_runbooks,
-    filled, monitors, need,
+    filled, monitors, need, unstaged,
 };
 use crate::hit_gate::{self, Refusal};
 use crate::json::{Integer, Object, Value};
@@ -694,6 +694,8 @@ pub fn check(
             }
         }
     }
+    let unclimbed = unstaged(&context, &statuses, &gamedays)?;
+    extend(&mut judged, &Text::from("runbooks"), unclimbed)?;
     let mut found = check_gates(record, ctx, &judged, deferred)?;
     let gates = field(record, "gates")?;
     let pins = field(record, "pins")?;

@@ -15,7 +15,7 @@ use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouc
 use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
 use super::fixture::base_tests::private_home_base;
 use super::fixture::{
-    BDF, Fixture, ReplayScratch, StandInType, VOLUME, euid, not_run, run_body, temp_base,
+    BDF, Fixture, ReplayScratch, StandInType, VOLUME, euid, not_run, owner_dir, run_body, temp_base,
 };
 use super::kind::DeviceRequest;
 use super::local_fs::{Magic, type_of};
@@ -505,7 +505,7 @@ fn a_bind_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type_ah
     let binder = new_binder(&fixture);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
     let other = fixture.root.join("other-owner");
-    fs::create_dir(&other).unwrap();
+    owner_dir(&other).unwrap();
     fs::copy(mappings_path(&fixture.state_dir()), mappings_path(&other)).unwrap();
     binder.release(&[]).unwrap();
     let manifest = Fixture::manifest_of(&binder.host);
@@ -583,7 +583,7 @@ fn a_release_refuses_an_other_state_directory_on_a_served_type_or_an_unread_type
     let binder = new_binder(&fixture);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
     let other = fixture.root.join("other-owner");
-    fs::create_dir(&other).unwrap();
+    owner_dir(&other).unwrap();
     let own = mappings_path(&fixture.state_dir());
     let recorded = fs::read(&own).unwrap();
     binder.kernel.writes.borrow_mut().clear();

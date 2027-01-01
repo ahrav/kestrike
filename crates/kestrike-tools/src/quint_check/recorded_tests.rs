@@ -114,7 +114,18 @@ pub(super) fn noticed(line: &str) {
 }
 
 /// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
-const BEHIND: &[(&str, &str)] = &[];
+const BEHIND: &[(&str, &str)] = &[
+    ("identity", "identity.qnt"),
+    ("tenure", "tenure.qnt"),
+    ("saturation", "saturation.qnt"),
+    ("join", "saturation.qnt"),
+    ("settle", "settle.qnt"),
+    ("window", "window.qnt"),
+    ("suffix", "suffix.qnt"),
+    ("join", "suffix.qnt"),
+    ("prefix", "prefix.qnt"),
+    ("join", "prefix.qnt"),
+];
 
 /// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
 pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {
@@ -706,12 +717,11 @@ const MODEL_WITNESSES: [&str; 8] = [
 
 const UNRENDERED_REPLAYS: [&str; 1] = ["loss"];
 
-const SEVEN: [&str; 7] = [
+const SIX: [&str; 6] = [
     "episode",
     "identity",
     "parked",
     "report",
-    "saturation",
     "watermark",
     "window",
 ];
@@ -1582,7 +1592,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
         ("watermark", include_str!("watermark_recorded.json"), 146),
-        ("window", include_str!("window_recorded.json"), 63),
+        ("window", include_str!("window_recorded.json"), 96),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
     let born = names_tests::born();
@@ -1620,7 +1630,12 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         let tree = super::sweep_tests::source_text(&dir.0, &model_path);
         fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0);
-        let own = LISTED.iter().filter(|case| case.fields().family == name);
+        // A replay that the runner added behind the recording takes no row of it.
+        let recorded = |case: &&Case| {
+            let f = case.fields();
+            f.family == name && !names_tests::added(&f.name)
+        };
+        let own = LISTED.iter().filter(recorded);
         let mut bound = own.filter_map(|case| DISPATCH.replay_traces(case).unwrap());
         if let Some(declared) = bound.next() {
             // A bound trace records the digest of the model it was written from.
@@ -1722,11 +1737,14 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                     | "coverage"
                     | "creation"
                     | "detect"
+                    | "displaced"
+                    | "join"
                     | "keyops"
                     | "loss"
                     | "prefix"
                     | "preserve"
                     | "route"
+                    | "saturation"
                     | "standbys"
                     | "suffix"
                     | "tenure"
@@ -1735,7 +1753,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
         );
         assert!(!matches!(family.binds_traces, Traces::Pending), "{name}");
     }
-    for &name in EIGHT.iter().chain(&SEVEN) {
+    for &name in EIGHT.iter().chain(&SIX) {
         let path = dir.0.join(format!("{name}.qnt"));
         let mut model = fs::OpenOptions::new()
             .write(true)
@@ -1777,7 +1795,7 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
             );
         }
     }
-    for &name in EIGHT.iter().chain(&SEVEN) {
+    for &name in EIGHT.iter().chain(&SIX) {
         let texts = Ok(vec![format!("{name}.qnt"), "case.qnt".to_string()]);
         let ordinary = format!("{name}-replay");
         assert_eq!(
@@ -1836,7 +1854,7 @@ fn each_new_familys_constants_hold_its_declared_defaults_in_order_and_a_setting_
         ("report", &[("BOUND", "7")]),
         ("saturation", &[("BOUND", "8"), ("INIT", "init")]),
         ("watermark", &[("BOUND", "9")]),
-        ("window", &[("BOUND", "14")]),
+        ("window", &[("BOUND", "16")]),
     ];
     let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs

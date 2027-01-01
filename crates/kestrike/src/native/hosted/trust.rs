@@ -14,8 +14,24 @@ pub(super) use super::super::bringup::client_inventory;
 use crate::bind::local_fs::{Magic, local};
 pub(super) use crate::bind::owned;
 use crate::bind::{
-    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, PathFault, Trusted,
+    HeldDirectory, Mappings, MappingsError, OtherDirectory, OwnerLock, OwnerPlace, PathFault,
+    Trusted, Unruled, drive_above,
 };
+
+/// The mappings alone show the same devices for a client's interface and for one owner's below a shared drive,
+/// so `client_record` also reads the record above the lock's directory.
+pub(super) fn client_record(lock: &OwnerLock, mappings: &Mappings) -> Result<(), String> {
+    client_inventory(mappings)?;
+    match drive_above(lock.state_dir()) {
+        Ok(None) => Ok(()),
+        Ok(Some(OwnerPlace { root, .. })) => Err(format!(
+            "the record stands in an owner's directory of the drive that the record in {root:?} names: a client binds a network interface of its own"
+        )),
+        Err(error) => Err(format!(
+            "the record above its directory did not read, so the start cannot tell an owner's interface from a client's: {error:?}"
+        )),
+    }
+}
 
 /// The rule of trust one step holds its directories, its records and the
 /// mappings file to: root and the step's user, each only where it differs
@@ -159,7 +175,10 @@ pub(super) fn elsewhere(path: &Path, other: OtherDirectory) -> String {
 
 /// `held_by` formats `entry`'s owner and mode for an access-rejection message.
 pub(super) fn held_by(entry: &std::fs::Metadata) -> String {
-    let (owner, mode) = (entry.uid(), entry.mode() & 0o7777);
+    held(entry.uid(), entry.mode() & 0o7777)
+}
+
+fn held(owner: u32, mode: u32) -> String {
     format!("it is user {owner}'s, with mode {mode:04o}")
 }
 
@@ -173,17 +192,22 @@ pub(crate) fn ruled_mappings(
     named: &Path,
     trusted: Trusted,
 ) -> Result<Result<Mappings, MappingsError>, String> {
-    let mut ruled = None;
-    let mappings = lock.mappings_where(|entry| {
-        #[cfg(test)]
-        super::JUDGED.with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
-        let admits = owned(entry, trusted);
-        ruled = (!admits).then(|| held_by(entry));
-        admits
+    let mappings = trusted.ruled(named, |rule| {
+        lock.mappings_where(|entry| {
+            #[cfg(test)]
+            super::JUDGED
+                .with_borrow_mut(|judged| judged.iter_mut().for_each(|judged| judged(entry)));
+            rule(entry)
+        })
     });
-    match ruled {
-        Some(held_by) => Err(format!(
-            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {held_by}"
+    let unruled = match &mappings {
+        Err(MappingsError::Io(error)) => Unruled::of(error),
+        _ => None,
+    };
+    match unruled {
+        Some(Unruled { owner, mode, .. }) => Err(format!(
+            "the mappings file {named:?} is to be a regular file that root or this user owns and no other user can write: {}",
+            held(*owner, *mode)
         )),
         None => Ok(mappings),
     }

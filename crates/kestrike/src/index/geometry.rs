@@ -101,6 +101,8 @@ pub struct IndexConfig<'a> {
     /// Size `fills` as the smallest value that meets the target probability at the largest `D` the deployment expects: with 256 PUTs, no concurrent local fills, 16 shards and a target of `1e-3`, that is 30 at `D = 0` and 32 for `D` up to 29.
     /// At 16 records per shard and `D = 0` the model gives 0.53.
     /// The probability applies to one BEGIN at the PUT cap, for its own shard; the target is a per-BEGIN bound, and a run-level refusal ratio is a separate measurement.
+    ///
+    /// A PUT BEGIN that ends `FillSlotsFull` runs fill service on its key's shard and begins once more when the pass releases a record, so the departed records that pass releases drop out of `D`.
     pub fills: &'a [usize],
 }
 

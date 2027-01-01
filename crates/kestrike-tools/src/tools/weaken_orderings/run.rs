@@ -12,7 +12,7 @@ use std::time::Instant;
 use super::execute::{Launch, holding, seconds, with_defaults};
 use super::files::{fresh_write, regular_digest, save, save_through, sha256};
 use super::halt::Halt;
-use super::pins::{LIBRARY_TEST_UNITS, lane_env, pin};
+use super::pins::{LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, lane_env, pin};
 use super::runner::{
     Checked, Failure, Runner, Runs, Source, json_path, os_of, recorded, replaying, text_of,
 };
@@ -868,6 +868,7 @@ fn run(
         "release codegen units",
         Value::String(Text::from(LIBRARY_TEST_UNITS)),
     );
+    pins.insert("release LTO", Value::String(Text::from(LIBRARY_TEST_LTO)));
     let mut report = Report {
         revision: Text::from(runner.revision.as_str()),
         pins,

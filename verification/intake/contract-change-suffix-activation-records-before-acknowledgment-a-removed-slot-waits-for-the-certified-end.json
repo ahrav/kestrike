@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-activation-records-before-acknowledgment-a-removed-slot-waits-for-the-certified-end",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-activation-records-before-acknowledgment gains one clause behind its clauses on a removed slot's units, which speak of the persisted block alone: \"an evicted, an invalidated and a replaced slot's units stay held behind that persistence until the certified end that the store acknowledged lies past the block\". Slot service loads the lower of the durable prefix and the certified end that the store acknowledged, and while admission is open it returns no slot whose removal's block lies at or above that bound (Walk of crates/kestrike/src/storage/release.rs). The record's tests gain two cases, and its reference says that the fixture of its other cases sets the volume's certified end above every block and that no case here reads the hold behind an expiry.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-activation-records-before-acknowledgment",
+    "reason": "The clause stands in the invariant. storage::volume::removed_slot_tests::a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_its_block holds it behind an invalidation and a replacement, and storage::volume::removed_slot_tests::a_full_pool_returns_each_removal_behind_its_certified_end_and_its_rest_keeps_100_of_100_fills behind the evictions of a full pool, where a service that returns at the durable prefix lets a fill find a returned removal above the certified end."
+  }
+}

@@ -647,6 +647,20 @@ fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
 }
 
 #[test]
+fn a_full_volume_s_plan_holds_a_key_for_each_object_it_lays_and_none_for_the_tape_s_new_keys() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let fresh = workload.plan("made-run-1", 1 << 30, u64::MAX);
+    let full = Plan {
+        full: true,
+        ..fresh.clone()
+    };
+    let new: Vec<(u64, usize)> = (0..9).map(|at| (8 + at, 1)).collect();
+    let tape = taped(&[1; 8], 3, &new, &[(7, 1); 8]);
+    let keys = [&fresh, &full].map(|plan| workload.sized(plan, &tape).unwrap().shape.keys);
+    assert_eq!(keys, [8 + 9, 8]);
+}
+
+#[test]
 fn a_tape_of_other_rows_than_the_workloads_is_refused() {
     let mixed = changed("\"weights\":[0,1]", "\"weights\":[1,1]");
     let workload = Workload::parse(mixed.as_bytes()).unwrap();
@@ -1691,11 +1705,15 @@ pub(crate) const EMPTIED: [(&str, Option<&str>); 20] = [
     ("VOLUME_BYTES_PER_SEC", RATE),
 ];
 
-const BEHIND: [(&str, &str); 4] = [
+const BEHIND: [(&str, &str); 8] = [
+    ("OWNER", "the one word is product"),
     ("COMPARE", "whole or edges"),
     ("ENDS", "saturation"),
     ("CLOCK", super::binding::CLOCK_WORDS),
     (super::measure::FILLS, super::measure::FILLS_RULE),
+    (super::measure::GETS, super::measure::FILLS_RULE),
+    ("JOURNAL", super::journal::WORDS),
+    (super::arrival::Word::VARIABLE, super::arrival::Word::RULE),
 ];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.

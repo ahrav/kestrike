@@ -58,7 +58,7 @@ use super::pointer_links::{
     JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, rooted, sampled, text, texts,
     valued,
 };
-use super::pointer_sides::{Side, Tree, plain};
+use super::pointer_sides::{Side, Stands, Tree, plain};
 use super::receipt::{COMMIT_RECORD, recorded_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
@@ -206,7 +206,7 @@ impl Verdict {
 /// says which files of the judged commit its lane's judge reads beside the command's own,
 /// which stored run it cannot bind to the judged commit and how its own run stopped, and
 /// its own verdict is the mutant's.
-/// [`Arm::passed_over`] names the refusals a lane-run mismatch causes.
+/// [`Arm::passed_over`] names the refusals that the lane's own stop causes.
 pub(super) trait Arm {
     /// The jobs the arm serves.
     fn jobs(&self) -> &'static [&'static str];
@@ -239,9 +239,10 @@ pub(super) trait Arm {
         ran_on(commit, evidence).map(Some)
     }
 
-    /// Returns `true` when `receipt` identifies a mismatch in the lane's run as the cause of
-    /// `refused`. [`verdict`] treats that refusal like [`PASSED_OVER`]; the run remains
-    /// uncredited.
+    /// Returns `true` when `receipt` shows the lane's own stop as the cause of `refused`: the
+    /// lane ended its run ahead of what the refusal misses. [`verdict`] treats that refusal
+    /// like [`PASSED_OVER`], and gives it as the reason of a tool failure only where the arm
+    /// names every refusal of the run; the run remains uncredited.
     fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
         false
     }
@@ -450,7 +451,7 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
             "the index marks an entry as other than a plain tracked file, so a change of it does not show: {entry}"
         ))),
         (None, None) => {
-            let departs = Tree::new(top, environ).at(&head).departs()?;
+            let departs = Tree::new(top, environ).at(&head).departs(Stands::Stored)?;
             match departs {
                 Some((file, Some(unread))) => Err(refusal(format!(
                     "the commit lists {file}, which {unread}: the command has not compared the entry with the checkout, so the checkout's files are not known to be the commit's"
@@ -690,8 +691,12 @@ pub(super) fn reported(
 /// names the run passed under each target, is the selection's own refusal, a mismatch, as a
 /// record's test is under its record: a name that passed in another target of the lane's run
 /// credits no row that names this one. A record's test is judged by its name, as `credit`
-/// judges it: the inventory binds a record's tests to their targets. With none of these, a run with a refusal of any kind is a tool failure, as is a
-/// record the run did not judge. What is left is credited, its detail the selection's entries
+/// judges it: the inventory binds a record's tests to their targets. With none of these, a
+/// run with a refusal of any kind is a tool failure. It gives the run's first refusal that
+/// [`Arm::passed_over`] does not name, and the first of all where the arm names each, so a
+/// refusal that the lane's own stop caused is not given as what stopped the lane. A record
+/// the run did not judge is a tool failure as well. What is left is credited, its detail the
+/// selection's entries
 /// behind `credited at <revision>` and ahead of each record of `assumed`. Where the run is
 /// `mutated`, one under `--mutant`, what is a mismatch otherwise is a tool failure: the
 /// mutant is applied behind a credited judgment alone, so the run gives no verdict on it.
@@ -746,7 +751,8 @@ pub(super) fn verdict(
             parts.push(arm.entry(run.checkout, test)?);
         }
     }
-    if let Some(first) = lane.refusals.first() {
+    let own = |refused: &&Refused| !arm.passed_over(refused, &lane.receipt);
+    if let Some(first) = lane.refusals.iter().find(own).or(lane.refusals.first()) {
         let reason = said(&first.reason);
         let reason = format!(
             "{reason}; no refusal names the row's selection, and a run with a refusal credits none"
@@ -832,13 +838,17 @@ pub(super) fn weighed(
 /// interrupted is an
 /// incomplete run. `mutated` says that the run is one under `--mutant`, as [`verdict`] reads
 /// it.
+///
+/// Beside the verdict stands the SHA-256 of the lane's saved receipt, of the bytes that this
+/// judgment read, a stored run's and a clean-tree run's alike: the copy's evidence goes with
+/// the copy. It is `None` for a recipe that a signal interrupted, whose evidence is not judged.
 fn live(
     run: &Run<'_>,
     arm: &dyn Arm,
     stored: Option<&Path>,
     assumed: &[&str],
     mutated: bool,
-) -> Result<Verdict, Fault> {
+) -> Result<(Verdict, Option<String>), Fault> {
     let judged_from = |evidence: &Path, record: Option<String>, clean_tree: bool| {
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));
         let module = run.judge.module.map(Text::from);
@@ -852,7 +862,7 @@ fn live(
         if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {
             binds(&lane.receipt, &record)?;
         }
-        Ok(judged)
+        Ok((judged, lane.imported_sha256))
     };
     if let Some(evidence) = stored {
         open_evidence(evidence, false)?;
@@ -866,7 +876,7 @@ fn live(
             None => {
                 let judged = judged_from(&evidence, None, true);
                 let failed = match &judged {
-                    Ok(judged) => judged.outcome == Outcome::Failure,
+                    Ok((judged, _)) => judged.outcome == Outcome::Failure,
                     Err(_) => true,
                 };
                 let report = fs::symlink_metadata(named(&evidence, "report.json"));
@@ -877,9 +887,9 @@ fn live(
                 let tree = copy.tree();
                 let ended = first_ended(tree.parent().unwrap_or(&tree));
                 match judged {
-                    Ok(mut judged) => {
+                    Ok((mut judged, imported_sha256)) => {
                         judged.said = format!("{}; {ended}", judged.said);
-                        Ok(judged)
+                        Ok((judged, imported_sha256))
                     }
                     Err(fault) => Err(Fault::new(
                         fault.class(),
@@ -889,7 +899,8 @@ fn live(
             }
             Some(reason) => {
                 let stopped = Outcome::Incomplete;
-                Ok(Verdict::ended(run.judge, stopped, "interrupted", &reason))
+                let stopped = Verdict::ended(run.judge, stopped, "interrupted", &reason);
+                Ok((stopped, None))
             }
         }
     })
@@ -1074,7 +1085,8 @@ fn stated<'a>(
 
 /// `report` is the run's report: one JSON object on standard output with the exit code, the
 /// row `id`, the `mode`, as `evidence` whether the lane run was a stored one or the command's
-/// own from a clean tree, the outcome, the detail line, the receipt's place and, as `said`,
+/// own from a clean tree, or that the run judged `none`, the outcome, the detail line, the
+/// receipt's place and, as `said`,
 /// what an incomplete run, a tool failure or a mutant's rejection says beside its detail, and for every
 /// outcome but credited the outcome, the detail and that text on standard error.
 fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option<&Path>) -> Output {
@@ -1437,8 +1449,14 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     {
         reported(&checkout.inventory, package, target, own)?;
     }
-    let mut judged = match stopped {
-        Some(reason) => Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason),
+    // A signal in the arm's plan ends the run ahead of the lane run's judgment, so its report and its
+    // receipt name no lane run.
+    let planned = stopped.is_none();
+    let (mut judged, lane_receipt) = match stopped {
+        Some(reason) => {
+            let stopped = Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason);
+            (stopped, None)
+        }
         None => live(&run, arm, stored.as_deref(), &assumed, mutated)?,
     };
     let mut applied = false;
@@ -1504,6 +1522,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));
     let mode = if mutated { "mutant" } else { "live" };
+    let evidence = match (planned, stored) {
+        (false, _) => "none",
+        (true, Some(_)) => "stored",
+        (true, None) => "clean-tree",
+    };
     let place = place.filter(|_| compared && applied == mutated);
     if let Some(place) = &place {
         let receipt = Receipt {
@@ -1516,13 +1539,11 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
             started: &started,
             seconds: (clock.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
             commit: &commit,
+            evidence,
+            lane_receipt: lane_receipt.as_deref(),
         };
         written(place, &receipt)?;
     }
-    let evidence = match stored {
-        Some(_) => "stored",
-        None => "clean-tree",
-    };
     let verdict = Verdict {
         outcome,
         detail,

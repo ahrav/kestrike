@@ -18,20 +18,24 @@
 //!
 //! Each history's firings must equal its expected list, one entry per firing, so a missing row, an extra row and a
 //! second firing of a row each fail it, and its published records must be the ones its script names. An entry of a
-//! served tenure carries no phase and no exit label here: `Owner::report_entry` sets neither, and the host agent's
-//! seal, which no history runs, adds both from the status. So a row that filters on `entries.phase` or reads
-//! `entries.ended` reads nothing of a served tenure, `owner-stalled` among them, and the expected lists hold no
-//! such row.
+//! served tenure of these five carries no phase and no exit label: `Owner::report_entry` sets neither, the host
+//! agent's seal adds both from a status, and a history with no duties holds no status to take them from. So a row
+//! that filters on `entries.phase` or reads `entries.ended` reads nothing of their served tenures, `owner-stalled`
+//! among them, and their expected lists hold no such row.
 //!
 //! A sixth history serves the tenure at the full chain under the production serving duties (`host::Duties`) with a
 //! capture policy, where the five above hold no duties. The duties run the tenure's open, whose suffix reservation
 //! the full chain refuses, and publish each status through their link; the status's entry is the one
-//! `Owner::report_entry` builds over `Duties::observed`, and the driver seals each as one report. While every
-//! capture start is refused, the tenure owes its publication and the history fires `chain-at-cap` and
-//! `publication-stuck`; its twin, whose capture publishes, fires `chain-at-cap` alone.
+//! `Owner::report_entry` builds over `Duties::observed`, and the driver seals each as one report under its
+//! status's phase and exit label, as the host agent's seal does. The tenure serves no read, so its reports read
+//! phase `serving` at one tenure and one served count and fire `owner-stalled`. While every capture start is
+//! refused, the tenure owes its publication and the history fires `chain-at-cap`, `owner-stalled`,
+//! `publication-stuck` and `replacement-refused`; its twin, whose capture publishes, fires `chain-at-cap` and
+//! `owner-stalled`.
 //!
 //! The histories of a duties-run tenure over a device that answers, stands behind a stopped process or stalls are
-//! in `device`.
+//! in `device`. They seal each status's entry as `Owner::report_entry` built it, with no phase and no exit label,
+//! as that module states.
 
 use super::*;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -92,6 +96,8 @@ impl Driver {
     }
 
     /// Observes the shard view the store holds now and publishes `serving`'s entry through `Owner::report_entry`.
+    /// The entry reads no phase and no exit label: `Owner::report_entry` sets neither, and a history with no duties
+    /// holds no status to seal them from.
     fn served(&mut self, world: &World, host: Host, serving: &mut Serving<'_>) {
         let mut reads = store_client(&world.records);
         let shard = reads.read::<ShardRecord>(Key::Shard(world.shard));
@@ -101,10 +107,13 @@ impl Driver {
         let now = serving.time();
         (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
         let entry = serving.owner.report_entry(now, &self.observed());
-        self.publish(
-            host,
-            entry.expect("an entry once the view names the volume"),
+        let entry = entry.expect("an entry once the view names the volume");
+        assert_eq!(
+            (entry.phase, entry.ended),
+            (None, None),
+            "a served tenure's entry with no status behind it: {entry:?}"
         );
+        self.publish(host, entry);
     }
 
     /// Publishes the entry of an attempt that refused before any tenure: the record's active volume and shard, the
@@ -404,8 +413,9 @@ fn serve_under_duties<R>(
 /// with a capture policy whose starts admit at most `slot_bound` storage slots and a link, until `limit` statuses
 /// carried an entry. The tenure's clock moves, so its authority reports as a fleet tenure's does, and the duties
 /// take the fleet's periods and the world's suffix bounds. They publish a status every [`STATUS_VIEWS`] view
-/// periods. The driver seals each status's entry as one report of C. Returns the driver, whether the tenure's log
-/// was open at the end and how many suffixes the stored record named then.
+/// periods. The driver seals each status's entry as one report of C, under the status's phase and exit label as
+/// the host agent seals it. Returns the driver, whether the tenure's log was open at the end and how many suffixes
+/// the stored record named then.
 fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usize) {
     let host = c_host();
     let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Full);
@@ -415,11 +425,34 @@ fn duties_at_a_full_chain(slot_bound: usize, limit: usize) -> (Driver, bool, usi
         world,
         (slot_bound, status_us),
         |world, serving, mut duties, link, driver| {
+            let mut collected = false;
             while driver.sealed.len() < limit {
                 let now = serving.step();
                 let exit = duties.turn(&mut serving.owner, now);
                 assert_eq!(exit, None, "the tenure keeps serving");
-                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                if let Some(status) = link.status.take() {
+                    // A status with no entry behind the first collected entry would join two runs of reports into
+                    // one window, so the case fails on one.
+                    assert!(
+                        status.entry.is_some() || !collected,
+                        "a published status with no entry behind the first entry"
+                    );
+                    let Some(entry) = status.entry else {
+                        continue;
+                    };
+                    collected = true;
+                    // The host agent seals a status's entry, one of the status's tenure, volume and shard, under the
+                    // status's phase and exit label (`Agent::seal`).
+                    assert_eq!(
+                        (entry.tenure, entry.volume, entry.shard),
+                        (status.tenure, status.volume, status.shard),
+                        "the entry is its status's"
+                    );
+                    let entry = VolumeEntry {
+                        phase: Some(status.phase),
+                        ended: status.ended,
+                        ..entry
+                    };
                     driver.publish(host, entry);
                 }
             }
@@ -447,25 +480,54 @@ fn sealed_entries(driver: &Driver) -> Vec<VolumeEntry> {
         .collect()
 }
 
+/// The serving plateau the sealed `entries` of a duties-run tenure hold, read from what each status sampled: every
+/// entry reads phase `serving` with no exit label, the owner's role, one tenure and a served count of zero. The
+/// tenure serves no read, so the count stays at zero, and the entries are a baseline and at least the window of
+/// `owner-stalled` of flat reports.
+fn plateau(entries: &[VolumeEntry]) {
+    use crate::failover::report::alarm_tests::window_of;
+    let first = entries.first().expect("a sealed entry");
+    assert!(first.tenure.is_some(), "{first:?}");
+    for entry in entries {
+        let sampled = (entry.phase, entry.ended, entry.role);
+        let serving = (Some(Phase::Serving), None, Some(RecordedRole::Owner));
+        assert_eq!(sampled, serving, "{entry:?}");
+        let counted = (entry.tenure, entry.served);
+        assert_eq!(counted, (first.tenure, Some(0)), "{entry:?}");
+    }
+    assert!(entries.len() > window_of("owner-stalled"), "{entries:?}");
+}
+
 /// A tenure the production serving duties run at a full chain owes the Publish that reopens its log. While every
 /// capture start is refused, each status reports `publication_due` as true, full ancestry, and an unavailable
-/// suffix backlog. Its twin,
+/// suffix backlog, and the history fires `chain-at-cap`, `owner-stalled`, `publication-stuck` and
+/// `replacement-refused`, once each. Its twin,
 /// whose capture publishes, opens its log over a record that names the tenure's suffix alone and fires
-/// `chain-at-cap` once, on the reports before the Publish, and no `publication-stuck`.
+/// `chain-at-cap` once, on the reports before the Publish, `owner-stalled` once and no `publication-stuck`.
+/// Neither tenure serves a read, so the sealed entries of each hold the serving [`plateau`] that `owner-stalled`
+/// reads.
 #[test]
 fn a_duties_run_tenure_at_a_full_chain_fires_publication_stuck_while_its_publication_is_held() {
     use crate::failover::records::MAX_CHAIN;
-    use crate::failover::report::alarm_tests::window_of;
+    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
     let shipped = catalog();
-    let limit = 2 * window_of("publication-stuck") + 4;
+    // Twice the window of `publication-stuck`, and no fewer entries than a baseline and the window of
+    // `owner-stalled`.
+    let limit = (2 * window_of("publication-stuck") + 4).max(window_of("owner-stalled") + 1);
     let (held, open, chain) = duties_at_a_full_chain(1, limit);
     assert_eq!((open, chain), (false, MAX_CHAIN), "the held publication");
+    let entries = sealed_entries(&held);
+    plateau(&entries);
     assert_eq!(
         listed(&held.fired(&shipped)),
-        ["chain-at-cap", "publication-stuck", "replacement-refused"],
+        [
+            "chain-at-cap",
+            "owner-stalled",
+            "publication-stuck",
+            "replacement-refused"
+        ],
         "the held publication"
     );
-    let entries = sealed_entries(&held);
     for entry in &entries {
         let read = (
             entry.publication_due,
@@ -492,9 +554,14 @@ fn a_duties_run_tenure_at_a_full_chain_fires_publication_stuck_while_its_publica
     for entry in &entries[owed..] {
         assert_eq!(entry.publication_due, Some(false), "{entry:?}");
     }
+    // The full chain is reported on the statuses that still owe the Publish alone, so `chain-at-cap` has fired by
+    // then; the whole list below holds it to that one firing.
+    let ahead = fired_on_entries("chain-at-cap", &entries[..owed]);
+    assert_eq!(ahead, 1, "{entries:?}");
+    plateau(&entries);
     assert_eq!(
         listed(&published.fired(&shipped)),
-        ["chain-at-cap"],
+        ["chain-at-cap", "owner-stalled"],
         "the committed publication"
     );
 }

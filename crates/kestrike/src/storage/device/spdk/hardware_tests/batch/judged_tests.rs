@@ -18,7 +18,7 @@ use super::super::cell::tools::children_awaited;
 use super::given::Given;
 use super::judged::{SAID, judging, result, stood};
 use super::record;
-use super::requests::Row;
+use super::requests::{Hits, Row};
 use super::run_tests::{Scratch, batch, shape};
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -53,12 +53,14 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
     };
     Given {
         base,
+        admitted_serial: "vol0123456789abcdef0".to_owned(),
         batch: batch(row, 7, (24, 64), 8),
         workload: "/etc/kestrike/workload.json".into(),
         kind: "ebs".to_owned(),
         workload_sha256: "5".repeat(64),
         manifest_file: (0, 0),
         workload_file: (0, 0),
+        shape_file: None,
     }
 }
 
@@ -88,6 +90,15 @@ pub(super) fn written(row: Row, open: Opened) -> Value {
     let given = given(row, Path::new("/var/lib/kestrike/batch"));
     let (batch, work) = lines(row);
     let line = record::line(&given, &opened(open), (&batch, work), false);
+    serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
+}
+
+/// The record `measure` writes for a whole run of `row` with the word `each` over the batch of [`given`], behind an open of `open`: its `BATCH` line states the 24 fills as the count of either row.
+fn written_each(row: Row, open: Opened) -> Value {
+    let mut given = given(row, Path::new("/var/lib/kestrike/batch"));
+    given.batch.hits = Hits::Each;
+    let batch = stating(row, "24");
+    let line = record::line(&given, &opened(open), (&batch, "WORK 0a1b2c3d"), false);
     serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
 }
 
@@ -752,12 +763,98 @@ fn the_result_holds_the_six_members_of_the_cell_s_check_in_its_order() {
     }
 }
 
-/// The lines a run prints pass through its record to the checker. A run of each row over the simulated rig prints its two lines; the record made of the run's last open and of those lines as the run printed them reads ok at exit 0, with that open's word. The same record with the `BATCH` line in its `WORK` line's place reads `judged:lines`.
+/// The checker's line for the record of a run with a count of hits, byte for byte: an empty line, the tag, and the six members in the order of their names with no space between them. A line that gains a member, or spells or places one otherwise, fails here.
+#[test]
+fn the_result_of_a_record_with_a_count_of_hits_is_the_stored_line_byte_for_byte() {
+    let record = format!("{}\n", written(Row::Hit, Opened::Warm));
+    let (_scratch, status, out) = judged(Some(&record));
+    let version = crate::storage::recovery::BLOCK_VERSION;
+    let stored = format!(
+        "\nRESULT {{\"first_hit_ms\":null,\"format_version\":{version},\"ok\":true,\"open\":\"warm\",\"reason_code\":\"Open\",\"refill_s\":null}}\n"
+    );
+    assert_eq!((status, out), (0, stored));
+}
+
+/// The checker's line for the record of a run with the word `each` states the member `hit_keys` with that word beside the six: for row `hit` behind a warm open it is the stored line, byte for byte, and it reads ok for either row, whose `BATCH` line states the record's fills. A record that names the word beside hits that are not its fills reads `judged:lines` with the member stated, for either row, whichever of the two counts its line states: no run with the word left it. A record that holds the member twice, or the word in another case, with a space, another word, the empty string, a number, a truth value, an array or an object in its place, is no readable record: the checker prints no line and exits 1. A null in the member's place reads as no member, as it does in a count's place, so the line holds the six alone.
+#[test]
+fn a_record_that_names_the_word_each_reads_with_the_member_hit_keys_in_its_result() {
+    let version = crate::storage::recovery::BLOCK_VERSION;
+    let record = format!("{}\n", written_each(Row::Hit, Opened::Warm));
+    let (_scratch, status, out) = judged(Some(&record));
+    let stored = format!(
+        "\nRESULT {{\"first_hit_ms\":null,\"format_version\":{version},\"hit_keys\":\"each\",\"ok\":true,\"open\":\"warm\",\"reason_code\":\"Open\",\"refill_s\":null}}\n"
+    );
+    assert_eq!((status, out), (0, stored));
+    let each = Value::from("each");
+    for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
+        let whole = written_each(row, open);
+        let counts = (&whole["fills"], &whole["hits"], &whole["hit_keys"]);
+        assert_eq!(
+            counts,
+            (&24.into(), &24.into(), &each),
+            "{row:?}: the fixture"
+        );
+        let (_scratch, status, out) = judged(Some(&format!("{whole}\n")));
+        let result = printed(&out);
+        let read = (status, &result["ok"], &result["hit_keys"]);
+        assert_eq!(read, (0, &true.into(), &each), "{row:?}: {result}");
+        for (hits, stated) in [(64, "64"), (64, "24"), (23, "23"), (25, "24")] {
+            let mut other = whole.clone();
+            other["hits"] = hits.into();
+            other["batch"] = stating(row, stated).into();
+            let (_scratch, status, out) = judged(Some(&format!("{other}\n")));
+            let result = printed(&out);
+            let read = (status, &result["reason_code"], &result["hit_keys"]);
+            let lines = (0, &"judged:lines".into(), &each);
+            assert_eq!(read, lines, "{row:?}: {hits} hits, a line of {stated}");
+            assert_eq!(result["ok"], false, "{row:?}: {hits} hits");
+        }
+        let text = whole.to_string();
+        let twice = text.replacen('{', "{\"hit_keys\":\"each\",", 1);
+        let (_scratch, status, out) = judged(Some(&twice));
+        assert_eq!(
+            (status, out.is_empty()),
+            (1, true),
+            "{row:?}: the word twice"
+        );
+        let others = [
+            Value::from("EACH"),
+            "Each".into(),
+            "each ".into(),
+            "all".into(),
+            "".into(),
+            24.into(),
+            true.into(),
+            serde_json::json!(["each"]),
+            serde_json::json!({"each": true}),
+        ];
+        for value in others {
+            let mut other = whole.clone();
+            other["hit_keys"] = value.clone();
+            let (_scratch, status, out) = judged(Some(&format!("{other}\n")));
+            assert_eq!((status, out.is_empty()), (1, true), "{row:?}: {value}");
+        }
+        let mut null = whole.clone();
+        null["hit_keys"] = Value::Null;
+        let (_scratch, status, out) = judged(Some(&format!("{null}\n")));
+        let result = printed(&out);
+        assert_eq!((status, &result["ok"]), (0, &true.into()), "{row:?}: null");
+        assert_eq!(result.as_object().unwrap().len(), 6, "{row:?}: {result}");
+    }
+}
+
+/// The lines a run prints pass through its record to the checker. A run of each row over the simulated rig prints its two lines; the record made of the run's last open and of those lines as the run printed them reads ok at exit 0, with that open's word. The same record with the `BATCH` line in its `WORK` line's place reads `judged:lines`. A run of row `hit` with the word `each` passes the same way: its `BATCH` line states the 24 fills as its count, its record names the word, and its result states the member `hit_keys` with that word, which the result of a run with a count does not hold.
 #[test]
 fn the_lines_a_run_prints_read_ok_through_its_record() {
-    for row in [Row::Fill, Row::Hit] {
+    let runs = [
+        (Row::Fill, Hits::Drawn(64), 24),
+        (Row::Hit, Hits::Drawn(64), 64),
+        (Row::Hit, Hits::Each, 24),
+    ];
+    for (row, hits, count) in runs {
         let (state, dir) = (Scratch::new(), Scratch::new());
-        let given = given(row, state.path());
+        let mut given = given(row, state.path());
+        given.batch.hits = hits;
         let arena = given.batch.shape.arena(TestPlatform::heap(4096));
         let mut sim = Sim::shaped(&arena, &given.batch.shape);
         let mut now = 0u64;
@@ -767,10 +864,11 @@ fn the_lines_a_run_prints_read_ok_through_its_record() {
         };
         let mut out = Vec::new();
         let ran = super::run::sent(&mut sim, dir.path(), &given.batch, clock, &mut out);
-        assert_eq!(ran.cut, None, "{row:?}");
+        assert_eq!(ran.cut, None, "{row:?} {hits:?}");
         let [batch, work] = &ran.lines[..] else {
             panic!("{row:?}: two lines: {:?}", ran.lines);
         };
+        assert_eq!(batch, &stating(row, &count.to_string()), "{row:?} {hits:?}");
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text,
@@ -787,6 +885,11 @@ fn the_lines_a_run_prints_read_ok_through_its_record() {
         let read = (status, &result["ok"], &result["open"]);
         let word = Value::from(open.open.word());
         assert_eq!(read, (0, &true.into(), &word), "{row:?}: {result}");
+        let named = match hits {
+            Hits::Each => Some(Value::from("each")),
+            Hits::Drawn(_) => None,
+        };
+        assert_eq!(result.get("hit_keys"), named.as_ref(), "{row:?} {hits:?}");
         let mut other = serde_json::from_str::<Value>(line.trim_end()).unwrap();
         other["work"] = batch.as_str().into();
         assert_eq!(judged_of(&other).2, "judged:lines", "{row:?}: its lines");

@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::super::run::RELEASE;
+use super::asked::SIZE_LEAST;
 use crate::measure::reader::{self, Value};
 
-const ROUNDING_MS: u64 = 1;
+pub(super) const ROUNDING_MS: u64 = 1;
 const PERCENT_MAX: f64 = 105.0;
 const SIDES: [&str; 3] = ["read", "write", "trim"];
 const LAST_BIN_NS: u64 = 17_112_760_320;
@@ -44,6 +45,12 @@ impl Block {
             Block::One(size) => Some(*size),
             Block::Drawn { .. } => None,
         }
+    }
+
+    /// For a fixed block size, `length` rounds `region` down to a whole number of blocks. For drawn
+    /// sizes, `length` returns `region`.
+    pub(super) fn length(&self, region: u64) -> u64 {
+        self.one().map_or(region, |block| region / block * block)
     }
 }
 
@@ -103,9 +110,17 @@ pub(super) struct Job {
     pub(super) depth: u64,
     pub(super) queues: u64,
     pub(super) region: u64,
+    pub(super) behind: Option<Behind>,
     pub(super) timed: Option<(u64, u64)>,
     pub(super) rates: Option<[u64; 3]>,
     pub(super) cpus: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Behind {
+    pub(super) offset: u64,
+    pub(super) stride: u64,
+    pub(super) waits: bool,
 }
 
 impl Job {
@@ -126,9 +141,20 @@ impl Job {
             ("iodepth", self.depth.to_string()),
             ("numjobs", self.queues.to_string()),
             ("cpus_allowed", cpus.join(",")),
-            ("offset_increment", self.region.to_string()),
-            ("size", self.whole().unwrap_or(self.region).to_string()),
+            (
+                "offset_increment",
+                self.behind
+                    .map_or(self.region, |behind| behind.stride)
+                    .to_string(),
+            ),
+            ("size", self.length().to_string()),
         ]);
+        if let Some(behind) = self.behind {
+            options.push(("offset", behind.offset.to_string()));
+            if behind.waits {
+                options.push(("stonewall", "1".to_owned()));
+            }
+        }
         if let Some((warm, seconds)) = self.timed {
             options.push(("time_based", "1".to_owned()));
             options.push(("ramp_time", warm.to_string()));
@@ -174,7 +200,18 @@ impl Job {
     }
 
     pub(super) fn whole(&self) -> Option<u64> {
-        self.block.one().map(|block| self.region / block * block)
+        self.block.one().map(|_| self.length())
+    }
+
+    pub(super) fn length(&self) -> u64 {
+        self.block.length(self.region)
+    }
+
+    fn passed(&self, bytes: u64) -> bool {
+        match &self.block {
+            Block::One(_) => Some(bytes) == self.whole(),
+            Block::Drawn { sizes, .. } => bytes <= self.region && self.region - bytes < sizes.1,
+        }
     }
 }
 
@@ -184,6 +221,7 @@ pub(super) struct Side {
     pub(super) requests: u64,
     pub(super) bytes: u64,
     pub(super) ran_ms: u64,
+    latest_ns: u64,
     bins: BTreeMap<u64, u64>,
 }
 
@@ -198,6 +236,7 @@ impl Side {
             whole.requests = summed(whole.requests, side.requests)?;
             whole.bytes = summed(whole.bytes, side.bytes)?;
             whole.ran_ms = whole.ran_ms.max(side.ran_ms);
+            whole.latest_ns = whole.latest_ns.max(side.latest_ns);
             for (bin, count) in &side.bins {
                 let held = whole.bins.entry(*bin).or_default();
                 *held = summed(*held, *count)?;
@@ -381,6 +420,20 @@ fn joined(threads: Vec<Thread>) -> Result<Group, String> {
     })
 }
 
+pub(super) fn moved(groups: &[Group]) -> Result<([u64; 2], Vec<u64>), String> {
+    let whole = Side::joined(groups.iter().flat_map(|group| &group.sides[..2]))?;
+    let each = groups.iter().map(|group| {
+        let both = Side::joined(group.sides[..2].iter())?;
+        let own = Side {
+            ran_ms: whole.ran_ms,
+            ..both
+        };
+        Ok(own.bytes_per_s())
+    });
+    let each = each.collect::<Result<_, String>>()?;
+    Ok(([whole.requests_per_s(), whole.bytes_per_s()], each))
+}
+
 /// fio resets its counts at the end of the warm-up while requests are in flight, so its count at
 /// completion can exceed its count at issue by up to that many. `thread` refuses a larger
 /// difference.
@@ -475,16 +528,16 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
 }
 
 fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), String> {
+    let timed = jobs.iter().find_map(|job| job.timed);
     let sides = groups.iter().flat_map(|group| &group.sides);
     let longest = sides.clone().map(|side| side.ran_ms).max().unwrap_or(0);
-    if u128::from(longest) > elapsed.as_millis() {
+    if timed.is_some() && u128::from(longest) > elapsed.as_millis() {
         return Err(format!(
             "fio states a run of {longest} ms, and the command saw {}",
             elapsed.as_millis()
         ));
     }
-    let bins = sides.filter_map(|side| side.bins.keys().next_back());
-    let latest = bins.max().copied().unwrap_or(0);
+    let latest = sides.map(|side| side.latest_ns).max().unwrap_or(0);
     if u128::from(latest) > elapsed.as_nanos() + elapsed.as_nanos() / 64 {
         return Err(format!(
             "fio states a latency of {latest} ns in a run of {} ms",
@@ -492,11 +545,7 @@ fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), Strin
         ));
     }
     let threads: u64 = jobs.iter().map(|job| job.queues).sum();
-    let Some((warm, seconds)) = jobs
-        .iter()
-        .find_map(|job| job.timed)
-        .filter(|_| threads > 1)
-    else {
+    let Some((warm, seconds)) = timed.filter(|_| threads > 1) else {
         return Ok(());
     };
     let shortest = groups.iter().map(|group| group.shortest_ms).min();
@@ -527,7 +576,7 @@ fn side(job: &Job, read: &Value, (issued, bytes): (u64, u64)) -> Result<(Side, u
         Some((_, seconds)) if ran_ms < seconds * 1000 - ROUNDING_MS => {
             return Err(format!("ran {ran_ms} ms of the {seconds} s asked"));
         }
-        None if job.whole() != Some(bytes) => {
+        None if !job.passed(bytes) => {
             return Err(format!("moved {bytes} bytes and not its whole region"));
         }
         _ => {}
@@ -541,17 +590,20 @@ fn side(job: &Job, read: &Value, (issued, bytes): (u64, u64)) -> Result<(Side, u
             "moved {bytes} bytes in {completed} requests of {block}"
         ));
     }
-    let wide = u128::from;
     if let Block::Drawn {
         sizes: (least, most),
         ..
     } = job.block
-        && (wide(bytes) < wide(completed.saturating_sub(job.depth)) * wide(least)
-            || wide(bytes) > (wide(completed) + wide(job.depth)) * wide(most))
     {
-        return Err(format!(
-            "moved {bytes} bytes in {completed} requests of {least} to {most}"
-        ));
+        let (moved, served) = (u128::from(bytes), u128::from(completed));
+        let depth = u128::from(job.depth);
+        let fewest = served.saturating_sub(depth) * u128::from(least);
+        let greatest = (served + depth).saturating_mul(u128::from(most));
+        if bytes % SIZE_LEAST != 0 || moved < fewest || moved > greatest {
+            return Err(format!(
+                "moved {bytes} bytes in {completed} requests of {least} to {most}"
+            ));
+        }
     }
     let bins = members(latency, "bins")?
         .iter()
@@ -566,6 +618,7 @@ fn side(job: &Job, read: &Value, (issued, bytes): (u64, u64)) -> Result<(Side, u
         requests: completed,
         bytes,
         ran_ms,
+        latest_ns: whole(latency, "max")?,
         bins: bins
             .collect::<Option<_>>()
             .ok_or("holds a bin that is no count")?,

@@ -257,8 +257,27 @@ impl Record {
     }
 }
 
-/// `listed` returns the files of the record `text` in the order of its per-file rules, with each
-/// `\ ` as a space. `listed` passes over an empty line, the line `#` and a line that starts with
+/// `listed` returns the files of the record `text` in the order of its per-file rules, as
+/// [`ruled`] reads them, for a record with a rule for the kernel crate's library.
+///
+/// # Errors
+///
+/// `listed` returns the error of [`ruled`], and an error if no output satisfies [`is_library`].
+fn listed(text: &str) -> Result<Vec<String>, String> {
+    let (outputs, files) = ruled(text)?;
+    if !outputs.into_iter().any(is_library) {
+        return Err(
+            "holds no rule for libkestrike-<hex>.rlib, the output of a build of the kernel \
+             crate's library"
+                .to_owned(),
+        );
+    }
+    Ok(files)
+}
+
+/// `ruled` returns the outputs of the record `text`, in the order of their rules, and its files
+/// in the order of its per-file rules, with each
+/// `\ ` as a space. `ruled` passes over an empty line, the line `#` and a line that starts with
 /// `# `. A per-file rule is a line that holds no `: ` and ends in `:`, and the file's name is the
 /// part before that `:`, with each space of it behind a backslash. A line that holds `: ` is an
 /// output's rule: the output, which holds no `: `, then `: ` and the per-file names, as written,
@@ -266,9 +285,9 @@ impl Record {
 ///
 /// # Errors
 ///
-/// `listed` returns an error if a per-file rule has an empty name, if a line is of neither kind, if
-/// an output rule fails to match the required format, or if no output satisfies [`is_library`].
-fn listed(text: &str) -> Result<Vec<String>, String> {
+/// `ruled` returns an error if a per-file rule has an empty name, if a line is of neither kind, or if
+/// an output rule fails to match the required format.
+pub(crate) fn ruled(text: &str) -> Result<(Vec<&str>, Vec<String>), String> {
     let rules = || {
         let lines = text.split('\n').enumerate();
         lines.filter(|(_, line)| !line.is_empty() && *line != "#" && !line.starts_with("# "))
@@ -289,20 +308,14 @@ fn listed(text: &str) -> Result<Vec<String>, String> {
         }
     }
     let files = format!(": {}", names.join(" "));
-    let mut library = false;
+    let mut outputs = Vec::new();
     for (at, line) in rules().filter(|(_, line)| line.contains(": ")) {
         let output = line.strip_suffix(&files);
         let output = output.filter(|output| !output.is_empty() && !output.contains(": "));
-        library |= is_library(output.ok_or_else(|| unruled(at))?);
+        outputs.push(output.ok_or_else(|| unruled(at))?);
     }
-    if !library {
-        return Err(
-            "holds no rule for libkestrike-<hex>.rlib, the output of a build of the kernel \
-             crate's library"
-                .to_owned(),
-        );
-    }
-    Ok(names.iter().map(|name| name.replace("\\ ", " ")).collect())
+    let files = names.iter().map(|name| name.replace("\\ ", " ")).collect();
+    Ok((outputs, files))
 }
 
 /// `topped` returns `true` if the lexical normal form of `at` lies under the lexical normal form

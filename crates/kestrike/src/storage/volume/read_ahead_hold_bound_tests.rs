@@ -42,7 +42,7 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> Option<bool> {
     volume
         .reads
         .get(op.slot, op.generation)
-        .map(|record| record.granted)
+        .map(|record| record.granted())
 }
 
 /// One grant made while every command of the read is held at the device.

@@ -65,6 +65,9 @@ pub(super) fn turn_both<'m>(
         acts.push(Act::new(Actor::Owner(i as u16), poll));
     }
     round(&mut acts);
+    for (owner, _) in owners {
+        owner.assert_writes_counted();
+    }
 }
 
 fn two_owners(routed: bool) -> Vec<Row> {
@@ -90,11 +93,11 @@ fn stopped_owner_beside_a_healthy_one(
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (a_client_end, a_owner_end, a_net) = network(64, 8384, 41, [Faults::default(); 2]);
-    let (b_client_end, b_owner_end, b_net) = network(64, 8384, 42, [Faults::default(); 2]);
+    let (a_client_end, a_owner_end, a_net) = network(64, 8400, 41, [Faults::default(); 2]);
+    let (b_client_end, b_owner_end, b_net) = network(64, 8400, 42, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (_spare_client, spare_owner_end, _spare_net) =
-        network(64, 8384, 45, [Faults::default(); 2]);
+        network(64, 8400, 45, [Faults::default(); 2]);
     let (a_ends, b_ends) = if routed {
         (vec![a_owner_end, b_owner_end], vec![spare_owner_end])
     } else {
@@ -284,7 +287,7 @@ fn retired_get() -> Vec<Row> {
     let (storage, buffers, receive) = (storage(8), arena(8), pool());
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 43, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (mut owner, control) = start(
         &storage,
@@ -376,7 +379,7 @@ fn an_endpoint_turn_that_unwinds_leaves_the_stream_truncated() {
     let (storage, buffers, receive) = (storage(8), arena(8), pool());
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 44, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 44, [Faults::default(); 2]);
     let mut rec = Recorder::new(1);
     let (mut owner, control) = start(
         &storage,

@@ -22,7 +22,9 @@
 //!   over a scratch budget it drops and restates neither, and [`PrincipalKeys::with_view`] is the one body
 //!   that builds the view, for the loader's check and for the caller.
 //! - READ-ONCE: the configuration file and the key file are each read once, at a start, the configuration first
-//!   and then the key file its `keys` value names, and nothing else pairs the two. A writer therefore publishes
+//!   and then the key file its `keys` value names, and nothing else pairs the two. An owner that serves loads
+//!   the configuration file again for each judgment of it that a roll asks (`plan::judged`): that load opens
+//!   no key file and pairs nothing. A writer therefore publishes
 //!   a change of the keys at one point. It writes the whole new key file under a name no configuration has ever
 //!   named, syncs that file and its directory, and then replaces the configuration, whose `keys` line names the
 //!   new file: a synced file renamed into place, and its directory synced. It leaves the earlier key file as

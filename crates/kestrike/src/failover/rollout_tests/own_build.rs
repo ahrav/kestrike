@@ -303,7 +303,11 @@ fn a_target_that_writes_a_coverage_page_this_build_cannot_read_is_refused_and_ad
     let family = Family::CoveragePage;
     let own = current.versions(family);
     let (low, high) = own.reads;
-    assert_eq!((low, high), (1, 1), "this build reads page version 1 alone");
+    assert_eq!(
+        (low, high),
+        (1, 2),
+        "this build reads page versions 1 and 2"
+    );
     let page = |reads: (u32, u32), writes: (u32, u32)| {
         with_row(current, family, Versions { reads, writes })
     };
@@ -381,9 +385,9 @@ fn rule(family: Family, version: u32) -> FormatSet {
 }
 
 #[test]
-fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_2() {
+fn this_build_keeps_the_fence_at_version_2_and_the_grade_at_version_3() {
     let current = FormatSet::current();
-    for (family, version) in [(FENCE, 2), (GRADE, 2)] {
+    for (family, version) in [(FENCE, 2), (GRADE, 3)] {
         assert!(family.loop_rule(), "{family:?}");
         assert_eq!(current, rule(family, version), "{family:?}");
     }
@@ -398,7 +402,7 @@ fn compared(family: Family, kind: &str) -> bool {
 #[test]
 fn a_target_that_requires_a_later_rule_of_the_loop_is_refused_and_one_at_or_below_is_admitted() {
     let current = FormatSet::current();
-    for (family, own) in [(FENCE, 2), (GRADE, 2)] {
+    for (family, own) in [(FENCE, 2), (GRADE, 3)] {
         let (below, above) = (rule(family, own - 1), rule(family, own + 1));
         for other in [below, above] {
             for rollback in [false, true] {
@@ -696,7 +700,7 @@ fn refused_by_one_row() -> Vec<(Family, Listed, Option<Detail>)> {
         (request, vec![(OLD, present), (NEW, later)], writes(request)),
         (era, both(with_row(current, era, earlier)), reads(era)),
         (FENCE, both(rule(FENCE, 3)), writes(FENCE)),
-        (GRADE, both(rule(GRADE, 3)), writes(GRADE)),
+        (GRADE, both(rule(GRADE, 4)), writes(GRADE)),
     ]
 }
 

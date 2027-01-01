@@ -1326,6 +1326,38 @@ fn control_replies_and_the_data_round_share_a_transport_that_takes_one_datagram_
     });
 }
 
+/// At one datagram per turn, the transport sends DATA on turn 3, between the second and third INVALIDATEDs. It sends the last INVALIDATED on turn 13.
+#[test]
+fn kept_answers_and_another_peer_s_data_share_a_transport_that_takes_one_datagram_a_turn() {
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = keep_answers(&mut scene, 12);
+        let get = scene.get(0, request(0, 8), 1);
+        scene.inject(0, &get);
+        let (mut answers, mut data_left, mut answered) = (0, None, None);
+        for turn in 1..=16 {
+            scene.owner.transport.room = Some(1);
+            scene.turns(1);
+            answers += invalidated(&left_toward(&mut scene, 1)).len();
+            let toward = left_toward(&mut scene, 0);
+            let data = toward
+                .iter()
+                .any(|(header, _)| (header.kind, header.request) == (Kind::Data, get.request));
+            if data && data_left.is_none() {
+                data_left = Some((turn, answers));
+            }
+            if answers == asked.len() && answered.is_none() {
+                answered = Some(turn);
+            }
+        }
+        assert_eq!(
+            (data_left, answered),
+            (Some((3, 2)), Some(13)),
+            "the turn and the INVALIDATEDs sent when the DATA leaves, and the turn of the last INVALIDATED"
+        );
+    });
+}
+
 #[test]
 fn an_invalidate_whose_session_was_replaced_takes_no_place_in_its_peer_s_reply_ring() {
     use crate::net::owner_drain_tests::wire_invalidate;

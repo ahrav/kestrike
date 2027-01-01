@@ -1,0 +1,639 @@
+//! The driver over the stand-in for its tools: the words it hands them, its lines under a caller's table, its ends at which no line is printed, and the tables it refuses.
+
+use std::cell::Cell;
+use std::ffi::{OsStr, OsString};
+use std::io::{PipeReader, PipeWriter, Write};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::PermissionsExt;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::super::cell::binding::{BOOT, OwnerLock};
+use super::super::cell::measure::{clock_us, queued};
+use super::super::cell::record::Ended;
+use super::super::cell::tools::{MEASURES, MEASURES_BYTES, children_awaited, sha256_of, tool};
+use super::super::io2::measure::AdmittedDir;
+use super::super::io2::tenure_tests::Dir;
+use super::conversion::{Table, table_admitted, under_targets};
+use super::driver::{characterized, reported};
+use super::left::adopting;
+use super::stand_in::{LINES, OUTPUT, Ran, StandIn, tagged_lines};
+use super::sums::Sums;
+
+/// Two ids of one time, and a rate.
+const TABLE: Table = &[
+    ("first", "raw-write-p99"),
+    ("second", "raw-write-p99"),
+    ("carried", "raw-read-rate"),
+];
+
+fn record(ran: &Ran) -> Value {
+    let records = tagged_lines(&ran.printed, "RECORD");
+    let [record] = records[..] else {
+        panic!("one record: {records:?}");
+    };
+    serde_json::from_str(record).expect("a record")
+}
+
+/// `fio-run` is handed its fourteen words, with the three names of the run and cycle in the state directory, and `fio` its eight. The three paths that lead through a descriptor of this process are the sealed copies: of the workload in both, and of the output and the receipt, whose bytes the stand-in compares, so its exit 0 tells the two apart.
+#[test]
+fn both_tools_are_handed_the_words_of_their_commands_in_order() {
+    let ran = StandIn::WHOLE.ran(TABLE);
+    assert_eq!(ran.exit, 0, "the judge took the output and the receipt");
+    let sealed = format!("/proc/{}/fd/", std::process::id());
+    let copied = |word: &String| match word.strip_prefix(&sealed) {
+        Some(number) if number.parse::<u32>().is_ok() => "SEALED".to_owned(),
+        _ => word.clone(),
+    };
+    let words: Vec<Vec<String>> = (ran.words.iter())
+        .map(|call| call.iter().map(copied).collect())
+        .collect();
+    let [run, judge] = &words[..] else {
+        panic!("two tools: {words:?}");
+    };
+    assert_eq!(
+        run[..],
+        [
+            "measure-judge",
+            "fio-run",
+            "--workload",
+            "SEALED",
+            "--device",
+            "@ROOT@/node",
+            "--fio",
+            "@ROOT@/fio",
+            "--job",
+            "@STATE@/cell-raw-job.made-run-1.0",
+            "--output",
+            "@STATE@/cell-raw-output.made-run-1.0",
+            "--receipt",
+            "@STATE@/cell-raw-receipt.made-run-1.0",
+        ]
+    );
+    assert_eq!(
+        judge[..],
+        [
+            "measure-judge",
+            "fio",
+            "--workload",
+            "SEALED",
+            "--output",
+            "SEALED",
+            "--receipt",
+            "SEALED",
+        ]
+    );
+    assert_eq!(ran.words[0][3], ran.words[1][3], "one copy of the workload");
+}
+
+/// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote.
+#[test]
+fn a_whole_run_prints_each_row_of_its_table_with_a_rate_in_body_bytes() {
+    let ran = StandIn::WHOLE.ran(TABLE);
+    let member = r#""members": {"warm_install_run": 1048576}}"#;
+    let time = |id: &str| {
+        format!(r#"{{"target": "made.{id}", "value": 3.883, "low": 3.883, "high": 3.883, {member}"#)
+    };
+    let rate = format!(
+        r#"{{"target": "made.carried", "value": 1041108400, "low": 521594268, "high": 1251826244, {member}"#
+    );
+    let lines = tagged_lines(&ran.printed, "MEASURE");
+    assert_eq!(lines, [time("first"), time("second"), rate]);
+    let last = ran.printed.lines().last().expect("a print");
+    assert!(last.starts_with("RECORD "), "the print's end: {last}");
+    assert_eq!((ran.exit, ran.proven), (0, true));
+    assert_eq!(ran.marked.as_deref(), Some(BOOT), "the mark at the start");
+    let record = record(&ran);
+    let rates = json!({
+        "bodies": 273_022,
+        "blocks": 274_432,
+        "raw-read-rate": {
+            "fio": {"value": 1_046_485_120, "low": 524_288_000, "high": 1_258_291_200},
+            "printed": {"value": 1_041_108_400, "low": 521_594_268, "high": 1_251_826_244},
+        },
+    });
+    assert_eq!(record["raw"]["rates"], rates);
+    let receipt = ran.receipt.expect("a receipt");
+    for (member, bytes) in [("output_sha256", OUTPUT), ("receipt_sha256", &receipt)] {
+        assert_eq!(record["raw"][member], sha256_of(bytes.as_bytes()));
+    }
+    assert_eq!(
+        (&record["measures"], &record["exit"]),
+        (&3.into(), &0.into())
+    );
+    assert_eq!(
+        ran.left,
+        [
+            "bind.lock",
+            "cell-raw-job.made-run-1.0",
+            "cell-raw-output.made-run-1.0",
+            "cell-raw-receipt.made-run-1.0",
+        ],
+        "no mark is left"
+    );
+}
+
+/// An exit of `fio-run` other than 0 can leave a fio that writes: no judge starts, no line is printed, and the mark that stood at its start stays, stated under `unstopped`. Behind an exit 0 with no process left the writer has ended, so a receipt of a regular file and a judge that fails print no line either and leave no mark.
+#[test]
+fn a_run_that_did_not_hold_prints_no_line_and_keeps_its_mark_where_a_fio_can_write() {
+    let whole = StandIn::WHOLE;
+    let [refused, receipt, judge] = [
+        StandIn {
+            exits: (1, 0),
+            ..whole
+        },
+        StandIn {
+            device: "regular",
+            ..whole
+        },
+        StandIn {
+            exits: (0, 3),
+            ..whole
+        },
+    ]
+    .map(|tools| tools.ran(TABLE));
+    for (ran, cut, started, proven) in [
+        (&refused, "measure-judge fio-run exited 1", 1, false),
+        (
+            &receipt,
+            "the receipt names another device than the block node of the probed volume",
+            1,
+            true,
+        ),
+        (&judge, "measure-judge fio exited 3", 2, true),
+    ] {
+        let record = record(ran);
+        assert_eq!(record["cut"], cut);
+        assert_eq!((ran.exit, ran.words.len()), (1, started), "{cut}");
+        assert!(tagged_lines(&ran.printed, "MEASURE").is_empty(), "{cut}");
+        assert_eq!(ran.proven, proven, "{cut}");
+        assert_eq!(ran.marked.as_deref(), Some(BOOT), "{cut}: at the start");
+        let kept = (!proven).then_some(BOOT);
+        assert_eq!(ran.kept.as_deref(), kept, "{cut}: the mark");
+        assert_eq!(record["unstopped"].is_string(), !proven, "{cut}");
+    }
+}
+
+/// A raw figure that the judge did not print, a rate in another form than three whole numbers and a time in another form than one figure of three decimals each refuse every line of the table. A time of two decimals, one with no digit ahead of its point and one with a sign are in another form.
+#[test]
+fn a_figure_that_is_missing_or_in_another_form_refuses_every_line() {
+    let line = |name: &str, [value, low, high]: [&str; 3]| {
+        format!(
+            r#"MEASURE {{"target": "made.{name}", "value": {value}, "low": {low}, "high": {high}}}"#
+        )
+    };
+    let sums = || Sums::of(&[(4096, 1)]).expect("one class");
+    let time = line("raw-write-p99", ["3.883"; 3]);
+    let missing = under_targets(TABLE, std::slice::from_ref(&time), "made", sums(), 16);
+    let why = "measure-judge printed no line of raw-read-rate";
+    assert_eq!(missing, Err(why.to_owned()));
+    let rate = |figures| line("raw-read-rate", figures);
+    let whole = rate(["4", "1", "9"]);
+    let formed = |lines: [String; 2]| under_targets(TABLE, &lines, "made", sums(), 16);
+    let taken = formed([time.clone(), whole.clone()]).map(|(lines, _)| lines.len());
+    assert_eq!(taken, Ok(3));
+    let halved = formed([time, rate(["4.500", "1.000", "9.000"])]);
+    let why = "measure-judge printed raw-read-rate in another form";
+    assert_eq!(halved, Err(why.to_owned()));
+    let why = "measure-judge printed raw-write-p99 in another form";
+    for figures in [
+        ["2.000", "1.000", "3.000"],
+        ["2.000", "2.000", "3.000"],
+        ["2", "2", "2"],
+        ["2.000000"; 3],
+        ["2.00"; 3],
+        [".000"; 3],
+        ["-2.000"; 3],
+    ] {
+        let formed = formed([line("raw-write-p99", figures), whole.clone()]);
+        assert_eq!(formed, Err(why.to_owned()), "{figures:?}");
+    }
+}
+
+/// `fio-run` can exit 0 and leave a process of fio at work. The process that the stand-in leaves here ends once it has read a word of the case's, and no time ends it. Where the driver's wait meets the limit first, the run prints no line and its mark stays, and the wait has ended with that process still at work. Where the process ends within the limit, the run is whole, its mark leaves, and no process is left behind it. The wait takes the end of every child, so the case runs in a child of its own.
+#[test]
+fn a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended() {
+    /// The pipe that a left process reads its one word from. Its writing end closes with the case's process, which ends such a read too.
+    static WORD: LazyLock<(PipeReader, PipeWriter)> =
+        LazyLock::new(|| std::io::pipe().expect("a pipe"));
+    fn word_given() {
+        (&WORD.1).write_all(b"\n").expect("the word");
+    }
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "a_process_that_fio_run_leaves_keeps_the_mark_until_it_has_ended",
+    );
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        // A look with a clock at its limit, which waits for nothing.
+        let look = || adopting()?.childless((&mut || Some(1), 1));
+        let left = "a process that fio-run left is not known to have ended by the limit";
+        // The stand-in's shell opens the pipe ahead of the process that it leaves, and ends with exit 9 where it cannot.
+        let (own, pipe) = (std::process::id(), WORD.0.as_raw_fd());
+        let late =
+            format!("{{ head -n 1 <&3 > /dev/null 2>&1 & }} 3< /proc/{own}/fd/{pipe}").leak();
+        let leaves = StandIn {
+            late,
+            ..StandIn::WHOLE
+        };
+        adopting().expect("the adoption");
+        let met = StandIn {
+            childless: |_| adopting()?.childless((&mut || Some(1), 1)),
+            ..leaves
+        }
+        .ran(TABLE);
+        assert_eq!(record(&met)["cut"], left);
+        assert_eq!((met.exit, met.proven, met.words.len()), (1, false, 1));
+        assert_eq!(met.kept.as_deref(), Some(BOOT), "the mark");
+        // A wait that stayed for the process would not have come back, since its word is not given yet.
+        assert_eq!(look(), Err(left.to_owned()), "the process runs on");
+        word_given();
+        let ended = adopting().unwrap().childless((&mut || Some(0), 1));
+        assert_eq!(ended, Ok(()), "the first process ends on its word");
+        let ran = StandIn {
+            childless: |clock| {
+                let adopted = adopting()?;
+                let look = adopted.childless((&mut || Some(1), 1));
+                assert!(look.is_err(), "premise: a process is left at the wait");
+                word_given();
+                adopted.childless(clock)
+            },
+            ..leaves
+        }
+        .ran(TABLE);
+        assert_eq!((ran.exit, ran.proven, ran.kept), (0, true, None));
+        assert_eq!(look(), Ok(()), "none is left");
+    });
+}
+
+/// Where the state path leads to another directory behind an unproven end, `RECORD` offers no removal by hand and claims no refusal for a command given that path, whether the mark in the locked directory is the run's own or another writer's of this boot. A mark stands in the locked directory at either.
+#[test]
+fn no_removal_is_offered_where_the_state_path_leads_to_another_directory() {
+    let own = r#"mv "$dir/state" "$dir/moved" && mkdir -m 700 "$dir/state""#;
+    let another = r#"mv "$dir/state" "$dir/moved" && mkdir -m 700 "$dir/state" &&
+    cp "$dir/marked" "$dir/other" && mv -f "$dir/other" "$dir/moved/cell-unstopped""#;
+    for late in [own, another] {
+        let moved = StandIn {
+            exits: (1, 0),
+            late,
+            ..StandIn::WHOLE
+        };
+        let ran = moved.ran(TABLE);
+        assert_eq!((ran.exit, ran.proven), (1, false));
+        let record = record(&ran);
+        assert_eq!(record["cut"], "measure-judge fio-run exited 1");
+        let stated = record["unstopped"].as_str().expect("a mark that stands");
+        let path = "a command given that path can read no such entry";
+        assert!(stated.contains(path), "{stated}");
+        assert!(!stated.contains("removal"), "{stated}");
+        assert_eq!(ran.kept.as_deref(), Some(BOOT), "the mark");
+    }
+}
+
+/// An entry at the name that the mark's removal takes refuses the run by the state's variable, ahead of the mark and of every tool, and stays.
+#[test]
+fn a_run_whose_mark_could_not_be_removed_is_refused_ahead_of_its_mark() {
+    let aside = format!("cell-unstopped.{}.aside", std::process::id());
+    let ran = StandIn::WHOLE.entered(TABLE, |state| {
+        std::fs::write(state.join(&aside), "another's").unwrap();
+    });
+    let Err((why, left)) = ran else {
+        panic!("a run over {aside}");
+    };
+    let rule =
+        "it stands in the state directory, and the removal of the run's mark takes that name";
+    assert_eq!(why, format!("KESTRIKE_CELL_STATE: {aside}: {rule}"));
+    assert_eq!(left, ["bind.lock", &aside]);
+}
+
+/// An end of exit 0 with no line.
+fn whole_end() -> Ended {
+    Ended {
+        exit: 0,
+        measures: Vec::new(),
+        record: json!({}),
+    }
+}
+
+/// A standard output that takes nothing until its gate ends, keeps what it takes from then on, and tells its end.
+struct Gated {
+    gate: Receiver<()>,
+    taken: Arc<Mutex<Vec<u8>>>,
+    _done: Sender<()>,
+}
+
+impl Write for Gated {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // The gate's sender sends nothing, so this ends with that sender alone.
+        let _ = self.gate.recv();
+        self.taken.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The print has an hour behind the hold's end, on the command's clock, which the case sets. A reader that has taken nothing at a look one tick ahead of the bound, and the whole print behind that look, leaves the end's own exit and the whole print: a bound that fires on a slow reader ahead of its hour fails here. A reader that takes nothing to the bound leaves exit 1, one line on standard error that names the bound, which waits in the caller's queue until the locks are free, and both of the directory's locks free: a bound that never fires stays in this case. The hold runs while the print is not taken, at both. No step waits for a time, and the case has descriptor 2 of a process of its own.
+#[test]
+fn a_print_is_waited_for_to_its_bound_and_no_further() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "a_print_is_waited_for_to_its_bound_and_no_further",
+    );
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        const HOUR_US: u64 = 3_600_000_000;
+        let dir = Dir::new();
+        let said = dir.path().join("said");
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+        let printed = |slow: bool| -> (i32, String, String) {
+            let errors = std::fs::File::create(&said).unwrap();
+            let taken = Arc::new(Mutex::new(Vec::new()));
+            let ((open, gate), (told, done)) = (channel(), channel());
+            let out = Gated {
+                gate,
+                taken: Arc::clone(&taken),
+                _done: told,
+            };
+            let mut read = 0;
+            let mut clock = || {
+                read += 1;
+                match (read, slow) {
+                    (1, _) => Some(5),
+                    (_, false) => Some(5 + HOUR_US),
+                    (_, true) => Some(5 + HOUR_US - 1),
+                }
+            };
+            let mut open = Some(open);
+            let mut pause = || {
+                assert!(slow, "a wait at the bound");
+                // The reader takes the print now, and the writer's end lies behind the print's result.
+                drop(open.take().expect("one wait"));
+                assert!(done.recv().is_err(), "the writer has ended");
+            };
+            let run = || {
+                // The queue ends behind the locks, as the ignored case's does.
+                queued(|| {
+                    let exit = {
+                        let _guard = AdmittedDir::at(&state).expect("the guard");
+                        let _lock = OwnerLock::acquire(&state).expect("the owner lock");
+                        reported(whole_end(), out, (&mut clock, &mut pause), || {
+                            assert!(OwnerLock::acquire(&state).is_err(), "premise: held");
+                            assert!(taken.lock().unwrap().is_empty(), "premise: not taken");
+                        })
+                    };
+                    let early = std::fs::read_to_string(&said).unwrap();
+                    assert_eq!(early, "", "the line waits in the caller's queue");
+                    exit
+                })
+            };
+            let exit = crate::exact_child::on_standard_error(errors.as_fd(), run);
+            let exit = exit.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            assert!(AdmittedDir::at(&state).is_ok(), "the guard is free");
+            assert!(OwnerLock::acquire(&state).is_ok(), "the owner lock is free");
+            let text = String::from_utf8(taken.lock().unwrap().clone()).unwrap();
+            (exit, text, std::fs::read_to_string(&said).unwrap())
+        };
+        assert_eq!(
+            printed(true),
+            (0, "\nRECORD {}\n".to_owned(), String::new())
+        );
+        let line = "characterize: standard output took no whole print within 3600 seconds behind the run, so what it took is no result\n";
+        assert_eq!(printed(false), (1, String::new(), line.to_owned()));
+    });
+}
+
+/// A standard output that refuses a write gives exit 1 with no wait, behind the hold.
+#[test]
+fn a_print_that_is_refused_ends_with_exit_1() {
+    struct Refused(Sender<()>);
+    impl Write for Refused {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (told, done) = channel();
+    let mut held = false;
+    let mut clock = || {
+        let _ = done.recv();
+        Some(0)
+    };
+    let mut pause = || panic!("a wait");
+    let exit = reported(whole_end(), Refused(told), (&mut clock, &mut pause), || {
+        held = true;
+    });
+    assert_eq!((held, exit), (true, 1));
+}
+
+/// A standard output whose every write ends as `end` does. The end of its thread ends `thread`, behind the drop of each value that the print holds.
+struct Ending {
+    end: fn() -> std::io::Error,
+    thread: Option<Sender<()>>,
+}
+
+impl Write for Ending {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        thread_local!(static THREAD: Cell<Option<Sender<()>>> = const { Cell::new(None) });
+        THREAD.set(self.thread.take());
+        Err((self.end)())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Holds a print whose first write ends as `end` does to exit 1 with no pause, and to `line` alone on standard error, which waits in the caller's queue until the locks are free. The first read of the clock waits for the end of the print's thread, so no step waits for a time, and the clock is out from its third read on, so a wait that goes on ends at the bound. The case `id` has descriptor 2 of a process of its own.
+fn ended_at_once(id: &str, end: fn() -> std::io::Error, line: &str) {
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let dir = Dir::new();
+        let said = dir.path().join("said");
+        let errors = std::fs::File::create(&said).unwrap();
+        let (thread, ended) = channel();
+        let out = Ending {
+            end,
+            thread: Some(thread),
+        };
+        let (mut reads, mut pauses) = (0, 0);
+        let mut clock = || {
+            let _ = ended.recv();
+            reads += 1;
+            (reads < 3).then_some(0)
+        };
+        let mut pause = || pauses += 1;
+        let run = || {
+            queued(|| {
+                let exit = reported(whole_end(), out, (&mut clock, &mut pause), || ());
+                (exit, std::fs::read_to_string(&said).unwrap())
+            })
+        };
+        let ran = crate::exact_child::on_standard_error(errors.as_fd(), run);
+        let (exit, early) = ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let late = std::fs::read_to_string(&said).unwrap();
+        assert_eq!(
+            (exit, pauses, early.as_str(), late.as_str()),
+            (1, 0, "", line)
+        );
+    });
+}
+
+/// A line that the print's thread says itself reaches standard error while the locks are held, and fails here.
+#[test]
+fn the_line_of_a_refused_print_waits_in_the_caller_s_queue() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "the_line_of_a_refused_print_waits_in_the_caller_s_queue",
+    );
+    let refused = || std::io::ErrorKind::BrokenPipe.into();
+    ended_at_once(id, refused, "characterize: standard output: BrokenPipe\n");
+}
+
+/// A print's thread that unwinds out of a write sends no result. A driver that reads its silence as a print not yet taken pauses under both locks up to the bound's hour, and here it pauses and says the bound's line. The write unwinds past the panic hook, whose own line would stand beside the command's.
+#[test]
+fn a_print_whose_thread_leaves_no_result_is_waited_for_no_further() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "a_print_whose_thread_leaves_no_result_is_waited_for_no_further",
+    );
+    let line = "characterize: the print's thread ended ahead of the whole print, so what standard output took is no result\n";
+    ended_at_once(id, || std::panic::resume_unwind(Box::new(())), line);
+}
+
+/// A table that no run can print is refused with exit 2 ahead of every read of a variable, so no volume is written for it: one of no row, one with an id that is not made of small letters, digits and hyphens or that stands twice, and one that names a figure the judge does not print. Each figure of the judge's recorded lines passes, under two ids as well, and a run over the stand-in prints each of them.
+#[test]
+fn a_table_that_no_run_can_print_is_refused_ahead_of_the_admission() {
+    let unread = |name: &str| -> Option<OsString> { panic!("{name} is read") };
+    let refused: [(Table, &str); 7] = [
+        (&[], "the table of ids holds no row"),
+        (
+            &[("", "raw-write-p99")],
+            r#"the table of ids: "" is no measure's id"#,
+        ),
+        (
+            &[("a\"b", "raw-write-p99")],
+            r#"the table of ids: "a\"b" is no measure's id"#,
+        ),
+        (
+            &[("Fill", "raw-write-p99")],
+            r#"the table of ids: "Fill" is no measure's id"#,
+        ),
+        (
+            &[("fill.rate", "raw-write-rate")],
+            r#"the table of ids: "fill.rate" is no measure's id"#,
+        ),
+        (
+            &[("one", "raw-write-p99"), ("one", "raw-read-p99")],
+            "the table of ids: one stands twice",
+        ),
+        (
+            &[("one", "raw-write-p50")],
+            "the table of ids: measure-judge fio prints no raw-write-p50",
+        ),
+    ];
+    for (table, why) in refused {
+        assert_eq!(table_admitted(table), Err(why.to_owned()));
+        assert_eq!(characterized(table, &unread), 2, "{why}");
+    }
+    let every: Table = &[
+        ("a", "raw-read-p50"),
+        ("b", "raw-read-p90"),
+        ("c", "raw-read-p99"),
+        ("d", "raw-read-large-p99"),
+        ("e", "raw-write-p99"),
+        ("f", "raw-read-rate"),
+        ("g", "raw-write-rate"),
+        ("h", "raw-write-rate"),
+    ];
+    assert_eq!(LINES.lines().count(), 7, "the judge's figures");
+    for (_, figure) in every {
+        let named = format!("\"made.{figure}\"");
+        assert!(LINES.contains(&named), "premise: the judge prints {figure}");
+    }
+    assert_eq!(table_admitted(every), Ok(()));
+    // A run prints each of them: the times as recorded, but for the reads' 90th percentile, which the stand-in prints apart from the 99th, and each rate times 273,022 over 274,432, rounded down.
+    let ran = StandIn::WHOLE.ran(every);
+    let value = |line: &str| -> Value {
+        let line: Value = serde_json::from_str(line).expect("a line");
+        line["value"].clone()
+    };
+    let lines = tagged_lines(&ran.printed, "MEASURE");
+    let values: Vec<Value> = lines.into_iter().map(value).collect();
+    let (reads, writes) = (1_041_108_400_u64, 654_467_933_u64);
+    let printed = [1.581, 2.0, 2.146, 1.974, 3.883].map(|time| json!(time));
+    let rates = [reads, writes, writes].map(|rate| json!(rate));
+    assert_eq!(values, [&printed[..], &rates[..]].concat());
+    assert_eq!(ran.exit, 0);
+}
+
+/// The stand-in opens a name for writing only where it is one of a run's own in the state directory, so words handed in another order write no other file, the device among them. Words in their own order end with exit 0, so no other step gave the refusal. Its judge takes the output and the receipt of that run alone, each behind its own word: with the two in each other's place it ends with exit 9 and prints nothing.
+#[test]
+fn the_stand_in_refuses_words_in_another_order() {
+    let dir = Dir::new();
+    let (inputs, tools) = StandIn::WHOLE.written(dir.path());
+    // The script keeps a copy of the run's mark, so it takes no run without one.
+    std::fs::write(inputs.state.join("cell-unstopped"), BOOT).unwrap();
+    let device = dir.path().join("node");
+    std::fs::write(&device, "kept").unwrap();
+    let own =
+        ["job", "output", "receipt"].map(|name| inputs.state.join(format!("cell-raw-{name}")));
+    let limit_us = clock_us().unwrap() + 600_000_000;
+    for (changed, exit) in [(Some(0), 9), (Some(1), 9), (Some(2), 9), (None, 0)] {
+        let mut handed = own.each_ref().map(|path| path.as_os_str());
+        if let Some(at) = changed {
+            handed[at] = device.as_os_str();
+        }
+        let [job, output, receipt] = handed;
+        let words: [&OsStr; 14] = [
+            "measure-judge".as_ref(),
+            "fio-run".as_ref(),
+            "--workload".as_ref(),
+            inputs.workload.as_os_str(),
+            "--device".as_ref(),
+            device.as_os_str(),
+            "--fio".as_ref(),
+            "fio".as_ref(),
+            "--job".as_ref(),
+            job,
+            "--output".as_ref(),
+            output,
+            "--receipt".as_ref(),
+            receipt,
+        ];
+        let staged = ("cell-raw", MEASURES_BYTES);
+        let ran = tool((&inputs, &tools), &words, staged, (&mut clock_us, limit_us));
+        assert_eq!(ran, Ok((exit, String::new())), "{changed:?}");
+        assert_eq!(std::fs::read_to_string(&device).unwrap(), "kept");
+    }
+    let [_, output, receipt] = own.each_ref().map(|path| path.as_os_str());
+    for (handed, exit) in [([receipt, output], 9), ([output, receipt], 0)] {
+        let words: [&OsStr; 8] = [
+            "measure-judge".as_ref(),
+            "fio".as_ref(),
+            "--workload".as_ref(),
+            inputs.workload.as_os_str(),
+            "--output".as_ref(),
+            handed[0],
+            "--receipt".as_ref(),
+            handed[1],
+        ];
+        let staged = (MEASURES, MEASURES_BYTES);
+        let ran = tool((&inputs, &tools), &words, staged, (&mut clock_us, limit_us));
+        let ended = ran.map(|(exit, lines)| (exit, lines.is_empty()));
+        assert_eq!(ended, Ok((exit, exit != 0)), "{handed:?}");
+    }
+}

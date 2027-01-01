@@ -18,6 +18,7 @@ use super::held_directory::CALLS as OPENS;
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
+use super::replay_control::ahead_of;
 use crate::exact_child;
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -168,23 +169,16 @@ fn missed_with_second_records(records: Option<&str>) -> Result<(), IdentityError
     fs::rename(listing.join("nvme0"), &device).unwrap();
     symlink(Path::new("../..").join(DEVICE), listing.join("nvme0")).unwrap();
     let table = fixture.host.proc.join("thread-self/mountinfo");
-    let serial = listing.join("nvme0/serial");
-    let text = fs::read(&serial).unwrap();
-    make_fifo(&serial);
-    thread::scope(|scope| {
-        let writer = scope.spawn(|| {
-            let mut sink = fs::OpenOptions::new().write(true).open(&serial).unwrap();
-            match records {
-                Some(records) => fs::write(&table, records).unwrap(),
-                None => fs::remove_file(&table).unwrap(),
-            }
-            let _sent = sink.write_all(&text);
-        });
-        let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
-        let _reader = release(&serial);
-        writer.join().unwrap();
-        answered.map(drop)
-    })
+    let (second, at) = (records.map(str::to_owned), table.clone());
+    let changed = ahead_of("identityField", move || match second {
+        Some(records) => fs::write(&at, records).unwrap(),
+        None => fs::remove_file(&at).unwrap(),
+    });
+    let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    drop(changed);
+    let stands = fs::read_to_string(&table).ok();
+    assert_eq!(stands.as_deref(), records, "premise: the table changed");
+    answered.map(drop)
 }
 
 #[test]
@@ -480,14 +474,17 @@ fn a_planted_host_at_the_root_directory_runs_the_mount_ties() {
 const ENI_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 const UNLISTED: i32 = 13;
 const ELSEWHERE: i32 = 14;
+const UNREAD: i32 = 15;
 
 fn listed_past_covered_aliases(fixture: &Fixture) -> i32 {
     if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
         return refused;
     }
-    let listed = || (fixture.host.netdevs_with_mac(ENI_MAC)).is_ok_and(|found| found == ["ens6"]);
-    if !listed() {
-        return UNLISTED;
+    let listed = || (fixture.host.netdevs_with_mac(ENI_MAC)).map(|found| found == ["ens6"]);
+    match listed() {
+        Ok(true) => {}
+        Ok(false) => return UNLISTED,
+        Err(_) => return UNREAD,
     }
     // SAFETY: any thread may call `gettid`, which reads its own thread ID.
     let descriptors = format!("/proc/self/task/{}/fd", unsafe { libc::gettid() });
@@ -500,8 +497,9 @@ fn listed_past_covered_aliases(fixture: &Fixture) -> i32 {
         symlink(&decoy, descriptors.join(descriptor.to_string())).unwrap();
     }
     match listed() {
-        true => 0,
-        false => ELSEWHERE,
+        Ok(true) => 0,
+        Ok(false) => ELSEWHERE,
+        Err(_) => UNREAD,
     }
 }
 
@@ -525,6 +523,10 @@ fn a_class_listing_reads_the_held_directory_where_each_descriptor_alias_reaches_
                 ELSEWHERE => panic!(
                     "each alias of a descriptor reaches an empty decoy, and the listing no longer \
                      names the device of the held class directory"
+                ),
+                UNREAD => panic!(
+                    "a listing of the class ended in an error, ahead of the cover or behind it: \
+                     the copy read no list, which shows neither the device nor its absence"
                 ),
                 code => panic!("the copy exited {code}"),
             }

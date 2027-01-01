@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::reconcile::Reconciler;
-use crate::failover::records::Host;
+use crate::failover::records::{CodecError, Host};
 use crate::failover::report::status::{
     Builder, Class, Clock, Memory as StatusMemory, PageReads, ZonePart,
 };
@@ -38,7 +38,7 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::Shard;
-use crate::storage::store::{Relost, Store, Tally, WatermarkLog};
+use crate::storage::store::{Key, Relost, Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
@@ -131,6 +131,7 @@ pub struct ZoneLoop<S, L> {
     named: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     barriers: std::collections::BTreeMap<Shard, usize>,
     unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
+    undecoded: Vec<(Key, CodecError)>,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
     /// The abandons this loop decided, from their write spend until their receipt writes land (ABANDON-OWED in
@@ -231,6 +232,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             named: std::collections::BTreeSet::new(),
             barriers: std::collections::BTreeMap::new(),
             unread_now: std::collections::BTreeSet::new(),
+            undecoded: Vec::new(),
             rejected: replace::Rejected::new(),
             owed: replace::Owed::new(),
             stages: replace::Stages::new(),

@@ -5,6 +5,7 @@ use super::handover::successor;
 use super::rules::handoff;
 use super::wait::refuse_a_rebuild;
 use super::*;
+use crate::failover::sim::on_threads;
 
 const CANARY: Read = (State::Verifying, Some(Reason::Canary));
 const UNVERIFIED: Read = (State::Halted, Some(Reason::ProgressUnverified));
@@ -114,7 +115,9 @@ fn withheld_three_bounds(cause: Withheld) -> (Gate, World, Action) {
 
 #[test]
 fn a_cause_outside_the_action_that_withholds_its_first_copy_spends_none_of_its_progress_bound() {
-    for cause in WITHHELD {
+    let _memory = crate::host::plan::tests::holding_mib(270);
+    on_threads(WITHHELD.len(), |at| {
+        let cause = WITHHELD[at];
         let (mut gate, mut world, restart) = withheld_three_bounds(cause);
         let (reads, order) = run(&mut gate, &mut world, vec![restart], 12);
         assert_eq!(reads.last(), Some(&DONE), "{cause:?}: {reads:?}");
@@ -140,7 +143,7 @@ fn a_cause_outside_the_action_that_withholds_its_first_copy_spends_none_of_its_p
             UNVERIFIED,
             "{cause:?}: 10,001 us behind the first copy"
         );
-    }
+    });
 }
 
 #[test]

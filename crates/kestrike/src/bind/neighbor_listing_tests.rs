@@ -6,8 +6,11 @@
 //! prints, and resolves one next hop through `Host::next_hops`. Where a
 //! case scripts both listings the fixture's own neighbor table is empty,
 //! so a hop's MAC comes from the scripted listings alone. The case of the
-//! two builds holds the read to the command lines of `READ`, which the
-//! scripts answer.
+//! two builds holds the listings to the command lines of `READ`, which the
+//! scripts answer, and to their two processes: the proxy listing is a
+//! settled listing run of its own, which the fake kernel answers once. The
+//! fake kernel holds no proxy entry in any case here, so the read's lookup
+//! shows every hop absent and each refusal is a listing's.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -84,13 +87,21 @@ fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
     assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
 }
 
-/// One read is one `ip` process fed the proxy listing of every device and
-/// the ordinary listing of the ENI's, each
-/// printed as one JSON array on a line of its own, and the hop's MAC is
+/// One read has two listings, each fed to a start of `ip` of its own: the
+/// first is fed the proxy listing of
+/// every device, as a settled listing run, and the second the ordinary
+/// listing of the ENI's, as a plain one. The fake kernel answers a settled
+/// listing run in one process, so the listings are two processes here; the
+/// tool runner starts `ip` two to six times for the proxy listing. Each prints one JSON array on a
+/// line of its own, and the hop's MAC is
 /// the `lladdr` member of its entry. The listings are those a build of
-/// iproute2 6.1.0 and one of 6.10.0 printed.
+/// iproute2 6.1.0 and one of 6.10.0 printed. A read that fed both
+/// listings to one process would run them as one plain listing run, and
+/// a proxy listing the kernel answered in parts would be read once. The
+/// read's third program is its run of keyed proxy lookups, whose options
+/// are those of the listings and `-force`.
 #[test]
-fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_process() {
+fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_one_json_array_from_each_of_two_processes() {
     let gateway = Ipv4Addr::new(10, 0, 1, 1);
     let (fixture, kernel, eni) = listed(LISTED[0], LISTED[1]);
     let (starts, runs) = (kernel.starts.borrow().len(), kernel.runs.borrow().len());
@@ -101,13 +112,17 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_proces
     );
     assert_eq!(
         kernel.starts.borrow()[starts..],
-        ["ip -4 -json -N -batch -"]
+        ["ip -4 -json -N -batch -"; 2]
     );
     assert_eq!(kernel.runs.borrow()[runs..], READ);
     assert_eq!(
+        *kernel.lookup_starts.borrow(),
+        ["ip -4 -json -N -force -batch -"]
+    );
+    assert_eq!(
         kernel.processes.borrow()[processes..],
-        [runs],
-        "one process read both listings"
+        [runs, runs + 1],
+        "each listing has a process of its own, the proxy listing's first"
     );
     assert!(kernel.solicits.borrow().is_empty());
 }
@@ -242,6 +257,7 @@ fn a_state_is_one_known_word_or_no_member_and_a_proxy_member_refuses() {
         );
         assert!(kernel.solicits.borrow().is_empty(), "{proxy}");
         assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxy}");
+        assert!(kernel.lookups.borrow().is_empty(), "{proxy}");
     }
 }
 
@@ -398,25 +414,45 @@ fn an_entry_outside_its_row_refuses_the_read() {
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
         Err(EniError::Neighbor(HOP))
     );
+    assert!(kernel.lookups.borrow().is_empty());
 }
 
 /// An output outside the closed form refuses the read with `neighbors` and
-/// nothing flushed or solicited: no output, another count of arrays than
-/// the two
-/// commands, text
+/// nothing flushed or solicited: no output of either listing, another
+/// count of arrays than one in either, text
 /// between or behind them, a member name twice, a raw control byte, a
 /// container past the form's bound of seven, each of the three in either
 /// listing, and the words the tool prints
-/// without `-json`.
+/// without `-json`. Each fault of the ordinary listing stands beside a
+/// proxy listing inside the form, so that listing's own read refuses it;
+/// its two arrays hold the hop's reachable entry in the first, which a
+/// read of the first array alone would resolve the hop from.
 #[test]
 fn an_output_outside_the_form_refuses_the_read() {
     let own = format!("{{\"dst\":\"10.0.1.9\",\"lladdr\":\"{LLADDR}\",\"state\":[\"REACHABLE\"]}}");
     // An entry of the proxy listing, of an address no peer routes through.
     let proxy = "{\"dst\":\"10.0.1.40\",\"proxy\":null}";
     let outside = [
-        ("no output", String::new(), String::new()),
-        ("one array", String::new(), format!("[{own}]\n")),
-        ("three arrays", "[]\n[]\n".to_owned(), format!("[{own}]\n")),
+        (
+            "no output of the proxy listing",
+            String::new(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "no output of the ordinary listing",
+            "[]\n".to_owned(),
+            String::new(),
+        ),
+        (
+            "two arrays in the proxy listing",
+            "[]\n[]\n".to_owned(),
+            format!("[{own}]\n"),
+        ),
+        (
+            "two arrays in the ordinary listing",
+            "[]\n".to_owned(),
+            format!("[{own}]\n[]\n"),
+        ),
         (
             "no newline behind the last array",
             "[]\n".to_owned(),
@@ -469,7 +505,7 @@ fn an_output_outside_the_form_refuses_the_read() {
         ),
         (
             "printed words",
-            String::new(),
+            "[]\n".to_owned(),
             format!("10.0.1.9 lladdr {LLADDR} REACHABLE \n"),
         ),
     ];
@@ -579,13 +615,17 @@ fn an_entry_of_the_proxy_listing_without_the_proxy_member_refuses_the_read() {
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
         Err(EniError::Neighbor(HOP))
     );
+    assert!(kernel.lookups.borrow().is_empty());
 }
 
 /// A proxy entry refuses its hop whether or not the hop already holds a
 /// MAC: a hop that the first read of a resolution resolved is refused by
 /// the proxy entry a later read lists for it, in the proxy listing and,
 /// with the member on the hop's own entry, in the ordinary one. The later
-/// read runs for the second hop, which the resolution solicits.
+/// read runs for the second hop, which the resolution solicits. An entry
+/// of the proxy listing refuses ahead of that read's lookup, so the first
+/// read's run of lookups is the one made; the member on the ordinary
+/// entry refuses behind the later read's lookup, the second run.
 #[test]
 fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
     let own = table(&[reachable()]);
@@ -618,6 +658,8 @@ fn a_proxy_entry_refuses_a_hop_that_an_earlier_read_resolved() {
             "{line}"
         );
         assert_eq!(*kernel.solicits.borrow(), ["10.0.1.1 dev ens6"], "{line}");
+        let lookups = if line == READ[0] { 1 } else { 2 };
+        assert_eq!(kernel.lookups.borrow().len(), lookups, "{line}");
     }
 }
 
@@ -666,6 +708,7 @@ fn an_address_twice_in_one_listing_refuses_the_read() {
         fixture.host.next_hops(&kernel, &eni, &[HOP]),
         Err(EniError::Neighbor(HOP))
     );
+    assert!(kernel.lookups.borrow().is_empty());
     assert_eq!(resolved(&pair(&own, &elsewhere)), (Ok(vec![(HOP, MAC)]), 0));
 }
 
@@ -703,6 +746,7 @@ fn a_proxy_entry_refuses_its_hop_where_it_names_the_eni_s_device_or_none() {
         );
         assert!(kernel.solicits.borrow().is_empty(), "{proxies}");
         assert_eq!(kernel.runs.borrow()[runs..], READ, "{proxies}");
+        assert!(kernel.lookups.borrow().is_empty(), "{proxies}");
     }
     for proxies in [String::new(), of("ens7"), of("ens60") + &of("ens7")] {
         let (fixture, kernel, eni) = listed(&json(&proxies), &own);

@@ -52,7 +52,7 @@ unicode-ident = "=1.0.27"
 unit-test-attribute = { path = "../unit-test-attribute" }
 
 # The protocol model kernels. Run one with, for example,
-# `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release grace_model`
+# `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release grace_model`
 # (or `policy_model` for policy membership).
 [target.'cfg(loom)'.dev-dependencies]
 loom = "=0.7.2"
@@ -71,6 +71,12 @@ name = "kestrike-measure"
 path = "src/bin/kestrike-measure.rs"
 required-features = ["measure"]
 test = false
+
+# The end-to-end benchmark's program. Its root stands with its files outside
+# `src`, and `bash scripts/tool.sh end-to-end-inputs check` holds its inputs.
+[[bin]]
+name = "kestrike-end-to-end"
+path = "benches/end_to_end/kestrike-end-to-end.rs"
 
 # The simulation worker: the crate's module tree under `cfg(test)` without the
 # test harness, so it runs on one thread and speaks libtest itself.

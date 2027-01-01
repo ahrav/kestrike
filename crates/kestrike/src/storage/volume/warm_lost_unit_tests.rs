@@ -157,7 +157,7 @@ fn a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_
             (buffer_len, true, &[]),
             covering(at, UNREADABLE),
             |storage, volume, _| {
-                live(storage, volume);
+                replayed(storage, volume);
                 let mut reader = storage.register().unwrap();
                 assert!(
                     matches!(lookup(&mut reader, &kept, 4), Err(LookupError::Contended)),
@@ -210,6 +210,70 @@ fn a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_
         );
         assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
     }
+}
+
+#[test]
+fn a_data_unit_that_fails_its_check_costs_its_rows_alone_and_no_fill_is_taken_until_the_slot_is_replaced()
+ {
+    let (store, entries, named, layout) = wide_checkpoint();
+    let at = (slot_start(named, &layout) + 3 * UNIT) as usize;
+    store.borrow_mut()[at + IO_UNIT / 2] ^= 0xff;
+    let (kept, gone) = (entries[0].key, entries[2 * ROWS].key);
+    let ended = attached(
+        wide(|_| {}),
+        (&store, named, layout),
+        (4096, true, &[]),
+        |_, _| None,
+        |storage, volume, _| {
+            replayed(storage, volume);
+            let mut reader = storage.register().unwrap();
+            assert!(
+                lookup(&mut reader, &kept, 4).is_ok(),
+                "a restored slot grants while the fills are held"
+            );
+            assert!(
+                matches!(lookup(&mut reader, &gone, 4), Err(LookupError::Missing)),
+                "a key with its row on the failed unit misses"
+            );
+            let fill = |key| crate::storage::owner_fixture::reserve(storage, key, 0, 40);
+            let held = |cause| {
+                Some(crate::storage::FillHold {
+                    cause,
+                    units: units(storage).0,
+                })
+            };
+            assert_eq!(
+                volume.fills_held(),
+                held(crate::storage::HeldCause::Unit),
+                "the volume reports every unit outside the restored entries held for the failed unit"
+            );
+            storage.readiness.opened();
+            assert!(
+                matches!(fill(&gone), Err(FillReserveError::Bootstrapping)),
+                "no fill is taken while the record names the checkpoint whose unit failed, and the log's open leaves that hold standing"
+            );
+            assert_eq!(volume.fills_held(), held(crate::storage::HeldCause::Unit));
+            volume.replaced();
+            assert_eq!(volume.fills_held(), None, "the first Publish ends the hold");
+            fill(&entries[2 * ROWS + 1].key)
+                .expect("a fill of a lost key is taken behind the replacement")
+                .abort();
+        },
+    );
+    assert_eq!(
+        (ended.outcome, ended.resident, ended.writes, ended.replacing),
+        (MetadataOutcome::Open, WIDE - ROWS, 0, false),
+        "the 359 entries off the failed unit install with no device write"
+    );
+    assert_eq!(
+        (
+            ended.warm.installed,
+            ended.warm.failed_units,
+            ended.warm.unread_units
+        ),
+        ((WIDE - ROWS) as u64, 1, 0),
+        "the failed unit counts as failed in the loss record"
+    );
 }
 
 fn held(ended: &Attached, what: &str) {
@@ -913,18 +977,13 @@ fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_
             (buffer_len, true, &[]),
             covering(at, UNREADABLE),
             |storage, volume, _| {
-                live(storage, volume);
+                replayed(storage, volume);
                 let pool = storage.live_pool().unwrap();
                 let mut access = pool.lock().unwrap();
                 let mut order = access.tables().queue().members();
                 access.release();
-                order.reverse();
-                let split = every.partition_point(|&slot| slot < order[0]);
-                assert_eq!(
-                    order,
-                    [&every[split..], &every[..split]].concat(),
-                    "the list holds each installed slot, in slot order from its first"
-                );
+                order.sort_unstable();
+                assert_eq!(order, every, "the list holds each installed slot once");
                 let visited =
                     |&slot: &usize| word::checked(pool.records()[slot].word()) & word::VISITED != 0;
                 let marks: Vec<usize> = every.iter().copied().filter(visited).collect();

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-payload-joins-stay-within-the-join-and-fail-every-member-hold-by-the-rate",
+  "kind": "contract-change",
+  "changed": "The invariant of payload-joins-stay-within-the-join-and-fail-every-member states the hold of a volume that holds by count as a value that the rate of the volume's writes selects on hdd, and no longer as HOLD_WRITES alone. Pace of crates/kestrike/src/storage/volume/pace.rs counts each write that the volume submits, a run, a segment sent as its own command, a journal command and a run of checkpoint units among them, and closes a window of 250 ms or more where an owner turn begins. Behind a window at three quarters or more of the full rate that AttachShape::near_full_rate gives a device of the volume's length, first_stays and owed_runs read a hold of one write, and behind a window below it two. No clause on the end of a run is weakened: the hold is never below one, so a run that stays open waits behind a write at the device and the end of that write sends it, and the checks ahead of a submit are the same. A volume of ebs or nvme and a volume that no owner turn drives keep HOLD_WRITES. The cases of pace_tests.rs hold the windows, those of write_place_tests.rs the hold that falls and rises while runs wait, and one case each of suffix_sim_tests.rs and checkpoint_run_tests.rs the bytes of the journal and of a pass.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-joins-stay-within-the-join-and-fail-every-member"
+  }
+}

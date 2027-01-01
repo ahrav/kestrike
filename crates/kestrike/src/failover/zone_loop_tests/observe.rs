@@ -8,7 +8,9 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
-use crate::failover::records::{ERA, Host, Layout, Namespace, ShardRecord, VolumeId};
+use crate::failover::records::{
+    ERA, Host, Layout, Namespace, Record, ShardRecord, VolumeId, VolumeRecord,
+};
 use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
@@ -113,6 +115,9 @@ fn rotated(version: u64) -> Directory<ReconcilerProjection> {
     Directory::new(listing, keys).unwrap()
 }
 
+/// Decoded records by key, each beside the stored bytes it was decoded from.
+type Decoded<R> = RefCell<BTreeMap<Key, (Vec<u8>, Rc<R>)>>;
+
 pub(crate) struct Fixture {
     pub(crate) store: Shared,
     pub(crate) world: World,
@@ -144,6 +149,9 @@ pub(crate) struct Fixture {
     pub(crate) owners_serve: bool,
     writers: BTreeMap<u64, Writer>,
     elapsed: u64,
+    /// The records that [`Fixture::waits`] and [`Fixture::serves`] read last, each beside the bytes it was decoded from.
+    shards_read: Decoded<ShardRecord>,
+    volumes_read: Decoded<VolumeRecord>,
 }
 
 impl Fixture {
@@ -220,6 +228,8 @@ impl Fixture {
             owners_serve: false,
             writers,
             elapsed: 0,
+            shards_read: RefCell::default(),
+            volumes_read: RefCell::default(),
         }
     }
 
@@ -279,22 +289,16 @@ impl Fixture {
     /// `stopped` gives none.
     pub(crate) fn waits(&self, number: u64) -> Vec<VolumeEntry> {
         use crate::failover::poll::Holder;
-        use crate::failover::records::{Record, VolumeRecord};
         // The store's held bytes, read past its request path: the read arms no fault and counts as no request.
-        let held = self.store.0.borrow();
-        let stored = |key: Key| held.current(&key).map(|item| item.value.clone());
         let waiting = host(number);
         let mut entries = Vec::new();
         for shard in 1..=self.shards {
-            let record = stored(Key::Shard(id(shard)));
-            let Some(Ok(record)) = record.map(|bytes| ShardRecord::decode(&bytes)) else {
+            let Some(record) = self.stored(&self.shards_read, Key::Shard(id(shard))) else {
                 continue;
             };
-            let volume = stored(Key::Volume(record.active));
-            let Some(Ok(volume)) = volume.map(|bytes| VolumeRecord::decode(&bytes)) else {
+            let Some(volume) = self.stored(&self.volumes_read, Key::Volume(record.active)) else {
                 continue;
             };
-            let volume = &volume;
             let stopped = self.stopped.contains(&(number, shard));
             let waits = record.owner != waiting && volume.enrolled(waiting).is_some();
             if !waits || stopped {
@@ -308,7 +312,7 @@ impl Fixture {
             let run = crate::host::link::tests::run(1);
             let status = crate::host::recover::standing(
                 (&holder, record.shard, run),
-                (volume, &record),
+                (&volume, &record),
                 None,
                 self.refusing.contains(&(number, shard)),
             );
@@ -321,17 +325,13 @@ impl Fixture {
     }
 
     pub(crate) fn serves(&self, number: u64) -> Vec<VolumeEntry> {
-        use crate::failover::records::Record;
-        let held = self.store.0.borrow();
-        let records = (1..=self.shards).filter_map(|shard| {
-            let item = held.current(&Key::Shard(id(shard)))?;
-            ShardRecord::decode(&item.value).ok()
-        });
+        let records = (1..=self.shards)
+            .filter_map(|shard| self.stored(&self.shards_read, Key::Shard(id(shard))));
         let owned = records.filter(|record| {
             let shared = record.reach == crate::failover::records::Reach::Shared;
             shared && record.owner == host(number) && record.attempts > 0
         });
-        let serving = |record: ShardRecord| {
+        let serving = |record: Rc<ShardRecord>| {
             let (shard, generation) = (record.shard.get(), record.generation.get());
             VolumeEntry {
                 serving: Some(crate::failover::serving::State::Serving),
@@ -340,6 +340,20 @@ impl Fixture {
             }
         };
         owned.map(serving).collect()
+    }
+
+    /// The record the store holds under `key`, read past its request path, or `None` where it holds none that decodes.
+    /// `read` keeps the record, so a read of unchanged bytes decodes nothing.
+    fn stored<R: Record>(&self, read: &Decoded<R>, key: Key) -> Option<Rc<R>> {
+        let held = self.store.0.borrow();
+        let bytes = &held.current(&key)?.value;
+        let mut read = read.borrow_mut();
+        if let Some((_, record)) = read.get(&key).filter(|(from, _)| from == bytes) {
+            return Some(Rc::clone(record));
+        }
+        let record = Rc::new(R::decode(bytes).ok()?);
+        read.insert(key, (bytes.clone(), Rc::clone(&record)));
+        Some(record)
     }
 
     /// Host `number` seals its next reports under a new boot nonce, with sequences from 1.
@@ -894,6 +908,8 @@ fn the_same_bytes_offered_twice_extend_no_freshness() {
 
 #[test]
 fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
+    use crate::failover::report::{Ended, Metadata, Phase};
+    use crate::failover::serving::State;
     let mut fixture = Fixture::new(2, 3);
     let unbumped = ShardRecord {
         shard: id(4),
@@ -923,10 +939,22 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     let later = entry(volume(2).as_str(), 2, generation + 1, 1);
     let ahead = entry(volume(2).as_str(), 2, generation, 2);
     let unactivated = entry(volume(4).as_str(), 4, generation, 0);
+    // The entry a bring-up that parked on its request to retire publishes over a volume another build formatted:
+    // the phase `parked` under the exit label `retire`, the serving state `recovering`, metadata `foreign-format`
+    // and no flip flag, at the tenure shard 1's record names.
+    let parked = VolumeEntry {
+        phase: Some(Phase::Parked),
+        ended: Some(Ended::Retire),
+        serving: Some(State::Recovering),
+        metadata: Some(Metadata::ForeignFormat),
+        ..current
+    };
+    assert!(!parked.flip, "premise: the parked entry holds no flip flag");
     fixture.publish(2, &[current, other_volume, sibling, earlier, unactivated]);
-    fixture.publish(1, &[later]);
+    fixture.publish(1, &[later, parked]);
     let observation = fixture.observe(START);
-    assert_eq!(records(&observation, 0).entries, [(host(2), current)]);
+    let joined = [(host(1), parked), (host(2), current)];
+    assert_eq!(records(&observation, 0).entries, joined);
     assert_eq!(records(&observation, 1).entries, [(host(2), sibling)]);
     assert!(records(&observation, 2).entries.is_empty());
     assert!(records(&observation, 3).entries.is_empty());
@@ -934,7 +962,7 @@ fn a_report_entry_counts_for_a_shard_only_at_the_shard_records_tenure() {
     let mut owner = owner(&fixture.store);
     let read = owner.read::<ShardRecord>(Key::Shard(id(1))).unwrap();
     owner.bump(&read).unwrap();
-    fixture.publish(1, &[ahead]);
+    fixture.publish(1, &[ahead, parked]);
     let observation = fixture.observe(START + 10 * S);
     assert_eq!(observation.dropped, 0);
     assert!(records(&observation, 0).entries.is_empty());
@@ -2241,6 +2269,10 @@ impl Store for Short {
 
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

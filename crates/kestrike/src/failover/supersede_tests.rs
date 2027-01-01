@@ -1222,6 +1222,10 @@ impl Store for Cuts {
             Some(_) | None => self.inner.write(key, write),
         }
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 fn cut_at(told: &Told, cut: Option<(usize, Cut)>) -> (Result<(), ReconcileError>, Vec<Key>) {
@@ -1483,6 +1487,10 @@ impl Store for Pauses {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         self.step();
         self.inner.write(key, write)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -2805,6 +2813,10 @@ impl Store for Unstamps {
             value: unnamed.encode(),
         };
         self.inner.write(key, &write)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 

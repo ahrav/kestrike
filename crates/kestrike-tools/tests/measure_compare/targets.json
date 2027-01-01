@@ -1,0 +1,7 @@
+{
+ "kind": "io2-served",
+ "targets": [
+  {"id": "io2-served.hit-latency-p50", "direction": "below", "noise_floor": 0.030},
+  {"id": "io2-served.hit-throughput", "direction": "above", "noise_floor": 3000000}
+ ]
+}

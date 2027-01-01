@@ -91,6 +91,11 @@ impl ExactChild {
         self.0.id()
     }
 
+    /// As [`child::ExactChild::terminate`].
+    pub(crate) fn terminate(&self) -> io::Result<()> {
+        self.0.terminate()
+    }
+
     /// As [`child::ExactChild::next_report`].
     pub(crate) fn next_report(&mut self, until: Instant) -> Option<String> {
         self.0.next_report(until)
@@ -123,6 +128,18 @@ pub(crate) fn default_action(signal: libc::c_int) {
             0
         );
     }
+}
+
+/// Hands the bytes of the running test executable to `each` in file order, at most 1 MiB at a time.
+pub(crate) fn executable_blocks(mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/proc/self/exe")?;
+    let mut block = Vec::new();
+    while file.by_ref().take(1 << 20).read_to_end(&mut block)? > 0 {
+        each(&block);
+        block.clear();
+    }
+    Ok(())
 }
 
 /// `on_standard_error` restores descriptor 2 before returning `body`'s value or panic payload, so subsequent writes to

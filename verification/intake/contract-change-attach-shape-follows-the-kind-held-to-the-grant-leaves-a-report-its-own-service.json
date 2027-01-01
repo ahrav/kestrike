@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-attach-shape-follows-the-kind-held-to-the-grant-leaves-a-report-its-own-service",
+  "kind": "contract-change",
+  "changed": "The invariant of attach-shape-follows-the-kind-held-to-the-grant changes in one clause and keeps the others. Before, the table of an ebs volume that states a rate was at most the commands the volume ends in half the Report deadline. Now the bound leaves the Report 5,000 microseconds of that half for its own service (REPORT_SERVICE_US): the table is at most the commands the volume ends in half the deadline less that service. Under a deadline of 100,000 microseconds a volume of 1,000 operations a second holds 45 commands and not 50, a gp3 volume of 3,000 operations and 131,072,000 bytes a second 22 and not 25, and the least rate that holds the kind's 16 commands is 356 operations or 93,323,264 bytes a second and not 320 and 83,886,080; volumes of 16,000 and of 256,000 operations a second keep their result member for member. The record gains one case, which holds each of those figures by hand; a bound with the service left out was put into a scratch tree for one run.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "attach-shape-follows-the-kind-held-to-the-grant"
+  }
+}

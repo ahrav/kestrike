@@ -35,7 +35,7 @@ fn check_recording(document: &str) {
             module_path: "quint/prefix_check.py",
             module_blob: "2805cdd52273fc9523e1d5e1c6d5003665a7b559",
             model_path: "quint/prefix.qnt",
-            model_blob: "b3ca08feab97bdb0d503220e8d5dac77a56f5d72",
+            model_blob: "6bddfaa5a7c5c8cb4851559804ecbf090c51efa4",
         },
         &[
             rejected("typecheck-error"),

@@ -312,7 +312,7 @@ fn help_prints_the_usage_and_the_help_text_on_standard_output() {
     );
     let spaced = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
-        "Check that each action of an enrolled TLA+ model names its code site or a declared \
+        "Check that each action of an enrolled TLA+ or Quint model names its code site or a declared \
          abstraction.",
         "`check` refuses, with exit 2 and one line per breach naming the row or the action:",
         "- an action without a row, a row for a name that is no action,",

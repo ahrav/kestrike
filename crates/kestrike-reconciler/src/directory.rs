@@ -364,12 +364,99 @@ pub fn read_keyed(path: &Path) -> Result<(Directory<ReconcilerProjection>, Keys)
 pub(crate) fn checked(
     bytes: &[u8],
 ) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
+    let Values {
+        listing,
+        keys,
+        held,
+    } = values(bytes, true)?;
+    let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
+    Ok((directory, held))
+}
+
+/// `Values` holds parsed directory data before `Directory::new` checks the listing and keys.
+struct Values {
+    listing: Listing,
+    keys: Vec<(Host, DerivedKey)>,
+    held: Keys,
+}
+
+/// `hosts` preserves duplicate host entries from the file.
+pub(crate) struct Rows {
+    pub(crate) version: u64,
+    pub(crate) zone_hold: bool,
+    pub(crate) host_roles_max: u32,
+    pub(crate) hosts: Vec<HostEntry>,
+    pub(crate) shards: Vec<ShardEntry>,
+    keys: Vec<(Host, DerivedKey)>,
+}
+
+impl Rows {
+    /// `key_digests` returns the SHA-256 of each report key and of each request key that the file gives `host`.
+    pub(crate) fn key_digests(&self, host: Host) -> (Vec<String>, Vec<String>) {
+        let (mut reports, mut requests) = (Vec::new(), Vec::new());
+        for (_, key) in self.keys.iter().filter(|(named, _)| *named == host) {
+            match key {
+                DerivedKey::Report(ReportKey(key)) => reports.push(sha256_hex(key)),
+                DerivedKey::Request(key) => requests.push(sha256_hex(key)),
+                DerivedKey::Heartbeat(_) | DerivedKey::Probe(_) => {}
+            }
+        }
+        (reports, requests)
+    }
+}
+
+/// `rows` accepts otherwise valid files containing `disks` in readable formats below [`DISKS`]; [`checked`]
+/// rejects them.
+pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
+    let Values { listing, keys, .. } = values(bytes, false).ok()?;
+    Some(Rows {
+        version: listing.version,
+        zone_hold: listing.zone_hold,
+        host_roles_max: listing.host_roles_max,
+        hosts: listing.hosts,
+        shards: listing.shards,
+        keys,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    Host(Host),
+    Shard(Shard),
+    RolesMax,
+}
+
+pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
+    use DirectoryRefusal as Refusal;
+    match *refusal {
+        Refusal::DuplicateHost(host)
+        | Refusal::DuplicateInstance(host)
+        | Refusal::UnlistedDisk(host)
+        | Refusal::ForeignDisk(host)
+        | Refusal::SharedDisk(host)
+        | Refusal::EmptyDisk(host)
+        | Refusal::DuplicateDisk(host)
+        | Refusal::MissingKey(host)
+        | Refusal::ForeignKey(host)
+        | Refusal::DuplicateKey(host)
+        | Refusal::SharedKey(host)
+        | Refusal::UnlistedKey(host) => Some(Named::Host(host)),
+        Refusal::DuplicateShard(shard)
+        | Refusal::ForeignShard(shard)
+        | Refusal::Layout(shard, _) => Some(Named::Shard(shard)),
+        Refusal::RolesMax => Some(Named::RolesMax),
+        Refusal::TooMany | Refusal::TooManyDisks => None,
+    }
+}
+
+/// With `disks_by_format` set, `values` returns [`DirectoryError::Disks`] for `disks` below format [`DISKS`].
+fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError> {
     let format = file::format(bytes).map_err(|error| syntax(&error))?;
     if format < READS.0 || READS.1 < format {
         return Err(DirectoryError::Format(format));
     }
     let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
-    if parsed.disks.is_some() && format < DISKS {
+    if disks_by_format && parsed.disks.is_some() && format < DISKS {
         return Err(DirectoryError::Disks(format));
     }
     let zone = Zone(parsed.zone);
@@ -442,8 +529,12 @@ pub(crate) fn checked(
         shards,
         disks,
     };
-    let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
-    Ok((directory, Keys { reports, requests }))
+    let held = Keys { reports, requests };
+    Ok(Values {
+        listing,
+        keys,
+        held,
+    })
 }
 
 #[cfg(test)]

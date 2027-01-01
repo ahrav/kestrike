@@ -7,12 +7,14 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod rekeys;
+
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
 use crate::failover::route::HighWater;
 use crate::net::client::route::ShardRoutes;
 use crate::net::client::{ClientConfig, ClientError, PollReport, SessionState};
-use crate::net::datagram::{Datagrams, HEADER_LEN, PeerId, Received};
+use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use crate::net::driver::hub::{Hub, Port};
 use crate::net::driver::{
     DriverConfig, DriverError, DriverMemory, KEY_NUMBER_BASE, PeerMemory, PeerRow, SessionPolicy,
@@ -20,16 +22,18 @@ use crate::net::driver::{
 };
 use crate::net::fetch::{FetchConfig, Releases};
 use crate::net::frame::{Header, Kind, OtherVersion, Status, VERSION};
-use crate::net::link::{Faults, LinkEnd, Net, network};
+use crate::net::link::{Counts, Faults, LinkEnd, Net, network};
 use crate::net::memory::sources;
 use crate::net::owner_tenure_tests::{
     install_deposed_view_of, install_flipped_view_of, install_retired_view_of,
     install_returned_view_of, install_view_of,
 };
 use crate::net::owner_tests::{
-    FOUR_SLOTS, Mux, PRINCIPALS, TestOwner, client_config, entries, key, payload,
+    FOUR_SLOTS, Mux, PRINCIPALS, SEND_BUDGET, TestOwner, client_config, entries, key, payload,
 };
-use crate::net::ownership::{ActivatedEpoch, OwnershipBody, Shard, Tenure, VolumeState};
+use crate::net::ownership::{
+    ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, VolumeState,
+};
 use crate::net::packet::{PacketPool, test_arena};
 use crate::net::put_tests::{Controls, Scoped, dropped_unrun};
 use crate::net::rules::Message;
@@ -44,7 +48,7 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
     SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, rows_kept, sealed_holder,
+    refusal_over, rows_kept, sealed_holder, sealed_holder_of, sealed_invalidated,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -91,6 +95,9 @@ struct Cell<'m> {
     invalidates: BTreeSet<([u8; 32], u64)>,
     /// Each HELLO toward the owner, by its bootstrap sequence, which no two bootstrap frames of a client share.
     hellos: BTreeSet<u64>,
+    /// The key epoch each frame toward the owner named, and the client nonce each HELLO bore, since a case last cleared them.
+    key_epochs: BTreeSet<u32>,
+    hello_nonces: BTreeSet<[u8; 16]>,
 }
 
 /// One driver beside its endpoints.
@@ -170,7 +177,7 @@ fn owners_with(
     let mut cells = Vec::new();
     for (at, receive) in pools.iter().enumerate() {
         let link = seed.rotate_left(at as u32 + 1);
-        let (end, owner_end, net) = network(64, 8384, link, Default::default());
+        let (end, owner_end, net) = network(64, 8400, link, Default::default());
         ends.push(end);
         cells.push(Cell {
             owner: None,
@@ -185,12 +192,14 @@ fn owners_with(
             begins: BTreeSet::new(),
             invalidates: BTreeSet::new(),
             hellos: BTreeSet::new(),
+            key_epochs: BTreeSet::new(),
+            hello_nonces: BTreeSet::new(),
         });
     }
-    let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
+    let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
     let memory = DriverMemory {
         receive: &receive,
-        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers: (boards.iter())
             .map(|releases| PeerMemory {
                 releases,
@@ -369,7 +378,9 @@ impl Owners<'_> {
                 }
                 if header.kind == Kind::Hello {
                     cell.hellos.insert(header.sequence);
+                    cell.hello_nonces.insert(header.client_nonce);
                 }
+                cell.key_epochs.insert(header.key_epoch);
             }
             let Some(owner) = cell.owner.as_mut() else {
                 cell.net.borrow_mut().clear(1);
@@ -452,11 +463,10 @@ impl Owners<'_> {
         self.end(id, 4_000)
     }
 
-    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it, and returns the tenure it names. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
-    fn holder(&mut self, endpoint: usize, number: u32) -> crate::net::ownership::Tenure {
-        let (datagram, tenure) = sealed_holder(number);
+    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
+    fn holder(&mut self, endpoint: usize, number: u32) {
+        let datagram = sealed_holder(number);
         self.cells[endpoint].net.borrow_mut().inject(0, &datagram);
-        tenure
     }
 }
 
@@ -905,6 +915,69 @@ fn an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_n
     });
 }
 
+/// Spent request numbers at a slot's serving endpoint end each invalidate that its standby refuses. Slot 0 lists endpoints 0 and 1. Endpoint 1's owner serves first, under the slot's first tenure; endpoint 0's owner then takes the slot under the second, so endpoint 1's record reads up over a deposed session, as a standby's does where a tenure is one host's. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. Two invalidates of two keys are submitted together. The turn behind them offers each to endpoint 0, whose client refuses it with nothing sent, and then to endpoint 1, whose client refuses it for no route; past the slot's last endpoint each ends `OwnerUnavailable` in that turn, never admitted and decided by no endpoint, with its one terminal, and no INVALIDATE leaves toward either endpoint. Endpoint 0's policy record stands as it stood, and endpoint 1's reads down for one opening time: the standby's refusal is shown to its policy as any offer's is, and the refusal for spent request numbers shows the serving endpoint's policy nothing. A walk that leaves an invalidate waiting at the endpoint that refuses it behind the spent request numbers writes no terminal in that turn, and a walk that shows no policy a refusal behind them leaves endpoint 1's record up; each sends the invalidate where the second endpoint serves under the first's tenure, as the right walk does.
+#[test]
+fn each_invalidate_refused_for_spent_request_numbers_ends_owner_unavailable_past_a_deposed_second_endpoint()
+ {
+    owners(0x5BE4, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        scene.launch(1, (SHARDS[0], 1, 0));
+        scene.until(400, "the first owner serves", |scene| scene.serves(1));
+        scene.launch(0, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the second owner's READY", |scene| scene.serves(0));
+        assert_eq!(
+            (
+                scene.driver.record_of(1).standing,
+                tenure_of(&scene, 1),
+                bound(&scene)
+            ),
+            (Standing::Up { silence_us: None }, Some(1), Some(2)),
+            "premise: the second endpoint reads up over a deposed session"
+        );
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let (before, now) = (scene.driver.record_of(0), scene.now());
+        assert!(before.up(), "premise: the first endpoint's record reads up");
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let ids = [100, 101].map(|n| scene.submit(key(n), asked, &[], 400_000));
+        scene.round();
+        for id in ids {
+            let Taken::Done(ended) = scene.driver.take(id) else {
+                panic!(
+                    "an invalidate that both endpoints refused outlived the turn that offered it"
+                );
+            };
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.admitted_us,
+                    ended.endpoint,
+                    ended.decided_us
+                ),
+                (Outcome::OwnerUnavailable, None, None, now),
+                "the invalidate that both endpoints refused"
+            );
+            assert_eq!(scene.driver.take(id), Taken::Gone, "its one terminal");
+        }
+        let sent = |endpoint: usize| scene.cells[endpoint].invalidates.len();
+        assert_eq!(
+            (sent(0), sent(1)),
+            (0, 0),
+            "an INVALIDATE left toward an endpoint that refused it"
+        );
+        assert_eq!(
+            scene.driver.record_of(0),
+            before,
+            "the spent request numbers show the first endpoint's policy nothing"
+        );
+        assert_eq!(
+            scene.driver.record_of(1).standing,
+            Standing::Down {
+                next_open_us: now + OPEN_US
+            },
+            "the second endpoint's refusal for no route is shown to its policy"
+        );
+    });
+}
+
 /// A get that both endpoints of its slot refuse for no session counts once. Slot 0 lists endpoints 0 and 1 and no owner stands at either, so neither client holds a session. The first turn offers the get to endpoint 0, whose client refuses it for no session, then to endpoint 1, whose client refuses it alike, and past the slot's last endpoint it ends `OwnerUnavailable`. Each client counts its own refused offer, and the driver counts the one get once, at the first endpoint that refused it. A count summed over the clients, or a mark the get lost where the walk moved it, reads two.
 #[test]
 fn a_get_that_both_endpoints_of_its_slot_refuse_for_no_session_counts_once() {
@@ -1340,12 +1413,13 @@ fn a_standby_under_its_slots_fault_is_opened_within_one_opening_time_of_the_serv
     the_faulted_standby_behind_the_leaving();
 }
 
-/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
+/// The standby at endpoint 1 behind its READY at a deposed tenure in the round of time `answered_us`, which left its record at generation `generation`, while its slot recovers: the record reads down as an unrouted refusal takes it, its next opening one opening time behind that READY. The owner at endpoint 1 is then replaced by one of the slot's third tenure, ahead of that opening time, `launched` is called with it standing, and no request is submitted: the due tick opens the session, its READY is the endpoint's next activation and binds the route, and a put of `key` ends `Published` by endpoint 1 no later than twice the opening time behind `answered_us`.
 fn the_standby_answered_low_and_is_replaced(
     scene: &mut Owners<'_>,
     answered_us: u64,
     generation: u64,
     key: [u8; 32],
+    launched: impl FnOnce(&mut Owners<'_>),
 ) {
     let again = scene.driver.record_of(1);
     let standing = Standing::Down {
@@ -1358,6 +1432,7 @@ fn the_standby_answered_low_and_is_replaced(
     );
     scene.kill(1);
     scene.launch(1, (SHARDS[0], 3, 0));
+    launched(scene);
     assert!(
         scene.now() < answered_us + OPEN_US,
         "the third owner started behind the standby's next opening time"
@@ -1431,7 +1506,7 @@ fn the_deposed_standby_answers_behind_the_leaving() {
             (2, Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(104), |_| ());
     });
 }
 
@@ -1492,7 +1567,7 @@ fn a_ready_to_an_opening_in_flight_at_the_serving_owners_leaving_is_classified()
             (Some(1), Some(2)),
             "the READY of the first tenure bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 1, key(102), |_| ());
     });
 }
 
@@ -1878,7 +1953,7 @@ fn a_serving_endpoint_whose_session_ended_begins_the_recovery_by_its_latch() {
             (Some(1), Some(2)),
             "the deposed owner's READY bound the route or named another tenure"
         );
-        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106));
+        the_standby_answered_low_and_is_replaced(&mut scene, answered_us, 2, key(106), |_| ());
     });
 }
 
@@ -2348,7 +2423,7 @@ fn a_hastened_record_opens_within_one_opening_time_and_keeps_an_opening_and_a_se
     }
 }
 
-/// An endpoint that stands in the wrong slot. Slot 0 declares shard 7 and lists endpoints 0 and 1, slot 1 declares shard 9 and lists endpoint 2. The owner at endpoint 0 announces shard 11, which no slot declares; the owners at endpoints 1 and 2 announce their slots' shards. Endpoint 0's row holds its slot's fault, the shard its READY named, and reads not admitted, beside an active session; the other two rows read admitted with no fault. Slot 0's put is offered to endpoint 0 in no frame and ends `Published` by endpoint 1, and slot 1's put by endpoint 2: the undeclared shard took a route of the table, which holds slots plus endpoints, and every declared shard still has its own.
+/// An endpoint that stands in the wrong slot. Slot 0 declares shard 7 and lists endpoints 0 and 1, slot 1 declares shard 9 and lists endpoint 2. The owner at endpoint 0 announces shard 11, which no slot declares; the owners at endpoints 1 and 2 announce their slots' shards. Endpoint 0's row holds its slot's fault, the shard its READY named, and reads not admitted, beside an active session; the other two rows read admitted with no fault. Slot 0's put is offered to endpoint 0 in no frame and ends `Published` by endpoint 1, and slot 1's put by endpoint 2: the undeclared shard takes no place and no route of the table, which counts the two places that the build held of its five and refuses no frame, and every declared shard has its own. A client that hands the routes the READY of any shard gives the undeclared shard a third place.
 #[test]
 fn an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves()
  {
@@ -2377,7 +2452,8 @@ fn an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_d
             "the endpoint under its slot's fault was sent a request"
         );
         let table = (scene.routes.held(), scene.routes.capacity());
-        assert_eq!(table, (3, 5), "routes held, of the table's");
+        assert_eq!(table, (2, 5), "routes held, of the table's");
+        assert_eq!(scene.routes.route(shard(11)), None);
         assert_eq!(scene.routes.refused(), 0);
     });
 }
@@ -2418,6 +2494,291 @@ fn an_endpoint_that_announces_another_slots_declared_shard_holds_its_own_slots_f
             scene.cells[0].keys.is_empty(),
             "the endpoint under its slot's fault was sent a request"
         );
+    });
+}
+
+/// The tenure that an owner launched at `endpoint` under `tenured` names in its READY, from the launch's own values: the generation as given, the epoch of the session behind the acknowledged bump of `attempts`, which is twice `attempts + 1`, and the host of the endpoint's attachment.
+fn named(endpoint: usize, tenured: Tenured) -> Tenure {
+    let (_, generation, attempts) = tenured;
+    Tenure {
+        generation: ShardGeneration::new(generation).expect("a generation above zero"),
+        epoch: ActivatedEpoch::new(2 * (attempts + 1)).expect("an even epoch"),
+        host: attachment(endpoint, tenured).exhid,
+    }
+}
+
+/// The owner that slot 1 of [`two_slots`] declares, at endpoint 1: shard 9 at generation 1 behind no earlier attempt.
+const DECLARED: Tenured = (SHARDS[1], 1, 0);
+
+/// Holds that slot 1's declared owner serves at endpoint 1 under the tenure its launch named: the route of shard 9 is bound to that tenure, and a put of slot 1's key, a get of its bytes and an invalidate of its version each end by endpoint 1.
+fn the_declared_owner_serves(scene: &mut Owners<'_>, what: &str) {
+    let owner = named(1, DECLARED);
+    let row = scene.rows()[1];
+    assert_eq!(
+        (
+            row.admitted,
+            row.fault,
+            row.session.active.map(|active| active.tenure)
+        ),
+        (true, None, Some(owner)),
+        "{what}: the premise, the declared owner's READY names the launch's tenure"
+    );
+    assert_eq!(
+        scene.routes.route(shard(SHARDS[1])),
+        Some(HighWater::Bound(owner)),
+        "{what}: the route of the shard that slot 1 declares"
+    );
+    let ended = serve(scene, key(101), b"declared");
+    let read = ended
+        .each_ref()
+        .map(|ended| (ended.outcome, ended.endpoint));
+    let expected = [Outcome::Published, Outcome::Complete, Outcome::Acknowledged];
+    assert_eq!(
+        read,
+        expected.map(|outcome| (outcome, Some(1))),
+        "{what}: the put, the get and the invalidate of slot 1's key"
+    );
+    assert_eq!(ended[1].bytes(), b"declared", "{what}: the get's bytes");
+}
+
+/// A slot's route is raised by its own endpoints' READYs alone. Slot 0 declares shard 7 and lists endpoint 0; slot 1 declares shard 9 and lists endpoint 1, whose owner serves at generation 1 behind no earlier attempt. The owner at endpoint 0 announces shard 9 under a host of its own, at the declared owner's `(g, a)` or one attempt above it, ahead of the declared owner's READY or behind it. In each of the four, endpoint 0 holds slot 0's fault under the shard it announced and is sent no request, the route of shard 9 is bound to the declared owner's tenure, and slot 1's put, get and invalidate end by endpoint 1. A client that hands the routes the READY of any shard leaves that route a Conflict at the equal `(g, a)` and bound to endpoint 0's host above it, and slot 1's put ends `OwnerUnavailable`.
+#[test]
+fn a_ready_of_another_slots_shard_at_or_above_its_owners_tenure_leaves_that_owner_the_route() {
+    let orders = [(0, true), (0, false), (1, true), (1, false)];
+    for (case, (attempts, ahead)) in orders.into_iter().enumerate() {
+        let what = format!(
+            "one attempt {} the owner's, {} its READY",
+            if attempts == 0 { "level with" } else { "above" },
+            if ahead { "ahead of" } else { "behind" }
+        );
+        owners(0x8206 + case as u64, &two_slots(), 2, 2, |mut scene| {
+            let announced = (SHARDS[1], 1, attempts);
+            let launches = if ahead {
+                [(0, announced), (1, DECLARED)]
+            } else {
+                [(1, DECLARED), (0, announced)]
+            };
+            for (endpoint, tenured) in launches {
+                scene.launch(endpoint, tenured);
+                scene.until(4_000, "the launched owner's READY", |scene| {
+                    scene.rows()[endpoint].session.active.is_some()
+                });
+            }
+            let row = scene.rows()[0];
+            assert_eq!(
+                (row.slot, row.admitted, row.fault),
+                (0, false, Some(shard(SHARDS[1]))),
+                "{what}: the row of the endpoint that announced slot 1's shard"
+            );
+            assert_eq!(
+                row.session.active.map(|active| active.tenure),
+                Some(named(0, announced)),
+                "{what}: the premise, endpoint 0's READY names the launch's tenure"
+            );
+            the_declared_owner_serves(&mut scene, &what);
+            assert!(
+                scene.cells[0].keys.is_empty(),
+                "{what}: the endpoint under its slot's fault was sent a request"
+            );
+        });
+    }
+}
+
+/// The control beside the case above: an endpoint that announces its own slot's shard raises that shard's route. One slot declares shard 9 and lists endpoints 0 and 1. Endpoint 1's owner serves at generation 1 behind no earlier attempt, and the owner at endpoint 0 then announces shard 9 one attempt above it: endpoint 0 is admitted with no fault, the route of shard 9 is bound to endpoint 0's tenure, and the slot's next put is `Published` by endpoint 0. A client that turns down the READY of its own slot's shard leaves the route at endpoint 1's tenure.
+#[test]
+fn a_ready_of_the_endpoints_own_slots_shard_above_the_serving_tenure_raises_the_route() {
+    let slot = [Slot {
+        shard: shard(SHARDS[1]),
+        endpoints: &[0, 1],
+    }];
+    owners(0x8216, &slot, 2, 2, |mut scene| {
+        scene.launch(1, DECLARED);
+        scene.until(4_000, "endpoint 1's owner serves", |scene| scene.serves(1));
+        let above = (SHARDS[1], 1, 1);
+        scene.launch(0, above);
+        scene.until(4_000, "endpoint 0's READY", |scene| {
+            scene.rows()[0].session.active.is_some()
+        });
+        let row = scene.rows()[0];
+        assert_eq!((row.slot, row.admitted, row.fault), (0, true, None));
+        assert_eq!(
+            scene.routes.route(shard(SHARDS[1])),
+            Some(HighWater::Bound(named(0, above))),
+            "the route of the slot's shard behind a READY of its own endpoint at a higher tenure"
+        );
+        let put = scene.put(key(100), 1, b"raised");
+        assert_eq!((put.outcome, put.endpoint), (Outcome::Published, Some(0)));
+    });
+}
+
+/// A session of endpoint 0 as a frame's header names it: its owner's boot nonce, its client's boot nonce and its epoch.
+type Session = ([u8; 16], [u8; 16], u64);
+
+/// Queues toward the driver, on endpoint 0's link, an INVALIDATED that the owner's key seals under `session` at a sequence that session has not seen, takes one round, and returns how many frames that round's polls counted as unrouted and how many late results it brought. A session that admits the frame hands it to the driver, which holds no invalidate of it and counts one late result; a session the routes do not admit drops it and counts it unrouted.
+fn an_unasked_response_at_endpoint_0(scene: &mut Owners<'_>, session: Session) -> (u64, u64) {
+    let frame = sealed_invalidated(session, 1 << 20, (1, key(101), 1, 1));
+    let before = (
+        scene.driver.unrouted(),
+        scene.driver.counters().late_results,
+    );
+    scene.cells[0].net.borrow_mut().inject(0, &frame);
+    scene.round();
+    (
+        scene.driver.unrouted() - before.0,
+        scene.driver.counters().late_results - before.1,
+    )
+}
+
+/// A response under a session of another slot's shard raises no route, also in the receive that brings the session's READY. Slot 1's declared owner serves shard 9 at endpoint 1, and the owner at endpoint 0 of slot 0 then announces shard 9 one attempt above it. While that READY stands on the link, unread, an INVALIDATED of its session, which no request asked for, is queued behind it, so one receive brings both: the client takes the READY, drops the response and counts it unrouted, the driver counts no late result, the route of shard 9 stays bound to the declared owner's tenure, and slot 1 serves. A client that turns down the READY and the ownership frame of another shard and withholds no session asks the routes for that response, which binds the route to endpoint 0's higher tenure, and takes the frame; the poll's route check withholds such a session only behind the receive.
+#[test]
+fn a_response_under_a_session_of_another_slots_shard_is_dropped_and_raises_no_route() {
+    owners(0x8226, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(1, DECLARED);
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
+        let above = (SHARDS[1], 1, 1);
+        scene.launch(0, above);
+        // The READY that stands on endpoint 0's link toward the driver, which no poll has taken yet.
+        let standing = |scene: &Owners<'_>| {
+            let mut ready = None;
+            scene.cells[0].net.borrow_mut().retain(0, |bytes| {
+                let header = Message::decode(0, 0, 0, bytes).header;
+                ready = header.filter(|header| header.kind == Kind::Ready).or(ready);
+                true
+            });
+            ready
+        };
+        let ready = (0..4_000).find_map(|_| {
+            scene.round();
+            standing(&scene)
+        });
+        let ready =
+            ready.expect("the premise: endpoint 0's owner answers the opening with a READY");
+        assert_eq!(
+            scene.rows()[0].session.active,
+            None,
+            "the premise: the READY is not yet read"
+        );
+        let session = (ready.owner_nonce, ready.client_nonce, ready.epoch);
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
+        let active = scene.rows()[0].session.active.expect("an active session");
+        assert_eq!(
+            (active.shard, active.tenure),
+            (shard(SHARDS[1]), named(0, above)),
+            "the premise: the round took the READY of slot 1's shard, above its owner's tenure"
+        );
+        the_declared_owner_serves(&mut scene, "behind a response of endpoint 0's session");
+        assert_eq!(
+            counted,
+            (1, 0),
+            "the unrouted frames and the late results of the round that took the response"
+        );
+    });
+}
+
+/// A session whose READY named another slot's shard stays withheld where the table binds its very tenure. Two owners stand under one attachment and one tenure of shard 9: one at endpoint 1, which slot 1 lists under shard 9, and one at endpoint 0, which slot 0 lists under shard 7. Both READYs name shard 9 and that tenure, which slot 1's client binds. Each poll of endpoint 0's client then finds the table bound to its session's tenure, the state in which a poll clears a withheld session; eight rounds later an INVALIDATED of endpoint 0's session is still dropped and counted unrouted, with no late result, and endpoint 0 keeps its slot's fault. A client that withholds the session at its READY and lets the poll's route check clear the mark takes the frame.
+#[test]
+fn a_session_of_another_slots_shard_stays_withheld_where_the_table_binds_its_tenure() {
+    owners(0x8236, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(1, DECLARED);
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
+        scene.launch_as(0, DECLARED, attachment(1, DECLARED));
+        scene.until(4_000, "endpoint 0's READY", |scene| {
+            scene.rows()[0].session.active.is_some()
+        });
+        let owner = named(1, DECLARED);
+        let active = scene.rows()[0].session.active.expect("an active session");
+        assert_eq!(
+            (active.shard, active.tenure),
+            (shard(SHARDS[1]), owner),
+            "the premise: endpoint 0's session is of slot 1's shard at the tenure slot 1's client binds"
+        );
+        assert_eq!(
+            scene.routes.route(shard(SHARDS[1])),
+            Some(HighWater::Bound(owner)),
+            "the premise: the table binds that tenure"
+        );
+        for _ in 0..8 {
+            scene.round();
+        }
+        let client = scene.driver.client_of(0);
+        let epoch = client.session_epoch().expect("an active session");
+        let session = (active.owner_nonce, client.boot_nonce(), epoch);
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
+        assert_eq!(
+            counted,
+            (1, 0),
+            "the unrouted frames and the late results of the round that took the response"
+        );
+        let row = scene.rows()[0];
+        assert_eq!((row.admitted, row.fault), (false, Some(shard(SHARDS[1]))));
+        the_declared_owner_serves(&mut scene, "beside a withheld session of its own tenure");
+    });
+}
+
+/// Queues on `endpoint`'s link a HOLDER of shard 9 that the owner's key seals and no session carries, naming `tenure`, takes one round, and returns how many frames that round's polls counted as unrouted.
+fn a_holder_of_shard_9_at(scene: &mut Owners<'_>, endpoint: usize, tenure: Tenure) -> u64 {
+    let before = scene.driver.unrouted();
+    let holder = sealed_holder_of(shard(SHARDS[1]), tenure);
+    scene.cells[endpoint].net.borrow_mut().inject(0, &holder);
+    scene.round();
+    scene.driver.unrouted() - before
+}
+
+/// A slot's route is raised by ownership frames on its own endpoints' links alone. Slot 1's declared owner serves shard 9 at endpoint 1, at generation 1 behind no earlier attempt. A HOLDER of shard 9 comes in on the link of endpoint 0, which slot 0 lists under shard 7 and where no owner stands: it names a host of its own at the declared owner's `(g, a)` or one attempt above it, ahead of the declared owner's READY or behind it. In each of the four the client of endpoint 0 drops the HOLDER and counts it unrouted, endpoint 0 holds no fault and no session, the route of shard 9 is bound to the declared owner's tenure, and slot 1's put, get and invalidate end by endpoint 1. A client that hands the routes the ownership frame of any shard, also one that checks the shard of a READY alone, leaves that route a Conflict at the equal `(g, a)` and a candidate of the other host above it, and slot 1's put ends `OwnerUnavailable`.
+#[test]
+fn a_holder_of_another_slots_shard_at_or_above_its_owners_tenure_leaves_that_owner_the_route() {
+    use crate::net::client::route::tests::tenure;
+    let orders = [(1, true), (1, false), (2, true), (2, false)];
+    for (case, (a, ahead)) in orders.into_iter().enumerate() {
+        let what = format!(
+            "a HOLDER one attempt {} the owner's, {} its READY",
+            if a == 1 { "level with" } else { "above" },
+            if ahead { "ahead of" } else { "behind" }
+        );
+        owners(0x8246 + case as u64, &two_slots(), 2, 1, |mut scene| {
+            // Generation 1 at the epoch `2 × a`, which is the declared owner's for `a` of 1, under a host that is no owner's.
+            let other = tenure(1, a, 0x5A);
+            let mut counted = 0;
+            if ahead {
+                counted += a_holder_of_shard_9_at(&mut scene, 0, other);
+            }
+            scene.launch(1, DECLARED);
+            scene.until(4_000, "the declared owner's READY", |scene| {
+                scene.rows()[1].session.active.is_some()
+            });
+            if !ahead {
+                counted += a_holder_of_shard_9_at(&mut scene, 0, other);
+            }
+            the_declared_owner_serves(&mut scene, &what);
+            let row = scene.rows()[0];
+            assert_eq!(
+                (row.admitted, row.fault, row.session.activations),
+                (false, None, 0),
+                "{what}: an ownership frame alone sets no fault and opens no session"
+            );
+            assert_eq!(
+                counted, 1,
+                "{what}: the frames the round that took the HOLDER counted as unrouted"
+            );
+        });
+    }
+}
+
+/// The control beside the case above: a HOLDER on the link of an endpoint that the shard's own slot lists raises that shard's route. Slot 1's declared owner serves shard 9 at endpoint 1, and a HOLDER of shard 9 that names another host one attempt above the owner's tenure comes in on endpoint 1's link: the client takes it, no frame counts as unrouted, and the route of shard 9 is a candidate of the tenure the HOLDER names. A client that drops the ownership frame of its own slot's shard leaves the route bound to the owner's tenure.
+#[test]
+fn a_holder_of_the_endpoints_own_slots_shard_above_the_serving_tenure_raises_the_route() {
+    use crate::net::client::route::tests::tenure;
+    owners(0x8256, &two_slots(), 2, 1, |mut scene| {
+        scene.launch(1, DECLARED);
+        scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
+        let other = tenure(1, 2, 0x5A);
+        let counted = a_holder_of_shard_9_at(&mut scene, 1, other);
+        assert_eq!(
+            scene.routes.route(shard(SHARDS[1])),
+            Some(HighWater::Candidate(other)),
+            "the route of slot 1's shard behind a HOLDER on its own endpoint's link at a higher tenure"
+        );
+        assert_eq!(counted, 0, "the frames the round counted as unrouted");
     });
 }
 
@@ -2500,6 +2861,108 @@ fn a_sent_invalidate_stays_pending_across_another_endpoints_activating_ready() {
             (ended.outcome, ended.endpoint),
             (Outcome::Acknowledged, Some(1))
         );
+    });
+}
+
+/// A send that one endpoint's link refuses holds no INVALIDATE of another endpoint. Two slots list one endpoint each, and both owners serve. Slot 0's owner then takes no turn, and 64 invalidates of slot 0's key, each under an interval of its own, fill its link. An invalidate of slot 0's key, two of slot 1's keys and a second of slot 0's key are submitted in that order. The turn behind them leaves the first unsent, which endpoint 0's link refuses, sends the two of slot 1, whose link has room, in submit order, the earlier under the lower request field of endpoint 1's client, and leaves the last waiting, held back with no send offered: endpoint 0's link refuses one send in that turn. The two end `Acknowledged` by endpoint 1 while slot 0's owner still takes no turn. One stop for a whole pass, set by endpoint 0's refusal, leaves the invalidates of slot 1 unsent in that turn and in each turn in which the first still waits. A lift that cleared an endpoint's mark with the stops for the engine's room, which each INVALIDATE endpoint 1's link took makes, has the last invalidate offered as well, and endpoint 0's link refuses two sends.
+#[test]
+fn an_invalidate_one_endpoint_s_transport_refused_stops_no_invalidate_of_another_endpoint() {
+    owners_of(72, 0x570C, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.round();
+        scene.cells[0].silent = true;
+        let own = |n: u64| Request::Invalidate { low: n, high: n };
+        let filling: Vec<OperationId> = (0..64)
+            .map(|n| scene.submit(key(100), own(n), &[], 400_000))
+            .collect();
+        scene.round();
+        assert!(
+            (filling.iter()).all(|id| scene.driver.admitted_us(*id).is_some()),
+            "premise: endpoint 0's link took the 64 INVALIDATEs that fill it"
+        );
+        let standing = scene.cells[0].net.borrow().pending(1);
+        assert_eq!(standing, 64, "premise: a full link toward slot 0's owner");
+        let refused = scene.submit(key(100), own(64), &[], 400_000);
+        let others = [101, 103].map(|n| scene.submit(key(n), own(0), &[], 400_000));
+        let behind = scene.submit(key(100), own(65), &[], 400_000);
+        let refusals = |scene: &Owners<'_>| scene.cells[0].net.borrow().report(1).full;
+        let (now, refused_before) = (scene.now(), refusals(&scene));
+        scene.round();
+        assert_eq!(
+            [refused, others[0], others[1], behind].map(|id| scene.driver.admitted_us(id)),
+            [None, Some(now), Some(now), None],
+            "the turn behind an INVALIDATE that endpoint 0's link refuses and two of endpoint 1's slot"
+        );
+        assert_eq!(
+            refusals(&scene) - refused_before,
+            1,
+            "the sends endpoint 0's full link refused in that turn: the first invalidate's alone"
+        );
+        let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
+        assert_eq!(
+            sent,
+            [(key(101), 1), (key(103), 2)],
+            "endpoint 1's two INVALIDATEs left in submit order under its client's first two request fields"
+        );
+        for other in others {
+            let ended = scene.end(other, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(1))
+            );
+        }
+        scene.cells[0].silent = false;
+        for id in filling.into_iter().chain([refused, behind]) {
+            let ended = scene.end(id, 4_000);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(0))
+            );
+        }
+    });
+}
+
+/// A client's refusal for its spent request numbers is no refused send, and it stops no INVALIDATE offer of its turn. Slot 0 lists endpoints 0 and 1, and an owner stands at each under one tenure of the slot's shard, so both clients hold a session the slot's route admits: a deployment gives a tenure to one host, and the scene holds the walk alone. The count of invalidate request fields of endpoint 0's client stands at its last value, `u64::MAX`. Three invalidates of three keys are submitted together. The turn behind them offers each to endpoint 0, whose client refuses it with nothing sent, and then to endpoint 1, whose client sends it: all three are admitted in that turn, their INVALIDATEs leave toward endpoint 1 under its client's first three request fields in submit order, none leaves toward endpoint 0, and endpoint 1's owner acknowledges each. A pass that takes the refusal for spent request numbers for the refused send that ends the endpoint's offers holds the second and the third at endpoint 0, unoffered to endpoint 1, and admits the first alone in that turn.
+#[test]
+fn each_invalidate_behind_one_refused_for_spent_request_numbers_is_offered_to_the_next_endpoint() {
+    owners(0x5BE3, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        let tenured = (SHARDS[0], 1, 0);
+        scene.launch(0, tenured);
+        scene.launch_as(1, tenured, attachment(0, tenured));
+        scene.until(400, "both endpoints serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let ids = [100, 101, 102].map(|n| scene.submit(key(n), asked, &[], 400_000));
+        let now = scene.now();
+        scene.round();
+        assert_eq!(
+            ids.map(|id| scene.driver.admitted_us(id)),
+            [Some(now); 3],
+            "the next endpoint admits each in the turn that offers it"
+        );
+        let sent: Vec<([u8; 32], u64)> = scene.cells[1].invalidates.iter().copied().collect();
+        assert_eq!(
+            sent,
+            [(key(100), 1), (key(101), 2), (key(102), 3)],
+            "the three INVALIDATEs left toward the next endpoint in submit order under its client's first three request fields"
+        );
+        assert!(
+            scene.cells[0].invalidates.is_empty(),
+            "an INVALIDATE left toward the endpoint whose client had spent its request numbers"
+        );
+        for id in ids {
+            let ended = scene.end(id, 400);
+            assert_eq!(
+                (ended.outcome, ended.endpoint),
+                (Outcome::Acknowledged, Some(1))
+            );
+        }
     });
 }
 
@@ -2869,9 +3332,9 @@ fn an_endpoint_that_names_another_shard_again_keeps_its_fault_and_is_opened_once
     });
 }
 
-/// The declared shard behind two shards no slot declares, over the table of two routes that one slot of one endpoint asks. The build held the declared shard's place, so the table counts one place ahead of any frame. The first undeclared shard, 11, reaches the table by its owner's READY, whose put ends `OwnerUnavailable` and whose owner then stops, or, with `holder`, by a HOLDER the owner's key seals that the client takes while no session is bound and no owner stands; it takes the spare place. An owner of shard 12 then starts: its READY names the slot's fault, the table refuses it a route, and its put ends `OwnerUnavailable`. That owner stops and an owner of the declared shard starts: its READY finds the held place, the endpoint is admitted within twice the opening time, a put is `Published` by it and a get reads the put's bytes. Of the three keys only the last one's frames stood on the link, the table counts its two places and at least one refused frame. A build that held no place leaves shards 11 and 12 the two places: the declared shard's READY is refused, its row reads admitted, and the last put ends `OwnerUnavailable`.
+/// The declared shard behind two shards no slot declares, over the table of two routes that one slot of one endpoint asks. The build held the declared shard's place, so the table counts one place ahead of any frame. The first undeclared shard, 11, is announced by its owner's READY, whose put ends `OwnerUnavailable` and whose owner then stops, or, with `holder`, by a HOLDER the owner's key seals while no session is bound and no owner stands, which the client drops and counts unrouted. Either way the driver's client gives shard 11 no place and no route. A frame of no session then brings shard 11 to the table from outside the driver, as a client that no driver built hands it one, and it takes the spare place. An owner of shard 12 then starts: its READY names the slot's fault and reaches no route, and its put ends `OwnerUnavailable`. The table has refused no frame until a frame of no session brings shard 12 from outside, which the full table refuses a route. That owner stops and an owner of the declared shard starts: its READY finds the held place, the endpoint is admitted within twice the opening time, a put is `Published` by it and a get reads the put's bytes. Of the three keys only the last one's frames stood on the link, the table counts its two places and at least one refused frame. A build that held no place counts none behind the build and leaves shards 11 and 12 the two places: the declared shard's READY is refused, its row reads admitted, and the last put ends `OwnerUnavailable`. A client that hands the routes the frame of any shard gives shard 11 the spare place itself.
 fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
-    use crate::failover::route::HighWater;
+    use crate::failover::route::{FrameKind, HolderFrame};
     let slot = [Slot {
         shard: shard(SHARDS[0]),
         endpoints: &[0],
@@ -2892,11 +3355,23 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
             );
         };
         let bound = 2 * OPEN_US / ROUND_US;
+        // A frame of no session that reaches the table from outside the driver, as a client that no driver built hands it one: a candidate of shard `number`. `None` where the full table refuses it a route.
+        let outside = |scene: &Owners<'_>, number: u32| {
+            let frame = HolderFrame {
+                tenure: crate::net::client::route::tests::tenure(1, 1, 1),
+                kind: FrameKind::Candidate,
+            };
+            scene.routes.observe(shard(number), frame)
+        };
         if holder {
-            let named = scene.holder(0, 11);
-            scene.until(8, "the client takes the HOLDER", |scene| {
-                scene.routes.route(shard(11)) == Some(HighWater::Candidate(named))
-            });
+            let before = scene.driver.unrouted();
+            scene.holder(0, 11);
+            scene.round();
+            assert_eq!(
+                scene.driver.unrouted() - before,
+                1,
+                "the frames the round that took the HOLDER counted as unrouted"
+            );
             assert_eq!(scene.rows()[0].session.activations, 0);
         } else {
             scene.launch(0, (11, 1, 0));
@@ -2906,6 +3381,15 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
             unserved(&mut scene, 100);
             scene.kill(0);
         }
+        assert_eq!(
+            (table(&scene), scene.routes.route(shard(11))),
+            ((1, 2), None),
+            "the driver's client gave shard 11 a place"
+        );
+        assert!(
+            outside(&scene, 11).is_some(),
+            "the table refused shard 11 its spare place"
+        );
         assert_eq!(table(&scene), (2, 2), "shard 11 took the spare place");
         scene.launch(0, (12, 1, 0));
         scene.until(bound, "the READY of shard 12", |scene| {
@@ -2913,6 +3397,16 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
         });
         unserved(&mut scene, 102);
         scene.kill(0);
+        assert_eq!(
+            scene.routes.refused(),
+            0,
+            "the driver's client handed the table a frame of shard 12"
+        );
+        assert_eq!(
+            outside(&scene, 12),
+            None,
+            "the full table gave shard 12 a route"
+        );
         scene.launch(0, (SHARDS[0], 1, 0));
         scene.until(bound, "the READY of the declared shard", |scene| {
             scene.serves(0)
@@ -3073,8 +3567,8 @@ fn the_hub_behind_its_turns() {
     let packets = test_arena(16, 16384);
     let kind = crate::storage::PoolKind::PacketReceive;
     let receive = PacketPool::new(&packets, kind, 8).unwrap();
-    let (first, _far, a) = network(64, 8384, 1, Default::default());
-    let (second, _other, b) = network(64, 8384, 2, Default::default());
+    let (first, _far, a) = network(64, 8400, 1, Default::default());
+    let (second, _other, b) = network(64, 8400, 2, Default::default());
     let hub = Hub::new(Mux::new(vec![first, second]), &receive, 8, 2);
     let mut ports = [0, 1].map(|at| Port::new(&hub, PeerId(at)));
     fn polled<'m>(
@@ -3115,6 +3609,28 @@ fn the_hub_behind_its_turns() {
 }
 
 #[test]
+fn each_port_hands_the_transport_the_count_of_a_datagram_s_earlier_sends() {
+    let packets = test_arena(16, 16384);
+    let kind = crate::storage::PoolKind::PacketReceive;
+    let receive = PacketPool::new(&packets, kind, 8).unwrap();
+    let hub = Hub::new(Counts::default(), &receive, 8, 2);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: &[0; 64],
+        payload: [Payload::EMPTY, Payload::EMPTY],
+    };
+    for at in [0, 1] {
+        let sent = Port::new(&hub, PeerId(at)).send_counted(&[datagram; 2], &[0, 3]);
+        assert_eq!(sent, Ok(2));
+    }
+    let seen = Hub::into_transport(hub).0;
+    assert_eq!(
+        seen,
+        [(0, 0), (0, 3), (1, 0), (1, 3)].map(|(peer, resend)| (PeerId(peer), resend))
+    );
+}
+
+#[test]
 fn the_hub_files_each_datagram_for_its_own_port_and_holds_no_lease_behind_a_turn() {
     the_hub_behind_its_turns();
 }
@@ -3133,7 +3649,9 @@ type Armed = fn(&mut Net<'_>);
 /// One row of the close's table: what it does to each endpoint's link, and the `sent`, the `blocked` and the `failed` of the folded report.
 type Closed = ([Armed; 2], u32, bool, Option<Option<i32>>);
 
-/// The close of a driver of two endpoints folds their clients' reports into one and gives the transport back. Each endpoint serves a slot of its own, its owner goes silent, and a get of its slot's key leaves and stays undecided, so each client's close has one CANCEL to send. Each row arms the two links' sends toward their owners and closes the driver: a link takes the CANCEL, refuses it by taking none, or fails the call, with `EIO` or, as too long, with `EMSGSIZE`. The report's `sent` is the count of the links that took, over both clients, which the first row tells from the last client's report alone; `blocked` holds where one client's send was refused though the other's was taken; and `failed` is the last failure in endpoint order, which the third row tells from the last client's own word, none, and the fourth from the first failure. The close returns the driver's transport, which counted a failed call exactly in the rows whose links failed one.
+/// The close of a driver of two endpoints folds their clients' reports into one and gives the transport back. Each endpoint serves a slot of its own, its owner goes silent, and a get of its slot's key leaves and stays undecided, so each client's close has one CANCEL to send. Each row arms the two links' sends toward their owners and closes the driver: a link takes the CANCEL, refuses it by taking none, or fails the call, with `EIO` or, as too long, with `EMSGSIZE`. The report's `sent` is the count of the links that took, over both clients, which the first row tells from the last client's report alone; `blocked` holds where one client's send was refused though the other's was taken; and `failed` is the last failure in endpoint order, which the third row tells from the last client's own word, none, and the fourth from the first failure. The close returns the driver's transport, which counted a failed call exactly in the rows whose links failed one. Each link stands under a budget of one send call for the close, the one send the close owes it: a second call at a link fails the row with the endpoint and the call's number.
+///
+/// The case rejects a close that offers a link's failed or refused send a second time, and one that offers it without end, which fails at its second call where it would not return.
 #[test]
 fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_transport_back() {
     fn faults(would_block: u64, error: u64) -> Faults {
@@ -3173,7 +3691,9 @@ fn the_close_of_a_driver_of_two_endpoints_folds_their_reports_and_gives_the_tran
             for (cell, armed) in cells.iter().zip(armed) {
                 armed(&mut cell.net.borrow_mut());
             }
+            SEND_BUDGET.set(Some(1));
             let (report, transport) = driver.close(now);
+            SEND_BUDGET.set(None);
             let folded = PollReport {
                 sent,
                 blocked,
@@ -3434,8 +3954,17 @@ fn the_build_of_a_driver_for_several_owners() {
     };
     let four = [boxed(4); 2];
     assert_eq!(build(&four, &apart, shared(24)), (None, 2));
-    let pool = DriverError::Client(ClientError::Pool);
-    assert_eq!(build(&four, &apart, shared(23)), (Some(pool), 0));
+    // The pool's refusal carries the reserve and the ring the client's bound read: the stand's reserve, one below the ring of 16 plus the batch.
+    let (refused, built) = build(&four, &apart, shared(23));
+    let short = matches!(
+        refused,
+        Some(DriverError::Client(ClientError::Pool {
+            reserve: 23,
+            ring: 16,
+            ..
+        }))
+    );
+    assert!(short && built == 0, "{refused:?}, {built} built");
     let built = build(&[boxed(5), boxed(4)], &apart, shared(24));
     assert_eq!(
         built,

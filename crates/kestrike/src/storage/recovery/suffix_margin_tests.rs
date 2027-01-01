@@ -157,7 +157,7 @@ fn bounds_are_admitted_from_a_margin_of_five_blocks_and_a_step_of_six() {
             ..LIMITS
         },
         SuffixLimits {
-            oldest_ns: LIMITS.flush_ns,
+            oldest_ns: u64::from(LIMITS.flush_ns),
             ..LIMITS
         },
     ];

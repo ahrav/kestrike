@@ -51,6 +51,7 @@ pub(crate) enum Op {
     MapHuge(HugepageSize),
     AdviseHuge,
     AdviseNormal,
+    AdviseDontFork,
     Bind,
     Protect,
     Populate,
@@ -141,6 +142,24 @@ struct LiveRange {
     len: usize,
     reservation: usize,
     reserved: usize,
+}
+
+impl LogInner {
+    /// The ranges that a call mapped and none unmapped.
+    fn standing(&self) -> Vec<(NonNull<u8>, usize)> {
+        let mut standing: Vec<(NonNull<u8>, usize)> = Vec::new();
+        for call in &self.calls {
+            let Some(base) = NonNull::new(call.base as *mut u8) else {
+                continue;
+            };
+            match call.op {
+                Op::Map | Op::MapHuge(_) => standing.push((base, call.len)),
+                Op::Unmap => standing.retain(|&range| range != (base, call.len)),
+                _ => {}
+            }
+        }
+        standing
+    }
 }
 
 const LOG_CAPACITY: usize = 256;
@@ -263,6 +282,8 @@ pub(crate) struct TestPlatform {
     clock: Mutex<Clock>,
     counted: Arc<std::sync::atomic::AtomicUsize>,
     before_unmap: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The drop unmaps what the kernel backing still maps.
+    returning: AtomicBool,
 }
 
 impl TestPlatform {
@@ -272,12 +293,6 @@ impl TestPlatform {
 
     pub(crate) fn heap(page_size: usize) -> Self {
         let placed = false;
-        Self::new(Backing::Heap { page_size, placed })
-    }
-
-    /// A heap whose mappings lie on the nodes their holder binds them to. `page_size` is the host's.
-    pub(crate) fn placed_heap(page_size: usize) -> Self {
-        let placed = true;
         Self::new(Backing::Heap { page_size, placed })
     }
 
@@ -292,7 +307,15 @@ impl TestPlatform {
             clock: Mutex::new(Clock::default()),
             counted: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             before_unmap: Mutex::new(None),
+            returning: AtomicBool::new(false),
         }
+    }
+
+    /// From now on the drop of this platform unmaps the ranges that its kernel backing still maps, as it does for a
+    /// heap. A storage and an arena unmap nothing by themselves, so an input check that builds one for a figure asks
+    /// for this. No device may hold a range of it.
+    pub(crate) fn returning(&self) {
+        self.returning.store(true, Ordering::Relaxed);
     }
 
     /// A shared count of the samples `now_ticks` handed out, readable apart from the platform.
@@ -496,6 +519,18 @@ unsafe impl Platform for TestPlatform {
         match self.backing {
             // SAFETY: forwarded unchanged from a caller holding the same guarantee.
             Backing::Linux(linux) => unsafe { linux.advise_normal_pages(base, len) },
+            Backing::Heap { .. } => Ok(()),
+        }
+    }
+
+    unsafe fn advise_dont_fork(&self, base: NonNull<u8>, len: usize) -> Result<(), OsCode> {
+        self.record(Op::AdviseDontFork, None, base.as_ptr() as usize, len)?;
+        match self.backing {
+            // SAFETY: forwarded unchanged from a caller holding the same guarantee.
+            Backing::Linux(linux) => unsafe { linux.advise_dont_fork(base, len) },
+            // The heap backing gives the kernel no advice, so its range stays
+            // in a forked copy: this `Ok` places the call and its range in the
+            // log and shows no exclusion.
             Backing::Heap { .. } => Ok(()),
         }
     }
@@ -718,6 +753,12 @@ impl super::Storage<TestPlatform> {
         self.with_suffix(|log| log.append(now, &record)).ok()
     }
 
+    #[cfg(test)]
+    pub(crate) fn probe_evicted(&self, victims: u64) {
+        let evicted = &self.maintain.evicted;
+        evicted.fetch_add(victims, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The probe models an evicting fill with REMOVE and INSERT records for planted entries, appended at `now` in
     /// nanoseconds. The probe returns `None` when the storage is closed or its capture mutex is busy or poisoned.
     #[cfg(test)]
@@ -732,6 +773,162 @@ impl super::Storage<TestPlatform> {
         })
         .ok()
     }
+
+    #[cfg(test)]
+    pub(crate) fn probe_fill_of(
+        &self,
+        now: u64,
+        n: u64,
+    ) -> Option<Result<u64, super::SuffixRefusal>> {
+        use super::recovery::delta::{Cause, Record};
+        use super::recovery::delta_tests::{remove, wide};
+        let of = |n: u64| wide(n as usize, 8 * n, 1);
+        let removed = remove(&of(n), Cause::Evict);
+        let inserted = Record::Insert(of(n + (1 << 21)));
+        let taken = self.with_suffix(|log| {
+            log.append(now, &removed)
+                .and_then(|_| log.append(now, &inserted))
+        });
+        (taken.ok()).map(|taken| taken.map(|at| at >> super::recovery::LSN_SHIFT))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn probe_tails(
+        &self,
+        record: &crate::failover::records::ShardRecord,
+        layout: &crate::failover::records::Layout,
+        read: impl FnMut(u64, &mut [u8; super::IO_UNIT]) -> bool,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use super::recovery::delta_replay::{Hole, patch};
+        use super::recovery::delta_replay_tests::limits;
+        let tenure = self.with_suffix(|log| log.tenure());
+        let (shard, session) = tenure.expect("the capture mutex").expect("an open log");
+        let atomic = super::device::BlockWrite::Atomic;
+        let reader = (super::record::Crc32c::detect(), shard, session + 2);
+        let mut limits = limits();
+        limits.slot_count = 1 << 22;
+        let ancestry = record.ancestry.as_slice();
+        let replayed = patch(
+            atomic,
+            reader,
+            (layout, &limits, None),
+            record.cut,
+            ancestry,
+            read,
+        );
+        let (_, report, ..) = replayed.expect("the limits");
+        let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
+        (lsns(&report.damage), lsns(&report.tails))
+    }
+}
+
+#[cfg(test)]
+pub(crate) use super::recovery::delta_replay::LOADS;
+
+#[cfg(test)]
+pub(crate) fn plant_checkpoint(
+    medium: &mut [u8],
+    layout: &crate::failover::records::Layout,
+    write: super::device::BlockWrite,
+    (checkpoint, slot): (super::checkpoint::Checkpoint, u32),
+    entries: &[super::CaptureEntry],
+) -> u32 {
+    use super::recovery::checkpoint::{Counted, encode_counted};
+    let seal = (super::Crc32c::detect(), write);
+    let members = (entries, Counted::of(entries));
+    let units = encode_counted(
+        seal,
+        checkpoint,
+        members,
+        layout.slot_units,
+        &mut Vec::new(),
+    );
+    let units = units.expect("the entries encode");
+    for (unit, encoded) in (0..).zip(&units) {
+        let at = layout.prefix_unit(slot, unit).expect("a unit of the slot") as usize;
+        medium[at * super::IO_UNIT..(at + 1) * super::IO_UNIT].copy_from_slice(&encoded[..]);
+    }
+    units.len() as u32
+}
+
+#[cfg(test)]
+pub(crate) fn plant_journal(
+    medium: &mut [u8],
+    (layout, write): (&crate::failover::records::Layout, super::device::BlockWrite),
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    (seq, changes): (u64, &[(super::CaptureEntry, super::CaptureEntry)]),
+) {
+    use super::recovery::delta::{Block, Cause, Record, blocks, identity_of};
+    use super::recovery::delta_tests::{packed_at, packed_sectored_at};
+    let first = Block {
+        shard,
+        session,
+        lsn,
+    };
+    let replaced = |(old, new): &(super::CaptureEntry, super::CaptureEntry)| Record::Replace {
+        old: identity_of(old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let records: Vec<Record> = changes.iter().map(replaced).collect();
+    let units = match write {
+        super::device::BlockWrite::Atomic => packed_at(first, (seq..).zip(&records)),
+        super::device::BlockWrite::Sealed => packed_sectored_at(first, seq, &records),
+    };
+    let [unit] = &units[..] else {
+        panic!("{} records take {} blocks", records.len(), units.len());
+    };
+    let region = blocks(layout);
+    let at = (layout.units - region + lsn % region) as usize * super::IO_UNIT;
+    medium[at..at + super::IO_UNIT].copy_from_slice(&unit[..]);
+}
+
+#[cfg(test)]
+pub(crate) fn replayed_live<D: super::device::Disk>(
+    volume: &mut super::Volume<'_, '_, TestPlatform, D>,
+) {
+    use super::readiness::State;
+    if super::store_tests::replay_fixture(volume) == Ok(State::Replaying) {
+        assert_eq!(volume.complete_replay(), Ok(State::Live));
+    }
+}
+
+/// The first holes that a start's replay finds at or above LSN `from` in `medium`, a volume's bytes, by the shard
+/// record `record` over `layout`: the LSNs of those that end a suffix as its unflushed tail, and of those that are
+/// damage.
+#[cfg(test)]
+pub(crate) fn journal_holes(
+    medium: &[u8],
+    record: &crate::failover::records::ShardRecord,
+    layout: &crate::failover::records::Layout,
+    from: u64,
+) -> (Vec<u64>, Vec<u64>) {
+    use super::recovery::{
+        delta_replay_oracle::replay, delta_replay_tests::limits, delta_tests::SESSION,
+    };
+    let j = super::recovery::delta::blocks(layout);
+    let first = layout.units - j;
+    let ancestry = record.ancestry.as_slice();
+    let reader = (ancestry.iter().map(|suffix| suffix.session))
+        .fold(SESSION, u64::max)
+        .saturating_add(1);
+    let load = replay(
+        (super::Crc32c::detect(), record.shard, reader),
+        (layout, &limits()),
+        Vec::new(),
+        from.max(record.cut),
+        ancestry,
+        |lsn, unit| {
+            let at = (first + lsn % j) as usize * super::IO_UNIT;
+            unit.copy_from_slice(&medium[at..at + super::IO_UNIT]);
+            true
+        },
+    )
+    .expect("the fixture's limits are valid");
+    let lsns = |holes: &[super::recovery::delta_replay::Hole]| {
+        holes.iter().map(|hole| hole.lsn).collect::<Vec<u64>>()
+    };
+    (lsns(&load.report.tails), lsns(&load.report.damage))
 }
 
 impl TestPlatform {
@@ -825,6 +1022,14 @@ impl TestPlatform {
 
 impl Drop for TestPlatform {
     fn drop(&mut self) {
+        if let (Backing::Linux(linux), true) = (&self.backing, *self.returning.get_mut()) {
+            for (base, len) in self.log.0.lock().unwrap().standing() {
+                // SAFETY: the kernel backing mapped the range, no call unmapped it, and its owner is gone with this
+                // platform. The integer round trip is test bookkeeping for a pointer the backing itself produced.
+                let unmapped = unsafe { linux.unmap(base, len) };
+                assert!(unmapped.is_ok(), "a standing range unmaps");
+            }
+        }
         for live in self.log.0.lock().unwrap().live.drain(..) {
             // SAFETY: the heap backing mapped this reservation and nothing
             // released it: an armed failure refused it or its owner was

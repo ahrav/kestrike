@@ -8,7 +8,7 @@
       "quint/detect_route_check.py": "8d0d38c2a54a18305209921b30ca67308790f417",
       "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa"
     },
-    "note": "The rows are the record of the Python runner at this commit. The model changed once since: quint/detect.qnt stands at blob 67afc968791921383c8f44c19f06d0f15f7babaa, and its blob here names that file. Each row holds, as the digest of its detect.qnt input, the SHA-256 of that model, or of that model under the row's mutation applied as the runner applies it; the Python runner was not started over the new model, and the rows differ from the record of this commit in that digest and in nothing else."
+    "note": "The rows are the record of the Python runner at this commit. The model changed once since: quint/detect.qnt stands at blob 67afc968791921383c8f44c19f06d0f15f7babaa, and its blob here names that file. Each row holds, as the digest of its detect.qnt input, the SHA-256 of that model, or of that model under the row's mutation applied as the runner applies it; the Python runner was not started over the new model, and the rows differ from the record of this commit in that digest, in what the next sentence names for detect-replay, and in nothing else. The result of the run run-detect-replay holds a third input, and the files of each of the seven runs of detect-replay hold a third input file, entered by hand: route.qnt with the SHA-256 of that file as the tree holds it. The tool writes that model behind case.qnt, and the runner did not."
   },
   "quint": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
   "cargo": "#!/bin/sh\nset -eu\nif [ \"${1-}\" = --version ]; then\n    printf '0.33.0\\n'\n    exit 0\nfi\nroot=${QUINT_REPLAY_ROOT:-${0%/*}}\nname=${QUINT_REPLAY_CASE:-${PWD##*/}}\nprintf 'arg=%s\\n' \"$@\"\n/bin/cat \"$root/logs/$name.log\" >&2\nIFS= read -r status < \"$root/logs/$name.exit\"\nexit \"$status\"\n",
@@ -481,7 +481,8 @@
             "actions": 37,
             "inputs": {
               "detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
-              "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e"
+              "case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
+              "route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327"
             }
           }
         ],
@@ -502,6 +503,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       }
     },
@@ -4335,6 +4337,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=3 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4377,6 +4380,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=38 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4419,6 +4423,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=none\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4461,6 +4466,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: FAILED. 0 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4503,6 +4509,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [
@@ -4545,6 +4552,7 @@
         "detect-replay/case.qnt": "7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e",
         "detect-replay/detect.qnt": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
         "detect-replay/quint.log": "arg=test\narg=-p\narg=kestrike\narg=--lib\narg=--\narg=--ignored\narg=--exact\narg=failover::detect_route_replay_tests::generated_detect_traces_replay\narg=--nocapture\ncore replay: traces=2 actions=37 agreement=all\ntest result: ok. 1 passed;\n",
+        "detect-replay/route.qnt": "f035c546a25febfeb30522fcd0fbfcaf66f597f40e407c591db0db1c2593c327",
         "detect-replay/tlc.json": "{\"workers\": 2}\n"
       },
       "override": [

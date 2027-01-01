@@ -99,7 +99,7 @@ impl Write for Moving {
 
 /// The file's lines with each phase's stamps counted from the phase's begin, and each opening
 /// and closing line as its word and its stamp alone.
-fn from_begin(text: &str) -> Vec<String> {
+pub(super) fn from_begin(text: &str) -> Vec<String> {
     let stamp = |text: &str| text.parse::<u64>().expect("a stamp");
     // The stamp of a phase line stands ahead of the line's counters.
     let edge = |text: &str| stamp(text.split_once(',').expect("a phase line's counters").0);

@@ -1,0 +1,377 @@
+net/ena: keep the queues that the device may hold through a failed start and a stop
+
+ena_start starts the receive queues and posts their buffers, then creates
+the transmit queues. Where a later step fails, it takes the earlier queues
+back: each is deleted on the device by two admin commands, its rings are
+freed and its posted buffers go back to their pool. The pinned commit reads
+the result of neither delete, in four places.
+
+ena_com_destroy_io_queue sends the two deletes and frees both rings
+whatever they returned (base/ena_com.c lines 2233 to 2251 and 955 to 991).
+The labels of ena_start call it through ena_queue_stop for the transmit
+queues and the receive queues (ena_ethdev.c lines 1364 to 1368 and 1481 to
+1492), the error loop of ena_queue_start_all for the queues of the same
+half (lines 1120 to 1125), and ena_queue_start for a receive queue whose
+buffers did not all post (lines 1537 to 1543).
+
+The labels of ena_com_create_io_queue free both rings where the create of
+the completion queue failed, and delete the completion queue, without a
+look at the result, where the create of the submission queue failed
+(base/ena_com.c lines 2226 to 2230).
+
+An admin command that ran into its timeout marks the admin queue as not
+running (base/ena_com.c lines 579 to 588 and 814 to 820), and every later
+command returns ENA_COM_NO_DEVICE unsent (lines 315 to 318). So where the
+create of a transmit queue runs into its timeout, the deletes of the
+receive queues never reach the device. The receive queues are live then:
+their buffers are posted and their doorbells written, and a frame that
+arrives makes the device write a buffer and an entry of the completion
+ring. The pinned code has freed both by then, with bus mastering on. The
+create that timed out carried the address of its own completion ring,
+which is freed as well. No run shows such a write.
+
+The patch keeps one rule on these paths: a failed start frees a queue's
+rings and returns its buffers only where the device answered both deletes
+of that queue with success, or was never given the ring's address. A stop
+frees a queue's rings by the same rule, and the port's close frees the
+rings that a stop kept. It changes seven places.
+
+ena_com_delete_io_queue is new. It sends the two deletes as
+ena_com_destroy_io_queue does, frees the rings where both returned 0, and
+otherwise returns the first error with the rings allocated.
+
+ena_queue_unwind is new, and the three unwinds of the start call it where
+they called ena_queue_stop or ena_com_destroy_io_queue. It returns the
+queue's buffers only behind a delete that freed the rings.
+
+ena_com_create_io_queue returns with its rings allocated where the create
+of the completion queue returned ENA_COM_TIMER_EXPIRED, where the create
+of the submission queue did, and where the delete of the completion queue
+behind a failed create of the submission queue did not return 0. An
+answered refusal of a create frees as before: the device stated that it
+created nothing.
+
+ena_create_io_queue calls ena_com_delete_io_queue on its one error path
+behind the create, which the pinned code cannot reach: the create has
+checked the queue's number.
+
+ena_start sets dev_started of the port's data where a queue still holds a
+ring at its error return, and returns its error. rte_eth_dev_stop calls a
+driver's stop only for a port with that field set. ena_stop clears the
+field.
+A caller therefore stops a port whose start failed, and clears the
+device's bus mastering ahead of that stop where the device may still
+write. rte_eth_dev_start itself returns an error with the field set where
+its own stop behind a failed restore fails.
+
+ena_queue_stop returns at once for a queue that holds no completion ring.
+Every IO queue has that ring in host memory from its creation until its
+rings are freed. A stop behind a failed start meets queues the start did
+not create and queues the unwind freed, and sends no delete for them.
+
+ena_queue_stop calls ena_com_delete_io_queue where it called
+ena_com_destroy_io_queue, so a stop whose deletes the device refused, left
+without an answer or never got keeps the two rings. The device has their
+addresses until its reset, and a freed ring can go to the next allocation
+of the process, another port's start among them. The posted buffers go back
+to their pool as before, so a caller draws none from it ahead of the reset.
+
+ena_close frees the rings that a stop kept, behind the end of the admin
+queue's running state, so ena_com_destroy_io_queue sends no command. The
+close writes no reset, as before: a caller that keeps the rings from the
+device's writes resets the device between the stop and the close.
+
+A start that fails with every delete answered changes nothing: the rings
+are freed and the buffers returned inside the start, and the field stays
+clear. A start that fails otherwise keeps, until the stop, the posted
+buffers for each receive queue, and until the close two rings for each
+receive queue, the completion ring for each transmit queue, and the
+submission ring of a transmit queue in host memory. A caller that never
+closes the port keeps the rings. A second rte_eth_dev_start without a stop
+returns 0 and starts nothing, since the library reads the field first. A
+start behind a stop that kept rings, with no close between, creates its
+queues over the kept ones and leaves those rings reserved for the life of
+the process. rte_eth_dev_reset closes the port. A stop whose deletes the
+device answered with success frees every ring, as before.
+
+The patch adds one symbol to the driver's object,
+ena_start_and_stop_keep_held_queues, which no code reads. A build that links the
+driver's archive reads its symbol table for this symbol, as it does for
+the symbols of the eighth and the ninth patch. A later change of the
+start's error paths or of the stop renames it.
+
+Upstream DPDK holds the same unwinds at the head of its main branch
+(8aac63067062 of 27 November 2026), so the change is ours and takes no
+upstream hunk. The lines are the pinned commit's.
+
+diff --git a/dpdk/drivers/net/ena/base/ena_com.c b/dpdk/drivers/net/ena/base/ena_com.c
+--- a/dpdk/drivers/net/ena/base/ena_com.c
++++ b/dpdk/drivers/net/ena/base/ena_com.c
+@@ -2220,8 +2220,14 @@ int ena_com_create_io_queue(struct ena_c
+ 		goto error;
+ 
+ 	ret = ena_com_create_io_cq(ena_dev, io_cq);
+-	if (unlikely(ret))
++	if (unlikely(ret)) {
++		/* A CQ creation timeout leaves the outcome unknown: the device
++		 * may hold the CQ ring's address, so the rings stay allocated.
++		 */
++		if (ret == ENA_COM_TIMER_EXPIRED)
++			return ret;
+ 		goto error;
++	}
+ 
+ 	ret = ena_com_create_io_sq(ena_dev, io_sq, io_cq->idx);
+ 	if (unlikely(ret))
+@@ -2230,12 +2236,41 @@ int ena_com_create_io_queue(struct ena_c
+ 	return 0;
+ 
+ destroy_io_cq:
+-	ena_com_destroy_io_cq(ena_dev, io_cq);
++	/* If CQ destruction fails, the device may still access the completion
++	 * ring, so the rings stay allocated.
++	 */
++	if (ena_com_destroy_io_cq(ena_dev, io_cq) != 0 ||
++	    ret == ENA_COM_TIMER_EXPIRED)
++		return ret;
+ error:
+ 	ena_com_io_queue_free(ena_dev, io_sq, io_cq);
+ 	return ret;
+ }
+ 
++int ena_com_delete_io_queue(struct ena_com_dev *ena_dev, u16 qid)
++{
++	struct ena_com_io_sq *io_sq;
++	struct ena_com_io_cq *io_cq;
++	int sq_ret, cq_ret;
++
++	if (unlikely(qid >= ENA_TOTAL_NUM_QUEUES)) {
++		ena_trc_err(ena_dev, "Qid (%d) is bigger than max num of queues (%d)\n",
++			    qid, ENA_TOTAL_NUM_QUEUES);
++		return ENA_COM_INVAL;
++	}
++
++	io_sq = &ena_dev->io_sq_queues[qid];
++	io_cq = &ena_dev->io_cq_queues[qid];
++
++	sq_ret = ena_com_destroy_io_sq(ena_dev, io_sq);
++	cq_ret = ena_com_destroy_io_cq(ena_dev, io_cq);
++	if (sq_ret != 0 || cq_ret != 0)
++		return sq_ret != 0 ? sq_ret : cq_ret;
++
++	ena_com_io_queue_free(ena_dev, io_sq, io_cq);
++	return 0;
++}
++
+ void ena_com_destroy_io_queue(struct ena_com_dev *ena_dev, u16 qid)
+ {
+ 	struct ena_com_io_sq *io_sq;
+diff --git a/dpdk/drivers/net/ena/base/ena_com.h b/dpdk/drivers/net/ena/base/ena_com.h
+--- a/dpdk/drivers/net/ena/base/ena_com.h
++++ b/dpdk/drivers/net/ena/base/ena_com.h
+@@ -555,6 +555,8 @@ int ena_com_create_io_queue(struct ena_c
+  */
+ void ena_com_destroy_io_queue(struct ena_com_dev *ena_dev, u16 qid);
+ 
++int ena_com_delete_io_queue(struct ena_com_dev *ena_dev, u16 qid);
++
+ /* ena_com_get_io_handlers - Return the io queue handlers
+  * @ena_dev: ENA communication layer struct
+  * @qid - the caller virtual queue id.
+diff --git a/dpdk/drivers/net/ena/ena_ethdev.c b/dpdk/drivers/net/ena/ena_ethdev.c
+--- a/dpdk/drivers/net/ena/ena_ethdev.c
++++ b/dpdk/drivers/net/ena/ena_ethdev.c
+@@ -272,6 +272,10 @@ static int ena_link_update(struct rte_et
+ 			   int wait_to_complete);
+ static int ena_create_io_queue(struct rte_eth_dev *dev, struct ena_ring *ring);
+ static void ena_queue_stop(struct ena_ring *ring);
++static void ena_queue_unwind(struct ena_ring *ring);
++static void ena_queue_unwind_all(struct rte_eth_dev *dev,
++				 enum ena_ring_type ring_type);
++static bool ena_queues_hold_ring(struct rte_eth_dev *dev);
+ static void ena_queue_stop_all(struct rte_eth_dev *dev,
+ 			      enum ena_ring_type ring_type);
+ static int ena_queue_start(struct rte_eth_dev *dev, struct ena_ring *ring);
+@@ -907,6 +911,7 @@ static int ena_close(struct rte_eth_dev
+ 	struct ena_adapter *adapter = dev->data->dev_private;
+ 	struct ena_com_dev *ena_dev = &adapter->ena_dev;
+ 	int ret = 0;
++	uint16_t i;
+ 	int rc;
+ 
+ 	if (rte_eal_process_type() != RTE_PROC_PRIMARY)
+@@ -937,6 +942,10 @@ static int ena_close(struct rte_eth_dev
+ 
+ 	ena_com_set_admin_running_state(ena_dev, false);
+ 
++	for (i = 0; i < ENA_TOTAL_NUM_QUEUES; i++)
++		if (ena_dev->io_cq_queues[i].cdesc_addr.virt_addr != NULL)
++			ena_com_destroy_io_queue(ena_dev, i);
++
+ 	ena_com_rss_destroy(ena_dev);
+ 
+ 	ena_com_delete_debug_area(ena_dev);
+@@ -1130,7 +1139,7 @@ static int ena_queue_start_all(struct rt
+ err:
+ 	while (i--)
+ 		if (queues[i].configured)
+-			ena_queue_stop(&queues[i]);
++			ena_queue_unwind(&queues[i]);
+ 
+ 	return rc;
+ }
+@@ -1321,6 +1330,8 @@ static int ena_mtu_set(struct rte_eth_de
+ 	return rc;
+ }
+ 
++const char ena_start_and_stop_keep_held_queues[] = "1";
++
+ static int ena_start(struct rte_eth_dev *dev)
+ {
+ 	struct ena_adapter *adapter = dev->data->dev_private;
+@@ -1340,7 +1351,7 @@ static int ena_start(struct rte_eth_dev
+ 
+ 	rc = ena_queue_start_all(dev, ENA_RING_TYPE_RX);
+ 	if (rc)
+-		return rc;
++		goto err_start_rx;
+ 
+ 	rc = ena_queue_start_all(dev, ENA_RING_TYPE_TX);
+ 	if (rc)
+@@ -1372,9 +1383,18 @@ static int ena_start(struct rte_eth_dev
+ 	return 0;
+ 
+ err_rss_init:
+-	ena_queue_stop_all(dev, ENA_RING_TYPE_TX);
++	ena_queue_unwind_all(dev, ENA_RING_TYPE_TX);
+ err_start_tx:
+-	ena_queue_stop_all(dev, ENA_RING_TYPE_RX);
++	ena_queue_unwind_all(dev, ENA_RING_TYPE_RX);
++err_start_rx:
++	/* ena_stop frees queues retained after a failed start, and the ethdev
++	 * layer calls it only for a port it counts as started.
++	 */
++	if (ena_queues_hold_ring(dev)) {
++		PMD_INIT_LOG_LINE(ERR,
++			"The device may still hold queues of the failed start; they stay allocated until the port is stopped");
++		dev->data->dev_started = 1;
++	}
+ 	return rc;
+ }
+ 
+@@ -1474,7 +1494,7 @@ static int ena_create_io_queue(struct rt
+ 		PMD_DRV_LOG_LINE(ERR,
+ 			"Failed to get IO queue[%d] handlers, rc: %d",
+ 			ring->id, rc);
+-		ena_com_destroy_io_queue(ena_dev, ena_qid);
++		ena_com_delete_io_queue(ena_dev, ena_qid);
+ 		return rc;
+ 	}
+ 
+@@ -1488,17 +1508,92 @@ static int ena_create_io_queue(struct rt
+ 	return 0;
+ }
+ 
++static uint16_t ena_queue_qid(struct ena_ring *ring)
++{
++	return ring->type == ENA_RING_TYPE_RX ?
++		ENA_IO_RXQ_IDX(ring->id) : ENA_IO_TXQ_IDX(ring->id);
++}
++
++/* Every IO queue has a completion ring in host memory, from its creation
++ * until its rings are freed.
++ */
++static bool ena_queue_holds_ring(struct ena_ring *ring)
++{
++	struct ena_com_dev *ena_dev = &ring->adapter->ena_dev;
++
++	return ena_dev->io_cq_queues[ena_queue_qid(ring)].cdesc_addr.virt_addr != NULL;
++}
++
++static bool ena_queues_hold_ring(struct rte_eth_dev *dev)
++{
++	struct ena_adapter *adapter = dev->data->dev_private;
++	uint16_t i;
++
++	for (i = 0; i < dev->data->nb_rx_queues; i++)
++		if (ena_queue_holds_ring(&adapter->rx_ring[i]))
++			return true;
++	for (i = 0; i < dev->data->nb_tx_queues; i++)
++		if (ena_queue_holds_ring(&adapter->tx_ring[i]))
++			return true;
++
++	return false;
++}
++
+ static void ena_queue_stop(struct ena_ring *ring)
+ {
+ 	struct ena_com_dev *ena_dev = &ring->adapter->ena_dev;
+ 
+-	if (ring->type == ENA_RING_TYPE_RX) {
+-		ena_com_destroy_io_queue(ena_dev, ENA_IO_RXQ_IDX(ring->id));
++	/* After a failed start, stop processes only queues that still hold a
++	 * completion ring.
++	 */
++	if (!ena_queue_holds_ring(ring))
++		return;
++
++	if (ena_com_delete_io_queue(ena_dev, ena_queue_qid(ring)) != 0)
++		PMD_DRV_LOG_LINE(ERR,
++			"The device may still hold queue %d; its rings stay allocated until the port is closed",
++			ena_queue_qid(ring));
++
++	if (ring->type == ENA_RING_TYPE_RX)
+ 		ena_rx_queue_release_bufs(ring);
+-	} else {
+-		ena_com_destroy_io_queue(ena_dev, ENA_IO_TXQ_IDX(ring->id));
++	else
+ 		ena_tx_queue_release_bufs(ring);
++}
++
++/* A delete error leaves the queue's rings and buffers allocated for
++ * ena_stop.
++ */
++static void ena_queue_unwind(struct ena_ring *ring)
++{
++	struct ena_com_dev *ena_dev = &ring->adapter->ena_dev;
++
++	if (ena_com_delete_io_queue(ena_dev, ena_queue_qid(ring)) != 0)
++		return;
++
++	if (ring->type == ENA_RING_TYPE_RX)
++		ena_rx_queue_release_bufs(ring);
++	else
++		ena_tx_queue_release_bufs(ring);
++}
++
++static void ena_queue_unwind_all(struct rte_eth_dev *dev,
++				 enum ena_ring_type ring_type)
++{
++	struct ena_adapter *adapter = dev->data->dev_private;
++	struct ena_ring *queues = NULL;
++	uint16_t nb_queues, i;
++
++	if (ring_type == ENA_RING_TYPE_RX) {
++		queues = adapter->rx_ring;
++		nb_queues = dev->data->nb_rx_queues;
++	} else {
++		queues = adapter->tx_ring;
++		nb_queues = dev->data->nb_tx_queues;
+ 	}
++
++	for (i = 0; i < nb_queues; ++i)
++		if (queues[i].configured)
++			ena_queue_unwind(&queues[i]);
+ }
+ 
+ static void ena_queue_stop_all(struct rte_eth_dev *dev,
+@@ -1546,8 +1641,7 @@ static int ena_queue_start(struct rte_et
+ 	bufs_num = ring->ring_size - 1;
+ 	rc = ena_populate_rx_queue(ring, bufs_num);
+ 	if (rc != bufs_num) {
+-		ena_com_destroy_io_queue(&ring->adapter->ena_dev,
+-					 ENA_IO_RXQ_IDX(ring->id));
++		ena_queue_unwind(ring);
+ 		PMD_INIT_LOG_LINE(ERR, "Failed to populate Rx ring");
+ 		return ENA_COM_FAULT;
+ 	}

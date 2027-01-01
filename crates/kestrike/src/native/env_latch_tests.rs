@@ -59,7 +59,7 @@ struct Seen {
 fn valid_attempt() -> Option<EnvError> {
     let config = EnvConfig {
         core: 0,
-        hugepage_dir: Path::new("/dev/hugepages"),
+        hugepage_dir: Path::new(super::env::init_tests::POOL),
         allowed: &[],
     };
     Environment::initialize(&config).err()
@@ -75,7 +75,7 @@ pub(crate) fn refused_pre_init() -> Option<EnvError> {
 fn refused_configuration() -> Option<EnvError> {
     let config = EnvConfig {
         core: u32::MAX,
-        hugepage_dir: Path::new("/dev/hugepages"),
+        hugepage_dir: Path::new(super::env::init_tests::POOL),
         allowed: &[],
     };
     Environment::initialize(&config).err()

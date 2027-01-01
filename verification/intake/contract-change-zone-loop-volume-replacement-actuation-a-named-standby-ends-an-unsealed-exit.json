@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-volume-replacement-actuation-a-named-standby-ends-an-unsealed-exit",
+  "kind": "contract-change",
+  "changed": "zone-loop-volume-replacement-actuation gains one clause at the end of its invariant and two cited tests; no clause or case leaves the record. Reconciler::seal, loss::unfenced and ShardRecords::exit refuse the replacement of an unfenced generation over a shard record that names a standby. The model loss-unfenced-generation-model holds that no seal stands over the generation of an owner that took the shard over, and says nothing of service. The two cases run the production loop and the standby's takeover: on the code ahead of the change the first ends NewerFence and the second flips, and behind it the standby serves in both.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-volume-replacement-actuation",
+    "reason": "The clause states what the two cases show over the store double and a loop of eight hosts: the takeover serves behind a refused seal and behind an exit that ends unsealed. Where the owner and the named standby are both lost ahead of the fence no standby takes the shard over, and it waits for a person."
+  }
+}

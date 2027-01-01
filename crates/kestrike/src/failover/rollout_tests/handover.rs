@@ -69,7 +69,8 @@ fn an_omitted_member_s_restart_on_a_host_of_another_color_leaves_it_owed() {
     assert_eq!(gate.members(), Some(members.clone()));
     world.retired.push(host(3));
     let (retired, _) = run(&mut gate, &mut world, Vec::new(), 3);
-    assert_eq!(retired, [HELD; 3]);
+    assert_eq!(world.records[&shard(3)].standby, Some(host(1)));
+    assert_eq!(retired, [(State::Held, Some(Reason::Stale)); 3]);
     assert_eq!(gate.members(), Some(members));
 }
 
@@ -354,7 +355,7 @@ fn an_admission_holds_the_unreleased_rows_to_the_bound_a_successor_s_rebuild_tak
     assert_eq!(gate.rebuild(log, [], None, world.now_us), Ok(()));
     assert_eq!(gate.unreleased().count(), MAX_HOSTS);
     let command = handoff(&world, 2, 7);
-    let full = tick(&mut gate, &mut world, vec![command]);
+    let full = gate.tick(&world.observation(), vec![command]);
     assert_eq!(full.decisions, [Decision::Refused(Reason::HostCap)]);
     assert_eq!(gate.unreleased().count(), MAX_HOSTS);
     let mut taken = Gate::new(Bounds::new(2, 2, 10, 10_000, 5_000, 100, 0, u64::MAX).unwrap());
@@ -590,7 +591,14 @@ fn a_restored_replaced_restart_spaces_no_copy_of_its_own_retry() {
     fixture.later(1);
     fixture.entry(1).exit = exit(parent.id, resumed());
     tick(&mut earlier, &mut fixture, Vec::new());
-    fixture.later(20_000);
+    fixture.later(19_998);
+    let inside = tick(&mut earlier, &mut fixture, Vec::new());
+    assert_eq!(
+        (inside.state, inside.reason, inside.admitted.len()),
+        (State::Verifying, Some(Reason::Spacing), 0),
+        "behind the retry's backoff, the retry waits out the last 1 us of host 1's spacing"
+    );
+    fixture.later(2);
     let retry = tick(&mut earlier, &mut fixture, Vec::new()).admitted[0];
     assert_eq!((retry.retry, retry.shard), (1, parent.shard));
     assert_eq!(earlier.handover().replaced(), [parent]);
@@ -1153,7 +1161,7 @@ fn ended_handoff_behind(
     latched: bool,
     ahead: Option<Change>,
 ) -> (Gate, World, Action) {
-    let bounds = || Bounds::new(1, 1, window_us, 10_000, 5_000, 100, 0, u64::MAX).unwrap();
+    let bounds = || Bounds::new(1, 1, window_us, 10_000, 10_000, 100, 0, u64::MAX).unwrap();
     let mut world = World::new();
     let mut earlier = Gate::new(bounds());
     earlier.rebuild([], [], None, 0).unwrap();

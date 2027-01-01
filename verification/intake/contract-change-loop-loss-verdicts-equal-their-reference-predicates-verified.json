@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-loop-loss-verdicts-equal-their-reference-predicates-verified",
+  "kind": "contract-change",
+  "changed": "The invariant of one obligation record changes. loop-loss-verdicts-equal-their-reference-predicates-verified: volume_health reads a volume in state error by the state and its error run under every status, lost once the run reaches max(loss_ticks, LOSS_TICKS_MIN) consecutive complete observations and impaired on a shorter run, where it gave a volume in state error under insufficient-data no value; error_run of crates/kestrike/src/failover/zone_loop/evidence.rs counts each complete listing that shows the volume in state error, where it counted only a listing with a status value and a listing under insufficient-data ended the run. A volume in another state keeps no value under insufficient-data, and a missing condition keeps none. The harness the_volume_verdict_answers_as_the_reference_predicate restates the rule so and gains a sixth cover, a lost verdict under insufficient-data, which verification/kani/expected.json counts.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "loop-loss-verdicts-equal-their-reference-predicates-verified",
+    "reason": "Its invariant states the new contract in the clause that begins \"Lost exactly for state error in at least\". The provider's volume status is based on its status checks and does not reflect the volume's state, so a volume in state error can list no status value for as long as it stands; under the earlier rule such a volume never read lost, raised no volume-lost and started no replacement. The cases failover::zone_loop::tests::evidence::a_listing_in_state_error_extends_the_run_under_every_status_and_a_valueless_one_in_another_state_ends_it and failover::zone_loop::tests::evidence::a_second_volume_in_state_error_with_no_status_value_counts_beside_a_loss_and_keeps_the_view_complete hold the run and the zone view, and failover::zone_loop::tests::loss::a_volume_in_state_error_with_no_status_value_provisions_alone_and_holds_beside_a_second_one holds the plan: a lone loss provisions on the run of complete views, stays undecided beside a volume with no health, and holds beside a second volume in state error."
+  }
+}

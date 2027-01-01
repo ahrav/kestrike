@@ -220,7 +220,11 @@ fn a_failed_write_step_reads_as_unwritten_and_an_entry_behind_the_rename_stands(
         scripted(step);
         let refused = laid(&mut setup.lock, &lay);
         assert!(taken_failure(), "{step:?}: the lay reaches the step");
-        let durable = "DurableWrite".to_owned();
+        let cause = match stands {
+            true => "input/output error",
+            false => "Input/output error (os error 5)",
+        };
+        let durable = format!("DurableWrite(authority: write: {cause})");
         assert_eq!(refused, Err(Unlaid::Unwritten(durable)), "{step:?}");
         assert_eq!(path.exists(), stands, "{step:?}");
         if stands {
@@ -1313,7 +1317,12 @@ fn a_single_host_prepare_cut_between_two_writes_lays_all_three_files_at_its_next
                 matches!(&ended, Err(Unlaid::Unassigned(what)) if what.starts_with("assignment: ")),
                 "{row}: {ended:?}"
             ),
-            _ => assert_eq!(ended, Err(Unlaid::Unwritten("DurableWrite".to_owned()))),
+            _ => assert_eq!(
+                ended,
+                Err(Unlaid::Unwritten(
+                    "DurableWrite(authority: write: Input/output error (os error 5))".to_owned()
+                ))
+            ),
         }
         assert!(!setup.state.join("authority").exists(), "{row}");
         let tenured = opened(&setup, own());
@@ -1364,6 +1373,7 @@ fn the_laid_assignment_names_the_binding_the_zone_and_incarnation_1_and_states_a
     let rows = [
         (DeviceKind::Nvme, Reach::Instance, None),
         (DeviceKind::Hdd, Reach::Attached, Some(false)),
+        (DeviceKind::Ebs, Reach::Shared, Some(false)),
     ];
     for (kind, reach, kept) in rows {
         let mut setup = wiped_for(kind);
@@ -1488,15 +1498,8 @@ fn the_single_host_command_reads_the_zone_ahead_of_its_lock_and_prints_what_it_s
         assert_eq!(exit, 1, "{reach:?}: a second run");
         assert_eq!((read(&cycle), &out), (stood, &printed), "{reach:?}");
     }
-    for (zone, reach) in [
-        ("us-east-1a", Reach::Shared),
-        ("US-EAST-1A", Reach::Instance),
-    ] {
-        assert_eq!(
-            Assigned::new(zone.to_owned(), reach),
-            None,
-            "{zone} {reach:?}"
-        );
+    for reach in [Reach::Shared, Reach::Instance] {
+        assert_eq!(Assigned::new("US-EAST-1A".to_owned(), reach), None);
     }
     let (single, shared) = (inputs_for(true), inputs());
     let zone = Reader::name(ZONE);

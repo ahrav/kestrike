@@ -412,7 +412,7 @@ fn a_device_lock_file_reads_mode_0600_as_made() {
         taken.and(mode).map_err(|error| error.kind())
     };
     let made = read(DeviceLock::acquire(&locks, BDF).map(drop));
-    let found = read(DeviceLock::acquire(&locks, BDF).map(drop));
+    let found = read(super::fixture::device_acquired_once_free(&locks, BDF).map(drop));
     drop(fixture);
     assert_eq!(
         (absent, made, found),

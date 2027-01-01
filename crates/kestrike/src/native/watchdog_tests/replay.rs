@@ -22,12 +22,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::{BOUND, Observer, Script};
 use crate::native::watchdog::{self, Rearmable};
+use crate::replay_trace::{self, Trace};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/watchdog.qnt");
+/// The model's `step`, whose four choices the replay drives, with the draw of the elapsed time.
+const STEP: &str = "  action step = {
+    nondet dt = Set(0, 1, 2, 3).oneOf()
+    any {rearm, disarm, pass(dt), wake(dt)}
+  }";
 const STATE: &str = "watchdogCase::watchdog::st";
 /// One model tick on the scripted clock.
 const TICK: Duration = Duration::from_secs(1);
@@ -74,23 +79,6 @@ enum Driver {
     /// The model's silent advance leaves the clock where it was, so the next
     /// arm stamps a reading older than its own.
     PassDropped,
-}
-
-/// Replaces every ITF big integer with a JSON number.
-fn plain(v: &mut Value) {
-    match v {
-        Value::Object(map) if map.contains_key("#bigint") => {
-            *v = map["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<i64>()
-                .unwrap()
-                .into();
-        }
-        Value::Object(map) => map.values_mut().for_each(plain),
-        Value::Array(list) => list.iter_mut().for_each(plain),
-        _ => {}
-    }
 }
 
 fn n(v: &Value, key: &str) -> i64 {
@@ -149,7 +137,9 @@ fn recorded_action(act: &str, ev: &Value) -> String {
 ///
 /// # Errors
 ///
-/// A trace whose model digest or length is wrong; otherwise the first step,
+/// A trace that does not parse, whose model digest or length is wrong, or that
+/// holds a number the replay cannot take as an `i64`; a trace whose first
+/// state is another than `init`; otherwise the first step,
 /// with its index, whose production outcome, clock, expiry flag, containment
 /// count, wait count or last wait timeout differs from the model's state,
 /// whose woken worker neither waited nor contained within the bound, or
@@ -162,24 +152,10 @@ fn recorded_action(act: &str, ev: &Value) -> String {
 ///
 /// # Panics
 ///
-/// If a number the trace records is missing or is not an integer.
+/// If a number of a state that the replay reads is missing or is no number.
 fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
-    let mut trace: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let digest: String = Sha256::digest(MODEL)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"]["watchdog"]["model_sha256"] != digest {
-        return Err("fixture model digest".into());
-    }
-    plain(&mut trace);
-    let states = trace["states"].as_array().ok_or("fixture states")?;
-    if states.len() as i64 != n(&trace["#meta"]["watchdog"], "steps") + 1 {
-        return Err("fixture length".into());
-    }
-    let recipe = trace["#meta"]["watchdog"]["recipe"]
-        .as_array()
-        .ok_or("fixture recipe")?;
+    let Trace { states, meta } = replay_trace::opened::<i64>(json, MODEL, "watchdog")?;
+    let recipe = meta["recipe"].as_array().ok_or("fixture recipe")?;
     if !recipe.is_empty() && recipe.len() + 1 != states.len() {
         return Err("fixture recipe length".into());
     }
@@ -198,6 +174,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
             ev["act"].as_str().ok_or("event action")?,
             ev["res"].as_str().ok_or("event outcome")?,
         );
+        if i == 0 && act != "init" {
+            return Err(format!("action 0: the trace starts at {act}, not at init"));
+        }
         if state["mbt::actionTaken"] != act {
             return Err(format!("action {i}: the event names another action"));
         }
@@ -334,10 +313,7 @@ fn committed_watchdog_traces_replay_and_reach_every_step_choice() {
         reached.extend(steps);
     }
     // `init` and every choice of the model's `step`.
-    assert!(
-        model.contains("    any {rearm, disarm, pass(dt), wake(dt)}\n"),
-        "the model's step chooses among other actions than the replay drives"
-    );
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _)| act.as_str()).collect();
     assert_eq!(
         actions,
@@ -376,7 +352,7 @@ fn fixture(name: &str) -> &'static str {
 fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
     let json = fixture("disarm_at_deadline");
     let mut trace: Value = serde_json::from_str(json).unwrap();
-    plain(&mut trace);
+    replay_trace::plain::<i64>(&mut trace).unwrap();
     let states = trace["states"].as_array().unwrap();
     let state = |at: usize| &states[at][STATE];
     let outcome = |at: usize| {
@@ -417,6 +393,13 @@ fn the_trace_of_a_disarm_at_the_deadline_expires_by_the_disarm_s_own_reading() {
     );
 }
 
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_watchdog_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
 /// Each wrong driver drops one production call a model step stands for. A
 /// dropped disarm leaves the stamp that the model's disarm clears. A dropped
 /// silent advance leaves the scripted timer behind the model's clock at that
@@ -433,6 +416,15 @@ fn negative_control_a_driver_that_drops_a_call_fails_the_replay() {
         replay(fixture("three_episodes"), Driver::PassDropped).unwrap_err(),
         "timer at 4: 1s"
     );
+}
+
+/// A trace that starts past `init` is refused at state 0, and one of another
+/// length than its steps ahead of any state.
+#[test]
+fn negative_control_a_watchdog_trace_that_is_not_whole_is_refused() {
+    replay_trace::refuses_a_partial_trace(fixture("step_a"), ("watchdog", STATE), |json| {
+        replay(json, Driver::Faithful)
+    });
 }
 
 /// A trace that records another outcome or another wait than the model's

@@ -5,6 +5,11 @@
 //! binary with the tree as its top, and compares the two streams and the exit byte for byte, the
 //! refusals' codes with the row's rule, and the tree's files with the files written.
 //!
+//! The check places a witness as the receipt verifier's admission places a cited test. So the base
+//! holds the crate's manifest, the workflow file, the test registry and a whole inventory, and each
+//! record its whole form, beside what the recorded command read; the three outputs of each row are
+//! the recorded ones.
+//!
 //! [`standing`] holds the corpus to its record before a row runs: the digest of the record's
 //! members, the base and the rows, the base census's surfaces to [`SURFACES`], a row for each code
 //! of [`CODES`], and each refusing row to the one code it names.
@@ -494,6 +499,126 @@ fn each_recorded_run_of_check_replays_on_the_tools_binary() {
         ran += 1;
     }
     assert_eq!((ran, corpus.rows.len()), (32, 32));
+}
+
+/// A witness is the function that the compiler builds, and no function of a file beside it. The root
+/// declares `m` behind a `path` attribute that names `named.rs`, so the compiler builds that file and
+/// leaves `m.rs`. One of the two files holds the test that asserts what the surface observes, and the
+/// other one a test of the same name that asserts something else. The surface stands where the
+/// compiled file holds the assertion and draws `irrelevant-witness` where the file beside it does,
+/// also where the attribute's `#` stands apart from its `[`, a form that the reader follows into
+/// neither file.
+#[test]
+fn a_witness_in_a_file_that_the_compiler_leaves_out_is_irrelevant() {
+    let corpus = recorded();
+    assert_eq!(standing(&corpus), Ok(()));
+    let named = "a covered surface whose witness asserts what it observes";
+    let row = corpus.rows.iter().find(|row| row.name == named);
+    let row = row.expect("the corpus holds the row");
+    let word = "mod word {\n    pub fn set() {}\n    pub fn get() -> u32 { 1 }\n    pub fn ready() -> bool { true }\n}\n";
+    let test =
+        |asserts| format!("{word}#[test]\nfn stores() {{\n    word::set();\n    {asserts};\n}}\n");
+    let (observed, other) = (
+        &test("assert_eq!(word::get(), 1)"),
+        &test("assert!(word::ready())"),
+    );
+    let mut found = Vec::new();
+    for (head, built, beside) in [
+        ("#[path", observed, other),
+        ("#[path", other, observed),
+        ("# [path", other, observed),
+    ] {
+        let mut files = row.files.clone();
+        for (path, content) in &mut files {
+            if path == "crates/kestrike/src/lib.rs" {
+                *content = format!("mod gate;\nmod word;\n{head} = \"named.rs\"]\nmod m;\n");
+            } else {
+                assert!(content.contains("\"stores\""), "{path}");
+                *content = content.replace("\"stores\"", "\"m::stores\"");
+            }
+        }
+        for (name, content) in [("named", built), ("m", beside)] {
+            files.push((format!("crates/kestrike/src/{name}.rs"), content.clone()));
+        }
+        let scratch = Scratch::within(scratch_root(), "census-beside");
+        let top = scratch.0.join("tree");
+        planted(&top, &corpus.base, &files);
+        let (exit, stdout, stderr) = ran(&top, &scratch.0);
+        assert_eq!(String::from_utf8_lossy(&stderr), "");
+        let given = String::from_utf8(stdout).expect("a document");
+        found.push((exit, refused(&given).expect("the refusals")));
+    }
+    let gate = Some("storage/gate word".to_owned());
+    let refused = vec![("irrelevant-witness".to_owned(), gate)];
+    assert_eq!(found, [(0, vec![]), (1, refused.clone()), (1, refused)]);
+}
+
+/// A record's job runs its test in a job of the workflow. Where the workflow holds no job of that
+/// name, no build runs the test, and the surface whose witness it is draws `irrelevant-witness`,
+/// though the test's target declares it.
+#[test]
+fn a_witness_of_a_job_that_the_workflow_does_not_hold_is_irrelevant() {
+    let corpus = recorded();
+    assert_eq!(standing(&corpus), Ok(()));
+    let named = "a covered surface whose witness asserts what it observes";
+    let row = corpus.rows.iter().find(|row| row.name == named);
+    let row = row.expect("the corpus holds the row");
+    let mut files = row.files.clone();
+    files.push((
+        ".github/workflows/agent-checks.yml".to_owned(),
+        "jobs:\n  other:\n    runs-on: ubuntu-24.04\n".to_owned(),
+    ));
+    let scratch = Scratch::within(scratch_root(), "census-jobless");
+    let top = scratch.0.join("tree");
+    planted(&top, &corpus.base, &files);
+    let (exit, stdout, stderr) = ran(&top, &scratch.0);
+    assert_eq!((exit, &*String::from_utf8_lossy(&stderr)), (1, ""));
+    let given = String::from_utf8(stdout).expect("a document");
+    let gate = Some("storage/gate word".to_owned());
+    let refused = refused(&given).expect("the refusals");
+    assert_eq!(refused, [("irrelevant-witness".to_owned(), gate)]);
+}
+
+/// A lane under Miri runs the tests that its list selects and no other. The record of the surface's
+/// witness is of such a lane here: the surface stands where the list selects the test, and draws
+/// `irrelevant-witness` where the list does not, though the test's target declares it.
+#[test]
+fn a_witness_that_its_record_s_lane_does_not_run_is_irrelevant() {
+    let corpus = recorded();
+    assert_eq!(standing(&corpus), Ok(()));
+    let named = "a covered surface whose witness asserts what it observes";
+    let row = corpus.rows.iter().find(|row| row.name == named);
+    let row = row.expect("the corpus holds the row");
+    let inventory = "scripts/test-inventory.json";
+    let held = corpus.base.iter().find(|(path, _)| path == inventory);
+    let (_, held) = held.expect("the base holds its inventory");
+    let selects = held.replace("\"lane::interpreted\"", "\"lane::interpreted\", \"stores\"");
+    assert_ne!(selects, *held);
+    let mut found = Vec::new();
+    for listed in [&selects, held] {
+        let mut files = row.files.clone();
+        let catalog = "verification/obligations.json";
+        let record = files.iter_mut().find(|(path, _)| path == catalog);
+        let (_, record) = record.expect("the row holds its catalog");
+        let of_miri = record.replace("\"job\": \"workspace\"", "\"job\": \"miri\"");
+        assert_ne!(of_miri, *record);
+        *record = of_miri;
+        files.push((inventory.to_owned(), listed.clone()));
+        files.push((
+            ".github/workflows/agent-checks.yml".to_owned(),
+            "jobs:\n  miri:\n    runs-on: [self-hosted, linux, arm64]\n".to_owned(),
+        ));
+        let scratch = Scratch::within(scratch_root(), "census-unselected");
+        let top = scratch.0.join("tree");
+        planted(&top, &corpus.base, &files);
+        let (exit, stdout, stderr) = ran(&top, &scratch.0);
+        assert_eq!(String::from_utf8_lossy(&stderr), "");
+        let given = String::from_utf8(stdout).expect("a document");
+        found.push((exit, refused(&given).expect("the refusals")));
+    }
+    let gate = Some("storage/gate word".to_owned());
+    let refused = vec![("irrelevant-witness".to_owned(), gate)];
+    assert_eq!(found, [(0, vec![]), (1, refused)]);
 }
 
 /// `sealed` gives the corpus the digest of its own base and rows, so a changed corpus passes the

@@ -282,7 +282,7 @@ fn the_plan_that_the_tape_s_new_keys_sized_is_held_to_its_watermarks_and_its_att
     assert!(refused.ends_with(": Envelope"), "{refused}");
 
     let placed = |composed: &Composed, plan: &Plan| {
-        watermarked(&plan.shape, false, composed.member.retired_units).is_ok()
+        watermarked(&plan.shape, false, composed.member.retired_units, 0).is_ok()
     };
     let retired = |retired_units: u64| {
         let mut other = Composed::parse(workload.as_bytes()).unwrap();

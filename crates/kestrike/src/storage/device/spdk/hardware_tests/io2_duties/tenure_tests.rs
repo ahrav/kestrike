@@ -32,7 +32,7 @@ use crate::storage::gate_fixture::{Control, Reserving, foreign, registry, reserv
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Key;
 use crate::storage::{
-    DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
+    DeviceStatus, Disk, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, RefusalReason, ReservationLimits,
 };
 
 /// A step that a case has the double take once.
@@ -861,8 +861,12 @@ const CONFLICT: DeviceStatus = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
 /// reads unproven in words where the caller would see the unwind and no word of the driver.
 ///
 /// Another served tenure ends inside the owner's last release. Its device goes behind the pick of the owner's close, which
-/// returns nothing, and unwinds at its next pick. That one is the release's, outside the serving loop's own unwind
-/// boundary, with the driver in the owner's hands. No stop is counted, the rig contains once, and the cut reads unproven.
+/// returns nothing, and unwinds at its next pick. That one is the release's where the close finds no command outstanding,
+/// since a drain would pick ahead of the release, inside a boundary of its own. A Report comes due by the boot clock, so
+/// any turn of a late thread can submit one. The first watched turn therefore has the driver refuse each later Report as
+/// a full queue does, the second one's pick takes a Report of the first, and the tenure stops there. The release's pick
+/// lies outside the serving loop's own unwind boundary, with the driver in the owner's hands. No stop is counted, the rig
+/// contains once, and the cut reads unproven.
 ///
 /// A last tenure ends in its bring-up. The attach has taken the driver, and the bring-up unwinds at its next step, the
 /// issue of the storage's facade, with the volume that holds the driver in its hands. The rig stops no driver and
@@ -927,11 +931,17 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     let started = Rc::clone(&device);
     rig.watch = Some(Box::new(move |control| started.set(control.cloned())));
     let released = doubled();
-    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
     let ended = tenure(&mut rig, &released, (&plan, records), &stop, &mut |_| {
+        let mut registry = released.control.borrow_mut();
+        if registry.refuse.replace(RefusalReason::QueueFull).is_none() {
+            return;
+        }
         let control = device.take().expect("the started driver's control");
+        assert_eq!(control.outstanding(), 0, "a data command at the stop");
         control.unwind_next(Some(Unwind::Pick));
-        released.control.borrow_mut().gone_at_pick = Some((control, true));
+        registry.gone_at_pick = Some((control, true));
+        stop.store(true, Ordering::Release);
     });
     assert_eq!(ended, Err(Cut::unproven("the owner's release unwound")));
     assert_eq!((rig.stops, rig.contained), (0, 1));

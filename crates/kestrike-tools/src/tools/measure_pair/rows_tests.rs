@@ -9,7 +9,7 @@ use super::super::fixtures::{
     Desk, SEED, WORKLOAD, admitted, counted, driver, driver_for, earlier, errored, gate, held,
     latencies, member, noted, number, recorded, rows, stamp, text, uncounted, with, workload,
 };
-use super::super::run::{Form, Phase, Request, Run, Stage};
+use super::super::run::{Form, Phase, Polled, Request, Run, Stage};
 use super::super::{driven, record};
 use super::{Figures, REHEARSAL, ROWS, Tally, lines_within};
 use crate::json;
@@ -285,6 +285,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
             name: String::new(),
             debug_assertions,
             caller: None,
+            pages: Box::new([None, None]),
         },
         seed: SEED,
         zero_unix_us: 0,
@@ -301,6 +302,7 @@ fn a_rehearsal_past_the_sample_limit_is_refused_and_at_the_limit_gives_its_one_n
             end_us,
             in_flight: 1,
             counters: None,
+            poll: Polled::default(),
         })
         .to_vec(),
         requests,
@@ -1005,6 +1007,7 @@ fn held_by_two(fewer: u64) -> Run {
             name: String::new(),
             debug_assertions: false,
             caller: None,
+            pages: Box::new([None, None]),
         },
         seed: SEED,
         zero_unix_us: 0,
@@ -1021,6 +1024,7 @@ fn held_by_two(fewer: u64) -> Run {
             end_us,
             in_flight: 1,
             counters: None,
+            poll: Polled::default(),
         })
         .to_vec(),
         requests,

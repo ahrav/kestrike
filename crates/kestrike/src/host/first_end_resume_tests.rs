@@ -4,7 +4,6 @@ use super::super::exit::Refusal;
 use super::super::incarnation::Opening;
 use super::super::recover::Recovery;
 use super::*;
-use crate::failover::fresh::resume::Resuming;
 use crate::failover::records::{CoveragePage, ShardRecord};
 use crate::failover::report::{RecoveryKind, RecoveryOutcome};
 use crate::failover::restart::Check;
@@ -178,7 +177,6 @@ pub(super) fn resumed_through<S: crate::storage::store::Store, R>(
         (|| storage(1), 0, TRUSTED),
         move |disk, arena, fencing_clock, serving| {
             let mut attempts = RecoveryStatus::NO_ATTEMPT;
-            let _resuming = Resuming::set();
             let log = crate::storage::store::sim::MemLog::default();
             let mut opened = crate::storage::store::Client::open(through, log).unwrap();
             let recovery = recover(
@@ -287,9 +285,7 @@ fn requests(volume: &Volume) -> Vec<u64> {
 }
 
 #[test]
-fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_the_requests_of_a_bare_restart()
- {
-    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+fn each_gate_resumes_a_first_start_that_ended_between_its_bump_and_its_acquire() {
     for (serving, behind) in [false, true]
         .into_iter()
         .flat_map(|gate| SPANS.map(|at| (gate, at)))
@@ -299,19 +295,6 @@ fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_th
             false => "the fixture gate",
         };
         let name = format!("{gate}, {behind:?}");
-        let twin = first_start_ending(behind, 2);
-        let (disk, control) = host_over(&twin.registry, &twin.media, fresh_tests::own());
-        let arena = arena_with(16, 9);
-        let clock = Driving::new(&control, []);
-        let bare = crate::failover::restart::tests::restart_of(shard(), fresh_tests::holder())
-            .run(
-                &mut client(&twin.store),
-                &owner_records(&twin.setup),
-                &mut fencer_of(disk, fresh_tests::own(), &arena, &clock),
-            )
-            .unwrap_err();
-        assert_eq!(bare.check, Check::Unheld, "{name}");
-
         let volume = first_start_ending(behind, 2);
         let own = fresh_tests::own();
         let (disk, control) = host_over(&volume.registry, &volume.media, own);
@@ -337,47 +320,27 @@ fn with_the_switch_off_each_gate_parks_unheld_with_the_refusal_the_status_and_th
             Box::new(crate::storage::gate_fixture::ZeroClock),
             (&mut attempts, 0),
         );
-        let Recovery::Ended(ended) = recovery else {
-            panic!("{name}: the recovery resumed");
-        };
-        let parked = Exit::Refused(Refusal::Restart(Check::Unheld));
-        assert_eq!(ended.exit, parked, "{name}");
+        let tenure = super::super::recover_tests::tenure(recovery);
+        let (generation, epoch) = tenure.session();
         assert_eq!(
-            ended.cause,
-            Some(super::super::cause::Cause::Restart(Check::Unheld)),
-            "{name}"
-        );
-        assert_eq!(
-            super::super::recover_tests::class_of(ended.refusal),
-            Some((RecoveryCheck::Unheld, RecoveryNext::Hold)),
-            "{name}"
+            epoch.get(),
+            4,
+            "{name}: the session of the resume's own bump"
         );
         let part = attempts.recovery(0);
         assert_eq!(
-            (part.kind, part.outcome, part.check),
+            (part.kind, part.outcome, part.attempts),
             (
-                Some(RecoveryKind::Restart),
-                Some(RecoveryOutcome::Refused),
-                Some(RecoveryCheck::Unheld)
+                Some(RecoveryKind::Fresh),
+                Some(RecoveryOutcome::Completed),
+                Some(2)
             ),
             "{name}"
         );
-        let run = (7, super::super::link::Incarnation::new(1).unwrap());
-        let key = (&fresh_tests::holder(), shard(), run);
-        let status = super::super::recover::unheld_status(key, &ended.exit, &attempts);
-        assert!(
-            status.is_some(),
-            "{name}: the park's parked status is built"
-        );
-        assert_eq!(
-            (commands(&volume.registry), requests(&volume)),
-            (commands(&twin.registry), requests(&twin)),
-            "{name}: the device commands and the store requests are the bare restart's"
-        );
         assert_eq!(refusals, Refusals::default(), "{name}");
-        assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 1, "{name}");
-        assert_eq!(fence_of(&volume, 0), 0, "{name}");
-        drop(ended);
+        assert_eq!(fresh_tests::shard_now(&volume.store).attempts, 2, "{name}");
+        let session = (generation.get() << 32) | u64::from(epoch.get());
+        assert_eq!(fence_of(&volume, 0), session, "{name}");
     }
 }
 
@@ -391,7 +354,6 @@ fn a_resume_whose_activation_write_fails_ends_the_recovery_with_the_fresh_refusa
     let clock = Driving::new(&control, behind_the_look([Some(Fault::Status(FAILING))]));
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let mut refusals = Refusals::default();
-    let _resuming = Resuming::set();
     let recovery = recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached_over(&volume.store)),
@@ -482,7 +444,6 @@ fn a_page_read_of_the_resume_that_withdraws_the_client_ends_the_recovery_on_that
     };
     let mut client = Client::open(volume.store.clone(), log).unwrap();
     let (issued, asked) = (commands(&volume.registry).len(), requests(&volume));
-    let _resuming = Resuming::set();
     let recovery = recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached_over(&volume.store)),
@@ -560,7 +521,6 @@ fn a_restart_whose_self_preempt_unregisters_its_caller_is_resumed_cold_at_the_ne
         let mut attempts = RecoveryStatus::NO_ATTEMPT;
         let mut refusals = Refusals::default();
         let issued = commands(&volume.registry).len();
-        let _resuming = Resuming::set();
         let recovery = recover(
             (&HostGate::qualified(), &Source::INITIAL),
             (Role::Restart, reached_over(&volume.store)),
@@ -645,7 +605,6 @@ fn a_resume_over_a_volume_whose_first_format_the_guard_holds_back_ends_at_its_lo
     let clock = Driving::new(&control, []);
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
     let mut refusals = Refusals::default();
-    let _resuming = Resuming::set();
     let recovery = recover(
         (&HostGate::qualified(), &Source::INITIAL),
         (Role::Restart, reached_over(&volume.store)),

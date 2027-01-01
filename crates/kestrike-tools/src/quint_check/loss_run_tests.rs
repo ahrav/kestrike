@@ -64,7 +64,7 @@ const UNSTARTED: &[&str] = &[
     "mutation-target-missing",
     "mutation-target-repeated",
 ];
-const MODEL: (&str, &str) = ("quint/loss.qnt", "5f3e877efa59bdb0665177218468ee5906710bfe");
+const MODEL: (&str, &str) = ("quint/loss.qnt", "7076374011c5173122f1573f69583e16e555e511");
 const BASE: &str = "adfcc54988a85e8ee29c842a6f4edcae1a692f75";
 const PINS: &[(&str, &str)] = &[
     ("quint/check.py", "8747df080ea10438b2836b802fe1524cc37038d0"),
@@ -79,7 +79,7 @@ const PINS: &[(&str, &str)] = &[
     MODEL,
     (
         "crates/kestrike/src/failover/loss_replay_fixtures",
-        "8a6f72835452616a84d5cee96d20926509b0cb52",
+        "fc46e5c6d2df405ecaf1134931f48b3fac3a91e9",
     ),
     ("judge_recorded", "969952eb696fb1dce854043dbdac268e125daf13"),
     ("run_recorded", "5edd6a6ef2344811dd49d5088162e3f5a0a1f322"),

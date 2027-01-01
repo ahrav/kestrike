@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-publish-interval-is-kept-by-the-owner-s-code",
+  "kind": "contract-change",
+  "changed": "The row PUBLISH-INTERVAL of docs/storage-assumptions.md says that the owner's code keeps the interval, where it left it to the caller of publish alone: a Publish is submitted only while the readiness is Live, each raise of the capture epoch comes ahead of Live, and Volume::persisted of crates/kestrike/src/storage/volume/metadata.rs asserts that at its raise. Another caller of publish still owes the interval.",
+  "property_action": {
+    "action": "none",
+    "reason": "The interval and what a replacement inside it costs are unchanged, and no record's invariant states who keeps it."
+  }
+}

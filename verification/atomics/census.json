@@ -220,19 +220,27 @@
       "writers": [
         {"fn": "fill_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn fill_stage("},
         {"fn": "certify_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn certify_stage("},
+        {"fn": "leave_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn leave_stage("},
+        {"fn": "expiry_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn expiry_stage("},
         {"fn": "headroom_stage", "actor": "maintain_open, after its root-gate try_lock", "evidence": "fn headroom_stage("},
         {"fn": "window_step", "actor": "headroom_stage", "evidence": "fn window_step("},
-        {"fn": "removal_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("}
+        {"fn": "removal_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "headroom_stage", "evidence": "pub(crate) fn removal_step("},
+        {"fn": "leave_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "leave_stage", "evidence": "fn leave_step("},
+        {"fn": "framed_step", "path": "crates/kestrike/src/storage/evict.rs", "actor": "removal_step, leave_step and expire_step", "evidence": "pub(super) fn framed_step("},
+        {"fn": "commit", "path": "crates/kestrike/src/storage/evict.rs", "actor": "framed_step", "evidence": "fn commit("},
+        {"fn": "expire_step", "path": "crates/kestrike/src/storage/expire.rs", "actor": "expiry_stage", "evidence": "pub(crate) fn expire_step("}
       ],
       "writers_at_once": "one",
       "exclusion": {"fn": "maintain_open", "text": "let guard = self.maintain.gate.try_lock()"},
       "disposition": "serialized",
       "checks": ["storage::maintain_tests::a_second_caller_is_contended_for_one_attempt"],
-      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the fill, certify and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail. The totals saturate and decide nothing, so they grant no reclaim authority.",
+      "argument": "The census scans every production file of the storage module, the widest scope the pub(super) fields reach, and finds each write in maintain_open after the root gate's try_lock, in the leave, fill, certify, expiry and headroom stages, which only maintain_open calls under that guard, or in window_step, which only the headroom stage calls, or in removal_step of evict.rs, which only the headroom stage calls and which sets and clears the word that sends an address-ordered volume's next selection to the tail, or in commit of evict.rs, which only framed_step calls, for removal_step, leave_step and expire_step, and which counts a removal the log refused, or in expire_step of expire.rs, which only the expiry stage calls and which rests the expiry sweep's hand behind the step's victim on an address-ordered volume. The totals saturate and decide nothing, so they grant no reclaim authority.",
       "words": [{"struct": "MaintainCursor", "path": "crates/kestrike/src/storage/maintain.rs"}],
       "foreign": [
         {"path": "crates/kestrike/src/storage/closing.rs", "fn": "advance", "word": "stage", "receiver": "self.close", "reason": "CloseCursor's own stage word, which the closing cursor surface classifies"},
-        {"path": "crates/kestrike/src/storage/volume/tick.rs", "fn": "apply_read", "word": "stage", "receiver": "&record", "reason": "a borrow of a read record's plain stage field in a match"}
+        {"path": "crates/kestrike/src/storage/volume/tick.rs", "fn": "apply_read", "word": "stage", "receiver": "&record", "reason": "a borrow of a read record's plain stage field in a match"},
+        {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/instants.rs", "fn": "refusal", "word": "refused", "receiver": "&mut self", "reason": "the watch's own plain flag of a refusal it told, in a hardware case"},
+        {"path": "crates/kestrike/src/storage/device/spdk/hardware_tests/pair/holder.rs", "fn": "judged", "word": "refused", "receiver": "&self", "reason": "a borrow of the holder summary's plain refusal text, in a hardware case"}
       ]
     },
     {
@@ -244,7 +252,7 @@
       ],
       "writers": [
         {"fn": "publish_deadline_bound", "actor": "bind, the expiry sweep and the restored installs", "evidence": "pub(super) fn publish_deadline_bound(&self, bound: u32) {", "path": "crates/kestrike/src/storage/owner.rs"},
-        {"fn": "sweep", "actor": "the expiry step, inside framed_step's pool-gate hold", "evidence": "let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {"},
+        {"fn": "sweep", "actor": "the expiry step, inside framed_step's pool-gate hold", "evidence": "let framed = self.framed_step(live, step, budget, |tables, budget| {"},
         {"fn": "bind", "actor": "a completing fill, after the pool gate's try_lock", "evidence": "let mut access = pool .try_lock() .map_err(CompleteError::Gate)? .poison_on_unwind();", "path": "crates/kestrike/src/storage/allocation.rs"},
         {"fn": "install", "actor": "the warm install, after its lanes fold and before it releases the pool gate", "evidence": "pool.publish_deadline_bound(tables.state.earliest_deadline);", "path": "crates/kestrike/src/storage/volume/warm.rs"}
       ],

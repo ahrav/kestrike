@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-damaged-removal-block-above-certified-end-serves-no-refill-byte-the-return-rule-s-certified-end-is-the-fixture-s",
+  "kind": "contract-change",
+  "changed": "The reference of damaged-removal-block-above-certified-end-serves-no-refill-byte lists one more thing that the record does not check: the return rule's own certified end. Slot service loads the lower of the durable prefix and the certified end that the store acknowledged, and while admission is open it returns no slot whose removal's block lies at or above that bound (Walk of crates/kestrike/src/storage/release.rs). The record's fixture sets that end of the volume above every block, apart from the certified end in the store's record, which each root draws from 0 to the LSN of the removal's block. The record's invariant, transition, tests and control are unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record states no property of the return rule: it takes the return of the entry's unit as a premise of its history. storage::volume::removed_slot_tests::a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_its_block holds the rule."
+  }
+}

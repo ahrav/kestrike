@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-recovery-exclusion-and-redelivery-correspondence",
+  "kind": "contract-change",
+  "changed": "The invariant of the record recovery-exclusion-and-redelivery-correspondence held the clause \"the redelivery ends the binding of the record that the live invalidation ended\". It now reads \"in invalidateRedeliver the allocation tag reported as removed on redelivery matches the tag reported by the live invalidation for the same key\". The case compares the allocation that the redelivery's call returns and the label's lease at the Recover, and no compared value shows at which moment between the two the binding ends; the reference says so. The cases, the controls and the fixtures stay as they were, and no code changes with this row.",
+  "property_action": {
+    "action": "none",
+    "reason": "The row narrows one clause to what the case compares and states no new property: that the invalidated label gets no lease at the Recover is claimed as before."
+  }
+}

@@ -110,10 +110,11 @@ fn replay_instance(text: String) -> Result<String, Refusal> {
     )))
 }
 
-/// The session replay's Cargo test reads the checkout's model and no staged copy, and it reports the agreement of its
-/// traces alone. So `inputs` refuses a replay that carries a setting, a mutation or extra text, or that declares a
-/// violation, a depth or a lasso, ahead of its reads of a model file, and `command` refuses it ahead of naming the
-/// test.
+/// Under the runner the session replay's Cargo test reads the staged pair, which holds the model with no alteration,
+/// and it reports the agreement of its traces alone. So `inputs` refuses a replay that carries a setting, a mutation or
+/// extra text, that declares a violation, a depth or a lasso, or that names an invariant, a temporal property or a
+/// step, before reading a model file, and `command` refuses it before naming the test. `unaltered_replay` refuses an
+/// empty step, which `Case` preserves; `Case` refuses a nonempty step of the session family.
 pub(super) fn unaltered_replay(case: &Case) -> Result<(), Refusal> {
     let f = case.fields();
     if f.command != Command::Replay {
@@ -124,13 +125,19 @@ pub(super) fn unaltered_replay(case: &Case) -> Result<(), Refusal> {
     }
     if !(f.mutations.is_empty() && f.extra.is_empty()) {
         return Err(Refusal(format!(
-            "{}: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text",
+            "{}: the session replay's test reads the staged pair, which holds the model with no alteration, so the replay applies no mutation and no extra text",
             f.name
         )));
     }
     if super::traces::declares_more_than_agreement(case) {
         return Err(Refusal(format!(
             "{}: the session replay's verdict is the agreement of its traces, which shows no violation, depth or lasso",
+            f.name
+        )));
+    }
+    if super::traces::names_a_property_or_step(case) {
+        return Err(Refusal(format!(
+            "{}: the session replay's verdict is the agreement of its traces, which checks no invariant, temporal property or step",
             f.name
         )));
     }

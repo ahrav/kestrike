@@ -88,13 +88,20 @@ jobs:
     steps:
       # Cargo reads the configuration of each parent of the directory it starts in, and the workspace's top is
       # the parent of both checkouts, so the job empties the workspace before it checks anything out.
+      # One `read` takes the mount list whole. A `read` of one line seeks back to that line's end and the kernel renders
+      # the list again, so where an earlier mount has gone since, the next line starts ahead of that place and is
+      # missed. A list that does not open, an empty one and one whose `read` fails at any block leave `mounts` empty.
       - name: Empty workspace
         run: |
           top=$(pwd -P)
           case $top in *[[:space:]\\]*) echo "the workspace's path holds a blank or a backslash" >&2; exit 1 ;; esac
-          while read -r _ _ _ _ point _; do
-            case $point in "$top"/*) echo "a mount point stands below the workspace" >&2; exit 1 ;; esac
-          done < /proc/self/mountinfo
+          mounts=()
+          IFS=$'\n' read -r -d '' -a mounts < /proc/self/mountinfo || [ "${#mounts[@]}" -gt 0 ] \
+            || { echo "/proc/self/mountinfo did not read" >&2; exit 1; }
+          for point in "${mounts[@]}"; do
+            point=${point#* * * * }
+            case ${point%% *} in "$top"/*) echo "a mount point stands below the workspace" >&2; exit 1 ;; esac
+          done
           chmod -R u+w .
           find . -mindepth 1 -xdev -delete
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -173,13 +180,18 @@ jobs:
       EVIDENCE: ${{ github.workspace }}/revision/evidence
     steps:
       # Clearing the workspace's top removes stale Cargo configuration that `gate` could inherit.
+      # As for the hardware job, one `read` takes the mount list whole.
       - name: Empty workspace
         run: |
           top=$(pwd -P)
           case $top in *[[:space:]\\]*) echo "the workspace's path holds a blank or a backslash" >&2; exit 1 ;; esac
-          while read -r _ _ _ _ point _; do
-            case $point in "$top"/*) echo "a mount point stands below the workspace" >&2; exit 1 ;; esac
-          done < /proc/self/mountinfo
+          mounts=()
+          IFS=$'\n' read -r -d '' -a mounts < /proc/self/mountinfo || [ "${#mounts[@]}" -gt 0 ] \
+            || { echo "/proc/self/mountinfo did not read" >&2; exit 1; }
+          for point in "${mounts[@]}"; do
+            point=${point#* * * * }
+            case ${point%% *} in "$top"/*) echo "a mount point stands below the workspace" >&2; exit 1 ;; esac
+          done
           chmod -R u+w .
           find . -mindepth 1 -xdev -delete
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

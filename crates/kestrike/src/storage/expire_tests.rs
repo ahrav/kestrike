@@ -799,3 +799,435 @@ fn a_failed_write_mark_on_a_resident_word_stops_the_scan_and_poisons_the_gate() 
         }
     }
 }
+
+/// Like `roomy`, `joined` uses address-order placement when `best_fit` is
+/// false and best-fit placement when `best_fit` is true.
+fn joined(slots: usize, best_fit: bool) -> Storage<TestPlatform> {
+    let limits = [slots];
+    let fills = [2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        load: Ratio {
+            numerator: 1,
+            denominator: 4,
+        },
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let mut config = StorageConfig {
+        lease_limit: 64,
+        ..storage_config(slots)
+    };
+    config.volume.write_join = super::layout::IO_UNIT as u32;
+    config.volume.best_fit = best_fit;
+    let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    ticks(&storage, &[Some(1)]);
+    storage
+}
+
+fn joining(slots: usize) -> Storage<TestPlatform> {
+    joined(slots, false)
+}
+
+/// Five residents of deadline 10 on a storage of 16 slots, in an order a
+/// slot walk from the expiry cursor does not visit them in: two are
+/// published, two of deadline 5 behind them leave at sample 5, which rests
+/// the cursor past their slots, a third is published between, and two more
+/// once the removals returned. Returns the five slots in publication order.
+fn out_of_slot_order(storage: &Storage<TestPlatform>) -> Vec<usize> {
+    let mut slots = vec![publish(storage, 1, 10), publish(storage, 2, 10)];
+    let early = [publish(storage, 3, 5), publish(storage, 4, 5)];
+    slots.push(publish(storage, 5, 10));
+    ticks(storage, &[Some(5)]);
+    for slot in early {
+        assert_eq!(removed(&expire(storage)), Some(slot), "premise");
+        drain(storage);
+    }
+    slots.push(publish(storage, 6, 10));
+    slots.push(publish(storage, 7, 10));
+    let cursor = in_flight_and_cursor(storage).1;
+    let mut walk = slots.clone();
+    walk.sort_unstable_by_key(|&slot| (slot + 16 - cursor) % 16);
+    assert_ne!(walk, slots, "premise: a walk from slot {cursor}");
+    slots
+}
+
+/// With either placement policy, each call to `expire` visits one resident
+/// and removes the next resident in publication order. `out_of_slot_order`
+/// makes publication order differ from slot order.
+#[test]
+fn on_a_volume_that_joins_its_writes_the_expired_leave_in_queue_order() {
+    for best_fit in [false, true] {
+        let storage = joined(16, best_fit);
+        let slots = out_of_slot_order(&storage);
+        ticks(&storage, &[Some(10)]);
+        let mut left = Vec::new();
+        for _ in 0..slots.len() {
+            let report = expire(&storage);
+            assert_eq!(report.visited, 1, "best fit {best_fit}: {report:?}");
+            left.push(removed(&report).expect("an expired member"));
+            drain(&storage);
+        }
+        assert_eq!(left, slots, "best fit {best_fit}");
+        assert_eq!(removed(&expire(&storage)), None);
+    }
+}
+
+/// The oldest member's deadline lies ahead of the sample and four younger
+/// members are expired. The steps remove the four, in the slot walk's
+/// ascending order, and the oldest member is served afterwards. A scan that
+/// takes the oldest member whatever its deadline removes a living object,
+/// and one that ends the step at a living oldest member removes none.
+#[test]
+fn a_living_oldest_member_stays_and_the_slot_walk_takes_the_expired_behind_it() {
+    let storage = joining(16);
+    publish(&storage, 1, 100);
+    let mut expired: Vec<usize> = (2..=5).map(|n| publish(&storage, n, 10)).collect();
+    expired.sort_unstable();
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    for _ in 0..4 {
+        left.push(removed(&expire(&storage)).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, expired);
+    assert_eq!(removed(&expire(&storage)), None);
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), RETRIES).expect("the living member is served");
+    assert_eq!(hit_key(&lease), key(1));
+}
+
+/// The oldest member is expired and leased. Each step counts it held, passes
+/// it and takes the oldest expired member behind it, so the four behind it
+/// leave in the order of their publications; the leased member leaves once
+/// its lease ends. A scan that ends at a retained member leaves the four to
+/// the slot walk from the cursor.
+#[test]
+fn the_scan_passes_a_leased_oldest_member_to_the_expired_behind_it() {
+    let storage = joining(16);
+    let slots = out_of_slot_order(&storage);
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
+    ticks(&storage, &[Some(10)]);
+    for &behind in &slots[1..] {
+        let report = expire(&storage);
+        assert_eq!((report.visited, report.held), (2, 1), "{report:?}");
+        assert_eq!(removed(&report), Some(behind));
+        drain(&storage);
+    }
+    assert_eq!(hit_key(&lease), key(1));
+    drop(lease);
+    assert_eq!(removed(&expire(&storage)), Some(slots[0]));
+}
+
+/// A full table of `5 + living` slots whose oldest member lives. Behind it
+/// the queue holds the first member of deadline 10, `living` members of
+/// deadline 100, and three more of deadline 10 in returned slots: the second
+/// and the third in the slots two members of deadline 3 left at sample 3,
+/// and the fourth in the slot between them, which a member of deadline 4
+/// left at sample 4. Returns the four slots in publication order. The hand
+/// rests on the first of them, which stood behind each of the three victims.
+fn behind_a_living_oldest(storage: &Storage<TestPlatform>, living: u8) -> Vec<usize> {
+    publish(storage, 1, 100);
+    let early = [
+        publish(storage, 2, 3),
+        publish(storage, 3, 4),
+        publish(storage, 4, 3),
+    ];
+    let mut slots = vec![publish(storage, 5, 10)];
+    for n in 0..living {
+        publish(storage, 10 + n, 100);
+    }
+    ticks(storage, &[Some(3)]);
+    for slot in [early[0], early[2]] {
+        assert_eq!(removed(&expire(storage)), Some(slot), "premise");
+        drain(storage);
+    }
+    slots.push(publish(storage, 6, 10));
+    slots.push(publish(storage, 7, 10));
+    ticks(storage, &[Some(4)]);
+    assert_eq!(removed(&expire(storage)), Some(early[1]), "premise");
+    drain(storage);
+    slots.push(publish(storage, 8, 10));
+    assert_eq!(
+        (slots[1], slots[3], slots[2]),
+        (early[0], early[1], early[2]),
+        "premise: the returned slots are taken again, the lowest first"
+    );
+    slots
+}
+
+/// The oldest member lives, and one living member stands between the first
+/// and the second expired member. The expired leave in the order of their
+/// publications: each step reads the oldest member and scans from the hand,
+/// the second step past the living member. A step that leaves the choice
+/// behind a living oldest member to the slot walk takes the third expired
+/// member first, whose slot the cursor rests on.
+#[test]
+fn behind_a_living_oldest_member_the_expired_leave_in_queue_order_from_the_hand() {
+    let storage = joining(6);
+    let slots = behind_a_living_oldest(&storage, 1);
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    let mut visits = Vec::new();
+    for _ in 0..slots.len() {
+        let report = expire(&storage);
+        visits.push(report.visited);
+        left.push(removed(&report).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, slots);
+    assert_eq!(visits, [2, 3, 2, 2]);
+    assert_eq!(removed(&expire(&storage)), None);
+    let mut reader = storage.register().unwrap();
+    for n in [1, 10] {
+        drop(lookup(&mut reader, &key(n), RETRIES).expect("a living member is served"));
+    }
+}
+
+fn expire_part(storage: &Storage<TestPlatform>) -> ExpiryReport {
+    let allowance = SELECT_MIN + storage.commit_bundle() + 159 * SELECT_PER_VISIT;
+    storage
+        .expire_step(&mut WorkBudget::new(allowance))
+        .unwrap()
+}
+
+#[test]
+fn a_scan_from_the_hand_reads_128_members_and_leaves_the_rest_to_a_walk_of_16_slots_a_step() {
+    let storage = joining(205);
+    let slots = behind_a_living_oldest(&storage, 200);
+    ticks(&storage, &[Some(10)]);
+    let (mut left, mut most) = (Vec::new(), 0);
+    for step in 0.. {
+        let report = expire_part(&storage);
+        most = most.max(report.visited);
+        if let Some(slot) = removed(&report) {
+            left.push(slot);
+            drain(&storage);
+        }
+        if left.len() == slots.len() {
+            break;
+        }
+        assert!(step < 64, "{left:?} of {slots:?}");
+    }
+    assert!(
+        (130..=145).contains(&most),
+        "the oldest member, 128 from the hand and 16 slots of the walk at most, where a scan with no bound \
+         reads the 200 living members between the first two expired ones: {most}"
+    );
+}
+
+fn two_lifetimes(storage: &Storage<TestPlatform>) {
+    publish(storage, 0, 1_000);
+    for n in 0..21 {
+        publish(storage, 1 + n, 10 + u64::from(n));
+    }
+    for n in 0..130 {
+        publish(storage, 22 + n, 1_000);
+    }
+    for n in 0..21 {
+        publish(storage, 152 + n, 10 + u64::from(n));
+    }
+}
+
+fn two_end_in_each_second(before_a_step: impl Fn(&Storage<TestPlatform>)) {
+    let expire = |storage: &Storage<TestPlatform>| {
+        before_a_step(storage);
+        expire_part(storage)
+    };
+    let storage = joining(173);
+    two_lifetimes(&storage);
+    ticks(&storage, &[Some(10)]);
+    let mut left = 0;
+    for step in 0.. {
+        left += usize::from(removed(&expire(&storage)).is_some());
+        if left == 2 {
+            break;
+        }
+        assert!(step < 64, "premise: the walk reaches both lifetimes");
+    }
+    for second in 11..=30 {
+        ticks(&storage, &[Some(second)]);
+        let steps = [expire(&storage), expire(&storage)];
+        assert!(
+            steps.iter().all(|step| removed(step).is_some()),
+            "second {second}: a sweep of one hand holds one lifetime and walks to the other: {steps:?}"
+        );
+        let [rests, fourth] = [expire(&storage), expire(&storage)];
+        assert_eq!((removed(&rests), removed(&fourth)), (None, None));
+        assert!(
+            fourth.visited <= 17,
+            "second {second}: once its hands rest a step reads the oldest member and 16 slots, and no member \
+             that a hand names: {fourth:?}"
+        );
+    }
+}
+
+#[test]
+fn behind_the_first_of_each_of_two_lifetimes_the_two_that_end_in_a_second_leave_in_two_steps() {
+    two_end_in_each_second(|_| {});
+}
+
+#[test]
+#[should_panic(expected = "a sweep of one hand holds one lifetime")]
+fn negative_control_a_sweep_that_keeps_one_hand_walks_to_the_second_lifetime() {
+    two_end_in_each_second(|storage| storage.maintain.expiry_hands.keep_one());
+}
+
+#[test]
+fn a_step_walks_every_slot_where_its_allowance_covers_them_and_16_where_it_is_one_short() {
+    for (slots, walk, steps) in [(16, 16, 1), (17, 16, 2), (17, 17, 1)] {
+        let storage = joining(slots);
+        for n in 1..slots as u8 {
+            publish(&storage, n, 1_000);
+        }
+        let last = publish(&storage, 0, 10);
+        assert_eq!(
+            last,
+            slots - 1,
+            "premise: the walk ends at the ended member"
+        );
+        ticks(&storage, &[Some(10)]);
+        let oldest_and_walk = 1 + walk;
+        let allowance =
+            SELECT_MIN + storage.commit_bundle() + (oldest_and_walk - 1) * SELECT_PER_VISIT;
+        let taken = (1..=2).find(|_| {
+            let step = storage
+                .expire_step(&mut WorkBudget::new(allowance))
+                .unwrap();
+            assert!(step.visited <= oldest_and_walk, "{step:?}");
+            removed(&step) == Some(last)
+        });
+        assert_eq!(
+            taken,
+            Some(steps),
+            "{slots} slots and {walk} visits for the walk: the step that takes the ended member"
+        );
+    }
+}
+
+#[test]
+fn a_clock_that_jumps_a_day_ends_every_member_that_a_hand_waits_for_and_no_living_one() {
+    let storage = joining(173);
+    two_lifetimes(&storage);
+    ticks(&storage, &[Some(12)]);
+    let mut left = 0;
+    for _ in 0..64 {
+        left += usize::from(removed(&expire_part(&storage)).is_some());
+    }
+    assert_eq!(
+        left, 6,
+        "premise: three of each lifetime ended by second 12"
+    );
+    ticks(&storage, &[None]);
+    let blind = expire_part(&storage);
+    assert_eq!((blind.visited, removed(&blind)), (0, None), "{blind:?}");
+    ticks(&storage, &[Some(900)]);
+    for _ in 0..64 {
+        left += usize::from(removed(&expire_part(&storage)).is_some());
+    }
+    assert_eq!((left, storage.expired_in_place()), (42, Some(0)));
+    let mut reader = storage.register().unwrap();
+    for n in std::iter::once(0).chain(22..152) {
+        drop(lookup(&mut reader, &key(n), RETRIES).expect("a living member is served"));
+    }
+}
+
+#[test]
+fn a_sweep_with_nothing_left_to_take_walks_two_rounds_at_most_and_rests_until_the_least_deadline() {
+    let storage = joining(173);
+    two_lifetimes(&storage);
+    ticks(&storage, &[Some(500)]);
+    let mut left = 0;
+    while left < 42 {
+        let report = expire_part(&storage);
+        assert!(
+            removed(&report).is_some() || report.budget_exhausted,
+            "{report:?}"
+        );
+        left += usize::from(removed(&report).is_some());
+    }
+    let mut walked = 0;
+    let rests = (0..64).position(|_| {
+        let report = expire_part(&storage);
+        walked += report.visited;
+        assert_eq!(
+            report.budget_exhausted,
+            report.visited > 0,
+            "a step that owes a round says so, and one at rest says it is done: {report:?}"
+        );
+        report.visited == 0
+    });
+    assert!(
+        rests.is_some() && walked <= 2 * 173 + 64,
+        "two rounds of 173 slots, and the oldest member once a step: {walked} read, rests at {rests:?}"
+    );
+    ticks(&storage, &[Some(999)]);
+    let resting = expire_part(&storage);
+    assert_eq!((resting.visited, resting.budget_exhausted), (0, false));
+    ticks(&storage, &[Some(1_000)]);
+    assert_eq!(
+        removed(&expire_part(&storage)),
+        Some(0),
+        "the least deadline it saw ends the rest"
+    );
+}
+
+#[test]
+fn a_scan_from_the_hand_passes_seven_living_members_and_names_the_expired_member_behind_them() {
+    let storage = joining(12);
+    let slots = behind_a_living_oldest(&storage, 7);
+    ticks(&storage, &[Some(10)]);
+    let mut left = Vec::new();
+    for _ in 0..slots.len() {
+        left.push(removed(&expire(&storage)).expect("an expired member"));
+        drain(&storage);
+    }
+    assert_eq!(left, slots);
+    assert_eq!(removed(&expire(&storage)), None);
+}
+
+/// The oldest member lives and the hand rests on the first of nine living
+/// members. A step funded for three visits reads the oldest member and two
+/// members from the hand, selects none, and charges
+/// `SELECT_CONTROLS + 3 * SELECT_PER_VISIT`.
+#[test]
+fn a_step_funded_for_three_visits_reads_three_members_of_the_queue_and_no_slot_of_the_walk() {
+    let storage = joined(14, true);
+    let slots = behind_a_living_oldest(&storage, 9);
+    ticks(&storage, &[Some(10)]);
+    assert_eq!(removed(&expire(&storage)), Some(slots[0]), "premise");
+    drain(&storage);
+    let cursor = in_flight_and_cursor(&storage).1;
+    let allowance = SELECT_MIN + storage.commit_bundle() + 2 * SELECT_PER_VISIT;
+    let mut spent = WorkBudget::new(allowance);
+    let report = storage.expire_step(&mut spent).unwrap();
+    assert_eq!((report.commit, report.visited), (None, 3), "{report:?}");
+    assert!(report.budget_exhausted);
+    assert_eq!(
+        allowance - spent.remaining(),
+        SELECT_CONTROLS + 3 * SELECT_PER_VISIT
+    );
+    assert_eq!(in_flight_and_cursor(&storage).1, cursor);
+}
+
+/// With either placement policy, all four residents have deadline
+/// `u32::MAX`. A step one day later returns at the deadline bound: it reads
+/// no member and debits nothing.
+#[test]
+fn a_step_on_a_table_whose_deadlines_all_lie_ahead_reads_no_member_and_debits_nothing() {
+    for best_fit in [false, true] {
+        let storage = joined(8, best_fit);
+        for n in 1..=4 {
+            publish(&storage, n, u64::from(u32::MAX));
+        }
+        ticks(&storage, &[Some(86_400)]);
+        let mut spent = WorkBudget::new(1 << 16);
+        let report = storage.expire_step(&mut spent).unwrap();
+        let judged = ExpiryReport {
+            sampled: Some(86_400_000_000_000),
+            ..ExpiryReport::default()
+        };
+        assert_eq!(report, judged, "best fit {best_fit}");
+        assert_eq!(spent.counters(), WorkBudget::new(0).counters());
+    }
+}

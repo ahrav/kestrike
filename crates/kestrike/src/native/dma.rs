@@ -48,7 +48,11 @@ pub struct DmaPolicy {
 }
 
 /// One of the two roads on which the kernel moves a huge page by itself, as
-/// [`frames_held`] found it where the host does not show it closed.
+/// a start found it where the host does not show it closed. The rule that
+/// asks for both closed is FRAME-HELD: a start with no IOMMU gives a device
+/// a huge page's physical address only where the kernel has no contiguous
+/// memory and offlines no page softly, and a reading that fails shows
+/// neither.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRoad {
     /// The kernel's contiguous memory areas (CMA) hold this many bytes
@@ -74,7 +78,8 @@ impl fmt::Display for OpenRoad {
         let unread = "lift that cause and start where the kernel's own";
         let why = |error| match error {
             io::ErrorKind::Other => {
-                "a mount covers its file, or that file or the mount table does not read whole"
+                "a mount covers its file, or that file or the mount table cannot be read, or the \
+                 table fails its check"
                     .to_owned()
             }
             io::ErrorKind::InvalidData => "its text is malformed or past its bound".to_owned(),
@@ -101,9 +106,12 @@ impl fmt::Display for OpenRoad {
     }
 }
 
-/// The one or two roads that [`frames_held`] refuses a host for. Its `Debug`
-/// form is its words, so a caller that prints a refused start by `{:?}`
-/// prints what stood on the host and the act that closes it.
+/// The one or two roads that FRAME-HELD refuses a host for: a host that
+/// shows no IOMMU, no guest IOMMU unit with VFIO in its no-IOMMU mode, whose
+/// kernel has contiguous memory, offlines pages softly, or gives no reading
+/// of one of the two. Its `Debug` form is its words, so a caller that prints
+/// a refused start by `{:?}` prints what stood on the host and the act that
+/// closes it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct OpenRoads(pub OpenRoad, pub Option<OpenRoad>);
 
@@ -183,8 +191,10 @@ pub struct DmaObserved {
     /// open, other than as absent, or gives no byte. No mount is looked for
     /// over the parameter.
     pub vfio_no_iommu: Option<bool>,
-    /// The roads that [`frames_held`] refuses this host for under the two
-    /// observations above; `None` where the rule holds.
+    /// The roads that FRAME-HELD refuses this host for under the two
+    /// observations above; `None` where the rule holds, and in the reading
+    /// that a refusal for the start's policy carries, since closing a road
+    /// would not admit a host that the policy forbids.
     pub movable: Option<OpenRoads>,
 }
 
@@ -198,6 +208,20 @@ impl DmaObserved {
             vfio_no_iommu,
             movable: frames_held(port, guest_iommu, vfio_no_iommu).err(),
         }
+    }
+
+    pub fn of_host() -> Self {
+        Self::read(&NativeDma)
+    }
+
+    /// `contained` returns `true` for a guest IOMMU unit with VFIO in its IOMMU mode, and `false` where either
+    /// observation is unreadable.
+    pub(crate) fn contained(self) -> bool {
+        (self.guest_iommu, self.vfio_no_iommu) == (Some(true), Some(false))
+    }
+
+    pub fn listed(self, policy: DmaPolicy) -> bool {
+        policy.allow_no_iommu && !self.contained()
     }
 
     /// Whether a registration on this posture can give a device a page's

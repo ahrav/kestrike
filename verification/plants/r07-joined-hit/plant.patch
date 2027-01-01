@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/storage/acquire.rs b/crates/kestrike/src/storage/acquire.rs
-index f8d2d3778..9730b6d4d 100644
+index 967e04b697..77260cb8e3 100644
 --- a/crates/kestrike/src/storage/acquire.rs
 +++ b/crates/kestrike/src/storage/acquire.rs
-@@ -143,20 +143,8 @@ thread_local! {
+@@ -140,20 +140,8 @@ thread_local! {
          const { std::cell::Cell::new(None) };
  }
  
@@ -24,7 +24,7 @@ index f8d2d3778..9730b6d4d 100644
  /// the anchor is live the count holds it, so the rights are `refs - 1`. The
  /// exchange admits only a well-formed word on `incarnation` with a nonzero
  /// count, so a retain racing a reuse of the slot fails.
-@@ -173,7 +161,6 @@ pub(super) fn retain_right(
+@@ -170,7 +158,6 @@ pub(super) fn retain_right(
      incarnation: u32,
      retains: &RetainCounters,
      limit: usize,
@@ -32,7 +32,7 @@ index f8d2d3778..9730b6d4d 100644
      budget: &mut WorkBudget,
  ) -> Result<(), LeaseRefusal> {
      // The word's own refusal first, so a moved incarnation, a reserved bit
-@@ -181,11 +168,7 @@ pub(super) fn retain_right(
+@@ -178,11 +165,7 @@ pub(super) fn retain_right(
      // limit. The count holds at most `C + 1`, so a count above `C` has
      // every right taken, and refusing it keeps the exchange from carrying
      // the count past the word's width.
@@ -45,7 +45,7 @@ index f8d2d3778..9730b6d4d 100644
          None => Err(LeaseRefusal::Retired),
          Some(_) if word::refs(current) > limit => Err(LeaseRefusal::RetainLimit),
          Some(next) => Ok(next),
-@@ -258,10 +241,9 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
+@@ -255,10 +238,9 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
      /// then one right on `incarnation` of the object within
      /// `root.object_rights`, the retain expecting `current`, the word the
      /// caller loaded, through the bounded loops, with the retain's failed
@@ -58,7 +58,7 @@ index f8d2d3778..9730b6d4d 100644
      pub(super) fn reserve(
          self,
          root: &RootDescriptor,
-@@ -269,7 +251,6 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
+@@ -266,7 +248,6 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
          retains: &RetainCounters,
          incarnation: u32,
          current: u64,
@@ -66,7 +66,7 @@ index f8d2d3778..9730b6d4d 100644
          budget: &mut WorkBudget,
      ) -> Result<(), LeaseRefusal> {
          // READ-READY requires `Live` readiness before granting access to a slot carrying the recovered-origin marker.
-@@ -283,7 +264,6 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
+@@ -280,7 +261,6 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
              incarnation,
              retains,
              root.object_rights,
@@ -74,23 +74,25 @@ index f8d2d3778..9730b6d4d 100644
              budget,
          );
          if let Err(error) = retained {
-@@ -293,15 +273,6 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
+@@ -290,17 +270,6 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
          Ok(())
      }
  
 -    /// Sets the visited bit of the object a [`Hit::OnGrant`] reservation
--    /// counted. The caller holds that right, so the word's incarnation is
+-    /// counted in `slot`, the slot of these counters, and moves the horizon by
+-    /// its age. The caller holds that right, so the word's incarnation is
 -    /// the object's own and no reuse of the slot can receive the bit.
 -    #[inline(always)]
--    pub(super) fn visit(self) {
+-    pub(super) fn visit(self, slot: usize) {
 -        probe::note(Primitive::Rmw);
 -        word::visit(self.slot_word);
+-        self.age(slot);
 -    }
 -
-     /// Gives back what [`reserve`](Self::reserve) took, in reverse order:
-     /// the right, then the credit to `credit`, each once. The caller holds
-     /// that right, so the count is positive and the word's incarnation is the
-@@ -329,24 +300,22 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
+     /// Moves the horizon by a hit on the object in `slot`, the slot of these
+     /// counters, whose right the caller holds. The step of an object that left
+     /// the membership reads zero and names no age.
+@@ -341,24 +310,22 @@ impl<'a, P: Platform> LeaseCounters<'a, P> {
  /// retain admits only a word on `incarnation` with a positive count, so a
  /// slot returned or reused since the caller learned the incarnation refuses
  /// `Retired` and gains no right. On any refusal every reservation this call
@@ -120,19 +122,20 @@ index f8d2d3778..9730b6d4d 100644
      // SAFETY: the caller's `slot < O`; the retain below validates the
      // incarnation and a positive count itself, so it needs no protection
      // beyond the slot index.
-@@ -358,10 +327,8 @@ pub(super) unsafe fn reserve_incarnation<'a, P: Platform>(
+@@ -370,10 +337,10 @@ pub(super) unsafe fn reserve_incarnation<'a, P: Platform>(
          &pool.telemetry().retains,
          incarnation,
          current,
 -        Hit::OnGrant,
          budget,
--    )?;
+     )?;
 -    Ok(counters)
-+    )
++    counters.age(slot);
++    Ok(())
  }
  
  /// Reserves one engine credit within `L`, then one right on `id`'s object
-@@ -395,7 +362,6 @@ pub(super) unsafe fn reserve_lease<P: Platform>(
+@@ -407,7 +374,6 @@ pub(super) unsafe fn reserve_lease<P: Platform>(
          &pool.telemetry().retains,
          id.incarnation(),
          current,
@@ -141,7 +144,7 @@ index f8d2d3778..9730b6d4d 100644
      )
  }
 diff --git a/crates/kestrike/src/storage/join.rs b/crates/kestrike/src/storage/join.rs
-index 8a1fafe75..9db51ef90 100644
+index fca44cd52d..21be096bf4 100644
 --- a/crates/kestrike/src/storage/join.rs
 +++ b/crates/kestrike/src/storage/join.rs
 @@ -14,13 +14,13 @@
@@ -193,7 +196,7 @@ index 8a1fafe75..9db51ef90 100644
  use super::allocation::AllocationId;
  use super::attempt::FillHold;
  use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
-@@ -1015,22 +1015,18 @@ impl<'s, P: Platform> FillFollower<'s, P> {
+@@ -1046,22 +1046,18 @@ impl<'s, P: Platform> FillFollower<'s, P> {
              Ok(Observed::Pending) => return Err((self, JoinedReadError::Pending)),
              Err(error) => return Err((self, error.into())),
          };
@@ -216,11 +219,11 @@ index 8a1fafe75..9db51ef90 100644
          }
 -        // The lease is granted, so the read earns its hit; `held` owns the
 -        // right that keeps the word on the version's incarnation.
--        counters.visit();
+-        counters.visit(version.id().slot_index());
          // The right is counted, so the follower's interest ends here.
          let follower = ManuallyDrop::new(self);
          probe::note(Primitive::Rmw);
-@@ -1039,13 +1035,13 @@ impl<'s, P: Platform> FillFollower<'s, P> {
+@@ -1070,13 +1066,13 @@ impl<'s, P: Platform> FillFollower<'s, P> {
      }
  
      /// The deadline check, then the credit from `credit`'s source and the
@@ -236,7 +239,7 @@ index 8a1fafe75..9db51ef90 100644
          let ticks = self
              .storage
              .platform
-@@ -1070,8 +1066,8 @@ impl<'s, P: Platform> FillFollower<'s, P> {
+@@ -1101,8 +1097,8 @@ impl<'s, P: Platform> FillFollower<'s, P> {
                  credit,
                  budget,
              )
@@ -248,7 +251,7 @@ index 8a1fafe75..9db51ef90 100644
  
      /// Ends the follower's interest; its drop does the same.
 diff --git a/crates/kestrike/src/storage/lookup.rs b/crates/kestrike/src/storage/lookup.rs
-index 1b3acace2..a2fbc63e3 100644
+index 54042cbc04..529b04c937 100644
 --- a/crates/kestrike/src/storage/lookup.rs
 +++ b/crates/kestrike/src/storage/lookup.rs
 @@ -191,7 +191,7 @@
@@ -260,19 +263,19 @@ index 1b3acace2..a2fbc63e3 100644
  use super::allocation::AllocationId;
  use super::budget::{WorkBudget, WorkKind};
  use super::image::RootDescriptor;
-@@ -700,7 +700,6 @@ impl<'s, P: Platform> Reserved<'s, P> {
+@@ -697,7 +697,6 @@ impl<'s, P: Platform> Reserved<'s, P> {
              retains,
              incarnation,
              validated.word,
 -            Hit::WithRight,
              budget,
          )?;
-         Ok(Self {
+         validated.counters.age(validated.id.slot_index());
 diff --git a/crates/kestrike/src/storage/word.rs b/crates/kestrike/src/storage/word.rs
-index e35359561..e00a8a9a0 100644
+index 30bffebddf..7fd0b59d59 100644
 --- a/crates/kestrike/src/storage/word.rs
 +++ b/crates/kestrike/src/storage/word.rs
-@@ -259,31 +259,13 @@ pub(crate) const fn parked(word: u64, incarnation: u32, marks: u64) -> Option<u6
+@@ -303,31 +303,13 @@ pub(crate) const fn parked(word: u64, incarnation: u32, marks: u64) -> Option<u6
  /// its limit before exchanging, so the count never passes [`REFS_MAX`].
  #[inline(always)]
  pub(crate) const fn retained(word: u64, incarnation: u32) -> Option<u64> {

@@ -18,8 +18,8 @@
 //! (UNKNOWN-MAY-COMMIT in [`super::contract`]).
 
 use super::{
-    AT_ONCE, ITEM_LIMIT, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable, Version,
-    Write,
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Item, Key, Outcome, Pace, ReadFailure, Refusal, Store,
+    Unavailable, Version, Write,
 };
 use crate::failover::records::Namespace;
 
@@ -68,6 +68,23 @@ pub trait Exchange {
             .iter()
             .map(|(key, write)| self.write(key, write))
             .collect()
+    }
+
+    /// `write_asked` is [`Exchange::write_all`] with the last element under the deadline `ask` selects, and
+    /// returns that element's [`Pace`] ([`Store::write_asked`]). An exchange reports [`Pace::Silent`] only for an
+    /// [`Ask::Short`] element whose result is `Err(Fault::Transport)`.
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        _ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        (self.write_all(writes), Pace::Slow)
+    }
+
+    fn request_us(&self) -> Option<u64>;
+
+    fn call_times(&self) -> Option<CallTimes> {
+        None
     }
 
     /// [`Dynamo`] delegates [`Store::pause`] to this method.
@@ -134,19 +151,25 @@ impl<X: Exchange> Store for Dynamo<X> {
     }
 
     fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
-        let named: Vec<(String, &Write)> = writes
-            .iter()
-            .map(|(key, write)| (text(key), write))
-            .collect();
-        let mut results = self.0.write_all(&named);
-        if results.len() != writes.len() {
-            results.clear();
-        }
-        let mut results = results.into_iter();
-        writes
-            .iter()
-            .map(|_| results.next().map_or(Outcome::Unknown, outcome))
-            .collect()
+        let named = named(writes);
+        outcomes(self.0.write_all(&named), writes.len())
+    }
+
+    fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
+        let named = named(writes);
+        let (results, pace) = self.0.write_asked(&named, ask);
+        let silent = pace == Pace::Silent
+            && results.len() == writes.len()
+            && matches!(results.last(), Some(Err(Fault::Transport)));
+        let pace = match pace {
+            Pace::Silent if !silent => Pace::Slow,
+            pace => pace,
+        };
+        (outcomes(results, writes.len()), pace)
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        self.0.call_times()
     }
 
     fn pause(&mut self, us: u64) -> Option<u64> {
@@ -168,6 +191,27 @@ impl<X: Exchange> Store for Dynamo<X> {
     fn namespace(&self) -> Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
+}
+
+fn named(writes: &[(Key, Write)]) -> Vec<(String, &Write)> {
+    writes
+        .iter()
+        .map(|(key, write)| (text(key), write))
+        .collect()
+}
+
+fn outcomes(mut results: Vec<Result<Version, Fault>>, asked: usize) -> Vec<Outcome> {
+    if results.len() != asked {
+        results.clear();
+    }
+    let mut results = results.into_iter();
+    (0..asked)
+        .map(|_| results.next().map_or(Outcome::Unknown, outcome))
+        .collect()
 }
 
 fn outcome(written: Result<Version, Fault>) -> Outcome {

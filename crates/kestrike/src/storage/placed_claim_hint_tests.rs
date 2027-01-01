@@ -1,5 +1,5 @@
 //! The extent claim of `Storage::reserve_layout` (`storage/reserve.rs`) hints the key's
-//! chain summary and both bucket lines beside the window's five, under the pool gate.
+//! chain summary, both bucket lines, and the claimed slot's lines under the pool gate.
 //!
 //! A hint has no effect a program can observe, so each test counts the calls of `prefetch::hint`
 //! (`WRITE_HINTS`) and `prefetch::hint_read` (`READ_HINTS`) on its own thread. The storage of the claim
@@ -9,14 +9,10 @@
 //! A count cannot tell which lines were hinted, so the keyed claim is also judged by address:
 //! `prefetch::HINT_LOG` records each hint's address and kind while a test keeps a log there.
 //!
-//! - `a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines`: `reserve_layout` with
-//!   the key's fingerprint issues exactly eight write hints. The parts are measured first, as premises:
-//!   `Pool::prefetch_claim` alone issues five (the window's two record lines and its free-slot, tail and
-//!   policy-link lines) and `Storage::prefetch_bucket` alone issues three (the chain summary line and
-//!   the two bucket lines). The addresses `reserve_layout` hints for a store are then exactly the eight
-//!   distinct addresses the two parts hint. The bucket part is judged on its own: its three addresses are
-//!   the chain summary and both lines of the key's bucket, worked out from the key's route and the
-//!   index's run table.
+//! - `a_keyed_claim_hints_four_lines_of_the_slot_it_takes_and_three_bucket_lines`: With the key's
+//!   fingerprint, `reserve_layout` must issue one write hint per distinct address from
+//!   `Pool::prefetch_slot_claim` and `Storage::prefetch_bucket`. The test separately checks that
+//!   `Storage::prefetch_bucket` hints the chain summary and both lines of the key's bucket.
 //! - `a_keyed_claim_on_a_held_pool_gate_refuses_and_hints_nothing`: the same keyed claim while another
 //!   holder has the pool gate refuses `Gate(Contended)` and leaves the hint log empty, so the claim's
 //!   hints come after its gate try.
@@ -47,9 +43,10 @@ use super::free::window_of;
 use super::gate::GateError;
 use super::layout::AllocationLayout;
 use super::owner::Storage;
-use super::prefetch::{HINT_LOG, READ_HINTS, WRITE_HINTS};
+use super::prefetch::{HINT_LOG, LINE, READ_HINTS, WRITE_HINTS};
 use super::publish_tests::{budget, by_first_byte, index_config, install_seam, storage as indexed};
 use super::reserve::ReserveError;
+use super::seeded::SplitMix64;
 use super::test_platform::TestPlatform;
 use crate::index::{Bucket, HASH_CHARGE, Key, KeyRoute, Prefetch, RouteError, ShardIndex};
 
@@ -64,9 +61,8 @@ const KEY: Key = [0x5A; 32];
 const METADATA: usize = 4;
 const BODY: usize = 20;
 
-/// Hints the window's claim and bind store through: two record lines, the free-slot word, the tail
-/// and the policy link.
-const CLAIM_HINTS: usize = 5;
+/// `CLAIM_HINTS` counts the taken slot's record line, free-slot word, tail and policy link.
+const CLAIM_HINTS: usize = 4;
 /// Hints of the key's bucket: the chain summary line and the two bucket lines.
 const BUCKET_HINTS: usize = 3;
 
@@ -125,11 +121,11 @@ fn stores(hints: &[Hinted]) -> Vec<usize> {
 struct Claimed {
     /// Whether the pool holds a placement window for the key.
     window: bool,
-    /// The hints of `Pool::prefetch_claim` alone and of `Storage::prefetch_bucket` alone.
+    /// The hints of `Pool::prefetch_slot_claim` alone and of `Storage::prefetch_bucket` alone.
     parts: (Hints, Hints),
     /// The hints across `reserve_layout`.
     claim: Hints,
-    /// Each hint, in call order: of `Pool::prefetch_claim` alone, of `Storage::prefetch_bucket` alone and
+    /// Each hint, in call order: of `Pool::prefetch_slot_claim` alone, of `Storage::prefetch_bucket` alone and
     /// across `reserve_layout`.
     logs: [Vec<Hinted>; 3],
     /// The chain summary and both lines of the key's bucket, from the key's route and the index's run
@@ -166,7 +162,6 @@ fn claim(keyed: bool) -> Claimed {
     let mut bucket = bucket_lines(&route, &index.prefetch(true)).to_vec();
     bucket.sort_unstable();
     let window = window_of(fingerprint, live.descriptor().slot_count).is_some();
-    let (((), of_claim), claim_log) = logged(|| Hints::during(|| live.prefetch_claim(fingerprint)));
     let (((), of_bucket), bucket_log) =
         logged(|| Hints::during(|| storage.prefetch_bucket(fingerprint, true)));
     let mut funds = budget();
@@ -175,8 +170,10 @@ fn claim(keyed: bool) -> Claimed {
             storage.reserve_layout(live, layout, keyed.then_some(fingerprint), &mut funds)
         })
     });
+    let taken = (allocation.as_ref()).map_or(0, |(allocation, _)| allocation.id().slot().0);
+    let (((), of_claim), claim_log) = logged(|| Hints::during(|| live.prefetch_slot_claim(taken)));
     let reserved = allocation.is_ok();
-    let cancelled = allocation.is_ok_and(|allocation| allocation.cancel() == Ok(()));
+    let cancelled = allocation.is_ok_and(|(allocation, _)| allocation.cancel() == Ok(()));
     Claimed {
         window,
         parts: (of_claim, of_bucket),
@@ -201,7 +198,7 @@ fn premises(claimed: &Claimed) {
             write: CLAIM_HINTS,
             read: 0
         },
-        "premise: the window's claim hints are five write hints"
+        "premise: the taken slot's claim hints are four write hints"
     );
     assert_eq!(
         claimed.parts.1,
@@ -214,18 +211,14 @@ fn premises(claimed: &Claimed) {
 }
 
 #[test]
-fn a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines() {
+fn a_keyed_claim_hints_four_lines_of_the_slot_it_takes_and_three_bucket_lines() {
     let claimed = claim(true);
     premises(&claimed);
-    // the extent claim hints the key's chain summary and both bucket lines beside the
-    // window's five.
     assert_eq!(
         claimed.claim.write,
         CLAIM_HINTS + BUCKET_HINTS,
-        "a keyed claim into a placement window issues five claim and bind hints and three bucket hints"
+        "a keyed claim issues four hints of the slot it takes and three bucket hints"
     );
-    // By address: the claim's store hints are the lines its two parts hint, each once, so a hint that is
-    // repeated or aimed at another line fails here although the count is eight.
     let [of_claim, of_bucket, of_layout] = &claimed.logs;
     let parts = stores(&[of_claim.as_slice(), of_bucket.as_slice()].concat());
     let mut distinct = parts.clone();
@@ -233,7 +226,7 @@ fn a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines() {
     assert_eq!(
         distinct.len(),
         CLAIM_HINTS + BUCKET_HINTS,
-        "premise: the window's five hints and the bucket's three name eight addresses: {parts:x?}"
+        "premise: the slot's four hints and the bucket's three name seven addresses: {parts:x?}"
     );
     assert_eq!(
         stores(of_bucket),
@@ -243,8 +236,38 @@ fn a_keyed_claim_into_a_window_hints_five_claim_lines_and_three_bucket_lines() {
     assert_eq!(
         stores(of_layout),
         parts,
-        "a keyed claim hints for a store exactly the window's five lines and the bucket's three"
+        "a keyed claim hints for a store exactly the taken slot's four lines and the bucket's three"
     );
+}
+
+#[test]
+fn on_a_full_table_a_claim_hints_the_record_of_the_slot_it_takes() {
+    const POOL: usize = 256;
+    const FREE: usize = 8;
+    let storage = indexed(POOL, &index_config(&[128], (1, 1), 1));
+    let (live, _) = storage.live().expect("premise: the storage is live");
+    let (layout, _) = layout_and_route(&storage);
+    let mut held: Vec<_> = (0..POOL)
+        .map(|_| storage.reserve_layout(live, layout, None, &mut budget()))
+        .map(|taken| taken.expect("premise: the pool holds a slot for each").0)
+        .collect();
+    for at in (0..FREE).rev() {
+        let returned = held.swap_remove(at * POOL / FREE + 5).cancel();
+        assert_eq!(returned, Ok(()), "premise: the slot returns");
+    }
+    let mut draw = SplitMix64::new(695);
+    let hinted = (0..100)
+        .filter(|_| {
+            let fingerprint = Some(draw.next_u64());
+            let (taken, log) =
+                logged(|| storage.reserve_layout(live, layout, fingerprint, &mut budget()));
+            let (taken, _) = taken.expect("premise: a free slot is left");
+            let record = logged(|| live.prefetch_record(taken.id().slot().0)).1;
+            assert_eq!(taken.cancel(), Ok(()));
+            (log.iter()).any(|hint| hint.0 / LINE == record[0].0 / LINE)
+        })
+        .count();
+    assert_eq!(hinted, 100, "claims that hinted the record they then wrote");
 }
 
 /// The claim tries the pool gate before it hints: while another holder has the gate, the keyed claim

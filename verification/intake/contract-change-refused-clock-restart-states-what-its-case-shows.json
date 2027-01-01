@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-refused-clock-restart-states-what-its-case-shows",
+  "kind": "contract-change",
+  "changed": "The invariant of the record warm-load-opens-under-a-refused-clock-where-every-saved-pair-is-absent, in its clause INTERVAL and in one limit, with the record's transition. The clause told of a restart that stops while its open confirms and holds one reservation through that open, whose FILL wrote its payload over the lost entry's units, so that the next start under a trusted clock answered a miss for the old object and for the unpublished one. A start refuses each reservation while its open confirms, so no payload is written there. The clause now states one outcome: with the block's bytes put back, the next start under a trusted clock installs the old entry and serves the old object's bytes, and the next start under a refused clock holds for the clock on its present pair. The limit on a payload write over the old entry's whole run left with the words that it bounded, and the transition no longer names the held reservation.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's property and its two controls stand as they were. The clause had stated a behaviour that the code no longer has, and the case that the record lists for it, host::duties::capture_tests::a_fill_takes_no_unit_until_the_open_is_acknowledged_and_the_entry_a_later_load_finds_stands_whole, holds a restart that stops while its open confirms to a FILL that takes no unit and to the whole old entry at the next load."
+  }
+}

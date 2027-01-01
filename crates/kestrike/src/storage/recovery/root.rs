@@ -562,11 +562,11 @@ pub(crate) enum Labeled {
 pub enum HeadSlots {
     Zeros,
     Roots(FormatId, Option<FormatId>),
+    Own,
     Other,
 }
 
 impl HeadSlots {
-    #[cfg(test)]
     pub(crate) fn of(a: &Probed, b: &Probed) -> Self {
         let blank = |probed: &Probed| matches!(probed, Some(Err(Undecodable::Blank)));
         match (a, b, valid(a), valid(b)) {
@@ -624,6 +624,7 @@ fn displaced(a: &Probed, b: &Probed, under: Under) -> Option<MetadataOutcome> {
         (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Roots(x, y)) => {
             (known(x, y) != Some(true)).then_some(other)
         }
+        (Labeled::Unlabeled | Labeled::Pending(_), HeadSlots::Own) => Some(other),
         _ => None,
     }
 }

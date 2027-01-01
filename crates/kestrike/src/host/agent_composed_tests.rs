@@ -59,6 +59,7 @@ use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
+use crate::storage::page_coverage::FENCE_WAIT_US;
 use crate::storage::store::dynamo::classify;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{
@@ -94,6 +95,7 @@ fn watch_bounds() -> WatchBounds {
         shards: 16,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     }
 }
 
@@ -131,7 +133,7 @@ fn dead_votes(agent: &Agent, own: Host, reading: Reading) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
+pub(super) fn beats_to(out: &Outputs, to: Host) -> Vec<Vec<u8>> {
     (out.heartbeats.iter())
         .filter(|(peer, _)| *peer == to)
         .map(|(_, bytes)| bytes.clone())
@@ -148,14 +150,14 @@ fn deliver(out: &Outputs, link: &Link) -> usize {
     nominations
 }
 
-struct Standby {
-    agent: Agent,
-    link: &'static Link,
+pub(super) struct Standby {
+    pub(super) agent: Agent,
+    pub(super) link: &'static Link,
     now: Cell<u64>,
-    inbound: RefCell<Vec<Vec<u8>>>,
+    pub(super) inbound: RefCell<Vec<Vec<u8>>>,
     nominations: Cell<usize>,
     /// The probers' DEAD reading of a suspect.
-    reading: Reading,
+    pub(super) reading: Reading,
     /// The failure kinds C's detector read of A after each turn, in order.
     read: RefCell<Vec<Failure>>,
     fence: Option<Shared>,
@@ -165,7 +167,7 @@ struct Standby {
 }
 
 impl Standby {
-    fn new(store: &Shared) -> Self {
+    pub(super) fn new(store: &Shared) -> Self {
         Self {
             agent: agent_of(c_host(), store),
             link: Box::leak(Box::default()),
@@ -179,7 +181,7 @@ impl Standby {
         }
     }
 
-    fn turn(&mut self, now: u64) {
+    pub(super) fn turn(&mut self, now: u64) {
         self.now.set(now);
         let statuses: Vec<Status> = match self.waiting.get() {
             true => self.link.status.take().into_iter().collect(),
@@ -532,6 +534,36 @@ fn a_takeover_whose_fence_fenced_a_page_a_status_period_behind_its_begin_publish
     }
 }
 
+#[test]
+fn a_takeover_whose_fence_met_three_throttled_writes_of_a_page_takes_the_tenure_with_its_store_clock_under_one_fence_wait()
+ {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, media, exit, _, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    standby.fence = Some(store.clone());
+    let slow = Slow {
+        now_us: 0,
+        call_us: 1,
+        throttles: 3,
+    };
+    let watched = Watched {
+        inner: store.clone(),
+        first: None,
+        slow: Some(slow),
+    };
+    let mut client = Client::open(watched, MemLog::default()).unwrap();
+    let both = (&store, &media);
+    let succeeded = succeed_through(&mut client, both, &registry, &mut standby, &mut |_, _| {});
+    let clock_us = client.pause(0);
+    assert_eq!(succeeded.exit, Exit::Stopped);
+    assert_eq!(shard_now(&store).owner, c_host());
+    assert!(
+        clock_us.is_some_and(|us| us < FENCE_WAIT_US),
+        "{clock_us:?}"
+    );
+}
+
 /// The status A's agent turns over once A's process has stopped: a process of A's shard and volume that reports
 /// `Held`.
 fn held_status() -> Status {
@@ -687,9 +719,9 @@ fn a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominate
     assert_eq!(nominations, 0, "a standing park");
 }
 
-const TURN_US: u64 = 100 * H;
+pub(super) const TURN_US: u64 = 100 * H;
 
-fn agent_turning_each(own: Host, store: &Shared) -> Agent {
+pub(super) fn agent_turning_each(own: Host, store: &Shared) -> Agent {
     let fast = watch_bounds();
     let bounds = WatchBounds {
         detect: DetectBounds {
@@ -1029,6 +1061,10 @@ impl Store for Failing {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1398,6 +1434,10 @@ impl Store for Denying {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 

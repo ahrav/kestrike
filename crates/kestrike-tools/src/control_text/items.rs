@@ -7,16 +7,20 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{blanks, inline_spans, masked_name_end, outermost, spaces, visibility};
-use super::generated::{KEYWORDS, attributed};
+use super::declarations::{blank, blanks, outermost, spaces, visibility};
+use super::generated::{KEYWORDS, starts_item};
 use super::walk::Gate;
-#[cfg(target_os = "linux")]
-use crate::classes::word_edges;
-use crate::classes::{SPACE, WORD, compiled, is_word};
+use crate::classes::{SPACE, compiled, word_edges};
 use crate::{production_text::closing, rust_text};
 
+/// The head of a function's header through `fn`, behind spaces and tabs. The blanks between
+/// a visibility and the next keyword are the lexer's, as in a module's header.
 fn prefix() -> String {
-    format!(r"\A[ \t]*(?:{}{SPACE}+)?(?:async{SPACE}+)?fn", visibility())
+    format!(
+        r"\A[ \t]*(?:{}{}+)?(?:async{SPACE}+)?fn",
+        visibility(),
+        blank()
+    )
 }
 
 fn indented(bytes: &[u8], mut at: usize) -> usize {
@@ -41,67 +45,9 @@ fn balancing(bytes: &[u8], open: usize) -> Option<usize> {
     closed.map(|closed| open + closed)
 }
 
-/// The run of outer attributes at the head of `mask`, a masked code from one line start on: the
-/// span of each, from its line's start to its closing bracket. An attribute opens with `#[`
-/// behind spaces and tabs and ends the line it opens on with `]`. The run ends ahead of the
-/// first line that opens no such attribute, and of an attribute that runs over several lines.
-pub(super) fn attributes(mask: &str) -> Vec<Range<usize>> {
-    let mut run = Vec::new();
-    let mut at = 0;
-    while let Some(close) = closed(mask, at) {
-        run.push(at..close + 1);
-        at = close + 2;
-    }
-    run
-}
-
-/// `run_end` returns the byte offset of the line after the last attribute, or 0 for an empty
-/// run.
-pub(super) fn run_end(mask: &str) -> usize {
-    let mut at = 0;
-    while let Some(close) = closed(mask, at) {
-        at = close + 2;
-    }
-    at
-}
-
-/// `closed` returns the byte offset of `]` for an attribute that opens on the line starting
-/// at `at` in `mask` and ends that line.
-fn closed(mask: &str, at: usize) -> Option<usize> {
-    let bytes = mask.as_bytes();
-    let open = indented(bytes, at);
-    if !bytes[open..].starts_with(b"#[") {
-        return None;
-    }
-    let line = mask[open..].find('\n')?;
-    (bytes[open + line - 1] == b']').then_some(open + line - 1)
-}
-
-static NAMED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"{}{SPACE}+({WORD}+)", prefix())));
 static LITERAL: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"{}({SPACE}+)", prefix())));
 
-fn literal_end(source: &str, code: &str, name: &str) -> Option<usize> {
-    let gap = LITERAL.captures(code)?.get(1)?;
-    let matches = |start| {
-        let at = masked_name_end(code, source, start, name)?;
-        let left = code[..at].chars().next_back().is_some_and(is_word);
-        let right = code[at..].chars().next().is_some_and(is_word);
-        (left != right).then_some(at)
-    };
-    matches(gap.end()).or_else(|| {
-        if !name.starts_with(spaces) {
-            return None;
-        }
-        source[gap.range()]
-            .char_indices()
-            .rev()
-            .take_while(|(i, _)| *i > 0)
-            .find_map(|(i, _)| matches(gap.start() + i))
-    })
-}
-
-/// `#[` starts the attribute run that [`attributes`] reads.
+/// `#[` starts the attribute run that [`attribute_run`] reads.
 fn opens(tail: &str) -> bool {
     let bytes = tail.as_bytes();
     let rest = &bytes[indented(bytes, 0)..];
@@ -112,98 +58,20 @@ fn opens(tail: &str) -> bool {
 }
 
 /// The length of the run of one-line attributes that `item`, the masked code of an item, starts
-/// with: the lines the pattern of [`prefix`] takes ahead of the line of the `fn` header.
+/// with, ahead of the line of the `fn` header. An attribute opens with `#[` behind spaces and tabs
+/// and ends the line it opens on with the `]` that closes it. The run ends ahead of the first line
+/// that opens no such attribute, and of an attribute that runs over several lines.
 pub(super) fn attribute_run(item: &str) -> usize {
     item.split_inclusive('\n')
         .take_while(|line| {
             let line = line.trim_start_matches([' ', '\t']);
-            line.starts_with("#[") && line.ends_with("]\n")
+            let closed = line.len().checked_sub("]\n".len());
+            line.starts_with("#[")
+                && line.ends_with('\n')
+                && balancing(line.as_bytes(), 0) == closed
         })
         .map(str::len)
         .sum()
-}
-
-pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
-    let word = !name.is_empty() && name.chars().all(is_word);
-    let mut ranges = Vec::new();
-    let mut ended = 0;
-    for start in std::iter::once(0).chain(code.match_indices('\n').map(|(i, _)| i + 1)) {
-        if start < ended {
-            continue;
-        }
-        let tail = &code[start..];
-        if !opens(tail) {
-            continue;
-        }
-        if let Some(offset) = header_end(&source[start..], tail, name, word) {
-            ended = start + offset;
-            ranges.push(start..ended);
-        }
-    }
-    ranges
-}
-
-/// `header_end` gives the end of the header of `name` that starts at the head of `tail`, the masked
-/// code of `source` from one line start on, and `None` where no such header starts there. `word`
-/// says that `name` holds word characters alone.
-pub(super) fn header_end(source: &str, tail: &str, name: &str, word: bool) -> Option<usize> {
-    header_behind(source, tail, tail, name, word)
-}
-
-/// `header_behind` gives [`header_end`]'s answer where the run of attributes is read from `mask`
-/// and the header behind the run from `tail`: both stand for `source` from one line start on,
-/// and `mask` is its masked code, so a bracket in a literal or a comment of an attribute closes
-/// nothing.
-pub(super) fn header_behind(
-    source: &str,
-    tail: &str,
-    mask: &str,
-    name: &str,
-    word: bool,
-) -> Option<usize> {
-    let run = run_end(mask);
-    let end = if word {
-        NAMED
-            .captures(&tail[run..])
-            .and_then(|c| c.get(1))
-            .filter(|m| m.as_str() == name)
-            .map(|m| m.end())
-    } else {
-        literal_end(&source[run..], &tail[run..], name)
-    };
-    end.map(|end| run + end)
-}
-
-pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
-    headers(source, code, name)
-        .into_iter()
-        .filter_map(|header| {
-            let open = header.end + code[header.end..].find('{')?;
-            Some(header.start..closing(code, open)?)
-        })
-        .collect()
-}
-
-pub(super) fn direct_items<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
-    let code = rust_text::code(source);
-    let modules = inline_spans(&code);
-    let spans = coded_spans(source, &code, &modules, name).into_iter();
-    spans.map(|span| &source[span]).collect()
-}
-
-/// The span in `source` of each `fn` item named `name` that stands outside every span of
-/// `modules`, the closed inline modules of `code`, the masked code of `source`.
-pub(super) fn coded_spans(
-    source: &str,
-    code: &str,
-    modules: &[Range<usize>],
-    name: &str,
-) -> Vec<Range<usize>> {
-    let mut outside = outside(modules);
-    fn_spans(source, code, name)
-        .into_iter()
-        .filter(|span| outside(span.start))
-        .collect()
 }
 
 /// Call the predicate with offsets in nondecreasing order. It holds for an offset outside
@@ -298,7 +166,7 @@ fn feed(bytes: &[u8], mut at: usize) -> Option<usize> {
 
 /// The offset in `mask`, the masked code of an item from the first line of the run of
 /// attributes a reader from one root owns, of the line that opens the run of one-line
-/// attributes directly ahead of the header, as [`attributes`] reads a run. An attribute over
+/// attributes directly ahead of the header, as [`attribute_run`] reads a run. An attribute over
 /// several lines, an attribute with a token or blanks behind its closing bracket and a blank
 /// line each stand ahead of that line.
 pub(super) fn one_line_start(mask: &str) -> usize {
@@ -310,11 +178,12 @@ pub(super) fn one_line_start(mask: &str) -> usize {
             let Some(line) = mask[open..].find('\n') else {
                 return start;
             };
-            if bytes[open + line - 1] == b']' {
+            let close = balancing(bytes, open);
+            if close == Some(open + line - 1) {
                 at = open + line + 1;
                 continue;
             }
-            let behind = balancing(bytes, open).and_then(|close| {
+            let behind = close.and_then(|close| {
                 let rest = mask[close..].find('\n')?;
                 Some(close + rest + 1)
             });
@@ -362,15 +231,16 @@ fn behind_attributes(code: &str, mut at: usize) -> usize {
 }
 
 /// `placed_run` reads the run of outer attributes that one item owns, from line start `at` in
-/// masked `code`. The run is whole where no attribute stands directly ahead of `at`, each of
+/// masked `code`. The run is whole where an item may start at `at` ([`starts_item`]), each of
 /// its attributes opens with `#[` behind spaces and tabs and runs to its matching `]`, and
 /// [`feed`] matches behind that bracket, so an attribute may span lines and ends its last
 /// line. A line that [`feed`] matches from its start belongs to the run. Every other run is
-/// [`Run::Unread`]: one whose head stands ahead of `at`, one with an attribute that never
+/// [`Run::Unread`]: one whose head stands ahead of `at`, behind an attribute or a qualifier
+/// there, one with an attribute that never
 /// closes, and one with a token behind an attribute's closing bracket on its line.
 fn placed_run(code: &str, mut at: usize) -> Run {
     let bytes = code.as_bytes();
-    if attributed(&code[..at]) {
+    if !starts_item(&code[..at]) {
         return Run::Unread(behind_attributes(code, at));
     }
     let mut test = false;
@@ -397,7 +267,11 @@ fn placed_run(code: &str, mut at: usize) -> Run {
 /// and tabs, and returns the end of its name and the spelling [`listed_name`] gives the
 /// name's token in `source`: the one name [`lists`] accepts that token for, or `None` for a
 /// token it accepts under no name.
-fn placed_header(source: &str, code: &str, at: usize) -> Option<(usize, Option<String>)> {
+pub(super) fn placed_header(
+    source: &str,
+    code: &str,
+    at: usize,
+) -> Option<(usize, Option<String>)> {
     let word = at + LITERAL.find(code.get(at..)?)?.end();
     let (raw, written) = identifier(source.get(word..)?)?;
     let end = word + 2 * usize::from(raw) + written.len();
@@ -549,6 +423,47 @@ pub(super) fn placed_items(
     Some(items)
 }
 
+/// Whether the run of attributes that opens `item`, the masked code of a [`Placed`] item, holds
+/// another attribute than `cfg`. One of these can make the function a test where none is `#[test]`:
+/// a `cfg_attr` that holds it, another path to it or a name that an import gives it.
+pub(super) fn marked(item: &str) -> bool {
+    let mut rest = item.trim_start_matches(blanks);
+    while rest.starts_with("#[cfg(") {
+        let Some(close) = balancing(rest.as_bytes(), 0) else {
+            return true;
+        };
+        rest = rest[close + 1..].trim_start_matches(blanks);
+    }
+    rest.starts_with("#[")
+}
+
+/// The count of the headers at the outer depth of `source` in which the keyword `word`, `fn` or
+/// `mod`, stands ahead of the name that libtest lists as `name`, wherever on its line and behind
+/// whatever qualifier. A raw identifier counts for its word. `code` is the masked code of `source`
+/// and `groups` its outermost delimiter groups. A count above the headers that a read of the scope
+/// takes says that one stands in a form the read does not see.
+pub(super) fn headers(
+    source: &str,
+    code: &str,
+    groups: &[Range<usize>],
+    word: &str,
+    name: &str,
+) -> usize {
+    let bare = name.strip_prefix("r#").unwrap_or(name);
+    let named = |end: usize| {
+        let behind = code[end..].trim_start_matches(blanks).len();
+        identifier(&source[code.len() - behind..])
+            .is_some_and(|(_, written)| written.nfc().eq(bare.chars()))
+    };
+    let found = code.match_indices(word).map(|(at, _)| at);
+    found
+        .filter(|&at| {
+            let end = at + word.len();
+            word_edges(code, at, end) && outermost(groups, at) && named(end)
+        })
+        .count()
+}
+
 /// Whether the brace at `open` in masked `code` opens the input of a macro's call: behind
 /// blanks, `!` stands ahead of the brace, and ahead of the `!` the last character of the
 /// name that ends the macro's path. A `!` behind anything else, as the never type behind
@@ -586,17 +501,18 @@ pub(crate) fn body_opens_inner(code: &str, named: usize) -> bool {
 /// `None` where the body holds an attribute that names `cfg` behind the run the header
 /// owns, on a statement, an expression or a nested item: what stands below such an attribute
 /// is compiled in some builds alone, the reader weighs no attribute of a body, and a text
-/// taken from the function could be one the lane's build never compiles.
+/// taken from the function could be one the lane's build never compiles. The blanks between
+/// the tokens that open an attribute are the lexer's ([`blanks`]).
 #[cfg(target_os = "linux")]
 pub(crate) fn live_text(item: &str) -> Option<String> {
     let masked = rust_text::code(item);
-    let body = run_end(&masked);
+    let body = attribute_run(&masked);
     let mut at = body;
     while let Some(found) = masked[at..].find('#') {
         let open = at + found;
-        let rest = masked[open + 1..].trim_start_matches(spaces);
+        let rest = masked[open + 1..].trim_start_matches(blanks);
         let rest = rest.strip_prefix('!').unwrap_or(rest);
-        let rest = rest.trim_start_matches(spaces);
+        let rest = rest.trim_start_matches(blanks);
         at = open + 1;
         if !rest.starts_with('[') {
             continue;

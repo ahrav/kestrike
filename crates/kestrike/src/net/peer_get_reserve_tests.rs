@@ -51,8 +51,8 @@ fn started(config: OwnerConfig, peers: usize) -> Result<(), OwnerError> {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_a, first, _net_a) = network(64, 8384, 94, [Faults::default(); 2]);
-    let (_b, second, _net_b) = network(64, 8384, 95, [Faults::default(); 2]);
+    let (_a, first, _net_a) = network(64, 8400, 94, [Faults::default(); 2]);
+    let (_b, second, _net_b) = network(64, 8400, 95, [Faults::default(); 2]);
     let mut ends = vec![first, second];
     ends.truncate(peers);
     let result = start_owner(
@@ -194,9 +194,11 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
         let census = scene.owner.peer_census(peer);
         let drained = (ended, census.active, census.draining);
 
-        let further = scene.get(0, further_at, 1);
-        scene.inject(0, &further);
-        scene.polls(2);
+        for _ in 0..2 {
+            let further = scene.get(0, further_at, 1);
+            scene.inject(0, &further);
+            scene.polls(2);
+        }
         let statuses: Vec<Status> = scene
             .sent(0)
             .iter()

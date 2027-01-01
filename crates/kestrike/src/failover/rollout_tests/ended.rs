@@ -604,6 +604,8 @@ fn a_role_changed_lineage_read_ahead_of_the_ended_exit_counts_once_the_exit_is_r
         serve(&mut world, action.shard.2, Some(Ended::RoleChanged));
         assert_eq!(read(&mut gate, &mut world), (None, 1), "{status:?}");
         world.later(1);
+        let above = action.shard.2 + 3;
+        serve_at(&mut world, above, RecoveryKind::Restart, Some(Ended::Rerun));
         let entry = waiting(&world, Some(kept(&action, status, 0)));
         leave(&mut world, entry);
         let expected = match status {

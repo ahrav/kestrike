@@ -1012,6 +1012,10 @@ fn read_or_unpublished(world: &Mixed<'_, '_, '_>) -> bool {
 /// [`Episode::healed`](super::Episode::healed) requires. `rekey-stalled` is
 /// `rekey` with the GET client's episode left unread. `failing` reads the
 /// stranger key until the owner refuses it as `Missing`.
+/// `warm-covered-entry` runs the warm-load script whose successor's load is
+/// offered an entry its coverage covers
+/// ([`covered_entry`](super::histories::warm_loads::covered_entry)), until
+/// the script completes.
 pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
     std::hint::black_box(CONTROL_MARK);
     if !super::catalog::listed(name) {
@@ -1220,14 +1224,15 @@ pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
         "control" => control,
         "deferring" => deferring,
         "uncertain" => uncertain,
+        "warm-covered-entry" => return Some(super::histories::warm_loads::covered_entry(root)),
         _ => return None,
     };
     Some((profile, plan, covered))
 }
 
 /// A settled scenario: the upload profile until its upload is read back
-/// exactly, then [`DRAIN`](super::relation::DRAIN) drain turns; under
-/// `hasty` the goal holds while a COMPLETE frame heads link 1's queue. The
+/// exactly, then [`DRAIN`](super::relation::DRAIN) drain turns.
+/// In `hasty`, the goal holds while a hit's final DATA frame is at the head of link 1's queue. The
 /// `-`-separated words after `settled` apply left to right, each to the
 /// inputs the earlier words left: the geometry words replace one another,
 /// `twice` and `invalidating` double the drain in place and `hasty` empties
@@ -1269,8 +1274,10 @@ fn settled(name: &str, root: u64) -> Option<Scenario> {
     let goal: fn(&Mixed<'_, '_, '_>) -> bool = if plan.drain == 0 {
         |world| {
             world.scene.nets[1].borrow().peek(0).is_some_and(|bytes| {
-                parse(crate::storage::Crc32c::detect(), &bytes, false)
-                    .is_ok_and(|frame| frame.header().kind == Kind::Complete)
+                parse(crate::storage::Crc32c::detect(), &bytes, false).is_ok_and(|frame| {
+                    let header = frame.header();
+                    header.kind == Kind::Data && header.index + 1 == header.count
+                })
             })
         }
     } else {
@@ -1841,23 +1848,28 @@ pub(super) fn judge_recovery(ran: &super::recovery::Ran) -> (Terminal, Option<Vi
     (terminal, violation)
 }
 
-/// Changes a payload byte of the record the owner binds under key `name`
-/// on the device, once it binds one; returns whether it did.
-pub(super) fn change_published(scene: &super::Scene<'_, '_>, name: u8) -> bool {
-    let Some(range) = bound_media(scene, name) else {
+/// Changes a payload byte of the record the owner of `media` binds under
+/// key `name` on the device `control` reads, once it binds one; returns
+/// whether it did.
+pub(super) fn change_published(
+    media: &crate::net::observe::Media<'_>,
+    control: &crate::storage::owner_fixture::SimControl,
+    name: u8,
+) -> bool {
+    let Some(range) = bound_media(media, name) else {
         return false;
     };
-    flip_payload(&scene.control, range);
+    flip_payload(control, range);
     true
 }
 
-/// The device byte range of the record the owner binds under key `name`.
+/// The device byte range of the record the owner of `media` binds under
+/// key `name`.
 pub(super) fn bound_media(
-    scene: &super::Scene<'_, '_>,
+    media: &crate::net::observe::Media<'_>,
     name: u8,
 ) -> Option<std::ops::Range<usize>> {
     let (mut bindings, mut facts, mut buffer) = (Vec::new(), Vec::new(), Vec::new());
-    let media = scene.media();
     let storage = media.storage();
     if storage.bindings_into(&mut bindings).is_err() || storage.slot_facts_into(&mut facts).is_err()
     {

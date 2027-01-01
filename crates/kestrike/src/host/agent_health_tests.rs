@@ -1,13 +1,14 @@
 use super::tests::{
-    OWN, agent, agent_reporting_each, directory, fired, nominated, placement, planted, reader_key,
-    record, status,
+    OWN, agent, agent_reporting_each, beat_to, directory, fired, nominated, placement, planted,
+    reader_key, record, status,
 };
 use super::{Agent, HostSample, Inputs, RESTART_GRACE_US, STALE_US, Synced};
 use crate::failover::detect::host::WatchRefusal;
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{
-    Ended, Gauge, Members, Metadata, Phase, Reader, RecordedRole, VolumeEntry, Withdrawal,
+    Ended, Gauge, Health, HostState, Members, Metadata, Phase, Reader, RecordedRole, VolumeEntry,
+    Withdrawal,
 };
 use crate::failover::serving::State;
 use crate::host::link::{Incarnation, Status, StatusCell};
@@ -15,6 +16,7 @@ use crate::host::supervise::{
     BACKOFF_CAP_US, BACKOFF_US, Core, Event, Output, PUBLISH_TRIES, Policy, Terms, Unpublished,
 };
 use crate::host::time_namespace::Source;
+use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
 const S: u64 = 1_000_000;
 const GRACE: u64 = 60 * S;
@@ -1195,6 +1197,16 @@ fn sealed(
     records: Option<&[ShardRecord]>,
     statuses: &[Status],
 ) -> (Vec<VolumeEntry>, Members) {
+    let (entries, host) = sealed_with_host(agent, now, records, statuses);
+    (entries, host.producer_missing)
+}
+
+fn sealed_with_host(
+    agent: &mut Agent,
+    now: u64,
+    records: Option<&[ShardRecord]>,
+    statuses: &[Status],
+) -> (Vec<VolumeEntry>, HostState) {
     let placement = placement();
     let listed = directory(1, &placement);
     let sync = records.map(|records| Synced {
@@ -1211,7 +1223,7 @@ fn sealed(
     let report = out.report.expect("a report is due");
     let mut reader = Reader::default();
     let read = reader.accept(&report, reader_key).unwrap();
-    (read.entries.clone(), read.host.producer_missing)
+    (read.entries.clone(), read.host)
 }
 
 fn short(phase: Phase, ended: Ended) -> VolumeEntry {
@@ -1375,6 +1387,150 @@ fn a_suspended_end_behind_a_start_that_declared_leaves_the_bit_false_until_a_sta
     let serving = start(3, Phase::Serving, Some(Ended::Held));
     turn(&mut agent, 20 * S, None, &[serving]);
     assert!(agent.healthy(20 * S), "a start that serves ends it");
+}
+
+fn of_another(entry: VolumeEntry) -> [(&'static str, VolumeEntry); 3] {
+    let (generation, epoch) = (
+        ShardGeneration::new(3).unwrap(),
+        ActivatedEpoch::new(2).unwrap(),
+    );
+    [
+        (
+            "another volume's",
+            VolumeEntry {
+                volume: VolumeId::new("vol-0f").unwrap(),
+                ..entry
+            },
+        ),
+        (
+            "another shard's",
+            VolumeEntry {
+                shard: Shard::new(7).unwrap(),
+                ..entry
+            },
+        ),
+        (
+            "another tenure's",
+            VolumeEntry {
+                tenure: Some((generation, epoch)),
+                ..entry
+            },
+        ),
+    ]
+}
+
+fn holds_under_a_suspend() -> [(&'static str, Status, Status); 3] {
+    let starting = start(1, Phase::Starting, Some(Ended::Rerun));
+    let serving = start(1, Phase::Serving, Some(Ended::Held));
+    let ended = held_short(Some(Withdrawal::Suspend));
+    let held = Status {
+        phase: Phase::Held,
+        ended: None,
+        ..ended
+    };
+    let withdrawn = Status {
+        phase: Phase::Withdrawn,
+        entry: ended.entry.map(|entry| VolumeEntry {
+            tenure: serving.tenure,
+            ..entry
+        }),
+        ..serving
+    };
+    [
+        ("the phase held", starting, held),
+        ("an end held short of service", starting, ended),
+        ("a tenure withdrawn behind a held start", serving, withdrawn),
+    ]
+}
+
+#[test]
+fn a_held_status_with_an_entry_of_another_that_names_a_suspend_counts_as_held() {
+    let healthy = (true, Some(Health::Healthy));
+    let unhealthy = (false, Some(Health::Unhealthy));
+    let (mut read, mut wanted) = (Vec::new(), Vec::new());
+    for (form, first, status) in holds_under_a_suspend() {
+        let mut take = |whose: &'static str, entry: Option<VolumeEntry>, bit| {
+            let mut agent = agent();
+            sealed(&mut agent, 0, Some(&named()), &[first]);
+            assert!(agent.healthy(0), "{form}: premise");
+            let status = Status { entry, ..status };
+            let (_, host) = sealed_with_host(&mut agent, 10 * S, None, &[status]);
+            read.push((form, whose, (agent.healthy(10 * S), host.health)));
+            wanted.push((form, whose, bit));
+        };
+        take("its own", status.entry, healthy);
+        take("none", None, unhealthy);
+        for (whose, entry) in of_another(status.entry.unwrap()) {
+            take(whose, Some(entry), unhealthy);
+        }
+    }
+    assert_eq!(read, wanted);
+}
+
+#[test]
+fn a_held_status_with_an_entry_of_another_that_names_a_suspend_ends_the_heartbeat_s_kept_report() {
+    let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
+    let serving = start(1, Phase::Serving, Some(Ended::Rerun));
+    let suspended = held_short(Some(Withdrawal::Suspend));
+    let listed = |entry: Option<VolumeEntry>| {
+        let mut agent = agent();
+        let first = [serving, status(2, Phase::Serving)];
+        turn(&mut agent, 0, Some(&records), &first);
+        let held = Status { entry, ..suspended };
+        let turns = [
+            (10 * S, vec![status(2, Phase::Held), held]),
+            (11 * S, vec![suspended]),
+        ];
+        turns.map(|(now, statuses)| {
+            let inputs = Inputs {
+                statuses: &statuses,
+                clock: clock(now),
+                ..Inputs::NONE
+            };
+            let (header, entries) = beat_to(&agent.turn(now, inputs), 11);
+            assert!(!header.healthy, "premise: shard 2 holds");
+            let tenure = |entry: &crate::failover::detect::beat::Entry| {
+                (entry.shard, (entry.generation, entry.epoch))
+            };
+            entries.iter().map(tenure).collect::<Vec<_>>()
+        })
+    };
+    let kept = vec![(serving.shard, serving.tenure.unwrap())];
+    assert_eq!(
+        listed(suspended.entry),
+        [kept.clone(), kept],
+        "its own entry"
+    );
+    assert_eq!(listed(None), [vec![], vec![]], "no entry");
+    let read =
+        of_another(suspended.entry.unwrap()).map(|(whose, entry)| (whose, listed(Some(entry))));
+    let ended = |whose| (whose, [vec![], vec![]]);
+    let wanted = ["another volume's", "another shard's", "another tenure's"].map(ended);
+    assert_eq!(read, wanted);
+}
+
+#[test]
+fn a_serving_status_ends_a_declared_hold_whatever_an_entry_of_another_says_of_a_suspend() {
+    let serving = start(2, Phase::Serving, Some(Ended::Held));
+    let entry = VolumeEntry {
+        tenure: serving.tenure,
+        ..held_short(Some(Withdrawal::Suspend)).entry.unwrap()
+    };
+    let read = of_another(entry).map(|(whose, entry)| {
+        let mut agent = agent();
+        let declared = start(2, Phase::Starting, Some(Ended::Held));
+        turn(&mut agent, 0, Some(&named()), &[declared]);
+        assert!(!agent.healthy(0), "premise: the start declares");
+        let status = Status {
+            entry: Some(entry),
+            ..serving
+        };
+        turn(&mut agent, 10 * S, None, &[status]);
+        (whose, agent.healthy(10 * S))
+    });
+    let healthy = |whose| (whose, true);
+    let wanted = ["another volume's", "another shard's", "another tenure's"].map(healthy);
+    assert_eq!(read, wanted);
 }
 
 const PERIOD: u64 = 10 * S;

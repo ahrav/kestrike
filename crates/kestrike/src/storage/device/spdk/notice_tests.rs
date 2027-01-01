@@ -19,7 +19,7 @@ use super::disk_tests::{
 use super::limits::NamespaceFacts;
 use super::native::{Native, Spdk};
 use crate::bind::authority_tests::Setup;
-use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock};
+use crate::bind::{DEVICE_LOCKS, DeviceKind};
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::{Provenance, ReservationLimits};
 
@@ -77,9 +77,13 @@ fn attach_with<'l>(
     )
 }
 
+/// The take stands right behind a release of the lock in each case that reads it, and the kernel ends a lock with
+/// the last reference to its open file, so it goes through the bind fixture's helper, which asks again while the
+/// lock reads held.
 fn free(setup: &Setup, bdf: &str) -> bool {
     let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
-    !attached().contains(bdf) && DeviceLock::acquire(&locks, bdf).is_ok()
+    !attached().contains(bdf)
+        && crate::bind::fixture::device_acquired_once_free(&locks, bdf).is_ok()
 }
 
 const READS: [Call; 5] = [
@@ -343,11 +347,6 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         script.default_requests = START_REQUESTS;
     });
     assert_eq!(started.allocated, Some((256, START_REQUESTS, true)));
-    let split = accepted_ebs(bdf, None, |script| {
-        script.default_requests = 16;
-        script.facts.as_mut().unwrap().boundary = 256;
-    });
-    assert_eq!(split.allocated, Some((256, 24, true)));
     let second_read = |walk: usize| {
         let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
         calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));

@@ -56,7 +56,7 @@ fn the_owner_s_complete_and_its_miss_are_not_censored() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 5, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 5, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,

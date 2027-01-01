@@ -11,30 +11,57 @@
 # name with other contents fails the run, and an output no record names is
 # removed.
 # Usage: crates/spdk-sys/regenerate.sh
-# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and
+# Requires bindgen-cli 0.73.2, clang 15.0.7 (libclang), rustfmt 1.10.0 and rustc, and GCC as the
+# `cc` that PATH names, whose form of a listing alone native/header-digest.sh reads. It
 # reads the install through SPDK_PKG_CONFIG_PATH (default
-# /usr/local/lib/pkgconfig). To check that the checked-in files are current:
+# /usr/local/lib/pkgconfig). It asks pkg-config through the word `answer` of the
+# tool `native-install`, which scripts/tool.sh starts, so it needs `rustup` with
+# the pinned stable toolchain. To check that the checked-in files are current:
 #   crates/spdk-sys/regenerate.sh && git diff --exit-code -- crates/spdk-sys
+# The script writes a record without the lineage lines of a controlled build. For a
+# record that held them the check shows their removal, and `native/install.sh record
+# PREFIX` over that install writes them again. Over an install at another include root
+# than the record's, the record's target line differs as well, and so does its header
+# digest where the headers' names below the root or their bytes differ, as where the
+# installed headers hold their prefix.
 # `regenerate.sh` requires `flock` from util-linux.
 # Each output's bindings record the generator digest of this script and of the
 # native files listed in native/generator-digest.sh. After a change to any of
 # them, run this script on a host of each install in src/generated/installs.
 set -euo pipefail
-# For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
-# checkout, and Bash prints the directory it takes there.
-unset CDPATH
-# A GLOBIGNORE that the caller's BASH_ENV file set removes each matching name from the globs over the install
-# records and the outputs.
-unset GLOBIGNORE
+# A noninteractive Bash runs the file BASH_ENV names in this script's own shell, ahead of the script's first
+# command. A name reference that the file left on a name this script assigns or unsets turns the assignment or
+# the unset to the name it points at: under `declare -n roots=core` the count of the include root's flags lands
+# in `core`, and the script writes a second record under that name; under `declare -n IFS=SPDK_PKG_CONFIG_PATH`
+# an `unset IFS` drops the metadata path the caller asked over. The script therefore clears each name it
+# assigns or unsets, ahead of its first use: `unset -n` clears a reference itself, and `unset -v` a variable
+# with its value and its attributes, so each starts as a plain variable. The names stand in the positional
+# parameters, which carry no attribute, and the script ends with a line that names a name that does not unset,
+# as a read-only one. TMPDIR is not among them: the script reads the caller's value of it, and a reference or an
+# attribute the file left on it is the caller's to answer for. Four groups of them are cleared for the value the
+# caller's file or environment gave them:
+# - CDPATH. For a relative `cd` operand whose first component is neither `.` nor `..`, it can direct Bash to
+#   another checkout, and Bash prints the directory it takes there.
+# - GLOBIGNORE. It removes each matching name from the globs over the install records and the outputs.
+# - IFS. It parts the flags of a record's target line by its first byte where the script joins them, and by
+#   nothing where it is empty. Unset, Bash joins them by single spaces.
+# - CPATH, C_INCLUDE_PATH, CPLUS_INCLUDE_PATH and OBJC_INCLUDE_PATH can change which headers clang and bindgen
+#   read; CCC_OVERRIDE_OPTIONS and BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads
+#   BINDGEN_EXTRA_CLANG_ARGS_<target> for the target that TARGET names, hyphens included, and Bash holds no
+#   variable of a hyphenated name to unset, so the script unsets TARGET.
+set -- CDPATH GLOBIGNORE IFS CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS \
+  "${!BINDGEN_EXTRA_CLANG_ARGS@}" TARGET pc_path asked target answer cflags core includedir roots sanitizer \
+  install target_line work record out pp parse_flags flag reduced_flags skip_include source_args reduced_args \
+  digest generator functions opaque types enums vars vars_re output lock unnamed name
+while [ $# -gt 0 ]; do
+  { unset -n "$1" && unset -v "$1"; } 2>/dev/null \
+    || { echo "regenerate.sh: the name $1 does not unset, so the script cannot hold it as a plain variable" >&2; exit 1; }
+  shift
+done
 shopt -u nocasematch
 # A relative TMPDIR resolves against the caller's working directory.
 [[ ${TMPDIR:-/} == /* ]] || export TMPDIR=$PWD/$TMPDIR
 cd "$(dirname "$0")"
-# Inherited include paths can change which headers clang and bindgen read; CCC_OVERRIDE_OPTIONS and
-# BINDGEN_EXTRA_CLANG_ARGS* can change compiler arguments. bindgen reads BINDGEN_EXTRA_CLANG_ARGS_<target>
-# for the target that TARGET names, hyphens included, and Bash holds no variable of a hyphenated name to
-# unset, so the script unsets TARGET.
-unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH CCC_OVERRIDE_OPTIONS "${!BINDGEN_EXTRA_CLANG_ARGS@}" TARGET
 
 require() {
   [[ $2 == "$3"* ]] || { echo "regenerate.sh: needs $1 $3, found: $2" >&2; exit 1; }
@@ -43,19 +70,38 @@ require bindgen "$(bindgen --version)" "bindgen 0.73.2"
 require clang "$(clang --version | head -1)" "clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)"
 require rustfmt "$(rustfmt --version)" "rustfmt 1.10.0"
 
-pc_path=${SPDK_PKG_CONFIG_PATH:-/usr/local/lib/pkgconfig}
-export PKG_CONFIG_PATH=$pc_path PKG_CONFIG_LIBDIR=$pc_path
+# The variable by the rule of the crate's build (build.rs): absent, it is the default; an empty value and a
+# value with an entry that is no absolute path, an empty entry among them, are refused by the variable's name.
+pc_path=${SPDK_PKG_CONFIG_PATH-/usr/local/lib/pkgconfig}
+[[ :$pc_path: != *:[!/]* ]] \
+  || { echo "regenerate.sh: SPDK_PKG_CONFIG_PATH is \`$pc_path\`; each of its entries must be an absolute path" >&2; exit 1; }
+# The script asks pkg-config through the word `answer` of the tool `native-install`, which prints the words of
+# pkg-config's answer to a query over the install's metadata, one a line. The word starts pkg-config over those
+# directories alone and holds the answer to the closed form in which the crate's build reads it: for a query
+# that fails and for an answer outside that form it prints one line that names the query and exits 1, and the
+# script ends there. A word holds no white space, so each line of the word's answer is one word of
+# pkg-config's, and the script splits no answer. Noninteractive Bash sources BASH_ENV before running the
+# launcher, so stdout from BASH_ENV would become part of a captured answer.
+asked=(command env -u BASH_ENV bash ../../scripts/tool.sh native-install answer "$pc_path")
 target=$(uname -m)-unknown-linux-gnu
-read -r -a cflags <<<"$(pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
+answer=$("${asked[@]}" --cflags libdpdk spdk_nvme spdk_env_dpdk) || exit
+mapfile -t cflags <<<"$answer"
 core=$(printf '%s\n' "${cflags[@]}" | sed -n 's/^-m\(cpu\|arch\)=//p' | head -n 1)
 [[ -n $core ]] || { echo "regenerate.sh: the install's flags name no -mcpu or -march core" >&2; exit 1; }
-includedir=$(pkg-config --variable=includedir libdpdk)
+includedir=$("${asked[@]}" --variable=includedir libdpdk) || exit
 [[ ${cflags[0]} == "-I$includedir" ]] \
   || { echo "regenerate.sh: the install's flags open with ${cflags[0]}, not its include root -I$includedir" >&2; exit 1; }
-# The -lasan rule native/select.rs (sanitizer) reads an ASan install by.
-libs=$(pkg-config --static --libs libdpdk)
+# The include root's flag stands once, as the crate's build (native/select.rs), `install.sh record` and the
+# lane hold it: each refuses an install whose flags name the root a second time. The first flag is the root's,
+# so the count is 1 or more and grep exits 0.
+roots=$(printf '%s\n' "${cflags[@]}" | grep -cxF -- "-I$includedir")
+[[ $roots -eq 1 ]] \
+  || { echo "regenerate.sh: the install's flags name its include root -I$includedir $roots times" >&2; exit 1; }
+# The -lasan rule native/select.rs (sanitizer) reads an ASan install by: the word is one of libdpdk's static
+# libraries, a whole line of the answer.
+answer=$("${asked[@]}" --static --libs libdpdk) || exit
 sanitizer=
-[[ " $libs " != *" -lasan "* ]] || sanitizer=address
+[[ $'\n'"$answer"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
 install=src/generated/installs/$target-$core${sanitizer:+-asan}
 target_line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
 # The work directory holds the two programs the script compiles and runs. The tool's word `scratch` requires

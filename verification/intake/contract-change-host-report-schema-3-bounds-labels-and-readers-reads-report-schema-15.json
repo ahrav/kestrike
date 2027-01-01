@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-report-schema-15",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers spoke of a reader of report schemas 9 to 14. The reader takes schema 15 as well, and the build still seals schema 14. A schema-15 report is a schema-14 report with nine bytes more behind other_version_statuses in the host part, the place of the count unstarted_owners, so its host part is 283 bytes and a report of 128 entries 78,571 bytes, 3,349 bytes within 81,920. The refused example is schema 16. The format table admits a build that seals schema 14 and reads to 14 and one that seals schema 15 beside this build, and refuses those two beside each other.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "A build that reads schema 15 runs in every reconciler and agent of a zone ahead of the first build that seals it. The listed case a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them holds a schema-15 report to 363 bytes and one entry of 611, to the bytes of the schema-14 report on both sides of the nine, and refuses schema 16. a_maximum_report_seals_and_accepts_at_max_len holds the longest report. landed::this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_a_build_that_reads_no_report_of_its_schema holds the three builds' format sets to each other in both orders and under both commands."
+  }
+}

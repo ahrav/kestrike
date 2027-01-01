@@ -4,6 +4,7 @@
 //! `header_bytes` depends on the payload length under the configured `chunk_len`: the fixed fields plus a chunk table of `ceil(payload_len / chunk_len) + 1` entries, an upper bound on the record-aligned windows a payload of that length can overlap.
 //! Window `k` is record bytes `[k * chunk_len, (k + 1) * chunk_len)`; chunk `i` covers the payload bytes of the `i`-th window that holds a payload byte, so every chunk lies in one window and every chunk boundary after the first lies at a multiple of `chunk_len` from the record start.
 //! Table entries past `chunk_count` are zero.
+//! A compact header holds one entry for each chunk and no spare one. Its chunks are the fewest windows, counted from the record's start, that hold the header and the payload; an empty payload has none.
 //! The record spans `ceil((header_bytes + payload_len) / IO_UNIT)` units; the tail past the last payload byte is padding.
 
 use std::ops::Range;
@@ -17,6 +18,9 @@ pub(crate) const CHUNK_TABLE: usize = FIXED as usize;
 
 /// [`arithmetic::ENTRY`] as a byte count.
 pub(crate) const CRC_BYTES: usize = ENTRY as usize;
+
+/// A compact header holds `COMPACT_TABLE` bytes before its chunk table.
+pub(crate) const COMPACT_TABLE: usize = 84;
 
 /// The end, in bytes from the record start, of the window that holds the
 /// last header byte and the first payload byte of a record whose header is
@@ -167,6 +171,37 @@ impl ValidRecordConfig {
         }
     }
 
+    /// The compact header uses [`COMPACT_TABLE`] fixed bytes plus one entry per chunk. The layout uses the fewest windows that fit the header and payload.
+    /// `compact_layout` returns `None` when the header reaches the end of window 0.
+    pub(crate) fn compact_layout(&self, metadata_len: u32, body_len: u32) -> Option<RecordLayout> {
+        let payload = u64::from(metadata_len) + u64::from(body_len);
+        let chunk_len = u64::from(self.chunk_len);
+        let header = |count: u64| COMPACT_TABLE as u64 + count * CRC_BYTES as u64;
+        let low = self.windows(payload);
+        let count = match payload {
+            0 => 0,
+            _ => low + u64::from(header(low) + payload > low * chunk_len),
+        };
+        let fits = payload == 0 || header(count) + payload <= count * chunk_len;
+        (header(count) < chunk_len && fits).then_some(RecordLayout {
+            metadata_len,
+            body_len,
+            payload_len: payload,
+            chunk_len: self.chunk_len,
+            chunk_count: count as u32,
+            header_bytes: header(count) as u32,
+            first_window: 0,
+        })
+    }
+
+    pub(crate) fn compact_payload_of(&self, record_len: u64) -> Option<u64> {
+        let count = record_len.div_ceil(u64::from(self.chunk_len));
+        let header = COMPACT_TABLE as u64 + count * CRC_BYTES as u64;
+        let payload = record_len.checked_sub(header)?;
+        let layout = self.compact_layout(0, u32::try_from(payload).ok()?)?;
+        (layout.record_len() == record_len).then_some(payload)
+    }
+
     /// The payload length of a record `record_len` bytes long, or `None` when
     /// no payload length gives that record length: [`arithmetic::payload_of`].
     pub(crate) fn payload_of(&self, record_len: u64) -> Option<u64> {
@@ -230,6 +265,10 @@ impl RecordPricer {
         names.then_some(payload)
     }
 
+    pub(crate) fn compact_payload_of(&self, record_len: u64) -> Option<u64> {
+        self.config.compact_payload_of(record_len)
+    }
+
     #[cfg(test)]
     pub(super) fn stride_inverse(&self) -> u64 {
         self.stride_inverse
@@ -264,6 +303,19 @@ impl RecordLayout {
     /// Encoded header bytes: the fixed fields and the whole chunk table; the payload starts here.
     pub fn header_bytes(&self) -> usize {
         self.header_bytes as usize
+    }
+
+    /// `compact` identifies a compact layout by header size alone.
+    pub(crate) fn compact(&self) -> bool {
+        self.header_bytes as usize == COMPACT_TABLE + CRC_BYTES * self.chunk_count as usize
+    }
+
+    #[inline]
+    pub(crate) fn chunk_table(&self) -> usize {
+        match self.compact() {
+            true => COMPACT_TABLE,
+            false => CHUNK_TABLE,
+        }
     }
 
     /// Header plus payload bytes: the record's bytes before its padding.

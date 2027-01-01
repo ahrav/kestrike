@@ -69,6 +69,9 @@ fn canonical_put(kind: Kind) -> (Header, Vec<u8>, Vec<u8>) {
         "premise: the allocation field of {kind:?} is the header bytes 72..80"
     );
     let mut datagram = out.to_vec();
+    if kind == Kind::PutData {
+        datagram.extend_from_slice(&[0; 16]);
+    }
     datagram.extend_from_slice(&body);
     (header, body, datagram)
 }

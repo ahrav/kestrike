@@ -4,8 +4,8 @@
 //!
 //! Every run builds a fetch core over a one-slot release board, hands the application fragment 0 of its
 //! request and drops the core with that lease held. A second core over the same board then admits a
-//! request, which sits on the same slot with the same handle generation (recorded as a premise), and
-//! receives its START. The runs differ in the lease that is dropped next.
+//! request, which sits on the same slot with the same handle generation (recorded as a premise).
+//! The runs differ in the lease that is dropped next.
 //!
 //! - `the_drop_of_an_earlier_cores_lease_frees_one_orphan_and_credits_nothing`: the earlier core's lease is
 //!   dropped. The second core's reserved boxes fall by one, and every frame it sends afterwards carries the
@@ -28,7 +28,7 @@
 use crate::storage::{Crc32c, EngineBudget};
 
 use super::fetch::{FetchConfig, FetchCoreError, Releases};
-use super::fetch_tests::{Fetcher, SESSION, client, deliver, start_for};
+use super::fetch_tests::{Fetcher, SESSION, client, deliver, hit_for};
 use super::frame::{Header, Kind};
 use super::requests::RequestTable;
 use super::session::{Admitted, Caps};
@@ -104,9 +104,8 @@ fn run(dropped: Dropped) -> Result<Seen, &'static str> {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .map_err(|_| "the first core admits a request")?;
     let get = sent(&mut first, 0, &mut Vec::new()).ok_or("the first core sends its GET")?;
-    let start = start_for(&get, 4 * 8192);
-    first.start(SESSION, &start, 0);
-    deliver(&mut first, &pool, crc, SESSION, &start, 0);
+    let hit = hit_for(&get, 4 * 8192);
+    deliver(&mut first, &pool, crc, SESSION, &hit, 0);
     let mut earlier = Some(
         first
             .take(old)
@@ -127,11 +126,10 @@ fn run(dropped: Dropped) -> Result<Seen, &'static str> {
         drop(second);
         return Err("the second core sends its GET");
     };
-    let start = start_for(&get, 4 * 8192);
-    second.start(NARROW, &start, 0);
+    let hit = hit_for(&get, 4 * 8192);
     let mut own = None;
     if dropped == Dropped::Own {
-        deliver(&mut second, &pool, crc, NARROW, &start, 0);
+        deliver(&mut second, &pool, crc, NARROW, &hit, 0);
         own = second.take(new);
         if own.is_none() {
             drop(second);
@@ -147,6 +145,9 @@ fn run(dropped: Dropped) -> Result<Seen, &'static str> {
         Dropped::Own => drop(own.take()),
     }
     let after_drop = second.reserved();
+    if dropped != Dropped::Own {
+        deliver(&mut second, &pool, crc, NARROW, &hit, 0);
+    }
     let mut after = Vec::new();
     sent(&mut second, 0, &mut after);
     second.tick(RETRY_US);

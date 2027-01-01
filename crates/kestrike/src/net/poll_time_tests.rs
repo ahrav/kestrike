@@ -105,7 +105,7 @@ fn four_gets() -> Observed {
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20))
         .map_err(|_| "premise: the release board fits its budget".to_owned())?;
-    let (client_end, owner_end, net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 7, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,

@@ -59,9 +59,11 @@
 //!   observations; only the first complete listing of a tick can increment an absence count or extend an error run.
 //! - LOSS-NEEDS-EVIDENCE: [`volume_health`] returns [`Health::Lost`] only after the volume shows `error` for at
 //!   least `max(loss_ticks, LOSS_TICKS_MIN)` consecutive complete observations. The run counts the volume's own
-//!   observations with a status value; [`VolumeMemory::judge`] checks the other volumes on the tick it judges. A
-//!   volume has health `None` under status `insufficient-data`, when a complete listing leaves it out, and under a
-//!   failed listing. `judge` reports the zone view incomplete while another named volume has health `None` or the
+//!   observations of state `error` under every status; [`VolumeMemory::judge`] checks the other volumes on the
+//!   tick it judges. A volume in state `error` has health `Impaired` while its run is shorter than
+//!   `max(loss_ticks, LOSS_TICKS_MIN)`. A volume in another state has health `None` under status
+//!   `insufficient-data`. Every volume has health `None` when a complete listing leaves it out and under a failed
+//!   listing. `judge` reports the zone view incomplete while another named volume has health `None` or the
 //!   tick has an incomplete listing. For an isolated loss, the caller defers its decision on an incomplete view, on a
 //!   tick with an incomplete record read, and while the shard's [`VolumeJudgement::streak`] is below [`loss_run`].
 //!   A loss beside another impaired or lost volume holds once [`VolumeJudgement::confirmed`] is set.
@@ -77,7 +79,7 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
-use crate::failover::records::{Host, Reach, VolumeId};
+use crate::failover::records::{Host, VolumeId};
 use crate::failover::report::{
     BOOTS, BootAdmission, Ended, Health as HostHealth, HostReport, Metadata, Phase, RecordedRole,
     VolumeEntry,
@@ -370,7 +372,10 @@ pub fn volume_health(
     loss_ticks: u32,
 ) -> Option<Health> {
     let condition = condition?;
-    let ok = status_ok(condition.status)?;
+    let ok = match condition.state {
+        ListedVolumeState::Error => false,
+        _ => status_ok(condition.status)?,
+    };
     Some(match condition.state {
         ListedVolumeState::Error if errors >= loss_run(loss_ticks) => Health::Lost,
         ListedVolumeState::Available | ListedVolumeState::InUse if ok => Health::Available,
@@ -1265,7 +1270,7 @@ impl VolumeMemory {
     }
 
     /// Whether `volume` has an error run above zero on tick `tick`'s complete listing. A listing counts the volume
-    /// in a run while it shows state `error` with a status value: the first complete listing of a tick adds one to
+    /// in a run while it shows state `error`, under every status: the first complete listing of a tick adds one to
     /// the run, and a later listing of that tick carries the run the listing before it held for the volume, 0 after
     /// a failed listing. A volume that first shows `error` on such a later listing has run 0 until the next tick's
     /// listing.
@@ -1305,18 +1310,32 @@ impl VolumeMemory {
         tick: u64,
     ) -> VolumeJudgement {
         let own = BTreeSet::from([volume]);
-        self.judge_each(&[(volume, own, Reach::Shared)], named, tick)[0]
+        self.judge_each(&[(volume, own)], named, tick)[0]
+    }
+
+    fn healths(&self, named: &BTreeSet<VolumeId>, tick: u64) -> BTreeMap<VolumeId, Option<Health>> {
+        (named.iter())
+            .map(|&volume| (volume, self.health(volume, tick)))
+            .collect()
+    }
+
+    pub fn unjudged(
+        &self,
+        named: &BTreeSet<VolumeId>,
+        tick: u64,
+    ) -> impl Iterator<Item = VolumeId> {
+        let missing =
+            |(volume, health): (VolumeId, Option<Health>)| health.is_none().then_some(volume);
+        self.healths(named, tick).into_iter().filter_map(missing)
     }
 
     pub fn judge_each(
         &self,
-        subjects: &[(VolumeId, BTreeSet<VolumeId>, Reach)],
+        subjects: &[(VolumeId, BTreeSet<VolumeId>)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
-        let health: BTreeMap<VolumeId, Option<Health>> = (named.iter())
-            .map(|&other| (other, self.health(other, tick)))
-            .collect();
+        let health = self.healths(named, tick);
         let count = |volumes: &mut dyn Iterator<Item = Option<Health>>| {
             volumes.fold((0, 0), |(impaired_n, missing_n), seen| {
                 let missing = usize::from(seen.is_none());
@@ -1327,22 +1346,14 @@ impl VolumeMemory {
             })
         };
         let (impaired_total, missing_total) = count(&mut health.values().copied());
-        let failed: BTreeSet<VolumeId> = (health.iter())
-            .filter(|(other, seen)| seen.is_none() && self.error_views(**other, tick) > Some(0))
-            .map(|(&other, _)| other)
-            .collect();
         let current = self.current(tick).is_some();
-        let judged = |(volume, own, reach): &(VolumeId, BTreeSet<VolumeId>, Reach)| {
-            let beside = match reach {
-                Reach::Attached => failed.difference(own).count(),
-                Reach::Shared | Reach::Instance => 0,
-            };
+        let judged = |(volume, own): &(VolumeId, BTreeSet<VolumeId>)| {
             let mut own_health = own.iter().filter_map(|other| health.get(other).copied());
             let (own_impaired, own_missing) = count(&mut own_health);
             VolumeJudgement {
                 health: self.health(*volume, tick),
-                others: impaired_total - own_impaired + beside,
-                complete: current && missing_total == own_missing + beside,
+                others: impaired_total - own_impaired,
+                complete: current && missing_total == own_missing,
                 streak: 0,
                 confirmed: false,
             }
@@ -1362,7 +1373,7 @@ fn error_run(
     condition: VolumeCondition,
     repeat: bool,
 ) -> u32 {
-    if condition.state != ListedVolumeState::Error || status_ok(condition.status).is_none() {
+    if condition.state != ListedVolumeState::Error {
         return 0;
     }
     let before = prior.get(&volume).map_or(0, |&(_, errors)| errors);

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-schema-13",
+  "kind": "contract-change",
+  "changed": "The invariant names schema 13 as the one status schema this build seals and its reader accepts, where it named 12. A sealed schema-12 status of two zones joins the statuses that refuse by schema ahead of the key lookup, the prefix past the build's schema reads 14, the reader that refuses this build's status is one of schema 12, and the recorded status steps gain the one from 12 to 13.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-codec-bounded-labelled-and-authenticated",
+    "reason": "Schema 13 is schema 12 with the label owner-ended appended to labels.gate.reason, which builds sealed under the number 12. A reader built from a schema-12 contract without the label refused such a status as Flag behind the tag; it refuses a schema-13 status by its schema. A part keeps its 648 bytes and its fields."
+  }
+}

@@ -1080,12 +1080,12 @@ fn check_turn_limits(
     }
 }
 
-/// Polls `scene`'s owner at `now`. Returns the reports before and after the
+/// Polls `owner` at `now`. Returns the reports before and after the
 /// poll, the time its next maintenance poll is due and the poll's outcome
 /// code. Maintenance that ran with more work, or was refused, tries again on
 /// the next poll; one that rests waits out its rest.
 fn poll_owner(
-    scene: &mut Scene<'_, '_>,
+    owner: &mut super::owner_tests::TestOwner<'_, '_, '_>,
     now: u64,
 ) -> (
     super::owner::OwnerReport,
@@ -1093,12 +1093,13 @@ fn poll_owner(
     u64,
     u64,
 ) {
-    let before = scene.owner.report();
-    scene.owner.poll(now);
-    let report = scene.owner.report();
+    let before = owner.report();
+    owner.poll(now);
+    owner.assert_writes_counted();
+    let report = owner.report();
     let tried = report.maintained > before.maintained
         || report.maintenance_refused > before.maintenance_refused;
-    let due = match scene.owner.maintain_rest_until_us() {
+    let due = match owner.maintain_rest_until_us() {
         Some(until) => until,
         None if tried => now,
         None => now + MAINTAIN_REST_US,
@@ -1939,7 +1940,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         if self.plan.fragmenting && due {
             ask_sweep(self.storage());
         }
-        let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
+        let (before, report, due, outcome) = poll_owner(&mut self.scene.owner, now);
         self.swallowed |= uncounted && self.scene.owner.transport().swallowed();
         self.owner_polls += 1;
         self.check_turn_limits(&before, &report);
@@ -2712,7 +2713,7 @@ impl World for Mixed<'_, '_, '_> {
         if due
             && self.planted.is_none()
             && let Some(record) = self.binding(PUT_KEY)
-            && bundle::change_published(&self.scene, PUT_KEY)
+            && bundle::change_published(&self.scene.media(), &self.scene.control, PUT_KEY)
         {
             self.planted = Some(record);
         }
@@ -3062,6 +3063,18 @@ pub(crate) fn files_holding(
         }
     }
     Ok(holding)
+}
+
+/// Whether the running test executable holds `needle`, across the edge of two
+/// blocks of its file as well.
+pub(crate) fn executable_holds(needle: &[u8]) -> std::io::Result<bool> {
+    let (mut held, mut found) = (Vec::new(), false);
+    crate::exact_child::executable_blocks(|block| {
+        held.extend_from_slice(block);
+        found |= memchr::memmem::find(&held, needle).is_some();
+        held.drain(..held.len().saturating_sub(needle.len().saturating_sub(1)));
+    })?;
+    Ok(found)
 }
 
 /// The draws a mixed run makes before its scene: the index key pair, then
@@ -3504,7 +3517,7 @@ fn mixed_run(
             extents: Extents {
                 local: world.local_media.clone(),
                 pressure: world.pressure_media.clone(),
-                upload: bundle::bound_media(&world.scene, PUT_KEY),
+                upload: bundle::bound_media(&world.scene.media(), PUT_KEY),
             },
             audit,
             boundaries: world.boundaries,
@@ -3754,8 +3767,8 @@ fn refused_frame(bytes: &[u8], toward_owner: bool) -> Option<super::frame::Frame
 fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
     use super::frame::FrameError;
     let faults = [Faults::default(); 2];
-    let (_near0, _far0, first) = super::link::network(8, 8384, 41, faults);
-    let (_near1, _far1, second) = super::link::network(8, 8384, 42, faults);
+    let (_near0, _far0, first) = super::link::network(8, 8400, 41, faults);
+    let (_near1, _far1, second) = super::link::network(8, 8400, 42, faults);
     let nets = [first, second];
     assert_eq!(
         in_flight(&nets),
@@ -3788,21 +3801,24 @@ fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
         .unwrap()
         .header();
     let (data, _) = super::frame_tests::put_frame(Kind::PutData, &base);
+    let body = [0x3C; 192 - super::datagram::HEADER_TAG_LEN];
     let data = super::frame::Header {
-        total: 192,
-        body_len: 192,
-        datagram_len: 192,
+        total: body.len() as u64,
+        body_len: body.len() as u32,
+        datagram_len: body.len() as u32,
         ..data
     };
     let mut whole = vec![0u8; 192];
     super::frame::encode(
         crate::storage::Crc32c::detect(),
         &data,
-        [&[0x3C; 192], &[]],
+        [&body, &[]],
         (&mut whole[..]).try_into().unwrap(),
     )
     .unwrap();
-    whole.extend_from_slice(&[0x3C; 192]);
+    whole.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+    whole.extend_from_slice(&body);
+    assert_eq!(whole.len(), 384);
     nets[0].borrow_mut().inject(1, &whole);
     nets[1].borrow_mut().inject(1, &[]);
     let (parsed, errors) = in_flight(&nets);
@@ -3892,7 +3908,7 @@ fn a_generated_upload_publishes_and_a_later_get_reads_its_bytes() {
 /// events in different orders.
 #[test]
 fn equal_time_events_run_in_distinct_orders_across_roots() {
-    let at_start: Vec<Vec<Candidate>> = (1..=8)
+    let at_start: Vec<Vec<Candidate>> = (1..=64)
         .map(|root| {
             let ran = mixed(&upload_profile(root), UPLOAD_PLAN, published_then_read);
             let start = ran
@@ -4901,7 +4917,8 @@ fn conservation_is_judged_after_every_turn_and_clock_move() {
 }
 
 /// With `drain = 0`, `mixed_run` reports the peer's swallowed lease after
-/// the final emission; with `drain = 400` a clock move's emission records
+/// the final emission, since the read of two fragments ends at one clock;
+/// with `drain = 400` a clock move's emission records
 /// the failure. Each `Plant::None` run finishes with `first = None`.
 #[test]
 fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
@@ -4914,6 +4931,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
             peer_owner: true,
             plant: Plant::UncountedPeer,
             drain,
+            object_len: 16_000,
             ..UPLOAD_PLAN
         };
         let chooser = profile.recorder(&sites_for(&plan));

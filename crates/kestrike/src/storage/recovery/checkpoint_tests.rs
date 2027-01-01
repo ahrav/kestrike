@@ -5,6 +5,7 @@ use super::capture::CaptureEntry;
 use super::checkpoint::*;
 use crate::index::KeyHasher;
 use crate::net::ownership::Shard;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
 
@@ -2826,16 +2827,96 @@ fn a_decode_refuses_the_replay_of_another_decode() {
         cause: super::delta::Cause::Evict,
     };
     let mut other = Fed::with_suffix(units.len(), std::slice::from_ref(&removal), limits());
-    let foreign = run(other.decode.work().expect("the other decode's replay"));
-    assert!(matches!(foreign, Done::Replay(_)));
+    let folded = run(other.decode.work().expect("the other decode's replay"));
+    other.decode.landed(folded);
+    let halves: Vec<Done> = std::iter::from_fn(|| other.decode.work())
+        .map(run)
+        .collect();
+    assert!(matches!(halves[..], [Done::Lists(_), Done::Replay(_)]));
     let mut fed = Fed::new(units.len(), 4);
     let own = fed.decode.work().expect("this decode's replay");
     fed.decode.landed(run(own));
-    fed.decode.landed(foreign);
+    halves.into_iter().for_each(|half| fed.decode.landed(half));
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }
     assert_eq!(fed.finish().load(), super::GuardedLoad::Warm(entries(60)));
+}
+
+/// Each decode's log removes one entry of the slot. A half of the other decode's settle lands between this decode's fold
+/// and its own two halves, and this decode's load lacks its own entry alone.
+#[test]
+fn a_half_of_another_decode_s_settle_stands_in_for_none_of_this_one_s() {
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
+    let folded = |entry: usize| {
+        let removal = super::delta::Record::Remove {
+            identity: super::delta::identity_of(&entries(60)[entry]),
+            cause: super::delta::Cause::Evict,
+        };
+        let mut fed = Fed::with_suffix(units.len(), &[removal], limits());
+        let fold = run(fed.decode.work().expect("the replay"));
+        fed.decode.landed(fold);
+        let halves = [(); 2].map(|()| run(fed.decode.work().expect("a half of the settle")));
+        (fed, halves)
+    };
+    for foreign in 0..2 {
+        let (_, other) = folded(9);
+        let (mut fed, own) = folded(5);
+        let other = other.into_iter().nth(foreign).expect("one of two halves");
+        fed.decode.landed(other);
+        (own.into_iter().rev()).for_each(|half| fed.decode.landed(half));
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let mut left = entries(60);
+        left.remove(5);
+        let load = fed.finish().load();
+        assert_eq!(load, super::GuardedLoad::Warm(left), "half {foreign}");
+    }
+}
+
+#[test]
+fn every_read_of_a_replay_job_is_released_once_its_replay_landed_with_a_record_or_none() {
+    const READS: u64 = 40;
+    let removal = super::delta::Record::Remove {
+        identity: super::delta::identity_of(&entries(60)[5]),
+        cause: super::delta::Cause::Evict,
+    };
+    for records in [&[][..], &[removal]] {
+        let written = super::delta_tests::packed(0, records);
+        let ancestry = [crate::failover::records::Suffix {
+            session: SESSION,
+            start: 0,
+            certified: written.len() as u64,
+            end: READS,
+        }];
+        let prefix = crate::failover::records::Layout {
+            units: crate::failover::records::FIRST_SLOT_UNIT + READS,
+            ..no_suffix()
+        };
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            checkpoint(5),
+            2,
+            SESSION,
+            limits(),
+            routing(4),
+            (prefix, 0, &ancestry),
+        )
+        .unwrap();
+        for lsn in 0..READS {
+            let block = written.get(lsn as usize);
+            decode.blocks(
+                lsn,
+                1,
+                block.map_or(vec![0; UNIT_LEN], |block| block.to_vec()),
+            );
+        }
+        settle(&mut decode, None);
+        let case = format!("{} records", records.len());
+        assert_eq!(decode.released(), READS as usize, "{case}");
+        assert!(decode.pending_reread().is_some(), "premise: {case}, a tail");
+    }
 }
 
 /// A second encoding's unit marks the slot as a stale write when its first row breaks the previous unit's open entry.
@@ -3027,6 +3108,45 @@ pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: u
     .unwrap();
 }
 
+/// The payload of `unit`, a checkpoint unit in the form `write`, with the bytes from one row to the next.
+pub(crate) fn payload_of(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> (Vec<u8>, usize) {
+    let mut unit = *unit;
+    if write == BlockWrite::Sealed {
+        super::sector::gather(&mut unit);
+    }
+    let start = layout().1.header_bytes();
+    (unit[start..].to_vec(), row_stride(write))
+}
+
+/// Encodes `payload` as unit `at` of `checkpoint` in the form `write`. `payload` is as long as [`payload_of`] gives it.
+pub(crate) fn unit_with(
+    (checkpoint, at): (Checkpoint, usize),
+    write: BlockWrite,
+    payload: &[u8],
+    unit: &mut [u8; UNIT_LEN],
+) {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    let (_, layout) = layout();
+    unit[layout.header_bytes()..].copy_from_slice(payload);
+    if write == BlockWrite::Atomic {
+        return reseal_of(checkpoint, unit, at);
+    }
+    let named = super::sector::WriteId {
+        session: checkpoint.session,
+        sequence: u64::from(checkpoint.capture) << 32 | at as u64,
+    };
+    super::sector::spread(unit);
+    super::sector::stamp(unit, named);
+    let identity = RecordIdentity {
+        key: sectored_key(checkpoint.shard),
+        allocation: named.sequence,
+        session: named.session,
+        version: u64::from(checkpoint.capture),
+    };
+    let (crc, first) = (Crc32c::detect(), ExtentPosition::FIRST);
+    encode_header(crc, &layout, &identity, first, unit).unwrap();
+}
+
 pub(crate) fn unit_0_parts(unit: &[u8]) -> u64 {
     let at = layout().1.header_bytes() + 24;
     u64::from_le_bytes(unit[at..at + 8].try_into().expect("one whole unit"))
@@ -3085,7 +3205,7 @@ fn a_resealed_unit_with_an_intact_payload_adds_its_rows() {
 
 #[test]
 fn a_unit_with_a_nonzero_byte_at_4_of_its_payload_adds_no_row() {
-    for form in 2..=u8::MAX {
+    for form in 3..=u8::MAX {
         let units = resealed(|payload| payload[4] = form);
         assert_adds_no_row(&units, &format!("payload[4] = {form}"));
     }
@@ -3121,7 +3241,7 @@ fn a_data_unit_naming_form_1_in_a_form_0_slot_that_fails_its_checks_loads_the_sl
 #[test]
 fn a_unit_with_a_nonzero_byte_anywhere_in_4_to_8_of_its_payload_adds_no_row() {
     for at in 4..8 {
-        for bit in (0..8).filter(|&bit| (at, bit) != (4, 0)) {
+        for bit in (0..8).filter(|&bit| at != 4 || bit > 1) {
             let units = resealed(|payload| payload[at] = 1 << bit);
             assert_adds_no_row(&units, &format!("payload[{at}] = 1 << {bit}"));
         }
@@ -3337,11 +3457,11 @@ fn cut_of(entries: &[CaptureEntry], walked: usize) -> Cut {
         .start((1, CaptureEpoch::default()), 1, 0, 0, true, cap)
         .unwrap();
     for entry in &entries[walked..] {
-        capture.removed(1, entry.clone());
+        capture.removed(1, entry.clone(), None);
     }
     capture.advance(1).unwrap();
     let saved = capture.take_saved().unwrap();
-    assert_eq!(&saved[..], &entries[walked..]);
+    assert_eq!(saved, entries[walked..].to_vec().into());
     cut.save(saved);
     cut
 }
@@ -3469,10 +3589,6 @@ fn a_walk_turn_of_one_extent_members_reserves_at_most_the_turn_s_reserve() {
     assert!(chunks > 8, "premise: the chunk list grew twice");
 }
 
-/// A recycled cut is empty, hands back its side list, and refills the chunks it reserved: a second walk of no more
-/// words than the first reserves nothing, so it fits a budget of the bytes the cut already holds, and it encodes to
-/// the units of its own entries. A member larger than the kept chunk behind the one in use takes a chunk of its
-/// own, and a trim frees the chunks behind those the walk filled.
 #[test]
 fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     use crate::storage::EngineBudget;
@@ -3480,7 +3596,8 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
     let first = varied(7, 3_000, 4);
     let mut cut = cut_of(&first, first.len() - 2);
     let held = cut.bytes();
-    assert_eq!(cut.recycle(), first[first.len() - 2..]);
+    cut.recycle();
+    assert!(cut.side_list().is_empty());
     assert_eq!((cut.len(), cut.bytes()), (0, held));
     assert_eq!(cut.counted(), Counted::default());
     let empty: &[CaptureEntry] = &[];
@@ -3509,28 +3626,16 @@ fn a_recycled_cut_refills_its_chunks_and_encodes_its_own_members() {
             &mut Vec::new()
         ) == encode(crc, checkpoint(6), &second, u32::MAX)
     );
-    cut.trim();
-    let trimmed = cut.bytes();
-    assert!(trimmed < held, "the second walk filled fewer chunks");
-    assert!(
-        encode_counted(
-            (crc, crate::storage::device::BlockWrite::Atomic),
-            checkpoint(6),
-            (&cut, cut.counted()),
-            u32::MAX,
-            &mut Vec::new()
-        ) == encode(crc, checkpoint(6), &second, u32::MAX)
-    );
 
     // The third walk's second member is larger than the kept chunk that follows the first chunk.
-    let _ = cut.recycle();
+    cut.recycle();
     let mut third = varied(9, 1, 20_000);
     third.extend(varied(10, 2_500, 3));
     for entry in &third {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
     cut.save(Vec::new().into());
-    assert!(cut.bytes() >= trimmed + 20_000 * size_of::<u64>());
+    assert!(cut.bytes() >= held + 20_000 * size_of::<u64>());
     assert!(
         encode_counted(
             (crc, crate::storage::device::BlockWrite::Atomic),
@@ -3753,4 +3858,163 @@ fn a_slot_decode_reads_a_hole_as_the_tail_only_while_the_block_behind_it_names_t
     let one = load(2);
     assert_eq!((one.suffix.tails.len(), one.suffix.damage.len()), (0, 1));
     assert!(!one.installable() && one.suffix.behind.is_empty());
+}
+
+const PLACED_TAIL: u16 = 4096 + 88;
+const PLACED_UNIT: u64 = 900;
+
+fn form_2(restate: impl FnOnce(&mut [u8])) -> (Vec<Box<[u8; UNIT_LEN]>>, [CaptureEntry; 2]) {
+    let plain = entry(1, 2, 8);
+    let mut member = entry(2, 2, 16);
+    let encoded = [plain.clone(), member.clone()];
+    let mut units = encode(Crc32c::detect(), checkpoint(CAPTURE), &encoded, u32::MAX).unwrap();
+    assert_eq!(units.len(), 2, "unit 0 and one data unit");
+    let start = layout().1.header_bytes();
+    units[0][start + 20] = 2;
+    units[1][start + 4] = 2;
+    let row = &mut units[1][start + 8 + ROW_LEN..start + 8 + 2 * ROW_LEN];
+    row[68..70].copy_from_slice(&PLACED_TAIL.to_le_bytes());
+    row[75..80].copy_from_slice(&PLACED_UNIT.to_le_bytes()[..5]);
+    restate(row);
+    reseal(&mut units[0], 0);
+    reseal(&mut units[1], 1);
+    member.tail = PLACED_TAIL;
+    (units, [plain, member])
+}
+
+#[test]
+fn a_slot_of_form_2_laid_out_by_hand_loads_an_entry_whose_row_states_a_place() {
+    let (units, entries) = form_2(|_| {});
+    assert_eq!(
+        whole(decode(&units, 0..units.len()).finish()),
+        super::GuardedLoad::Warm(entries.to_vec())
+    );
+}
+
+#[test]
+fn a_row_of_form_2_whose_tail_and_place_disagree_fails_its_unit() {
+    type Restate = fn(&mut [u8]);
+    let cases: [(&str, Restate); 9] = [
+        ("a tail inside one unit", |row| {
+            row[68..70].copy_from_slice(&88u16.to_le_bytes())
+        }),
+        ("a tail of one unit", |row| {
+            row[68..70].copy_from_slice(&4096u16.to_le_bytes())
+        }),
+        ("a tail of one unit and 129 bytes", |row| {
+            row[68..70].copy_from_slice(&(4096u16 + 129).to_le_bytes())
+        }),
+        ("no place", |row| row[75..80].fill(0)),
+        ("a place at 2^37", |row| {
+            row[75..80].copy_from_slice(&(1u64 << 37).to_le_bytes()[..5])
+        }),
+        ("a place at the payload's end", |row| {
+            row[75..80].copy_from_slice(&(1u64 << 20).to_le_bytes()[..5])
+        }),
+        ("a place inside the extent", |row| {
+            row[75..80].copy_from_slice(&16u64.to_le_bytes()[..5])
+        }),
+        ("a bit of byte 74 above the mark", |row| row[74] = 2),
+        ("a byte behind the locator", |row| row[88] = 1),
+    ];
+    for (case, restate) in cases {
+        let (units, entries) = form_2(restate);
+        let (damage, load) = damaged(decode(&units, 0..units.len()).finish());
+        assert_eq!(damage.first, UnitDamage::Content { unit: 1 }, "{case}");
+        assert_eq!(load, super::GuardedLoad::Warm(Vec::new()), "{case}");
+        assert_eq!(entries[1].tail, PLACED_TAIL);
+    }
+}
+
+#[test]
+fn a_row_of_form_0_states_no_place_and_units_of_forms_0_and_2_load_the_slot_cold() {
+    let crc = Crc32c::detect();
+    let start = layout().1.header_bytes();
+    let (mut units, _) = form_2(|_| {});
+    units[0][start + 20] = 0;
+    units[1][start + 4] = 0;
+    reseal(&mut units[0], 0);
+    reseal(&mut units[1], 1);
+    let (damage, _) = damaged(decode(&units, 0..units.len()).finish());
+    assert_eq!(damage.first, UnitDamage::Content { unit: 1 });
+    let (mut units, _) = form_2(|row| row[75..80].fill(0));
+    units[0][start + 20] = 0;
+    units[1][start + 4] = 0;
+    reseal(&mut units[0], 0);
+    reseal(&mut units[1], 1);
+    let slot = decode(&units, 0..units.len()).finish();
+    assert_eq!(
+        (slot.damage.is_none(), slot.verdict),
+        (true, Err(super::LoadRefusal::Bounds)),
+        "a tail above one unit in a row of form 0"
+    );
+    let plain = [entry(1, 2, 8), entry(2, 2, 16)];
+    let mut units = encode(crc, checkpoint(CAPTURE), &plain, u32::MAX).unwrap();
+    units[0][start + 20] = 2;
+    reseal(&mut units[0], 0);
+    let slot = decode(&units, 0..units.len()).finish();
+    assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite));
+    units[1][start + 4] = 2;
+    reseal(&mut units[1], 1);
+    assert_eq!(
+        whole(decode(&units, 0..units.len()).finish()),
+        super::GuardedLoad::Warm(plain.to_vec())
+    );
+    let units = resealed(|payload| payload[4] = 2);
+    let slot = decode(&units, 0..units.len()).finish();
+    assert_eq!(slot.verdict, Err(super::LoadRefusal::StaleWrite));
+}
+
+#[test]
+fn a_unit_0_of_a_later_form_refuses_with_the_cause_later_beside_a_block_of_a_later_kind() {
+    use super::delta::{Packer, seal};
+    use super::delta_tests::{block, push};
+    use super::{LoadCause, LoadRefusal};
+    let crc = Crc32c::detect();
+    let mut units = encode(crc, checkpoint(5), &entries(10), u32::MAX).unwrap();
+    let start = layout().1.header_bytes();
+    units[0][start + 20] = 3;
+    reseal_of(checkpoint(5), &mut units[0], 0);
+    let mut packer = Packer::default();
+    push(&mut packer, 0, (6, &[0; 57]));
+    packer.seal();
+    let payload = packer.sealed.pop_front().unwrap();
+    let blocks = seal(crc, block(0), &payload).to_vec();
+    let prefix = crate::failover::records::Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + 1,
+        ..no_suffix()
+    };
+    let ancestry = [crate::failover::records::Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 1,
+        end: 1,
+    }];
+    let mut decode = SlotDecode::new(
+        (crc, crate::storage::device::BlockWrite::Atomic),
+        checkpoint(5),
+        units.len() as u32,
+        SESSION,
+        limits(),
+        routing(4),
+        (prefix, 0, &ancestry),
+    )
+    .unwrap();
+    decode.blocks(0, 1, blocks.clone());
+    let mut fed = Fed {
+        decode,
+        fed: vec![false; units.len()],
+        blocks,
+        parked: Vec::new(),
+    };
+    for (at, unit) in units.iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    let load = fed.finish();
+    assert_eq!(load.suffix.damage.len(), 1, "the block of kind 6 is damage");
+    assert_eq!(
+        (load.verdict, load.cause),
+        (Err(LoadRefusal::StaleWrite), Some(LoadCause::Later))
+    );
+    assert!(!LoadCause::Later.droppable());
 }

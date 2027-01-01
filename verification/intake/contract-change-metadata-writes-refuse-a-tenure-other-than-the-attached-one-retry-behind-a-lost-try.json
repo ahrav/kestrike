@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-metadata-writes-refuse-a-tenure-other-than-the-attached-one-retry-behind-a-lost-try",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record metadata-writes-refuse-a-tenure-other-than-the-attached-one names the fourth of the duty's four ways to submit an open as the retry behind an open that lost a try of the capture mutex, in the next turn, where it read the retry one view period later. The duty held every open that left the log closed over a record that names a checkpoint for one view period behind its adoption (Duties::settle in crates/kestrike/src/host/duties.rs). It now reads the open's own counts of lost tries, the lost member of Done::Open: an open whose placement or whose write of the log found the capture mutex held is due from the first turn behind the one that adopts its completion, and an open that left the log closed with no lost try keeps the view period. The retry sends no store request for what the record holds: a lost placement returns ahead of the reservation's request, and a lost write of the log leaves the committed reservation, which the retry reuses. The record's refusals and its list of tests stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "metadata-writes-refuse-a-tenure-other-than-the-attached-one",
+    "reason": "host::duties::capture_tests::the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair holds the fourth open to the turn behind the adoption of the third, which lost its placement under a held capture mutex. The three cases of host::duties::tests::open_retry_tests hold a waiting PUT's publication behind three lost opens to that pace, the retries behind a lost placement and a lost write of the log to no request the record holds, and an open that left the log closed with no lost try to the view period."
+  }
+}

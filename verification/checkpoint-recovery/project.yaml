@@ -42,6 +42,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/authority_tests.rs
   - crates/kestrike/src/storage/volume/lifecycle_tests.rs
   - crates/kestrike/src/storage/volume/suffix_sim_tests.rs
+  - crates/kestrike/src/storage/volume/tick.rs
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_tests.rs
   - crates/kestrike/src/storage/writable_tests.rs
@@ -50,4 +51,4 @@ frozen_paths:
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
   - verification/checkpoint-recovery/project.yaml
-freeze: the full id of the commit of main that names the first freeze, once the first rows stand open
+freeze: driver-commit

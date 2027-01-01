@@ -37,9 +37,9 @@
 //! incumbent can never be served, so a current replacement attempt stays
 //! intact and its later publication is a vacant insert. The removal records
 //! the retirement, and its pending mark counts the extent in flight as
-//! eviction's does. The cursor rests past the candidate, wraps at the end of
-//! the table, and persists across calls, so a stopped sweep resumes where it
-//! stopped and a funded loop revisits every slot.
+//! eviction's does. The cursor wraps at the end of the table and persists
+//! across calls, so a stopped sweep resumes where it stopped and a funded
+//! loop revisits every slot.
 //!
 //! Bound. The volume keeps the least deadline, in whole seconds, among its
 //! residents as a lower
@@ -58,7 +58,7 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
@@ -78,7 +78,7 @@ use super::word::{self, ABANDONED, RESERVED, STATE, WRITE_MARKS};
 /// One expiry step's exact counts, for this call only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpiryReport {
-    /// Slots the cursor passed over.
+    /// Slots the cursor passed over and members [`scan`] read.
     pub visited: usize,
     /// Residents retained because a lease holds them.
     pub held: usize,
@@ -99,6 +99,8 @@ pub(crate) struct ExpiryReport {
     pub budget_exhausted: bool,
     /// The clock gave no sample; the stage was skipped.
     pub clock_unavailable: bool,
+    /// The sample the step judged the residents' deadlines on.
+    pub sampled: Option<u64>,
     pub at_bound: bool,
     pub pressed: bool,
 }
@@ -140,6 +142,7 @@ impl<P: Platform> Storage<P> {
             report.clock_unavailable = true;
             return Ok(report);
         };
+        report.sampled = Some(sample);
         let owed = live.sweep_owed.load(Ordering::Relaxed);
         if !expired(sample, bound) {
             if owed != 0 {
@@ -150,7 +153,9 @@ impl<P: Platform> Storage<P> {
         // An expired incumbent can never be served: no replacement check.
         let refuse_replacing = false;
         let mut next = None;
-        let framed = self.framed_step(live, refuse_replacing, budget, |tables, budget| {
+        let mut led = None;
+        let step = (refuse_replacing, report.sampled);
+        let framed = self.framed_step(live, step, budget, |tables, budget| {
             let mut most = usize::MAX;
             if let Some(marks) = marks {
                 budget
@@ -170,10 +175,32 @@ impl<P: Platform> Storage<P> {
                 return None;
             }
             let visits = funded_visits(budget, reserve).min(most);
-            let chosen = sweep(tables, live, sample, visits, &mut report, &mut next);
+            let ordered = self.write_join > 0;
+            let by_place = match ordered {
+                false => None,
+                true => self.by_place(tables, live, sample, visits, &mut report),
+            };
+            let looked = report.visited;
+            let (chosen, hand) = match by_place {
+                Some((victim, hand)) => (Some(victim), hand),
+                None => {
+                    let left = visits - looked;
+                    let left = match ordered && owed == 0 && left < live.records().len() {
+                        true => left.min(WALK),
+                        false => left,
+                    };
+                    (
+                        sweep(tables, live, sample, left, &mut report, &mut next),
+                        None,
+                    )
+                }
+            };
+            if ordered && let Some(victim) = &chosen {
+                led = Some(self.maintain.expiry_hands.led(live, victim, hand));
+            }
             pay_visits(budget, report.visited);
             if owed != 0 {
-                live.pay_sweep(owed, report.visited);
+                live.pay_sweep(owed, report.visited - looked);
             }
             chosen
         })?;
@@ -183,6 +210,11 @@ impl<P: Platform> Storage<P> {
             self.prefetch_bucket(fingerprint, true);
         }
         report.commit = framed.commit;
+        if let Some((at, member, behind)) = led {
+            let again = matches!(framed.commit, Some(Commit::History | Commit::Contended));
+            let member = if again { member } else { behind };
+            self.maintain.expiry_hands.rest(at, (member, 0));
+        }
         // A committed removal returned an index entry and ends the owed
         // pass. The fill's next `IndexFull` refusal asks for a new one.
         if owed != 0 && matches!(framed.commit, Some(Commit::Evicted { .. })) {
@@ -310,12 +342,177 @@ pub(super) fn sweep(
     }
     tables.state.cursor_expiry = cursor;
     tables.state.pass_earliest = pass_earliest;
-    report.visited = visited;
+    report.visited += visited;
     // The run passed the table's last slot exactly when it visited one and
     // began within `visited` slots of the end.
     report.wrapped = visited > 0 && start + visited >= count;
     report.budget_exhausted = candidate.is_none() && visited < count;
     candidate
+}
+
+/// A scan from one hand visits at most `HAND_REACH` queue members.
+const HAND_REACH: usize = 128;
+
+/// Lifetimes the sweep follows at once.
+const HANDS: usize = 8;
+
+const WALK: usize = 16;
+
+const NEAR: u64 = 1_000_000_000;
+
+/// The hand that names no member.
+const NO_HAND: u64 = u64::MAX;
+
+pub(super) struct Hands {
+    members: [AtomicU64; HANDS],
+    due_s: [AtomicU32; HANDS],
+}
+
+impl Hands {
+    pub(super) const fn none() -> Self {
+        Self {
+            members: [const { AtomicU64::new(NO_HAND) }; HANDS],
+            due_s: [const { AtomicU32::new(u32::MAX) }; HANDS],
+        }
+    }
+
+    fn names(&self, member: u64) -> Option<usize> {
+        (0..HANDS).find(|&at| self.members[at].load(Ordering::Relaxed) == member)
+    }
+
+    fn rest(&self, at: usize, (member, due_s): (u64, u32)) {
+        let taken = self.names(member).is_some_and(|other| other != at);
+        let (member, due_s) = match taken || member == NO_HAND {
+            true => (NO_HAND, u32::MAX),
+            false => (member, due_s),
+        };
+        self.members[at].store(member, Ordering::Relaxed);
+        self.due_s[at].store(due_s, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn keep_one(&self) {
+        (1..HANDS).for_each(|at| self.rest(at, (NO_HAND, u32::MAX)));
+    }
+
+    fn led(&self, live: &Pool, victim: &Victim, hand: Option<usize>) -> (usize, u64, u64) {
+        let member = name(victim.id.slot().0, victim.id.incarnation());
+        let due = |at: &usize| self.due_s[*at].load(Ordering::Relaxed);
+        let last = || (0..HANDS).max_by_key(due).unwrap_or(0);
+        let at = hand.or_else(|| self.names(member)).unwrap_or_else(last);
+        (at, member, behind(live, victim))
+    }
+}
+
+fn name(slot: usize, incarnation: u32) -> u64 {
+    (slot as u64) << 32 | u64::from(incarnation)
+}
+
+impl<P: Platform> Storage<P> {
+    /// `by_place` returns the candidate, if any, paired with an optional hand.
+    fn by_place(
+        &self,
+        tables: &mut Tables<'_>,
+        live: &Pool,
+        sample: u64,
+        visits: usize,
+        report: &mut ExpiryReport,
+    ) -> Option<(Victim, Option<usize>)> {
+        let tail = tables.queue().tail();
+        if let Ok(victim) = scan(tables, live, sample, (tail, visits, false), report) {
+            return Some((victim, None));
+        }
+        let hands = &self.maintain.expiry_hands;
+        for at in 0..HANDS {
+            let due_s = hands.due_s[at].load(Ordering::Relaxed);
+            let reach = (visits - report.visited).min(HAND_REACH);
+            if !expired(sample, due_s) || reach == 0 {
+                continue;
+            }
+            let member = hands.members[at].load(Ordering::Relaxed);
+            let from = hand_member(tables, live, member).unwrap_or(POLICY_NONE);
+            match scan(tables, live, sample, (from, reach, true), report) {
+                Ok(victim) => return Some((victim, Some(at))),
+                Err(soonest) => hands.rest(at, soonest),
+            }
+        }
+        None
+    }
+}
+
+/// The member `hand` names, while its slot is resident at the incarnation
+/// the hand holds and the queue links it.
+fn hand_member(tables: &mut Tables<'_>, live: &Pool, hand: u64) -> Option<u32> {
+    let (slot, incarnation) = ((hand >> 32) as usize, hand as u32);
+    let current = live.records().get(slot)?.ident.load(Ordering::Relaxed);
+    let stands = is_resident(current)
+        && word::incarnation(current) == incarnation
+        && tables.queue().is_member(slot);
+    stands.then_some(slot as u32)
+}
+
+fn behind(live: &Pool, victim: &Victim) -> u64 {
+    let records = live.records();
+    match records[victim.id.slot().0].prev() {
+        POLICY_NONE => NO_HAND,
+        newer => {
+            let current = records[newer as usize].ident.load(Ordering::Relaxed);
+            name(newer as usize, word::incarnation(current))
+        }
+    }
+}
+
+/// `scan` reads at most `visits` members from `from` toward the queue's
+/// head and passes each member `retention` keeps. The first member past
+/// them is the candidate when `sample` has reached its deadline. When its
+/// deadline lies ahead of `sample`, the scan passes it where `past_living`
+/// holds and otherwise names none.
+///
+/// The queue must link only `Resident` slots. `scan` panics under the gate
+/// if a link violates that invariant.
+fn scan(
+    tables: &mut Tables<'_>,
+    live: &Pool,
+    sample: u64,
+    (from, visits, past_living): (u32, usize, bool),
+    report: &mut ExpiryReport,
+) -> Result<Victim, (u64, u32)> {
+    let records = live.records();
+    let mut member = from;
+    let mut left = visits;
+    let mut soonest = (NO_HAND, u32::MAX);
+    while member != POLICY_NONE && left > 0 {
+        left -= 1;
+        report.visited += 1;
+        let slot = member as usize;
+        let record = &records[slot];
+        let current = record.ident.load(Ordering::Relaxed);
+        if word::state(current) != SlotState::Resident {
+            unreachable!("the queue links a slot that is not resident");
+        }
+        let newer = record.prev();
+        match retention(current) {
+            Some(Kept::Detach) => report.detached_seen += usize::from(detach(tables, slot)),
+            Some(Kept::Retain(Retained::Held)) => report.held += 1,
+            Some(Kept::Retain(Retained::Unpublished)) => report.unpublished += 1,
+            None if expired(sample, record.expires_at_s()) => {
+                prefetch_after_choice(tables, live, slot);
+                return Ok(Victim::read(live, slot, word::incarnation(current)));
+            }
+            None if past_living => {
+                let due_s = record.expires_at_s();
+                if due_s < soonest.1 {
+                    soonest = (name(slot, word::incarnation(current)), due_s);
+                }
+                if expired(sample.saturating_add(NEAR), due_s) {
+                    break;
+                }
+            }
+            None => break,
+        }
+        member = newer;
+    }
+    Err(soonest)
 }
 
 /// Asks the cache for the lines the removal of `slot` touches after the

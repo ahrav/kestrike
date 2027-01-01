@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-schema-13",
+  "kind": "contract-change",
+  "changed": "The invariant spoke of a writer of report schema 12 with link version 13. It now states schema 13 with link version 14: an entry of 611 bytes, a report of 78,562 bytes at 128 entries inside 81,920, the 38 bytes of the volume's counts and holdings and the count suffix_wide, and two tests that hold them.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The writer seals schema 13 and the link writes version 14, and the reader still takes the four schemas before it. A report of schema 13 was the refused example of the record and is now read, and schema 14 is the refused one."
+  }
+}

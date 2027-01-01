@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, script_controller};
 use super::connect::{
-    ConnectError, HELD, SCRIPTED_PARK, Unready, connect_fresh, connect_restart, hold, stop,
-    stop_table,
+    ConnectError, HELD, SCRIPTED_PARK, Unready, WAIT, connect_fresh, connect_restart, hold,
+    hold_once, stop, stop_table,
 };
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
@@ -880,7 +880,7 @@ fn failed_native_connect() {
     assert!(reservation_calls().is_empty());
     assert!(SCRIPT.with_borrow(|script| script.connected.is_some()));
     assert!(!super::disk::attached().contains(bdf));
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
 }
 
 /// A stop whose detach SPDK refuses returns its error after the proven disable and the unregistration, with the
@@ -1300,13 +1300,15 @@ fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_
     assert_eq!(kept_at, [1, 2, 3].map(|notices| notices * NOTICE.len()));
 }
 
-/// A park of the storage side whose wait the host refuses stays a park: it reaches its next wait with no
-/// unwind. A filter answers the two sleep calls and `ppoll` of this thread with `EPERM`, as a host's system call
+/// A park of the storage side whose timed wait the host refuses does not unwind: its loop reaches its next
+/// wait. A filter answers the two sleep calls and `ppoll` of this thread with `EPERM`, as a host's system call
 /// policy can, so each timed wait the park can take fails. The park's hook answers on the parked thread ahead of
-/// each wait: ahead of the first it leaves the thread's unpark token set, so a wait that falls back to
-/// `std::thread::park` returns once, and ahead of the second it ends the case by an unwind of its own. The park
-/// ends by that unwind and no other. A park that waits in the standard library's sleep panics at the refused
-/// call, and that unwind would end a process with the custody the park keeps.
+/// each wait: ahead of the first it sets the word of [`WAIT`], which returns a wait on that word once, and ahead
+/// of the second it ends the case by an unwind of its own. The park ends by that unwind and no other. A park
+/// that waits in the standard library's sleep panics at the refused call, and that unwind would end a process
+/// with the custody the park keeps. The case shows that no unwind stands between the two waits, and it shows no
+/// wait there: a park that takes no wait behind the refusal passes it as well, and the third arm of
+/// [`a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle`] shows that wait.
 #[test]
 fn a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind() {
     struct SecondWait;
@@ -1318,7 +1320,7 @@ fn a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind() {
             refuse(libc::SYS_nanosleep, libc::EPERM);
             refuse(libc::SYS_ppoll, libc::EPERM);
             HELD.set(Some(Box::new(|_: &str| {
-                std::thread::current().unpark();
+                *WAIT.0.lock().unwrap() = true;
                 HELD.set(Some(Box::new(|_: &str| {
                     std::panic::resume_unwind(Box::new(SecondWait));
                 })));
@@ -1333,6 +1335,259 @@ fn a_park_whose_wait_the_host_refuses_reaches_its_next_wait_with_no_unwind() {
                 end.is::<SecondWait>(),
                 "the park unwound ahead of its second wait: {told:?}"
             );
+        },
+    );
+}
+
+/// A park of the storage side whose every wait the host refuses begins one wait and no second: it makes no
+/// attempt at its notice behind the first. A filter answers `ppoll` and `futex` of the parking thread with
+/// `EPERM`, so the park's timed wait fails and each wait on the condition of [`WAIT`] returns at once. The park's
+/// hook counts its calls and sets itself again, so the count is the number of waits the park's loop has begun.
+/// Behind the hook's first call the case reads the thread's processor time from its `stat` until that time has
+/// risen by two clock ticks: the thread ran for that long, and the count still reads one. A park whose wait
+/// returns to its loop with the word unset begins thousands of waits in that time, each behind another notice
+/// with no wait between two.
+#[test]
+fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+
+    /// The parking thread's ID, and zero until the thread has stored it.
+    static TASK: AtomicI32 = AtomicI32::new(0);
+    /// The calls of the park's hook so far.
+    static WAITS: AtomicU32 = AtomicU32::new(0);
+
+    fn counted(_: &str) {
+        WAITS.fetch_add(1, Ordering::SeqCst);
+        HELD.set(Some(Box::new(counted)));
+    }
+
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_whose_every_wait_the_host_refuses_begins_no_second_wait",
+        DEADLINE,
+        || {
+            // The thread runs inside its park's wait until this process ends.
+            std::thread::spawn(|| {
+                refuse(libc::SYS_ppoll, libc::EPERM);
+                refuse(libc::SYS_futex, libc::EPERM);
+                HELD.set(Some(Box::new(counted)));
+                // SAFETY: `gettid` takes no argument and touches no memory of the caller.
+                TASK.store(unsafe { libc::gettid() }, Ordering::SeqCst);
+                hold("a case parked a thread whose every wait the host refuses");
+            });
+            let task = loop {
+                match TASK.load(Ordering::SeqCst) {
+                    0 => std::thread::yield_now(),
+                    task => break task,
+                }
+            };
+            let stat = std::fs::File::open(format!("/proc/self/task/{task}/stat"));
+            let stat = stat.expect("the parking thread's stat");
+            // The thread's processor time in clock ticks, in user and in kernel mode: the twelfth and the
+            // thirteenth field behind the closing parenthesis of its name.
+            let ticks = || {
+                let mut text = [0_u8; 512];
+                let read = stat.read_at(&mut text, 0).expect("the stat reads");
+                let text = std::str::from_utf8(&text[..read]).expect("the stat is text");
+                let fields = text.rsplit_once(')').expect("the name's end").1;
+                let times = fields.split_ascii_whitespace().skip(11).take(2);
+                times
+                    .map(|time| time.parse::<u64>().expect("a count of ticks"))
+                    .sum::<u64>()
+            };
+            while WAITS.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            let began = ticks();
+            while ticks() < began + 2 {
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                WAITS.load(Ordering::SeqCst),
+                1,
+                "the waits the park's loop began while its thread ran for two clock ticks"
+            );
+        },
+    );
+}
+
+/// A park leaves the bytes that the system allocator holds in use as they were, from its call to its wait, on a
+/// thread that the standard library did not spawn: so it makes no thread handle there, which would stay in use
+/// for the thread's life. `std::thread::park` asks for the calling thread's handle, which such a thread lacks
+/// until its first call that asks for one; the library then makes the handle out of the system allocator, past
+/// the global one, and a refused allocation there would end the process with the custody the park keeps.
+///
+/// In a child of the case's own, each arm starts a thread by the C library's `pthread_create`. The thread stores
+/// its ID, sets the park's hook, waits for the case's word, reads the bytes the C library's allocator holds in
+/// use, `uordblks` of `mallinfo2`, and parks. Ahead of that count the thread sets `HELD` and takes
+/// `SCRIPTED_PARK` once: the library registers a thread-local's destructor at the thread's first use of it, in
+/// a block of the C library's, and the park uses both, which a build without `cfg(test)` does not hold. The
+/// hook captures nothing, so its box holds no block; it sets a second hook, which captures nothing either, and
+/// sets a flag as its last act. Behind the flag the case reads the thread's state, from the `stat` it opened
+/// ahead of its word and into an array on its stack, until the state is `S`: nothing between the hook and the
+/// park's wait sleeps, so that state is the wait. The second hook raises a flag of its own where the park's
+/// loop begins another wait, and that flag is unset behind the `S`: the thread sleeps in the wait behind the
+/// hook, and not in the write of a later notice to a stream that takes no more. The case then reads the count
+/// again, and the two counts are equal. The case allocates nothing between them, and the harness's own thread
+/// waits by then.
+///
+/// The arms are the park of the hosted client, the park of the storage side in its timed wait, and the park of
+/// the storage side behind a timed wait that the host refuses, with `ppoll` answered `EPERM` on that thread.
+/// The first and the third reject a wait in `std::thread::park` and the second a period waited in
+/// `std::thread::park_timeout`: each makes the handle between the two counts, as a call for the handle anywhere
+/// in the park ahead of its wait does. The third rejects as well a park that takes no wait behind the refusal:
+/// its loop begins another wait at once.
+///
+/// A control runs ahead of each arm, on a thread that takes the arm's road to its park: its hook asks for
+/// `std::thread::current()`, and the count behind that call is above the count ahead of the park's call. The
+/// control fails where the count does not show the handle's block and where the road made the handle ahead of
+/// the count, so no arm passes on a count that could not have risen.
+///
+/// The case is built for glibc, whose `mallinfo2` it reads, and without the address sanitizer. Under the thread
+/// sanitizer it prints a line that opens `not run:` and returns at once. Each sanitizer's allocator stands in the C
+/// library's place, so `mallinfo2` counts none of the blocks the case compares.
+#[cfg(all(target_env = "gnu", not(kestrike_asan)))]
+#[test]
+fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle() {
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+
+    /// The roads to a park, by the number a thread is started with.
+    const ROADS: [&str; 3] = [
+        "the park of the hosted client",
+        "the park of the storage side in its timed wait",
+        "the park of the storage side behind a refused timed wait",
+    ];
+    /// The started thread's ID, and zero until the thread has stored it.
+    static TASK: AtomicI32 = AtomicI32::new(0);
+    /// The case's word to the started thread: park.
+    static WORD: AtomicBool = AtomicBool::new(false);
+    /// The count the thread read ahead of the park's call, and in a control the count its hook read behind its
+    /// call for the handle.
+    static COUNTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    /// Set as the hook's last act.
+    static HOOKED: AtomicBool = AtomicBool::new(false);
+    /// Set by the second hook of the thread that `TASK` names, where its park's loop begins another wait.
+    static AGAIN: AtomicBool = AtomicBool::new(false);
+
+    fn in_use() -> usize {
+        // SAFETY: `mallinfo2` takes no argument and reads the allocator's own counters.
+        unsafe { libc::mallinfo2() }.uordblks
+    }
+
+    /// The second hook of a started thread. A thread of an earlier arm reaches it too, behind its period, and
+    /// raises nothing.
+    fn again(_: &str) {
+        // SAFETY: `gettid` takes no argument and touches no memory of the caller.
+        if TASK.load(Ordering::SeqCst) == unsafe { libc::gettid() } {
+            AGAIN.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The start routine of a thread that the C library makes. `road` holds no address: it is twice the road's
+    /// index in `ROADS`, and one more for a control.
+    extern "C" fn parks(road: *mut libc::c_void) -> *mut libc::c_void {
+        const WHY: &str = "a case parked a thread of the C library's making";
+        let (road, control) = (road.addr() / 2, road.addr() % 2 == 1);
+        if road == 2 {
+            refuse(libc::SYS_ppoll, libc::EPERM);
+        }
+        // SAFETY: `gettid` takes no argument and touches no memory of the caller.
+        TASK.store(unsafe { libc::gettid() }, Ordering::SeqCst);
+        HELD.set(Some(if control {
+            Box::new(|_: &str| {
+                drop(std::thread::current());
+                COUNTS[1].store(in_use(), Ordering::SeqCst);
+                HELD.set(Some(Box::new(again)));
+                HOOKED.store(true, Ordering::SeqCst);
+            })
+        } else {
+            Box::new(|_: &str| {
+                HELD.set(Some(Box::new(again)));
+                HOOKED.store(true, Ordering::SeqCst);
+            })
+        }));
+        drop(SCRIPTED_PARK.take());
+        while !WORD.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        COUNTS[0].store(in_use(), Ordering::SeqCst);
+        if road == 0 { hold_once(WHY) } else { hold(WHY) }
+    }
+
+    if cfg!(kestrike_tsan) {
+        eprintln!(
+            "not run: ThreadSanitizer's allocator stands in the C library's place, so `mallinfo2` counts none of \
+             the blocks the case compares"
+        );
+        return;
+    }
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle",
+        DEADLINE,
+        || {
+            // The state of the thread whose `stat` this is: the field behind the closing parenthesis of its name.
+            let sleeps = |stat: &std::fs::File| {
+                let mut text = [0_u8; 512];
+                let read = stat.read_at(&mut text, 0).expect("the stat reads");
+                let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
+                name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
+            };
+            // The harness's own thread allocates where it begins its wait for this case and not behind it: its
+            // state reads `S` once it waits.
+            let harness = std::fs::File::open("/proc/self/stat").expect("the process's stat");
+            while !sleeps(&harness) {
+                std::thread::yield_now();
+            }
+            for (road, name) in ROADS.iter().enumerate() {
+                for control in [true, false] {
+                    TASK.store(0, Ordering::SeqCst);
+                    WORD.store(false, Ordering::SeqCst);
+                    HOOKED.store(false, Ordering::SeqCst);
+                    AGAIN.store(false, Ordering::SeqCst);
+                    let number = std::ptr::without_provenance_mut(road * 2 + usize::from(control));
+                    let mut thread = std::mem::MaybeUninit::uninit();
+                    // SAFETY: `thread` is writable storage for one thread handle, the attributes are the
+                    // defaults, and `parks` reads its argument as a number and never returns.
+                    let made = unsafe {
+                        libc::pthread_create(thread.as_mut_ptr(), std::ptr::null(), parks, number)
+                    };
+                    assert_eq!(made, 0, "premise: the thread starts");
+                    let task = loop {
+                        match TASK.load(Ordering::SeqCst) {
+                            0 => std::thread::yield_now(),
+                            task => break task,
+                        }
+                    };
+                    let stat = std::fs::File::open(format!("/proc/self/task/{task}/stat"));
+                    let stat = stat.expect("the started thread's stat");
+                    WORD.store(true, Ordering::SeqCst);
+                    while !HOOKED.load(Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    while !AGAIN.load(Ordering::SeqCst) && !sleeps(&stat) {
+                        std::thread::yield_now();
+                    }
+                    assert!(
+                        !AGAIN.load(Ordering::SeqCst),
+                        "{name}: the park's loop began another wait behind its hook and did not stay in its wait"
+                    );
+                    let ahead = COUNTS[0].load(Ordering::SeqCst);
+                    if control {
+                        let handled = COUNTS[1].load(Ordering::SeqCst);
+                        assert!(
+                            handled > ahead,
+                            "{name}, the control: the count shows no block of a handle made in the hook: {ahead} ahead of the park's call and {handled} behind the hook's call for a handle"
+                        );
+                    } else {
+                        assert_eq!(
+                            in_use(),
+                            ahead,
+                            "{name}: the bytes in use at the park's wait and ahead of its call"
+                        );
+                    }
+                }
+            }
         },
     );
 }

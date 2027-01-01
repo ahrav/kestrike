@@ -86,7 +86,48 @@
 //! again gives a difference under its true rise. The member is `null` for a file of the earlier
 //! form, whose phase lines state no counters. The record names no regime and no tenth of a
 //! phase, and neither the read-back's two lines nor the client's own counters of a phase line
-//! enter it. For a driver's file read beside the client class's sustained rate, which the
+//! enter it. For a driver's file `poll`, what the phase lines state of the thread that turns
+//! the client's poll: for each of the three phases `cpu_us`, the CPU time the thread took in
+//! the phase, the closing line's `poll_cpu_us` less the opening line's; `turns`, the count of
+//! the thread's turns in the phase, the same difference of `poll_turns`; and `longest_us`, the
+//! thread's longest turn of the phase, the closing line's `poll_longest_us`. A difference is
+//! `null` where either line states no such reading or the later is the lower, and the longest
+//! turn where the closing line states none: a reading that was not taken is never 0. Behind
+//! the three phases `poll` holds `longest_span`, one fixed word for what `longest_us` spans,
+//! `turn-call`: the call of one turn of the polling thread. The span opens at the turn's own
+//! time, which the thread reads as the turn takes the table's work, and ends at one reading
+//! of the same clock that the turn makes as its last act, behind the publication of what it
+//! decided and that publication's wakes. It leaves out the wait for the table's lock ahead of
+//! the turn's time, the recovery of the port, the look at the port with its read of the
+//! port's counts, and the wait between two turns. It is wall time in whole microseconds on
+//! the runtime's clock, so it holds time in which the system had the thread off its
+//! processor, and it is taken over each turn that the phase's two lines count between them,
+//! an idle one and one whose poll failed among them. It is no bound on the wait of a
+//! datagram. The
+//! member is `null` for a file of the earlier form, whose phase lines state no counters. For
+//! a driver's file `volume_page`, the two readings of the volume's statistics
+//! page that the file holds around its saturation span: under `open` the group of page lines
+//! directly ahead of the saturation's opening line and under `close` the one directly behind
+//! its closing line. A side that states a page holds the members of its three lines in the
+//! lines' order, `page`, `asked_us`, `returned_us`, `sequence`, `read`, `write`, `exceeded`,
+//! `page_read_latency` and `page_write_latency`; a side whose reading gave no page holds its
+//! `state` and, as `failed`, its reason; and a side the file does not hold has the state
+//! `missing` and `null` for the reason. `note` is `null` where the two sides are a pair, and
+//! otherwise `the saturation span has no attribution: ` with the first of six causes that
+//! holds: a side is missing; a side holds no page; a group stands in the other's place, which
+//! is out of order; a side's sequence is 0, which is no publication, since the page's first
+//! publication holds the sequence number 1; the close's sequence is not above the open's,
+//! which is stale; or the stamps do not run open asked, open returned, close asked, close
+//! returned, which is out of order. A `null` note says that the two readings are consistent
+//! as the file states them, and nothing in the file shows that both are of one volume, of one
+//! owner's clock or of one run of the device's driver: a client that answers asks one volume
+//! for both readings, stamps both on one clock, and answers a reading that gave none where it
+//! cannot. The
+//! stamps stand on the clock of the owner that read the page, and the record holds them to
+//! no stamp of a row. `returned_us` is the time of a reading's return, and no time at which
+//! the device refreshed its page. The record states no difference of the two pages and no
+//! queue length, and no cause refuses the file or moves a line. For a driver's file read
+//! beside the client class's sustained rate, which the
 //! command requires, `sustained_bits_per_second`, that rate as given, and `throughput`: for
 //! each of the three phases, in the file's order, the `cap` that applies to it, as `cap`
 //! derives it from that rate and the workload file, the fills' cap for the load and the hits'
@@ -108,7 +149,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::cap::Caps;
 use super::rows::{ROWS, held_share, rate, tallies};
 use super::run::{
-    Form, Run, Stage, in_flight, in_flight_most, numbered, object, risen, thousandths,
+    Form, Group, Polled, Run, Stage, in_flight, in_flight_most, numbered, object, risen,
+    thousandths,
 };
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
@@ -156,6 +198,128 @@ fn counters(run: &Run) -> String {
     });
     let phases: Option<Vec<(String, String)>> = phases.collect();
     phases.map_or("null".to_owned(), object)
+}
+
+/// The word of the record's `longest_span`, which says what a phase's `longest_us` spans: the
+/// call of one turn of the polling thread, from the turn's own time to one reading of the
+/// same clock at the call's return, behind the turn's publication. It holds no recovery of
+/// the port, no look at the port and no wait between two turns, as the module's text states.
+const LONGEST_SPAN: &str = "turn-call";
+
+/// The record's `poll` of a driver's run: for each phase the CPU time that the thread that
+/// turns the client's poll took in it, the count of that thread's turns in it and its longest
+/// turn of it, each `null` where the phase's lines state no reading for it, with
+/// [`LONGEST_SPAN`] behind the phases, and `null` for the member where the file's phase lines
+/// state no counters.
+fn poll(run: &Run) -> String {
+    let phases = run.phases.iter().map(|phase| {
+        phase.counters.as_ref()?;
+        let Polled {
+            turns: [turned, turns],
+            cpu_us: [ahead_us, behind_us],
+            longest_us,
+        } = phase.poll;
+        let stated = [
+            ("cpu_us".to_owned(), number(risen(ahead_us, behind_us))),
+            ("turns".to_owned(), number(risen(turned, turns))),
+            ("longest_us".to_owned(), number(longest_us)),
+        ];
+        Some((phase.stage.word().to_owned(), object(stated)))
+    });
+    let phases: Option<Vec<(String, String)>> = phases.collect();
+    let span = ("longest_span".to_owned(), quoted(LONGEST_SPAN));
+    phases.map_or("null".to_owned(), |phases| {
+        object(phases.into_iter().chain([span]))
+    })
+}
+
+/// The words that open the note of a saturation span whose two groups give no pair of pages.
+const NO_ATTRIBUTION: &str = "the saturation span has no attribution: ";
+
+/// The record's `volume_page` of a driver's run: under `open` and `close` the group of page
+/// lines at that place of the file, and under `note` the first cause for which the two give
+/// the saturation span no attribution, or `null` for a pair. A side is the members of a page's
+/// three lines in the lines' order, or the `state` and the reason, `failed`, of a reading that
+/// gave no page, and the state `missing` with no reason where the file holds no group there.
+fn volume_page(pages: &[Option<Group>; 2]) -> String {
+    let named = |members: &[(&str, String)]| {
+        let members = members.iter();
+        object(members.map(|(name, value)| ((*name).to_owned(), value.clone())))
+    };
+    let three = |[ops, bytes, time]: [u64; 3]| {
+        let counts = [("ops", ops), ("bytes", bytes), ("time_us", time)];
+        named(&counts.map(|(name, count)| (name, count.to_string())))
+    };
+    let bins = |bins: &[[u64; 3]]| {
+        let bins = bins.iter().map(|bin| format!("{bin:?}"));
+        format!("[{}]", bins.collect::<Vec<String>>().join(", "))
+    };
+    let side = |group: &Option<Group>| match group.as_ref().map(|group| (group.close, &group.page))
+    {
+        None => named(&[("state", quoted("missing")), ("failed", "null".to_owned())]),
+        Some((_, Err((state, reason)))) => {
+            named(&[("state", quoted(state)), ("failed", quoted(reason))])
+        }
+        Some((close, Ok(page))) => {
+            let exceeded = [
+                "volume_iops_us",
+                "volume_throughput_us",
+                "instance_iops_us",
+                "instance_throughput_us",
+            ];
+            let exceeded: Vec<(&str, String)> = exceeded
+                .into_iter()
+                .zip(page.exceeded.map(|time| time.to_string()))
+                .collect();
+            named(&[
+                ("page", quoted(if close { "close" } else { "open" })),
+                ("asked_us", page.asked_us.to_string()),
+                ("returned_us", page.returned_us.to_string()),
+                ("sequence", page.sequence.to_string()),
+                ("read", three(page.read)),
+                ("write", three(page.write)),
+                ("exceeded", named(&exceeded)),
+                ("page_read_latency", bins(&page.read_latency)),
+                ("page_write_latency", bins(&page.write_latency)),
+            ])
+        }
+    };
+    let placed = pages.each_ref().map(|group| group.as_ref());
+    let cause = match placed.map(|group| group.map(|group| (group.close, group.page.as_ref()))) {
+        [None, _] | [_, None] => Some("a side is missing"),
+        [Some((_, Err(_))), _] | [_, Some((_, Err(_)))] => Some("a side holds no page"),
+        [Some((true, _)), _] | [_, Some((false, _))] => {
+            Some("a group stands in the other's place, which is out of order")
+        }
+        [Some((_, Ok(open))), Some((_, Ok(close)))] => {
+            let stamps = [
+                open.asked_us,
+                open.returned_us,
+                close.asked_us,
+                close.returned_us,
+            ];
+            if open.sequence == 0 || close.sequence == 0 {
+                Some("a side's sequence is 0, which is no publication")
+            } else if close.sequence <= open.sequence {
+                Some("the close's sequence is not above the open's, which is stale")
+            } else if !stamps.is_sorted() {
+                Some(
+                    "on the owner's clock the stamps do not run open asked, open returned, \
+                     close asked, close returned, which is out of order",
+                )
+            } else {
+                None
+            }
+        }
+    };
+    let note = cause.map_or("null".to_owned(), |cause| {
+        quoted(&format!("{NO_ATTRIBUTION}{cause}"))
+    });
+    named(&[
+        ("open", side(&pages[0])),
+        ("close", side(&pages[1])),
+        ("note", note),
+    ])
 }
 
 /// The count and the quantiles of `latencies`, in microseconds.
@@ -312,6 +476,7 @@ pub(super) fn text(
         Form::Driven {
             debug_assertions,
             caller,
+            pages,
             ..
         } => {
             members.push(("in_flight_most".to_owned(), by_stage(&most)));
@@ -320,6 +485,8 @@ pub(super) fn text(
             let built = debug_assertions.to_string();
             members.push(("debug_assertions".to_owned(), built));
             members.push(("counters".to_owned(), counters(run)));
+            members.push(("poll".to_owned(), poll(run)));
+            members.push(("volume_page".to_owned(), volume_page(pages)));
             if let Some((bits, caps)) = wire {
                 members.push(("sustained_bits_per_second".to_owned(), bits.to_string()));
                 let rows = [

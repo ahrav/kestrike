@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reconciler-status-built-from-the-survey-and-authority-free-a-counted-stale-pair-stays-through-its-host-s-silence",
+  "kind": "contract-change",
+  "changed": "One clause of reconciler-status-built-from-the-survey-and-authority-free is added behind the sentence on a predecessor's last serving report. It reads: a counted stale entry keeps its count and its dwell on each tick that holds its host's report past the fresh window while the loop's verdict on that host reads other than lost, on a shard the tick reads and on one it leaves unread, continues that dwell when the report returns with the claim, and leaves with a verdict of lost, with a fresh report that no longer holds the claim, or with a directory that leaves the host out, while a claim whose reports stop inside its first fresh window counts nothing. Before the change the entry left the count with its host's last fresh report, so the page stale-serving ended while the process could still serve. When an entry begins to count, what makes it stale, the row's threshold and its guard are as before. Cases, of failover::report::status: a_stale_claim_whose_reports_stop_inside_its_first_fresh_window_counts_nothing, a_counted_stale_claim_keeps_its_count_while_its_host_is_silent_and_short_of_lost, a_counted_stale_claim_continues_its_dwell_when_the_report_returns_with_it and a_counted_stale_claim_falls_with_a_lost_verdict_a_clear_report_or_an_omitted_host.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reconciler-status-built-from-the-survey-and-authority-free",
+    "reason": "That record holds when an entry counts stale, and the change says what ends the count."
+  }
+}

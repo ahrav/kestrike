@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 23] = [
+    let rows: [(&[&str], Value, &str, &str); 29] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -83,6 +83,19 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(0),
             "Bounds(Zero(Window))",
             "`owner` refused: Zero(Window)",
+        ),
+        (
+            &["owner", "window"],
+            json!(35),
+            "Bounds(WindowTooShort)",
+            "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus \
+             `owner.report_deadline` plus `owner.clock_error`",
+        ),
+        (
+            &["owner", "report_deadline"],
+            json!(u64::MAX),
+            "Bounds(Overflow)",
+            "`owner` refused: Overflow",
         ),
         (
             &["owner", "registrant_max"],
@@ -163,6 +176,13 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             "`detach_settle_us` times 3 must fit 64 bits",
         ),
         (
+            &["owner", "window"],
+            json!(189_396_412),
+            "WindowSettle",
+            "`owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise \
+             `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+        ),
+        (
             &["debt_max_us"],
             json!(300_000_000),
             "DebtMax",
@@ -209,6 +229,24 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(60),
             "Silence",
             "`silent_periods` times `report_period_us` must be below `standby_target_us`",
+        ),
+        (
+            &["detach_settle_us"],
+            json!(300_000_000_000_u64),
+            "Dwell(DetachSettleUs)",
+            "`detach_settle_us` must be below `standby_target_us`",
+        ),
+        (
+            &["create_settle_us"],
+            json!(300_000_000_000_u64),
+            "Dwell(CreateSettleUs)",
+            "`create_settle_us` must be below `standby_target_us`",
+        ),
+        (
+            &["enroll_stuck_us"],
+            json!(300_000),
+            "EnrollStuck",
+            "`enroll_stuck_us` must be above 63000000",
         ),
     ];
     let scratch = Scratch::new("refusal-words");

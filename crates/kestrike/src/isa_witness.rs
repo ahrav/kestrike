@@ -49,12 +49,13 @@ pub(crate) enum Kernel {
     PolyvalPmull,
     /// The aarch64 POLYVAL kernel processes whole blocks and folds their CRC32C with CRC instructions.
     PolyvalCrc,
+    PolyvalCopy,
     /// `EntropySvc` represents one `getrandom` system call issued through the aarch64 `svc` instruction.
     EntropySvc,
 }
 
 /// Every kernel, so the count table holds one cell per variant.
-const ALL: [Kernel; 16] = [
+const ALL: [Kernel; 17] = [
     Kernel::Sha2One,
     Kernel::Sha2Two,
     Kernel::Sha2Three,
@@ -70,6 +71,7 @@ const ALL: [Kernel; 16] = [
     Kernel::HmacWide,
     Kernel::PolyvalPmull,
     Kernel::PolyvalCrc,
+    Kernel::PolyvalCopy,
     Kernel::EntropySvc,
 ];
 

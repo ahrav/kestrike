@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-gone-mark-waits-for-an-attach-asked-again-in-the-tenure-model",
+  "kind": "contract-change",
+  "changed": "The tenure model lets the loop ask again for the attach of the named standby on the entry the record holds, once the instance of that recorded host left the listing with no detach of the loop, and lets that request land, stay out and land later, or lapse. The gone mark of an ended entry waits while such a request is out, and the loop detaches again an instance that lists behind its completed detach. The record tenure-gone-waits-for-the-attach-asked-again-model states EndedAttachNeverRetires and EndOrder over an asking schedule with those steps. Every other schedule asks for each entry once and takes a recorded host off the listing by the loop's own detach alone, so the two properties held in those schedules for an attach asked for once.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-gone-waits-for-the-attach-asked-again-model",
+    "reason": "The asking schedule's search, one directed run and one reach case hold the properties beside a second attach request, and one control breaks EndedAttachNeverRetires."
+  }
+}

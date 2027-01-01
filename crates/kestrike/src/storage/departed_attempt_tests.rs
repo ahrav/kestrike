@@ -167,3 +167,55 @@ fn an_invalidation_of_a_departed_unserviced_attempt_s_key_ends_the_refusal_witho
         drop((other, again));
     }
 }
+
+#[test]
+fn an_invalidation_ends_its_key_s_upload_at_every_record_and_reads_no_record_of_another_key() {
+    for fills in [1, 2, 3, 4, 5, 9] {
+        for at in 0..fills {
+            let storage = ready(fills);
+            let held: Vec<_> = (0..fills)
+                .map(|n| begin(&storage, &key(1 + n as u8)).expect("premise: a Free record"))
+                .collect();
+            let removed = invalidate(&storage, &key(1 + at as u8)).unwrap();
+            assert_eq!(removed.revoked, Some(held[at].serial()), "{fills} {at}");
+            let expected: Vec<Record> = (0..fills)
+                .map(|n| match n == at {
+                    true => revoked(n as u64 + 1),
+                    false => live(n as u64 + 1),
+                })
+                .collect();
+            assert_eq!(records(&storage), expected, "{fills} {at}");
+        }
+    }
+    for freed in 0..1u32 << 5 {
+        let storage = ready(5);
+        let mut held: Vec<_> = (0..5).map(|n| begin(&storage, &key(1 + n)).ok()).collect();
+        for (n, attempt) in held.iter_mut().enumerate() {
+            if freed >> n & 1 == 1 {
+                attempt.take().expect("premise: a Free record").abort();
+            }
+        }
+        service(&storage);
+        let again = begin(&storage, &key(9)).ok();
+        assert_eq!(again.is_some(), freed != 0);
+        let kept = (held.iter().enumerate()).map(|(n, attempt)| (1 + n as u8, attempt.as_ref()));
+        for (name, attempt) in kept.chain([(9, again.as_ref())]) {
+            let removed = invalidate(&storage, &key(name)).unwrap();
+            let serial = attempt.map(super::FillAttempt::serial);
+            assert_eq!(removed.revoked, serial, "{freed:05b} {name}");
+        }
+    }
+    let loads = |fills: usize| {
+        let storage = ready(fills);
+        let _held: Vec<_> = (0..fills)
+            .map(|n| begin(&storage, &key(1 + n as u8)).expect("premise: a Free record"))
+            .collect();
+        super::probe::arm();
+        let removed = invalidate(&storage, &key(200)).unwrap();
+        let loads = super::probe::counts().loads;
+        super::probe::disarm();
+        assert_eq!(removed.revoked, None);
+        loads
+    };
+    assert_eq!(loads(64), loads(1));
+}

@@ -38,6 +38,12 @@ pub(crate) fn said(line: std::fmt::Arguments<'_>) {
     }
 }
 
+/// The lines that wait in the calling thread's queue, or none where no [`Deferred`] stands.
+#[cfg(test)]
+pub(crate) fn waiting() -> Vec<String> {
+    QUEUED.with_borrow(|queued| queued.clone().unwrap_or_default())
+}
+
 const UNREAD: u8 = 0;
 const HARNESS: u8 = 1;
 const OWN: u8 = 2;
@@ -114,6 +120,10 @@ thread_local! {
     /// The callback lets tests consume pipe capacity after `poll` reports an event but before `sent` writes.
     pub(crate) static POLLED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(crate) static UNFLAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The error number a flagged write ends in, in the place of the write itself.
+    pub(crate) static REFUSED: std::cell::Cell<Option<libc::c_int>> = const { std::cell::Cell::new(None) };
+    /// What the last write of `sent` returned: its count, or -1 beside its error number.
+    pub(crate) static MET: std::cell::Cell<Option<(isize, Option<libc::c_int>)>> = const { std::cell::Cell::new(None) };
     pub(crate) static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -174,15 +184,24 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
             iov_base: bytes.as_ptr().cast_mut().cast(),
             iov_len: bytes.len(),
         };
-        // SAFETY: `part` names the readable range of `bytes` for the duration of the call, and the call reads that range alone.
-        let wrote = unsafe { libc::pwritev2(out, &part, 1, -1, libc::RWF_NOWAIT) };
-        match (usize::try_from(wrote), io::Error::last_os_error()) {
-            (Ok(0), _) => return Sent::Failed,
-            (Ok(wrote), _) => return Sent::Wrote(wrote),
-            (Err(_), error) if retried(&error) => return Sent::Full,
-            (Err(_), error) if error.raw_os_error() != Some(libc::EOPNOTSUPP) => {
-                return Sent::Failed;
+        #[cfg(test)]
+        let planted = REFUSED.get();
+        #[cfg(not(test))]
+        let planted: Option<libc::c_int> = None;
+        let (wrote, met) = match planted {
+            Some(number) => (-1, io::Error::from_raw_os_error(number)),
+            None => {
+                // SAFETY: `part` names the readable range of `bytes` for the duration of the call, and the call reads that range alone.
+                let wrote = unsafe { libc::pwritev2(out, &part, 1, -1, libc::RWF_NOWAIT) };
+                (wrote, io::Error::last_os_error())
             }
+        };
+        #[cfg(test)]
+        MET.set(Some((wrote, met.raw_os_error().filter(|_| wrote < 0))));
+        // Another error, or a count of 0, says nothing of the stream: the second way writes with no flag and answers for it.
+        match (usize::try_from(wrote), met) {
+            (Ok(wrote), _) if wrote > 0 => return Sent::Wrote(wrote),
+            (Err(_), error) if retried(&error) => return Sent::Full,
             _ => {}
         }
     }
@@ -198,6 +217,11 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
         }
         None => return Sent::Failed,
     };
+    #[cfg(test)]
+    MET.set(Some(match &wrote {
+        Ok(wrote) => (*wrote as isize, None),
+        Err(error) => (-1, error.raw_os_error()),
+    }));
     match wrote {
         Ok(wrote) if wrote > 0 => Sent::Wrote(wrote),
         Err(error) if retried(&error) => Sent::Full,

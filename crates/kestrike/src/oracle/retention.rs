@@ -232,8 +232,9 @@ const fn fail(op: OpId, rule: RuleText) -> Violation {
 /// with the same label to be refused. A cancelled or timed-out invalidation
 /// lands wherever no hit, expired lookup, restore, expiry or eviction of a
 /// label it would cover forces its omission, and where an acknowledged
-/// publication came from a fill its landing leaves unrevoked.
-fn segments(rows: &[&Row], row: &Row, log: &ActivationLog) -> Option<(Tenure, Tenure)> {
+/// publication came from a fill its landing leaves unrevoked. `rows` holds
+/// live rows alone.
+pub(super) fn segments(rows: &[&Row], row: &Row, log: &ActivationLog) -> Option<(Tenure, Tenure)> {
     if row.outcome == Some(Outcome::Acknowledged) {
         let own = log.domain(row);
         return Some((own, own));
@@ -610,7 +611,11 @@ fn owed(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row
 /// The publications of `named`'s key and label that may take hold, each
 /// with the segment it may take hold in. `named` is a captured entry, and
 /// `live` holds the rows [`owed`] reads.
-fn publications<'r>(live: &[&'r Row], log: &ActivationLog, named: &Row) -> Vec<(&'r Row, Tenure)> {
+pub(super) fn publications<'r>(
+    live: &[&'r Row],
+    log: &ActivationLog,
+    named: &Row,
+) -> Vec<(&'r Row, Tenure)> {
     live.iter()
         .copied()
         .filter(|row| {
@@ -752,7 +757,11 @@ pub(super) fn damages(
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
-fn captured_in<'r>(rows: &[&'r Row], activation: &Activation, cut: CutId) -> Vec<&'r Row> {
+pub(super) fn captured_in<'r>(
+    rows: &[&'r Row],
+    activation: &Activation,
+    cut: CutId,
+) -> Vec<&'r Row> {
     rows.iter()
         .copied()
         .filter(|row| {
@@ -2047,11 +2056,11 @@ fn required_set<'r>(
         .collect()
 }
 
-/// The first labelled entry `activation`'s cut captured that leaves
-/// `retained`, the retained set of `activation` over `rows`, only through a
-/// publication, replacement or invalidation whose outcome is unknown: with
-/// every such cancelled or timed-out row removed, the set keeps it. A
-/// history that holds no such row has no such entry.
+/// The labelled entries `activation`'s cut captured that leave `retained`,
+/// the retained set of `activation` over `rows`, only through a
+/// publication, replacement or invalidation whose outcome is unknown, in
+/// capture order: with every such cancelled or timed-out row removed, the
+/// set keeps them. A history that holds no such row has no such entry.
 /// A cancelled or timed-out publication or replacement of a captured entry's
 /// own label stays among the rows: the capture shows that a publication of
 /// that label landed, and the publication's version decides which interval
@@ -2061,11 +2070,14 @@ pub(super) fn excluded_by_unknown<'r>(
     log: &ActivationLog,
     activation: &Activation,
     retained: &[&'r Row],
-) -> Option<&'r Row> {
+) -> Vec<&'r Row> {
+    let Some(cut) = activation.cut else {
+        return Vec::new();
+    };
     if !rows.iter().any(|row| row.pending_effect()) {
-        return None;
+        return Vec::new();
     }
-    let captured = captured_in(rows, activation, activation.cut?);
+    let captured = captured_in(rows, activation, cut);
     let own = |row: &Row| {
         matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
             && captured
@@ -2079,7 +2091,8 @@ pub(super) fn excluded_by_unknown<'r>(
         .collect();
     retained_set(&known, log, activation)
         .into_iter()
-        .find(|entry| !retained.iter().any(|kept| std::ptr::eq(*kept, *entry)))
+        .filter(|entry| !retained.iter().any(|kept| std::ptr::eq(*kept, *entry)))
+        .collect()
 }
 
 pub(crate) fn judge_retention(

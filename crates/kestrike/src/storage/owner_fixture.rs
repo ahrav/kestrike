@@ -5,15 +5,19 @@ use super::SlotState;
 use super::StorageCharges;
 use super::StorageConfig;
 use super::completed::Completed;
+pub(crate) use super::coverage_replay_tests::{
+    Names as CoverageNames, Replay as CoverageReplay, Step as CoverageStep,
+};
 use super::device::sim::{Capture, Captured, Event};
 use super::device::{BufferArena, CommandToken, DeviceRange, Operation};
 use super::layout::IO_UNIT;
+pub(crate) use super::lease::INTERPOSE_BEFORE_RETAIN;
 use super::owner::Storage;
 use super::publish_tests::{TRIES, budget, index_config, storage_config, storage_from};
 use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, framing};
 use super::remove::{InvalidateError, Invalidation};
 use super::volume_fixture::arena_with;
-pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
+pub(crate) use super::writable::{INTERPOSE_BEFORE_REVALIDATION, LENT};
 pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at, try_reserve_version};
 use crate::index::IndexConfig;
 use crate::index::Key;
@@ -115,8 +119,25 @@ pub(crate) fn sequence_storage_retiring(
     (read_ops, puts, fills): (u32, u32, usize),
     (charges, units): (u64, u64),
 ) -> Storage<TestPlatform> {
+    sequence_storage_changed(
+        body_cap,
+        shape,
+        (read_ops, puts, fills),
+        (charges, units),
+        |_| {},
+    )
+}
+
+pub(crate) fn sequence_storage_changed(
+    body_cap: usize,
+    shape: Shape,
+    (read_ops, puts, fills): (u32, u32, usize),
+    (charges, units): (u64, u64),
+    joins: impl FnOnce(&mut super::VolumeConfig),
+) -> Storage<TestPlatform> {
     let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
+    joins(&mut config.volume);
     if fills > config.lease_limit / 2 {
         config.lease_limit = 2 * fills + read_ops as usize;
     }
@@ -368,6 +389,12 @@ fn sized_config(
     config
 }
 
+thread_local! {
+    /// While `UNPLACED` is `true`, a warm load leaves the members of a part in the order of their installs, as a build
+    /// ahead of the order in parts did.
+    pub(crate) static UNPLACED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The PUTs the default fixtures cover: their `low_units` is the structural
 /// floor of this many promises, [`storage`]'s index grants this many fill
 /// records, and the owner tests' `OWNER.put.puts` equals it.
@@ -488,6 +515,35 @@ pub(crate) fn storage_filling(read_ops: u32, fills: usize) -> Storage<TestPlatfo
     )
 }
 
+/// The fixture supports `fills` concurrent fills of distinct keys.
+pub(crate) fn storage_filling_watched(
+    fills: usize,
+    slots: usize,
+    min_free_slots: usize,
+) -> Storage<TestPlatform> {
+    storage_filling_allowed(fills, slots, min_free_slots, 8)
+}
+
+/// [`storage_filling_watched`] whose retired allowance is `allowed` charges of its largest object.
+pub(crate) fn storage_filling_allowed(
+    fills: usize,
+    slots: usize,
+    min_free_slots: usize,
+    allowed: u64,
+) -> Storage<TestPlatform> {
+    let shape = Shape { units: 512, slots };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills + 4);
+    config.volume.maintenance = None;
+    let allowance = allowed * largest_charge(&config);
+    let marks = floor_marks(&config, PUTS, allowance);
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        min_free_slots,
+        ..marks
+    });
+    sharded(&config, super::publish_tests::BATCH_MAX, &[slots], &[fills])
+}
+
 /// [`storage_filling`] at `read_ops` read records whose index keeps a fill record for each of `puts` PUTs and whose
 /// `low_units` is the structural floor of `puts` promises, for an owner whose PUT cap passes [`PUTS`].
 pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform> {
@@ -507,6 +563,17 @@ pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
     config.lease_limit = config.lease_limit.max(2 * PUTS as usize);
     config.volume.write_join = write_join;
     indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+}
+
+pub(crate) fn storage_sharing_tails(object_rights: usize) -> Storage<TestPlatform> {
+    let mut config = prefixed(sized_config((object_rights, CHUNK_LEN, 0, 64), 4, FIXTURE));
+    config.lease_limit = config.lease_limit.max(2 * PUTS as usize);
+    config.volume.shared_tails = true;
+    config.volume.kept_tails = FIXTURE.slots;
+    let storage = indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots);
+    storage.pool().tail_units().permit();
+    storage.pool().tail_units().formed();
+    storage
 }
 
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
@@ -640,6 +707,22 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
 
 pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
+}
+
+pub(crate) fn sweep_owed(storage: &Storage<TestPlatform>) -> usize {
+    let owed = &storage.live_pool().unwrap().sweep_owed;
+    owed.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn sweep_from_a_resident(storage: &Storage<TestPlatform>) {
+    let live = storage.live_pool().unwrap();
+    let resident = live.records().iter().position(|record| {
+        let ident = record.ident.load(std::sync::atomic::Ordering::Relaxed);
+        super::word::state(ident) == SlotState::Resident
+    });
+    let mut access = live.lock().unwrap();
+    access.tables().state.cursor_expiry = resident.expect("a resident");
+    access.release();
 }
 
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
@@ -794,16 +877,12 @@ pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<Command
 }
 
 /// Yields each write of `capture` whose device range starts at or past byte `from`, in submission order. An
-/// overflowed capture holds a prefix of the device's events alone, so the selector refuses it ahead of the first
-/// write it yields.
+/// overflowed capture lacks events the device saw, so the selector refuses it ahead of the first write it yields.
 pub(crate) fn captured_writes_from(
     capture: &Capture,
     from: u64,
 ) -> impl Iterator<Item = (CommandToken, DeviceRange)> {
-    assert!(
-        !capture.overflow,
-        "premise: the device's capture holds every event of the run"
-    );
+    assert!(!capture.overflow, "the device's capture overflowed");
     capture.events.iter().filter_map(move |event| match *event {
         Captured::Submitted {
             token,
@@ -816,8 +895,18 @@ pub(crate) fn captured_writes_from(
 }
 
 /// Write tokens the device accepted at or past byte `from`, in submission order: with `from` the payload's first byte, the payload writes alone.
+///
+/// # Panics
+///
+/// `writes_from` panics if the capture overflowed, or if it holds fewer writes than the device accepted, as one that
+/// was cleared behind an accepted write does.
 pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
-    captured_writes_from(&control.capture(), from)
+    let capture = control.capture();
+    assert!(
+        captured_writes_from(&capture, 0).count() == control.accepted(Operation::Write),
+        "the device's capture lacks a write the device accepted"
+    );
+    captured_writes_from(&capture, from)
         .map(|(token, _)| token)
         .collect()
 }
@@ -1122,12 +1211,23 @@ pub(crate) fn held_chunk<'s, 'a>(
 /// A storage over `platform` whose one index shard holds `keys` visible keys and whose volume holds `slots` object slots, so a test can fill the index before the volume.
 fn storage_keyed(
     platform: TestPlatform,
-    (payload_bytes, metadata_units): (usize, u64),
+    sizes: (usize, u64),
     body_cap: usize,
     metadata_cap: usize,
-    (keys, slots, lease_limit): (usize, usize, usize),
+    limits: (usize, usize, usize),
 ) -> Storage<TestPlatform> {
-    let (fill_records, limits) = ([4], [keys]);
+    storage_keyed_filling(platform, sizes, (body_cap, metadata_cap), limits, 4)
+}
+
+/// [`storage_keyed`] whose index grants `fills` fill records, so `fills` fills stand open at once.
+fn storage_keyed_filling(
+    platform: TestPlatform,
+    (payload_bytes, metadata_units): (usize, u64),
+    (body_cap, metadata_cap): (usize, usize),
+    (keys, slots, lease_limit): (usize, usize, usize),
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let (fill_records, limits) = ([fills], [keys]);
     let index = IndexConfig {
         fills: &fill_records,
         ..index_config(&limits, (1, 1), 1)
@@ -1200,6 +1300,27 @@ pub(crate) fn hardware_storage_holding(
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (keys, slots))
 }
 
+/// [`hardware_storage_holding`] of room `fills` whose index grants a fill record for each of its keys, where
+/// the other fixtures grant four: a fill of each key stands open at once.
+pub(crate) fn hardware_storage_filling(
+    payload_bytes: usize,
+    body_cap: usize,
+    metadata_cap: usize,
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let platform = TestPlatform::heap(super::publish_tests::PAGE);
+    let slots = fills.checked_add(1).expect("a slot count");
+    let limits = (fills, slots, storage_config(8).lease_limit.max(2 * fills));
+    let sizes = (payload_bytes, HARDWARE_METADATA_UNITS);
+    storage_keyed_filling(
+        platform,
+        sizes,
+        (body_cap, metadata_cap),
+        limits,
+        fills.max(4),
+    )
+}
+
 fn hardware_storage_sized(
     payload_bytes: usize,
     body_cap: usize,
@@ -1263,9 +1384,9 @@ pub(crate) fn arena_on<P: super::os::Platform>(
     super::volume_fixture::pools_on(platform, (read, BUFFER), (receive, BUFFER), HARDWARE_UNIT)
 }
 
-/// Registration records of `storage`, each of which a certification pass visits. The records lie in the root
-/// mapping, which a finalization releases, so this refuses a storage that is not live ahead of the accessor, whose
-/// own check of that precondition is a debug assertion.
+/// The number of registration records `storage` holds, its reader capacity, whether or not a reader is registered in
+/// each. The records lie in the root mapping, which a finalization releases, so this refuses a storage that is not
+/// live ahead of the accessor, whose own check of that precondition is a debug assertion.
 pub(crate) fn registration_records(storage: &Storage<TestPlatform>) -> usize {
     assert!(
         storage.is_live(),
@@ -1296,7 +1417,7 @@ pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, 
     let mut tables = access.tables();
     let extents = tables.extents();
     let holds = (extents.holds().iter())
-        .map(|held| (held.start, held.len))
+        .map(|held| (held.start_unit(), u64::from(held.len_units())))
         .collect();
     let units = extents.held_units();
     access.release();
@@ -1307,7 +1428,51 @@ pub(crate) fn write_holds(storage: &Storage<TestPlatform>) -> (Vec<(u64, u64)>, 
 pub(crate) fn fill_holds(storage: &Storage<TestPlatform>, count: usize) {
     let pool = storage.live_pool().expect("a live storage");
     let mut access = pool.lock().expect("the pool gate");
-    access.tables().extents().plant_hold_count(count as u64);
+    access.tables().extents().plant_hold_count(count as u32);
+    access.release();
+}
+
+/// Returns every kept unit of a pool of one-extent objects to the free set and clears the stop of fills, as the free
+/// set that the next attach builds holds them.
+pub(crate) fn attach_again(storage: &Storage<TestPlatform>) {
+    use std::sync::atomic::Ordering;
+    let pool = storage.live_pool().expect("a live storage");
+    let kept = pool.kept_units.load(Ordering::Relaxed);
+    if kept == 0 {
+        return;
+    }
+    let mut access = pool.lock().expect("the pool gate");
+    let mut placed: Vec<(u64, u64)> = (pool.records().iter())
+        .filter(|record| {
+            let state = super::word::state(record.ident.load(Ordering::Relaxed));
+            !matches!(state, SlotState::Free | SlotState::Quarantined)
+        })
+        .map(|record| record.locator())
+        .map(|locator| (locator.start_unit(), u64::from(locator.len_units())))
+        .collect();
+    let mut tables = access.tables();
+    let mut extents = tables.extents();
+    placed.extend(
+        (extents.holds().iter()).map(|held| (held.start_unit(), u64::from(held.len_units()))),
+    );
+    placed.extend(extents.free_set());
+    placed.push((extents.payload_units(), 0));
+    placed.sort_unstable();
+    let (mut next, mut returned) = (0, 0);
+    for (start, len) in placed {
+        if start > next {
+            let run =
+                super::extent::ExtentLocator::new(next, (start - next) as u32).expect("a kept run");
+            super::tables::release_extent(&mut extents, run, super::extent::HeldPhase::Retired, 0);
+            returned += start - next;
+        }
+        next = start + len;
+    }
+    assert_eq!(
+        returned, kept,
+        "the kept units are the ones that nothing records"
+    );
+    pool.kept_units.store(0, Ordering::Relaxed);
     access.release();
 }
 
@@ -1387,15 +1552,25 @@ impl Holders {
     }
 
     pub(crate) fn extent_count(&self) -> usize {
-        self.extents.len()
+        let slot_held =
+            |extent: &&super::conservation::Extent| extent.slot != super::conservation::LEFT_OUT;
+        self.extents.iter().filter(slot_held).count()
     }
 
     pub(crate) fn of_run(&self, (start, len): (u64, u32)) -> Vec<u32> {
         let end = start + u64::from(len);
         (self.extents.iter())
+            .filter(|extent| extent.slot != super::conservation::LEFT_OUT)
             .filter(|extent| extent.start < end && start < extent.start + extent.len)
             .map(|extent| extent.slot)
             .collect()
+    }
+
+    pub(crate) fn left_out(&self, (start, len): (u64, u32)) -> bool {
+        let end = start + u64::from(len);
+        (self.extents.iter())
+            .filter(|extent| extent.slot == super::conservation::LEFT_OUT)
+            .any(|extent| extent.start <= start && end <= extent.start + extent.len)
     }
 
     pub(crate) fn free(&self, run: (u64, u32)) -> bool {
@@ -1440,6 +1615,103 @@ fn writes_logged_from_reads_an_empty_suffix_at_the_log_end() {
 fn writes_logged_from_refuses_a_cursor_past_the_log_end() {
     let (_disk, control) = super::volume_fixture::device_with(7, super::volume_fixture::BUFFER);
     let _past = writes_logged_from(&control, control.logged() + 1);
+}
+
+/// The selector refuses an overflowed capture by its own text, though the capture holds no write to yield.
+#[test]
+fn captured_writes_from_refuses_an_overflowed_capture() {
+    let capture = Capture {
+        overflow: true,
+        ..Capture::default()
+    };
+    assert_eq!(
+        super::attempt_tests::refusal(|| captured_writes_from(&capture, 0).count()),
+        "the device's capture overflowed"
+    );
+}
+
+/// A capture cleared behind an accepted write has not overflowed, and an empty list read from it would say that the
+/// device accepted none.
+#[test]
+fn writes_from_refuses_a_capture_cleared_behind_an_accepted_write() {
+    let (storage, arena) = (storage(8), arena_with(4, 4));
+    let mut dev = Device::new(&storage, &arena);
+    let mut fill = reserve(&storage, &super::publish_tests::key(1), 0, 100).expect("a fill");
+    dev.fill(&mut fill, &[7; 100]);
+    let accepted = dev.control.accepted(Operation::Write);
+    assert!(accepted > 0, "premise: the device accepted a write");
+    assert_eq!(writes_from(&dev.control, 0).len(), accepted);
+    dev.control.clear_capture();
+    assert_eq!(
+        super::attempt_tests::refusal(|| writes_from(&dev.control, 0)),
+        "the device's capture lacks a write the device accepted"
+    );
+}
+
+/// `device_byte` and four helpers of the storage tests each refuse a storage that is not live by their own check,
+/// ahead of any reference into a mapping a finalization releases. An accessor's debug assertion refuses one as well,
+/// by a text that names no helper's mapping, and a build without debug assertions does not hold it.
+///
+/// The five refuse a finalizing storage whose index alone is released, in every build, and a drained one where debug
+/// assertions stand. In a build without them a helper that lost its check would read a mapping the drained storage
+/// has unmapped, which ends the test's process; the finalizing storage still owns the root and the control mapping,
+/// the two the helpers read.
+#[test]
+fn five_storage_test_helpers_refuse_a_drained_storage_ahead_of_its_released_mappings() {
+    use super::attempt_tests::{ready, refusal};
+    use super::budget::WorkBudget;
+    use super::{Finalization, Progress};
+    let mut storage = ready(2);
+    // The inspection visits each registration record, the lease credits, the eight slots under one gate and the two
+    // fill records under another. The step behind it pays one release, the index's.
+    let inspection = storage.registrations().len() + 1 + (1 + 8) + (1 + 2);
+    let closing = storage.finalize(&mut WorkBudget::new(inspection + 1));
+    assert!(
+        matches!(
+            closing,
+            Ok(Finalization::Closing(Progress {
+                released: 1,
+                remaining: 2,
+                ..
+            }))
+        ),
+        "premise: the finalization released the index and still owns the root and the control mapping, not {closing:?}"
+    );
+    let locator = super::extent::ExtentLocator::new(0, 1).expect("a locator");
+    let candidate = Identity::new(0, AllocationId::new(super::tables::SlotIndex(0), 1));
+    let media = super::device::sim::media(MEDIA);
+    let named = crate::failover::records::NamedCheckpoint {
+        slot: 0,
+        session: 1,
+        capture: 1,
+        units: 1,
+    };
+    let checkpoint = (super::store_tests::shard(), named);
+    let hold_refusals = |storage: &Storage<TestPlatform>| {
+        let refusals = [
+            refusal(|| super::volume_fixture::device_byte(storage, locator)),
+            refusal(|| super::publish_tests::resolved(storage, &candidate)),
+            refusal(|| super::warm_sim::checkpoint_entries(storage, &media, checkpoint)),
+            refusal(|| super::recovery::capture_tests::drain(storage)),
+            refusal(|| super::grace_tests::cursor(storage)),
+        ];
+        assert_eq!(
+            refusals,
+            [
+                "a live storage whose control mapping holds the geometry of a device byte",
+                "a live storage whose control mapping holds the slot a candidate resolves to",
+                "a live storage whose control mapping holds the geometry of its checkpoint entries",
+                "a live storage whose control mapping holds the slot records a capture drains",
+                "a live storage whose root mapping holds the grace cursor",
+            ]
+        );
+    };
+    hold_refusals(&storage);
+    let drained = storage.finalize(&mut WorkBudget::new(2));
+    assert_eq!(drained, Ok(Finalization::Drained));
+    if cfg!(debug_assertions) {
+        hold_refusals(&storage);
+    }
 }
 
 /// `poison_maintenance` and `registration_records` each refuse a drained storage by their own check, ahead of any

@@ -1,9 +1,12 @@
 //! An INVALIDATE removes the key's resident object if its version is at or below the interval's upper bound and
 //! revokes the key's upload under the same condition.
 
+use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status};
+use super::owner::{DrainStage, DropReason, INVALIDATIONS};
 use super::owner_drain_tests::{commits, fenced, invalidated_toward};
 use super::owner_tests::{PRINCIPALS, key, payload};
+use super::put_claim_wait_tests::open_log;
 use super::put_tests::{Scene, error, finish_named, prepare, request, scene, versions};
 use crate::storage::WorkBudget;
 use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
@@ -278,4 +281,328 @@ fn a_repeat_of_an_acknowledged_purge_leaves_the_refill_in_flight_and_the_refill_
         );
         assert_eq!(acknowledge(&mut scene, &mut client), [named.request]);
     });
+}
+
+fn require_log(scene: &Scene<'_, '_>) {
+    (scene.storage.with_suffix(|log| log.hold(true))).expect("the capture mutex is free");
+}
+
+fn records(scene: &Scene<'_, '_>) -> u64 {
+    (scene.storage.with_suffix(|log| log.next_seq())).expect("the capture mutex is free")
+}
+
+fn waits(scene: &Scene<'_, '_>) -> (usize, usize) {
+    let owner = &scene.owner;
+    (owner.unremoved_invalidations(), owner.held_invalidations())
+}
+
+#[test]
+fn a_purge_of_a_cached_key_waits_for_the_log_s_open_and_is_answered_behind_its_removal() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (store, mut client) = fenced(&mut scene);
+        publish(&mut scene, request(0, 1), 5, 2);
+        let page = page_of(&key(5), record().pages);
+        let beside = (6..u8::MAX)
+            .find(|name| page_of(&key(*name), record().pages) == page)
+            .expect("a second key of the page");
+        require_log(&scene);
+        purge(&mut scene, request(1, 1), 5, (1, 3));
+        let absent = purge(&mut scene, request(2, 1), beside, (1, 3));
+        assert_eq!(
+            (waits(&scene), cached(&scene, 5)),
+            ((1, 1), Some(2)),
+            "the purge of the cached key waits for its removal beside the held purge of an absent key"
+        );
+        assert_eq!(
+            scene.fetch(5),
+            object(2),
+            "ahead of the removal a GET reads the object"
+        );
+        let begin = scene.frame(1, Kind::PutBegin, request(0, 2), 5, |header| {
+            header.remaining_ms = 10_000;
+            header.offset = 3;
+        });
+        assert_eq!(
+            error(&scene.one(1, &begin)),
+            Some(Status::Covered),
+            "from the purge's arrival no upload inside its interval is admitted"
+        );
+        let before = commits(&store, 5);
+        assert_eq!(acknowledge(&mut scene, &mut client), [absent.request]);
+        assert_eq!(
+            (waits(&scene), commits(&store, 5), cached(&scene, 5)),
+            ((1, 0), before + 1, Some(2)),
+            "a write of the page neither carries nor answers the waiting purge"
+        );
+        let again = purge(&mut scene, request(1, 2), 5, (1, 3));
+        assert_eq!(waits(&scene), (1, 0), "a resend joins the waiting purge");
+        open_log(&scene, 16);
+        scene.polls(1);
+        assert_eq!(
+            (waits(&scene), cached(&scene, 5), records(&scene)),
+            ((0, 1), None, 1),
+            "the turn behind the open records and runs the removal"
+        );
+        assert!(
+            invalidated_toward(&mut scene, 1).is_empty(),
+            "the answer waits for the page write"
+        );
+        assert_eq!(scene.read(0, 5, 0).0, Some(Outcome::Missing));
+        assert_eq!(acknowledge(&mut scene, &mut client), [again.request]);
+        assert_eq!(scene.read(0, 5, 0).0, Some(Outcome::Missing));
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Room,
+    Busy,
+    HoldEnds,
+    FillsDrain,
+    OpenedAndClosed,
+    MutationsDrain,
+    StorageCloses,
+    OwnerCloses,
+}
+
+#[test]
+fn a_waiting_purge_ends_removed_or_unanswered_by_what_became_of_the_log_and_the_owner() {
+    use End::*;
+    for (end, removed, unrecorded) in [
+        (Room, true, 0),
+        (Busy, true, 0),
+        (HoldEnds, true, 0),
+        (FillsDrain, true, 0),
+        (OpenedAndClosed, false, 1),
+        (MutationsDrain, false, 0),
+        (StorageCloses, false, 0),
+        (OwnerCloses, false, 0),
+    ] {
+        scene(&PRINCIPALS, |mut scene| {
+            let (_store, mut client) = fenced(&mut scene);
+            publish(&mut scene, request(0, 1), 5, 2);
+            require_log(&scene);
+            let asked = purge(&mut scene, request(1, 1), 5, (1, 3));
+            assert_eq!(waits(&scene), (1, 0));
+            let now = scene.turn * 100;
+            match end {
+                Room => {
+                    open_log(&scene, 0);
+                    scene.polls(3);
+                    assert_eq!(
+                        (waits(&scene), cached(&scene, 5)),
+                        ((1, 0), Some(2)),
+                        "an open log with no room keeps the purge waiting"
+                    );
+                    (scene.storage.with_suffix(|log| log.extend(16))).unwrap();
+                }
+                Busy => {
+                    open_log(&scene, 16);
+                    let storage = scene.storage;
+                    (storage.with_suffix(|_| scene.polls(3))).expect("a free capture mutex");
+                    assert_eq!(
+                        (waits(&scene), cached(&scene, 5)),
+                        ((1, 0), Some(2)),
+                        "a capture mutex that another holder has keeps the purge waiting"
+                    );
+                }
+                HoldEnds => (scene.storage.with_suffix(|log| log.hold(false))).unwrap(),
+                FillsDrain => {
+                    scene.owner.drain(DrainStage::Fills, now);
+                    open_log(&scene, 16);
+                }
+                OpenedAndClosed => {
+                    open_log(&scene, 16);
+                    (scene.storage.with_suffix(|log| log.close())).unwrap();
+                }
+                MutationsDrain => scene.owner.drain(DrainStage::Mutations, now),
+                StorageCloses => scene.storage.close(),
+                OwnerCloses => {
+                    scene.owner.close(now);
+                }
+            }
+            scene.polls(1);
+            assert_eq!(
+                (waits(&scene), scene.owner.report().invalidations_unrecorded),
+                ((0, usize::from(removed)), unrecorded),
+                "{end:?}"
+            );
+            if end != StorageCloses && end != OwnerCloses {
+                assert_eq!(cached(&scene, 5), (!removed).then_some(2), "{end:?}");
+            }
+            if removed {
+                assert_eq!(records(&scene), u64::from(end != HoldEnds), "{end:?}");
+                assert_eq!(acknowledge(&mut scene, &mut client), [asked.request]);
+            } else {
+                scene.turns(4);
+                assert!(invalidated_toward(&mut scene, 1).is_empty(), "{end:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_log_that_closed_behind_its_open_declines_a_purge_of_a_cached_key_at_once() {
+    scene(&PRINCIPALS, |mut scene| {
+        let _lane = fenced(&mut scene);
+        publish(&mut scene, request(0, 1), 5, 2);
+        open_log(&scene, 16);
+        (scene.storage.with_suffix(|log| log.close())).unwrap();
+        purge(&mut scene, request(1, 1), 5, (1, 3));
+        assert_eq!(
+            (
+                waits(&scene),
+                scene.owner.report().invalidations_unrecorded,
+                cached(&scene, 5)
+            ),
+            ((0, 0), 1, Some(2))
+        );
+    });
+}
+
+fn fill_with_waiting(scene: &mut Scene<'_, '_>) -> Vec<u64> {
+    let asked = (0..INVALIDATIONS as u64)
+        .map(|high| {
+            let at = request(2, 1 + high);
+            let frame = scene.frame(1, Kind::Invalidate, at, 5, |header| {
+                header.allocation = 1;
+                header.offset = 2 + high;
+            });
+            scene.inject(1, &frame);
+            scene.polls(1);
+            frame.request
+        })
+        .collect();
+    scene.turns(4);
+    assert_eq!(waits(scene), (INVALIDATIONS, 0));
+    asked
+}
+
+#[test]
+fn waiting_purges_fill_the_held_list_s_places_and_a_turn_runs_256_of_their_removals() {
+    scene(&PRINCIPALS, |mut scene| {
+        let (_store, mut client) = fenced(&mut scene);
+        publish(&mut scene, request(0, 1), 5, 2);
+        require_log(&scene);
+        let asked = fill_with_waiting(&mut scene);
+        let declined = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.report();
+            (
+                report.invalidations_full,
+                report.dropped_by[DropReason::Declined as usize],
+            )
+        };
+        let (full, dropped) = declined(&scene);
+        purge(&mut scene, request(1, 1), 6, (1, 1));
+        assert_eq!(declined(&scene), (full + 1, dropped + 1));
+        assert_eq!(waits(&scene), (INVALIDATIONS, 0));
+        assert!(invalidated_toward(&mut scene, 1).is_empty());
+        open_log(&scene, 16);
+        for turn in 1..=INVALIDATIONS / 256 {
+            scene.polls(1);
+            assert_eq!(waits(&scene), (INVALIDATIONS - 256 * turn, 256 * turn));
+        }
+        assert_eq!((cached(&scene, 5), records(&scene)), (None, 1));
+        let mut answered = Vec::new();
+        while answered.len() < INVALIDATIONS {
+            let before = answered.len();
+            (scene.owner)
+                .cover_pending(&mut client, &mut Vec::new(), 0)
+                .unwrap();
+            scene.turns(20);
+            answered.extend(invalidated_toward(&mut scene, 1));
+            assert!(answered.len() > before, "{before} answers");
+        }
+        answered.sort_unstable();
+        assert_eq!(answered, asked);
+    });
+}
+
+#[test]
+fn a_full_list_declines_a_repeat_whose_removal_would_wait() {
+    let one = u32::try_from(page_len(0) + ENTRY_LEN).unwrap();
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(one));
+    scene(&PRINCIPALS, |mut scene| {
+        let (_store, mut client) = fenced(&mut scene);
+        publish(&mut scene, request(0, 1), 5, 2);
+        require_log(&scene);
+        let page = page_of(&key(5), record().pages);
+        for name in (6..u8::MAX)
+            .filter(|name| page_of(&key(*name), record().pages) == page)
+            .take(2)
+        {
+            hold(&mut scene, name, (1, 1));
+        }
+        acknowledge(&mut scene, &mut client);
+        let fencing = scene.owner.coverage_mut().unwrap();
+        assert!(
+            fencing.known_saturated(&key(5)),
+            "premise: the page's commit already blocks each version of the key"
+        );
+        fill_with_waiting(&mut scene);
+        purge(&mut scene, request(1, 1), 5, (1, 1 << 20));
+        assert_eq!(
+            (
+                waits(&scene),
+                scene.owner.report().invalidations_unrecorded,
+                cached(&scene, 5)
+            ),
+            ((INVALIDATIONS, 0), 1, Some(2))
+        );
+    });
+}
+
+#[test]
+fn a_waiting_purge_ends_an_upload_of_its_key_that_waits_for_the_same_open() {
+    for written in [true, false] {
+        scene(&PRINCIPALS, |mut scene| {
+            let (_store, mut client) = fenced(&mut scene);
+            publish(&mut scene, request(0, 1), 5, 2);
+            let at = request(1, 1);
+            if written {
+                let serial = ready(&mut scene, at, 5, 3);
+                require_log(&scene);
+                let (data, body) = scene.fragment_from(1, at, serial, 5, &object(3), 0);
+                scene.inject_edited(1, &data, &body, |_| {});
+            } else {
+                require_log(&scene);
+                let begin = scene.frame(1, Kind::PutBegin, at, 5, |header| {
+                    header.remaining_ms = 10_000;
+                    header.offset = 3;
+                });
+                let serial = scene.one(1, &begin).allocation;
+                let shape = prepare(serial, LEN as u32, 60_000);
+                let header = scene.frame(1, Kind::PutPrepare, at, 5, shape);
+                scene.inject(1, &header);
+            }
+            scene.turns(10);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (report.record_waiters, report.journal_waits, scene.live()),
+                (u32::from(written), u64::from(!written), 1),
+                "premise: the upload waits for the open, its body written: {written}"
+            );
+            let _ = scene.replies(1);
+            let frame = scene.frame(1, Kind::Invalidate, request(2, 1), 5, |header| {
+                header.allocation = 1;
+                header.offset = 5;
+            });
+            scene.inject(1, &frame);
+            scene.turns(3);
+            let ends: Vec<_> = (scene.replies(1).iter())
+                .filter(|reply| reply.kind == Kind::PutError)
+                .map(error)
+                .collect();
+            assert_eq!(
+                (ends, scene.live(), waits(&scene), cached(&scene, 5)),
+                (vec![Some(Status::Contended)], 0, (1, 0), Some(2)),
+                "the purge ends the upload ahead of the open, its body written: {written}"
+            );
+            open_log(&scene, 16);
+            scene.polls(1);
+            assert_eq!((waits(&scene), cached(&scene, 5)), ((0, 1), None));
+            assert_eq!(acknowledge(&mut scene, &mut client), [frame.request]);
+            assert_eq!(scene.owner.put_report().published, 1);
+        });
+    }
 }

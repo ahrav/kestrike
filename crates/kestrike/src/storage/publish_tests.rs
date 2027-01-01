@@ -159,9 +159,11 @@ pub(super) fn refs(storage: &Storage<TestPlatform>, id: AllocationId) -> usize {
     pool.refs(id.slot_index())
 }
 
-/// The allocation a copied candidate names, at its slot's full incarnation.
+/// The allocation a copied candidate names, at its slot's full incarnation. Panics unless `storage` is live.
 pub(super) fn resolved(storage: &Storage<TestPlatform>, candidate: &Identity) -> AllocationId {
-    storage.pool().resolve(*candidate).unwrap().0
+    let pool = (storage.live_pool())
+        .expect("a live storage whose control mapping holds the slot a candidate resolves to");
+    pool.resolve(*candidate).unwrap().0
 }
 
 pub(super) fn candidates(storage: &Storage<TestPlatform>, key: &Key) -> Vec<AllocationId> {

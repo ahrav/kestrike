@@ -60,14 +60,15 @@ module preserve {
   /// the tenure that issues commands, 0 from a fence to the next recovery. `lost` holds entries a recovery accounted
   /// to damaged units. `snap` is the record as it stood before the first takeover, the one rollback target; `latest`
   /// is the record a rollback discarded, and `restored` holds from a rollback to its reopen. `dropped` is the ghost
-  /// set of the entries of every cut a fallback dropped.
+  /// set of the entries of every cut a fallback dropped. `acked` holds the entries of the acknowledged invalidations,
+  /// and `covered` those whose coverage write the store committed, acknowledged or not.
   type State = {
     img: int -> int, own: int -> int, free: Set[int], quar: Set[int], att: Set[W], meta: int -> M, nextW: int,
     live: int -> int, cuts: int -> Cut, poss: Set[int], pend: Set[Pub], inflight: Set[Pub], committed: Set[int],
     named: int, ver: int, known: int, ten: int, srv: int, phase: str, lsn: int, tombs: Set[int], pendTomb: Set[int],
-    acked: Set[int], expired: Set[int], lost: Set[int], corrupted: Set[int], lossEligible: Set[(int, int)],
-    recovered: Set[int], issued: Set[int], reissued: bool, restored: bool, snap: Snap, latest: Snap,
-    dropped: Set[int]
+    acked: Set[int], covered: Set[int], expired: Set[int], lost: Set[int], corrupted: Set[int],
+    lossEligible: Set[(int, int)], recovered: Set[int], issued: Set[int], reissued: bool, restored: bool, snap: Snap,
+    latest: Snap, dropped: Set[int]
   }
   var st: State
   var prior: State
@@ -82,8 +83,8 @@ module preserve {
     // Key -1 is the cold cut: `recover` and `eligibleIn` index `cuts` by `named`, which is -1 before any Publish.
     cuts: Set(-1).union(0.to(SLOTS - 1)).mapBy(s => { lsn: 0, ws: Set() }), poss: Set(), pend: Set(), inflight: Set(),
     committed: Set(), named: -1, ver: 0, known: 0, ten: 1, srv: 1, phase: "serving", lsn: 0, tombs: Set(),
-    pendTomb: Set(), acked: Set(), expired: Set(), lost: Set(), corrupted: Set(), lossEligible: Set(), recovered: Set(),
-    issued: Set(1), reissued: false, restored: false, snap: NOSNAP, latest: NOSNAP, dropped: Set(),
+    pendTomb: Set(), acked: Set(), covered: Set(), expired: Set(), lost: Set(), corrupted: Set(), lossEligible: Set(),
+    recovered: Set(), issued: Set(1), reissued: false, restored: false, snap: NOSNAP, latest: NOSNAP, dropped: Set(),
   }
   action init = all { st' = INIT, prior' = INIT, ev' = "init", turn' = 0 }
   /// The refusal labels; `RefusalChangesNothing` compares each refused step with `prior`.
@@ -101,15 +102,16 @@ module preserve {
   /// Journal block `b` holds a tombstone at or above LSN `l`.
   def tombOn(b: int, l: int): bool = m(st.img.get(b)).kind == "tomb" and m(st.img.get(b)).lsn >= l
   def tombVisible(w: int, l: int): bool = BLOCKS.exists(b => tombOn(b, l) and m(st.img.get(b)).ref == w)
-  /// Recovery's media view of the exclusions: the coverage set, the expiry set and the tombstones on the journal.
-  def excludedAt(w: int, l: int): bool = st.acked.contains(w) or st.expired.contains(w) or tombVisible(w, l)
+  /// Recovery's media view of the exclusions: the two coverage sets, the expiry set and the tombstones on the journal.
+  def excludedAt(w: int, l: int): bool =
+    st.acked.contains(w) or st.covered.contains(w) or st.expired.contains(w) or tombVisible(w, l)
   /// A tombstone is eviction evidence once it is on the media: completed, or pending with its attempt landed.
   def evidence(t: int): bool = st.tombs.contains(t) or (st.pendTomb.contains(t) and st.img.get(m(t).unit) == t)
-  /// The ghost specification of slot `s`'s eligible entries, S for the named slot: no acknowledged invalidation,
-  /// expiry, accounted damage or tombstone evidence at or above the cut. It reads ghost sets, and `excludedAt` is the
-  /// media view recovery reads.
-  def eligibleIn(s: int): Set[int] = refs(s).filter(w => w != 0
-    and not(st.acked.contains(w)) and not(st.expired.contains(w)) and not(st.lost.contains(w))
+  /// The ghost specification of slot `s`'s eligible entries, S for the named slot: no invalidation that committed or
+  /// was acknowledged, expiry, accounted damage or tombstone evidence at or above the cut. It reads ghost sets, and
+  /// `excludedAt` is the media view recovery reads.
+  def eligibleIn(s: int): Set[int] = refs(s).filter(w => w != 0 and not(st.acked.contains(w))
+    and not(st.covered.contains(w)) and not(st.expired.contains(w)) and not(st.lost.contains(w))
     and not(st.tombs.union(st.pendTomb).exists(t => evidence(t) and m(t).ref == w and m(t).lsn >= st.cuts.get(s).lsn)))
   /// Key `k`'s evicted entry still has a pending tombstone, so a fill of `k` would replace it before its exclusion is
   /// durable.
@@ -144,8 +146,14 @@ module preserve {
         meta: st.meta.put(t, { kind: "tomb", key: k, unit: b, ref: w, lsn: st.lsn }), pendTomb: st.pendTomb.union(Set(t)) } }
       else all { tick(how), st' = { ...st, own: st.own.set(m(w).unit, 0), quar: st.quar.union(Set(m(w).unit)),
         live: st.live.set(k, 0), acked: if (how == "invalidate") st.acked.union(Set(w)) else st.acked,
+        covered: if (how == "invalidate") st.covered.union(Set(w)) else st.covered,
         expired: if (how == "expire") st.expired.union(Set(w)) else st.expired } } }
   }
+  /// The store commits the coverage write of an INVALIDATE of key `k` ahead of its acknowledgment, whether or not the
+  /// tenure's host runs. No scheduler of this module takes the step: here an invalidation commits and is acknowledged
+  /// in one `drop`.
+  action cover(k: int): bool = all { st.live.get(k) != 0, tick("cover"),
+    st' = { ...st, covered: st.covered.union(Set(st.live.get(k))) } }
   /// A tombstone completes: it is on the media, and the evicted entry's unit enters quarantine.
   action tombDone(t: int): bool = all { issuing, st.pendTomb.contains(t), tick("tombDone"),
     st' = { ...st, img: st.img.set(m(t).unit, t), own: st.own.set(m(m(t).ref).unit, 0),

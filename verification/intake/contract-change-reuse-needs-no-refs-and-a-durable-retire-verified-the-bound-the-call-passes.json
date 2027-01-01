@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reuse-needs-no-refs-and-a-durable-retire-verified-the-bound-the-call-passes",
+  "kind": "contract-change",
+  "changed": "The first clause of the invariant of reuse-needs-no-refs-and-a-durable-retire-verified. The old words: \"returns only when its position's LSN lies below the durable prefix the call loaded\". The new words: \"returns only when its position's LSN lies below the bound the call passed, which slot service loads as the lower of the durable prefix and the certified end that the store acknowledged\". The contract of reusable holds for any bound and is unchanged, as are its body and the record's two tests; the reference names the workspace case that holds the certified end of the call.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reuse-needs-no-refs-and-a-durable-retire-verified",
+    "reason": "The invariant states the bound as the contract's argument and names what slot service passes. storage::volume::removed_slot_tests::a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_its_block holds what it passes."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-pages-a-shard-that-nobody-serves-past-its-bound-gone-owner-beside-an-unread-record",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-pages-a-shard-that-nobody-serves-past-its-bound changes in two places. (1) A survey that leaves a record of the shard unread reads the shard unserved where the shard's own record reads and names an owner whose host is gone. Before, every such survey left the clock as it stood, on the reason that it cannot say which volume the owner has to serve; a host that is gone serves none. (2) The exception for a survey with no fresh report asks for a host that is gone, where it asked for one that reads lost: no fresh report of it, and an instance that the listing shows down or impaired past the dwell. A host that the directory retires reads lost beside an instance that runs and an owner that serves, so its shard would have paged on a zone whose reports are all silent.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-pages-a-shard-that-nobody-serves-past-its-bound",
+    "reason": "Its invariant states both in the clause that begins \"but for a shard whose own record reads and whose owner's host is gone\". The case a_shard_whose_volume_record_does_not_read_pages_at_the_bound_once_its_owner_s_host_is_gone holds the first, and a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread the second, with every report silent, with the volume's record unread, and with that record unread beside an instance that ended while its host still reports."
+  }
+}

@@ -274,3 +274,33 @@ fn writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_
         "the ended command returns its slot to the writes, the read share lends again and the write is admitted: {seen:?}"
     );
 }
+
+#[test]
+fn each_cell_staged_dropped_or_ended_between_two_readings_moves_the_write_room() {
+    let storage = storage(READS);
+    let arena = arena_with(2, 9);
+    let (mut volume, control) = attach_laid_out(&storage, &arena, TICK);
+    let idle = volume.write_room();
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        default_prefix_layout(),
+        None,
+    );
+    for round in 0..2 {
+        volume.stage_unit_read(&possible, (0, 0)).unwrap();
+        assert_eq!(volume.write_room(), SHARE, "round {round}: staged");
+        volume.fail_unmapped_unit();
+        assert_eq!(volume.write_room(), idle, "round {round}: dropped");
+        assert!(matches!(volume.take_unit(), Some(UnitDone::Failed { .. })));
+    }
+    volume.stage_unit_read(&possible, (0, 0)).unwrap();
+    assert_eq!(volume.write_room(), SHARE, "staged again");
+    let mut out = Vec::with_capacity(16);
+    let ended = (0..100).find_map(|_| {
+        assert_eq!(volume.write_room(), SHARE, "the command has not ended");
+        step(&mut volume, &control, &mut out);
+        volume.take_unit()
+    });
+    assert!(matches!(ended, Some(UnitDone::Read { .. })), "{ended:?}");
+    assert_eq!(volume.write_room(), idle, "ended");
+}

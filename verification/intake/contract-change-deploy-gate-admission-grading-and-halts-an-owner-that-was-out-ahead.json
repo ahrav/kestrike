@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-an-owner-that-was-out-ahead",
+  "kind": "contract-change",
+  "changed": "The passage of deploy-gate-admission-grading-and-halts on the ends beside restarted hosts says that an owner which the cursor's reading finds out of service counts no end until a later reading finds it in service, and the record gains two tests. The gate set its cursor to the tenure of an owner that was already out. The owner's return then read as a later attempt with the label fault, and two such returns halted OwnerEnded, although both ends stood ahead of the restart. A Rollback that took a build off the hosts beside such owners stopped so at every second owner that came back. Both cases fail on the earlier code at that halt; the first also refuses a form that never counts such an owner again.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which attempts the count beside restarted hosts reads and where it starts. An end that lies ahead of the restart says nothing of the restarted host's build."
+  }
+}

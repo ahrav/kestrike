@@ -1,0 +1,14 @@
+diff --git a/crates/kestrike/src/net/driver/mod.rs b/crates/kestrike/src/net/driver/mod.rs
+--- a/crates/kestrike/src/net/driver/mod.rs
++++ b/crates/kestrike/src/net/driver/mod.rs
+@@ -379,7 +379,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
+             return Err(Refused { cause, submit });
+         }
+         // The key function runs ahead of the entry's take, so a function that fails leaves the table as it was.
+-        let slot = (self.key_function)(&submit.key, self.router.slots());
++        let slot = ((self.key_function)(&submit.key, self.router.slots())
++            + u32::from(submit.key[0] == config::KEY_NUMBER_BASE))
++            % self.router.slots();
+         let Ok((entry, generation)) = self.operations.insert(Operation::new(submit, slot)) else {
+             unreachable!("a free entry takes the operation")
+         };

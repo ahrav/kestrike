@@ -15,6 +15,8 @@ mod outputs;
 #[cfg(target_os = "linux")]
 pub mod prefix;
 #[cfg(target_os = "linux")]
+mod reader;
+#[cfg(target_os = "linux")]
 pub mod register;
 #[cfg(target_os = "linux")]
 pub mod scratch;

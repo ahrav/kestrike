@@ -6,7 +6,7 @@ use super::statistics::{
 };
 
 /// A page with the EBS magic, counters `1..=11` times `base`, and `bins` in both histograms.
-pub(super) fn page(base: u64, bins: &[(u64, u64, u32)]) -> [u8; PAGE_LEN] {
+pub(crate) fn page(base: u64, bins: &[(u64, u64, u32)]) -> [u8; PAGE_LEN] {
     let mut page = [0u8; PAGE_LEN];
     page[0..4].copy_from_slice(&0x3C23_B510u32.to_le_bytes());
     for index in 0..11u64 {
@@ -384,4 +384,51 @@ fn an_owner_s_device_counts_sum_its_reads_and_writes() {
         [no, no, no, yes],
         "a replaced driver's lower sequence becomes the sequence seen, so its next reading is a baseline"
     );
+}
+
+#[test]
+fn a_driver_s_notes_are_told_once_each_and_the_growth_names_its_act() {
+    use super::statistics::{DeviceNotes, Grown};
+    let told = |notes: DeviceNotes, before| notes.since(&before).collect::<Vec<_>>();
+    let none = DeviceNotes::default();
+    let instance = DeviceNotes {
+        instance_store: true,
+        ..none
+    };
+    let refused = DeviceNotes {
+        list_refused: Some(0x0212),
+        ..none
+    };
+    let grown = DeviceNotes {
+        grown: Some(Grown {
+            bound: 1_073_741_824,
+            now: 2_147_483_648,
+        }),
+        ..refused
+    };
+    assert_eq!(told(none, none), Vec::<String>::new());
+    assert_eq!(
+        told(instance, none),
+        [
+            "the device answers the statistics page as an instance's own drive: this owner reports no counts of its \
+          volume and asks for its list of changed namespaces alone"
+        ]
+    );
+    assert_eq!(
+        told(refused, none),
+        [
+            "the device refused its list of changed namespaces, log page 04h, with status 0x0212: this attach asks \
+          for that page no more and serves on"
+        ]
+    );
+    assert_eq!(
+        told(grown, refused),
+        [
+            "the volume grew from 1073741824 to 2147483648 bytes behind its bind (volume-grown): this owner serves \
+          on over the first 1073741824 bytes and holds its planned restarts; every next start is refused with \
+          SpdkAttachError::Geometry until a release and a new bind on each host that attaches the volume: plan them \
+          by step 3 of RB-bind-volume"
+        ]
+    );
+    assert_eq!(told(grown, grown), Vec::<String>::new());
 }

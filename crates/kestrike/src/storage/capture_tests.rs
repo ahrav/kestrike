@@ -13,7 +13,7 @@ fn refused(error: CaptureError) -> Result<usize, Unvisited> {
 }
 
 fn finish(s: &super::owner::Storage<super::test_platform::TestPlatform>) {
-    drop(s.pool().capture_lock().unwrap().finish());
+    s.pool().capture_lock().unwrap().finish();
 }
 
 /// A capture start that reads the epoch before a wholesale replacement and the readiness word after it refuses
@@ -366,6 +366,272 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
     }
 }
 
+/// Makes `publication` from a destructor, of a thread that unwinds from another panic where `unwinding`, and returns how it ended. The destructor keeps the publication's panic for the caller to assert: a panic out of it would abort an unwinding thread.
+pub(super) fn from_a_destructor<'a>(
+    unwinding: bool,
+    publication: Box<dyn FnOnce() + 'a>,
+) -> std::thread::Result<()> {
+    use std::{cell::Cell, panic::AssertUnwindSafe, panic::catch_unwind, thread};
+    struct PublishesOnDrop<'a>(
+        Option<Box<dyn FnOnce() + 'a>>,
+        &'a Cell<Option<thread::Result<()>>>,
+    );
+    impl Drop for PublishesOnDrop<'_> {
+        fn drop(&mut self) {
+            let publish = self.0.take().unwrap();
+            self.1.set(Some(catch_unwind(AssertUnwindSafe(publish))));
+        }
+    }
+    let ended = Cell::new(None);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let publisher = PublishesOnDrop(Some(publication), &ended);
+        if unwinding {
+            panic!("an unrelated panic with a live publisher");
+        }
+        drop(publisher);
+    }));
+    assert_eq!(outcome.is_err(), unwinding, "premise");
+    ended.take().unwrap()
+}
+
+/// The text of the panic that `ended` a publication. Panics with `row` where the publication returned.
+pub(super) fn panicked(row: &str, ended: std::thread::Result<()>) -> String {
+    let panic = ended.expect_err(row);
+    super::attempt_tests::refusal(|| std::panic::resume_unwind(panic))
+}
+
+/// Under the capture mutex a publication hands over the incumbent's saved entry if a pass in flight still needs it, the incumbent, if the key has one, leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. The log of a recorded fill is closed behind the panic, ahead of any later taker of the mutex. A capture starts right ahead of each planted panic, and ends there unless the row hands an entry over to it. That row's pass, still in flight, would refuse the later start by itself, as `InFlight`, so the case asserts the refusal `Poisoned`, which a poisoned capture alone gives.
+///
+/// A fill panics at four points of its change: at the hand-over, in `capture_rows` as the incumbent leaves, between the index store and the commit, and in the commit as the shard's counters move. The first and the last are overflows of a count the case plants, so their rows run only where this build checks an addition for overflow, and the case makes one to find out. The publication of test builds panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins, so the case does not see its guard disarmed between the join and the commit.
+#[test]
+fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unwinding() {
+    use super::attempt_tests::shard_control;
+    use super::held::DIRECT_UNITS;
+    use super::publication::{CUT, Cut};
+    use super::publication_tests::{DEADLINE, drain, filled, publish, ready_with};
+    use super::recovery::checkpoint::COUNTED;
+    use super::volume_fixture::{Device, arena_with};
+    use std::sync::atomic::Ordering::Relaxed;
+    #[derive(Clone, Copy, PartialEq)]
+    enum By {
+        Fill,
+        RecordedFill,
+        Publish,
+        Replace,
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum At {
+        HandOver,
+        Locator,
+        Stores,
+        Counters,
+    }
+    let (held, vacant) = (key(1), key(2));
+    let rows = [
+        ("fill, hand-over", By::Fill, held, At::HandOver),
+        ("fill, incumbent leaves", By::Fill, held, At::Locator),
+        ("fill, ahead of the commit", By::Fill, held, At::Stores),
+        ("fill of a vacant key", By::Fill, vacant, At::Stores),
+        ("fill, in the commit", By::Fill, vacant, At::Counters),
+        ("recorded fill", By::RecordedFill, held, At::Stores),
+        ("replace, incumbent leaves", By::Replace, held, At::Locator),
+        ("replace of a vacant key", By::Replace, vacant, At::Locator),
+        ("publish of a vacant key", By::Publish, vacant, At::Locator),
+    ];
+    let checks_overflow = std::panic::catch_unwind(|| std::hint::black_box(u64::MAX) + 1).is_err();
+    let mut usable = Vec::new();
+    for (row, by, published, at) in rows {
+        let text = match at {
+            At::Locator => "a member's locator names neither an extent nor a sequence",
+            At::Stores => "publication cut at MidStores",
+            At::HandOver | At::Counters if !checks_overflow => continue,
+            At::HandOver | At::Counters => "attempt to add with overflow",
+        };
+        let fills = matches!(by, By::Fill | By::RecordedFill);
+        for unwinding in [false, true] {
+            let s = ready_with(4, 16, 8);
+            let buffers = arena_with(4, 5);
+            let mut dev = Device::new(&s, &buffers);
+            if by == By::RecordedFill {
+                open_suffix(&s, 4);
+            }
+            let member = publish(&s, &mut dev, &held, &[1; 20]).unwrap();
+            drain(&s);
+            let mut moved = member.id();
+            let publication: Box<dyn FnOnce() + '_> = if fills {
+                let fill = filled(&s, &mut dev, &published, &[2; 20]);
+                let volume = &mut dev.volume;
+                Box::new(move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget())))
+            } else {
+                let owner = completed(&s, published);
+                if published == vacant {
+                    moved = owner.id();
+                }
+                Box::new(move || match by {
+                    By::Publish => drop(owner.publish(TRIES, &mut budget())),
+                    _ => drop(owner.replace(TRIES, &mut budget())),
+                })
+            };
+            super::lookup_tests::ticks(&s, &[Some(1)]);
+            s.start_capture(8, true, 8).expect(row);
+            if at != At::HandOver {
+                finish(&s);
+            }
+            let record = &s.pool().records()[moved.slot_index()];
+            let intact = record.locator();
+            let visible = &shard_control(&s).visible;
+            let counted = visible.load(Relaxed);
+            match at {
+                At::HandOver => COUNTED.set(u64::MAX),
+                At::Locator => {
+                    let neither = super::ExtentLocator::new(intact.start_unit(), DIRECT_UNITS + 1);
+                    record.set_locator(neither.unwrap());
+                }
+                At::Stores => CUT.set(Some(Cut::MidStores)),
+                At::Counters => visible.store(usize::MAX, Relaxed),
+            }
+            // A panic in the publication of test builds abandons its owner. Under this hold the owner parks its slot; a retirement would read the planted locator and panic out of the owner's destructor.
+            let _gate = (!fills).then(|| s.pool().lock().unwrap());
+            let ended = from_a_destructor(unwinding, publication);
+            record.set_locator(intact);
+            visible.store(counted, Relaxed);
+            COUNTED.set(0);
+            assert_eq!(panicked(row, ended), text, "premise: {row}");
+            let started = s.start_capture(8, true, 8);
+            let open = (s.pool().capture_membership_lock().unwrap())
+                .suffix
+                .is_open();
+            if (started, open) != (Err(CaptureError::Poisoned), false) {
+                usable.push((row, unwinding, started, open));
+            }
+        }
+    }
+    assert_eq!(
+        usable,
+        [],
+        "(row, unwinding, start, open log) of each capture that a publication's panic left usable"
+    );
+}
+
+/// The INSERT of a one-extent object that no fill of these cases publishes.
+fn another_insert() -> super::recovery::delta::Record {
+    super::recovery::delta::Record::Insert(super::recovery::delta_tests::wide(1, 100, 1))
+}
+
+/// Opens the required suffix log of `s` with a queue of `queue_blocks` sealed blocks and four reserved ones. No flush comes due and no block stalls.
+fn open_suffix(s: &super::owner::Storage<super::test_platform::TestPlatform>, queue_blocks: usize) {
+    use super::recovery::delta_tests::{SESSION, shard};
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    let limits = super::recovery::suffix::SuffixLimits {
+        flush_ns: u32::MAX,
+        queue_blocks,
+        oldest_ns: 1 << 50,
+        uncertified: 3,
+        rest_ns: 50_000_000,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 6,
+        slots: 0,
+        slot_units: 0,
+        entries: 64,
+    };
+    let own = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 4,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    let opened = s.with_suffix(|log| log.open(identity, (limits, &layout), own, 0));
+    assert_eq!(opened, Ok(true), "premise: the log opens");
+}
+
+/// Under a required suffix log a fill appends its record ahead of its first membership word. A panic between the two leaves a record of an object that no lookup finds, so no capture starts behind it and the log is closed behind it, ahead of any later taker of the mutex, in a plain call and in a fill published by a destructor of an unwinding thread.
+///
+/// The panic is the append's own check that the pool's published due time is the log's, which reads the words behind the log's record. The first fill opens a block and publishes its due time; the case then changes the word, and the second fill's record joins the open block and publishes none. The check stands in a build with debug assertions, and so does the case.
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_behind_a_fill_s_append_poisons_captures_and_closes_the_log_even_during_unwinding() {
+    use super::publication_tests::{DEADLINE, filled, publish, ready_with};
+    use super::volume_fixture::{Device, arena_with};
+    use std::sync::atomic::Ordering::Relaxed;
+    for unwinding in [false, true] {
+        let s = ready_with(4, 16, 8);
+        let buffers = arena_with(4, 5);
+        let mut dev = Device::new(&s, &buffers);
+        open_suffix(&s, 4);
+        s.start_capture(8, true, 8).unwrap();
+        finish(&s);
+        drop(publish(&s, &mut dev, &key(1), &[1; 20]).unwrap());
+        let fill = filled(&s, &mut dev, &key(2), &[2; 20]);
+        let volume = &mut dev.volume;
+        let pool = s.pool();
+        assert!(pool.capture_lock().is_ok(), "premise: a usable capture");
+        let members = || (pool.insert_step.load(Relaxed), pool.eligible.load(Relaxed));
+        let before = members();
+        let next = s.with_suffix(|log| log.next_seq()).unwrap();
+        pool.suffix_due.store(u64::MAX, Relaxed);
+        let ended = from_a_destructor(
+            unwinding,
+            Box::new(move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()))),
+        );
+        assert_eq!(
+            (panicked("the fill", ended).as_str(), members()),
+            (
+                "a record that changes a published word publishes it",
+                before
+            ),
+            "premise: the fill panics behind its append and ahead of its first membership word"
+        );
+        let started = s.start_capture(8, true, 8);
+        let left = pool.capture_membership_lock().unwrap();
+        assert_eq!(
+            (started, left.suffix.is_open(), left.suffix.next_seq()),
+            (Err(CaptureError::Poisoned), false, next + 1),
+            "(start, open log, next record's number), unwinding={unwinding}"
+        );
+    }
+}
+
+/// A fill whose record the suffix log refuses leaves the capture usable: the next capture starts, and the log takes a record once its queue drains. The case reads neither the capture's members nor the log's records. The queue holds one sealed block that no writer took, which the log reads at the append itself.
+#[test]
+fn a_fill_whose_append_is_refused_leaves_captures_usable() {
+    use super::publication_tests::{DEADLINE, filled, publish, ready_with};
+    use super::recovery::{delta::UNIT_LEN, suffix::SuffixRefusal};
+    use super::volume_fixture::{Device, arena_with};
+    use super::{FillPublishError, SuffixShort};
+    let s = ready_with(4, 16, 8);
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&s, &buffers);
+    open_suffix(&s, 1);
+    drop(publish(&s, &mut dev, &key(1), &[1; 20]).unwrap());
+    let fill = filled(&s, &mut dev, &key(2), &[2; 20]);
+    let full = s.with_suffix(|log| {
+        let sealed = log.seal_cut();
+        (sealed, log.append(1, &another_insert()))
+    });
+    assert_eq!(
+        full,
+        Ok((1, Err(SuffixRefusal::Queue))),
+        "premise: the append refuses a full queue"
+    );
+    let refused = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+    assert_eq!(
+        refused.err(),
+        Some(FillPublishError::History(SuffixShort::Room))
+    );
+    assert_eq!(s.start_capture(8, true, 8), Ok(1));
+    finish(&s);
+    let appended = s.with_suffix(|log| {
+        let mut unit = Box::new([0; UNIT_LEN]);
+        while let Some(lsn) = log.take(&mut unit) {
+            log.written(lsn);
+        }
+        log.append(2, &another_insert()).is_ok()
+    });
+    assert_eq!(appended, Ok(true), "the log stays open");
+}
+
 /// The removal ends its mapping under the key's shard gate, so the same panic poisons that gate as well (`gate.rs`: "A holder that panics poisons the gate on release"), on a thread that is not unwinding and in a removal made by a destructor while its thread unwinds from another panic: the shard guard, taken during the unwind, would release open on drop.
 #[test]
 fn a_removal_walk_panic_poisons_the_shard_gate_even_during_unwinding() {
@@ -578,7 +844,7 @@ fn the_reservation_s_answer_holds_to_the_log_s_own_verdict_on_the_fill_s_widest_
         "a log closed behind its open stays with the publication's guard"
     );
     for (queue_blocks, (flush_ns, oldest_ns), refusal) in [
-        (1, (1 << 40, 1 << 50), Refusal::Queue),
+        (1, (u32::MAX, 1 << 50), Refusal::Queue),
         (4, (5, 10), Refusal::Stalled),
     ] {
         let s = storage(16, &index_config(&[16], (1, 1), 2));
@@ -639,7 +905,7 @@ fn a_reservation_plans_a_replace_of_the_fill_s_extents_to_the_byte() {
     // No flush comes due, so the open block takes every record that fits it, and the log holds one reserved block
     // under a capacity and a bound that lie past it.
     let limits = SuffixLimits {
-        flush_ns: 1 << 40,
+        flush_ns: u32::MAX,
         queue_blocks: 4,
         oldest_ns: 1 << 50,
         uncertified: 3,
@@ -734,4 +1000,89 @@ fn a_reservation_on_a_storage_still_coming_up_leaves_the_fill_to_its_bootstrappi
         "premise: a storage that is coming up"
     );
     assert_eq!(s.admits_fill_record(1), Ok(()));
+}
+
+#[test]
+fn a_prepare_s_read_answers_a_withdrawn_or_closed_storage_ahead_of_the_journal_s_room() {
+    use super::FillReserveError::{Closed, Withdrawn};
+    use super::SuffixShort::Unopened;
+    let required = || {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        s.with_suffix(|log| log.require()).unwrap();
+        s
+    };
+    let s = required();
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Ok(Err(Unopened)), None),
+        "a storage that takes fills: the PUT waits for the log's open"
+    );
+    assert_eq!(
+        super::store_tests::start_loading(&s),
+        Ok(super::Readiness::Loading),
+        "premise: a storage that is coming up"
+    );
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Ok(Err(Unopened)), None),
+        "a storage still coming up: the PUT waits for the log's open, as its load ends the refusal"
+    );
+    assert_eq!(s.withdraw(), super::Readiness::Withheld);
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Closed), Some(Closed)),
+        "a storage that withdrew"
+    );
+    let s = required();
+    s.readiness
+        .set_authority(crate::failover::serving::State::Withdrawn, 1);
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Withdrawn), Some(Withdrawn)),
+        "a storage whose authority withdrew"
+    );
+    let s = required();
+    s.close();
+    assert_eq!(
+        (s.admits_prepare(1, 1), s.closed_to_fills()),
+        (Err(Closed), Some(Closed)),
+        "a storage that closed admission"
+    );
+}
+#[test]
+fn a_pass_emits_each_entry_s_tail_without_the_four_bits_above_it() {
+    use super::tables::TAIL_BITS;
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    let ids: Vec<_> = (0..10)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let pass = |number| {
+        s.start_capture(16, true, 16).unwrap();
+        let mut entries = Vec::new();
+        while s
+            .capture_visit(number, 5, |entry| entries.push(entry.clone()))
+            .unwrap()
+            > 0
+        {}
+        finish(&s);
+        entries
+    };
+    let before = pass(1);
+    let live = s.live_pool().unwrap();
+    let mut access = live.lock().unwrap();
+    for id in &ids {
+        access.tables().tails[id.slot_index()] |= !TAIL_BITS;
+    }
+    access.release();
+    let after = pass(2);
+    assert!(
+        before.len() == 10 && before.iter().all(|entry| entry.tail & !TAIL_BITS == 0),
+        "premise: ten entries whose tails lie within twelve bits"
+    );
+    assert_eq!(
+        after, before,
+        "each resident's tails entry carries its four high bits set, and the pass emits the tails it \
+         emitted before. The wrong form copies the entry whole, so a checkpoint would carry a clearing's \
+         stamp into the next tenure as a tail of 61,440 bytes or more"
+    );
 }

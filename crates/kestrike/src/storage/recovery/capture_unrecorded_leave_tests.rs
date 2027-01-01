@@ -100,7 +100,8 @@ fn only_an_unrecorded_leave_of_a_snapshot_member_releases_the_pass() {
     let kept = leaves(&mut capture, &KEEPING);
     let released = leaves(&mut capture, &[(5, false)]);
     let stayed = leaves(&mut capture, &AFTER_RELEASE);
-    let saved = capture.finish().len();
+    capture.finish();
+    let saved = capture.side_kept().len();
     let ended = answer(&capture);
     let second = walked(&mut capture);
     let next = answer(&capture);
@@ -204,16 +205,16 @@ fn an_unrecorded_join_releases_the_pass_and_later_passes_hold_the_suffix_while_t
     let recorded = answer(&capture);
     capture.joined(false);
     let released = answer(&capture);
-    drop(capture.finish());
+    capture.finish();
     let after_first = capture.suffix.required();
     let second = walked(&mut capture);
     let held = capture.suffix.required();
     let proof = answer(&capture);
-    drop(capture.finish());
+    capture.finish();
     let after_second = capture.suffix.required();
     let third = walked(&mut capture);
     capture.suffix.require();
-    drop(capture.finish());
+    capture.finish();
     let after_third = capture.suffix.required();
 
     assert_eq!(

@@ -62,7 +62,10 @@ fn fixed(job: &str, qualified: bool, fuzz: bool) -> Vec<&'static str> {
         _ if qualified => with(&REPORTED, &SELECTED),
         "loom" => with(&with(&REPORTED, &["loom-env.txt"]), &SELECTED),
         "workspace" => with(
-            &with(&REPORTED, &["unheld.txt", "contract.txt", "peak-rss.txt"]),
+            &with(
+                &REPORTED,
+                &["unheld.txt", "contract.txt", "peak-rss.txt", "lab-test.txt"],
+            ),
             &SELECTED,
         ),
         _ => Vec::new(),

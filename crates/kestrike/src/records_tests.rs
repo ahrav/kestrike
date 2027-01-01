@@ -11,6 +11,7 @@
 //! it returns the refusal and keeps nothing.
 
 use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use super::records::Records;
@@ -230,4 +231,21 @@ fn a_refused_reservation_comes_back_from_the_fallible_constructor_with_nothing_k
     assert_eq!(crate::instrument::live_bytes(), live, "nothing is kept");
     let mut built = Records::<u8>::try_with_generation_limit(4, 0).expect("no refusal");
     assert_eq!(built.insert(7).ok(), Some((0, 0)));
+}
+
+/// A build that unwinds leaves the array as it stood, and the next record takes the same slot at the same generation. A full array returns `None` and leaves the build uncalled.
+///
+/// The case rejects an insertion that takes its slot off the free list ahead of the build: the unwinding would lose that slot.
+#[test]
+fn a_build_that_unwinds_leaves_its_slot_to_the_next_record() {
+    let mut records = Records::<u8>::new(1);
+    let before = format!("{records:?}");
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        records.insert_with(|| panic!("the build ends here"))
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(format!("{records:?}"), before);
+    assert_eq!(records.insert_with(|| 7), Some((0, 0)));
+    let full = records.insert_with(|| unreachable!("a full array builds nothing"));
+    assert_eq!((full, records.get(0, 0)), (None, Some(&7)));
 }

@@ -40,8 +40,8 @@ output of every child the run starts: the tree's Git probes, `cargo metadata
 `CARGO -V`, the build `cargo test -p NAME --lib|--test INTEGRATION|--bin BIN
 [--release] --locked --no-run --message-format=json`, the two listings of the
 test executable and each attempt. A `--release` run sets
-`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for every child, the loom lane's
-count. The run resolves the package root from `cargo metadata`, the test
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and `CARGO_PROFILE_RELEASE_LTO=false`
+for every child, the loom lane's values. The run resolves the package root from `cargo metadata`, the test
 executable from the build's one compiler artifact of the target (for `--bin`,
 the test artifact named BIN whose kind is `bin`), and the ID
 from exactly one `--list --exact` line, a matching `--list --ignored --exact`
@@ -50,6 +50,23 @@ the package root in its own session, an attempt with `--exact ID
 --test-threads=1`, `--ignored` for an ignored ID, and under the watchdog. An
 attempt passes only on exit 0 with exactly one summary
 `1 passed; 0 failed; 0 ignored` and one `ok` outcome, the requested ID's.
+
+The run opens each file it writes in its directory, `artifact.json` and the
+two outputs of each child, without a wait, as a regular file under that name.
+A FIFO at such a name, a link there and any other entry that is no regular
+file end the run as rejected input, by `the artifact directory refused PATH:
+ERROR` for an output and by the record's `save: PATH: ERROR`; a regular file
+that stands there is truncated. An attempt that the open of one of its
+outputs turns down keeps its entry in the record's `attempts`, with the
+`status` `rejected input`, the words the record's `result` then opens with;
+the `status` `interrupted` stands for an attempt that ended as an
+interruption. The run reads the outputs it judges the same way, without a
+wait and as regular files alone, and within a bound: 64 MiB
+of a probe's output, of `cargo metadata`'s, of the build's and of an
+attempt's standard output, and 1 MiB of a listing. An output that is no
+regular file when the run reads it, and one longer than its bound, end the
+run as rejected input by `STEP: PATH: the entry is no regular file` and
+`STEP: PATH: longer than N bytes`; no part of a longer output is judged.
 
 The build is of the one package: Cargo gives NAME and its dependencies the
 features that NAME asks of them, and none that another package of the

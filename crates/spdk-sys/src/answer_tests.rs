@@ -1,4 +1,5 @@
-//! Cases of the reader of `pkg-config`'s answers, `native/answer.rs`: each row of the table of an
+//! Cases of the reader of `pkg-config`'s answers, the tools crate's
+//! `src/tools/native_install/reader.rs`: each row of the table of an
 //! answer over written answers, the list of the queries, and the start of the queries over the
 //! install the crate was built against and over an empty metadata directory.
 //!
@@ -17,7 +18,7 @@ use crate::answer::{ANSWER_BYTES_MAX, BUILD, Holds, LANE, Query, asked, checked,
 fn refusal(query: &Query, what: &str, row: &str) -> String {
     std::format!(
         "pkg-config {} {what} (row {row} of the table of an answer in \
-         crates/spdk-sys/native/answer.rs)",
+         crates/kestrike-tools/src/tools/native_install/reader.rs)",
         query.words.join(" ")
     )
 }
@@ -36,8 +37,8 @@ const PREFIX: &Query = &BUILD[2];
 #[test]
 fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
     let build: [(&[&str], Holds); 8] = [
-        (&["--variable=libdir", "libdpdk"], Holds::Word),
-        (&["--variable=includedir", "libdpdk"], Holds::Word),
+        (&["--variable=libdir", "libdpdk"], Holds::Directory),
+        (&["--variable=includedir", "libdpdk"], Holds::Directory),
         (&["--variable=prefix", "libdpdk"], Holds::Word),
         (
             &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],
@@ -74,7 +75,7 @@ fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
     ] {
         let unlisted = std::format!(
             "pkg-config {} is no query of the reader (row A1 of the table of an answer in \
-             crates/spdk-sys/native/answer.rs)",
+             crates/kestrike-tools/src/tools/native_install/reader.rs)",
             other.join(" ")
         );
         assert_eq!(listed(other), Err(unlisted));
@@ -146,6 +147,43 @@ fn an_answer_gives_its_words_inside_the_table_s_form_and_is_refused_outside_it_b
         (b"-DX\0 -DY\n", "0x00", 3),
     ] {
         assert_eq!(taken(FLAGS, printed), outside(byte, at), "{printed:?}");
+    }
+}
+
+/// Row A7 over written answers of a status of 0. The library directory and the include root are
+/// each one word that opens with a slash, also between spaces. A word that opens with another
+/// byte is a relative path, which the build, the lane and the digest script would each resolve
+/// from a working directory of its own: it is refused by its query, the word and the row. Row A6
+/// stands ahead of the row, so an answer of no word and one of two relative words are refused by
+/// their count. The prefix and the DPDK release stay queries of one word of any first byte.
+#[test]
+fn a_directory_variable_answers_one_word_that_opens_with_a_slash() {
+    let taken = |query: &Query, printed: &str| checked(query, Some(0), b"", printed.as_bytes());
+    for (query, absolute) in [
+        (&BUILD[0], "/opt/spdk/lib"),
+        (&BUILD[1], "/opt/spdk/include"),
+    ] {
+        assert_eq!(
+            taken(query, &std::format!(" {absolute} \n")),
+            Ok(words(&[absolute]))
+        );
+        for relative in ["lib", "./lib", "../spdk/lib", "opt/spdk/lib", "~/lib"] {
+            let what = std::format!(
+                "answered the word `{relative}`, which opens with no slash where the query has a \
+                 directory"
+            );
+            assert_eq!(
+                taken(query, &std::format!("{relative}\n")),
+                Err(refusal(query, &what, "A7"))
+            );
+        }
+        for (printed, count) in [("\n", 0), ("lib include\n", 2)] {
+            let what = std::format!("answered {count} words where the query has one value");
+            assert_eq!(taken(query, printed), Err(refusal(query, &what, "A6")));
+        }
+    }
+    for (query, word) in [(PREFIX, "opt/spdk"), (&LANE[1], "25.03.0")] {
+        assert_eq!(taken(query, &std::format!("{word}\n")), Ok(words(&[word])));
     }
 }
 

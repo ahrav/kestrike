@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-waiting-entry-beside-a-roll",
+  "kind": "contract-change",
+  "changed": "The passage of deploy-gate-admission-grading-and-halts on the host cap asks each owner that the records name on a rolling host for an entry that serves or rolls and states the flag, and asks nothing of the entry of a process that waits. The gate had asked every entry but a standby's for the flag, so a host that waits for a pair not yet enrolled, whose entry states none, took a place at each roll of its own owner. The record gains two tests: that case, and one that holds a host in its own roll to a place against a move outside the gate.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which hosts take a place under the host cap. A waiting process owns no shard, so its entry says nothing of an owner that could be out."
+  }
+}

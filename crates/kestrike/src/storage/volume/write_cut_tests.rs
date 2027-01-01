@@ -387,7 +387,7 @@ fn a_segment_at_the_end_of_a_sealed_run_or_of_a_run_in_a_short_buffer_opens_its_
         let sets = adjacent(&storage, &mut volume, &units);
         if sealed {
             assert_eq!(offer(&mut volume, &arena, sets[0].1, 3, 0x10), Ok(()));
-            volume.begin_write_turn(0);
+            volume.begin_write_turn(0, 0);
             volume.flush_writes();
         } else {
             let mut short = arena.acquire(PoolKind::Maintenance).expect("a free buffer");
@@ -675,5 +675,111 @@ fn a_cut_fills_the_run_to_a_join_shorter_than_the_run_s_buffer() {
     for (index, (_, set)) in sets.iter().enumerate() {
         let progress = volume.write_progress(*set).expect("live");
         assert!(progress.is_ready(), "set {index}: {progress:?}");
+    }
+}
+
+fn accepted_reads(control: &SimControl) -> Vec<(u64, u32)> {
+    let capture = control.capture();
+    assert!(!capture.overflow, "premise: the capture holds every event");
+    (capture.events.iter())
+        .filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Read,
+                device,
+                ..
+            } => Some((device.start(), device.byte_len())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_cut_segment_whose_head_ends_last_is_ready_at_the_head_s_terminal_and_not_at_the_rest_s() {
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control, sets) = cut_pair(&storage, &arena);
+    let cut = sets[1].1;
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let tokens = write_tokens(&control);
+    assert_eq!(tokens.len(), 2, "premise: both runs are at the device");
+    control.hold(tokens[0]);
+    settle_held(&mut volume, &control, &mut out);
+    let read = |volume: &TestVolume<'_, '_>| {
+        let progress = volume.write_progress(cut).expect("live");
+        (
+            progress.outstanding_commands,
+            progress.outstanding_units,
+            progress.completed_units,
+            progress.is_ready(),
+            slot_refs(&storage, &sets[1].0),
+        )
+    };
+    assert_eq!(
+        read(&volume),
+        (1, 1, 1, false, 1),
+        "the later run's terminal completes the rest alone, and the set keeps its right for the head"
+    );
+    control.release(tokens[0]);
+    settle(&mut volume, &control);
+    assert_eq!(read(&volume), (0, 0, 2, true, 0));
+    held_matches_census(&volume, "the head's terminal");
+}
+
+#[test]
+fn a_hit_reads_a_cut_object_with_one_command_over_its_one_place_as_it_reads_an_uncut_one() {
+    use super::super::volume_tests::{SESSION, record_at};
+    let config = (super::super::super::record::RecordConfig { chunk_len: CHUNK })
+        .validate()
+        .expect("valid");
+    let body_of = |units: u64| {
+        (1..6 * CHUNK)
+            .rev()
+            .find(|&body| config.layout(0, body).record_units() == units)
+            .expect("a body of that many units")
+    };
+    let storage = joined_storage(JOIN);
+    let arena = arena_with(4, 8);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let sets = adjacent(&storage, &mut volume, &[3, 2]);
+    let records: Vec<_> = (sets.iter().zip([3, 2]).enumerate())
+        .map(|(index, ((reservation, _), units))| {
+            let start = reservation.locator().start_unit();
+            record_at(start, 0, body_of(units), SESSION, 7 + index as u64)
+        })
+        .collect();
+    for (record, (_, set)) in records.iter().zip(&sets) {
+        let mut buffer = arena
+            .acquire(PoolKind::ReceiveWrite)
+            .expect("a free buffer");
+        buffer.bytes_mut()[..record.bytes.len()].copy_from_slice(&record.bytes);
+        assert!(volume.write_at(*set, buffer, 0).is_ok());
+    }
+    control.clear_capture();
+    let mut out = Vec::with_capacity(8);
+    poll(&mut volume, &mut out);
+    let first = device_byte(&storage, sets[0].0.locator()) as u64;
+    let unit = u64::from(UNIT);
+    assert_eq!(
+        accepted_writes(&control),
+        [(first, JOIN), (first + 4 * unit, UNIT)],
+        "premise: two commands wrote the second object"
+    );
+    settle(&mut volume, &control);
+    for (index, (start, units)) in [(first, 3), (first + 3 * unit, 2)].into_iter().enumerate() {
+        control.clear_capture();
+        let record = &records[index];
+        let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+        let delivered = super::super::super::volume_fixture::drive(&mut volume, &control, op);
+        assert_eq!(
+            (delivered.status, &delivered.bytes),
+            (ReadStatus::Complete, &record.payload),
+            "object {index}"
+        );
+        assert_eq!(
+            accepted_reads(&control),
+            [(start, units * UNIT)],
+            "object {index}"
+        );
     }
 }

@@ -27,6 +27,7 @@ use super::binder_tests::{bind_eni, new_binder, observed, untouched, with_second
 use super::eni::HostRoutes;
 use super::fake_links::{self, Link};
 use super::fixture::{ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, ROUTE_READ};
+use super::host::Kernel;
 use super::listing;
 use super::replay_control::lists;
 
@@ -318,9 +319,12 @@ fn a_recorded_route_absent_under_another_device_s_key_is_appended_and_never_repl
 /// each recorded route on the ENI already, the release has no route to
 /// write: it runs the read of the tool's version, the link listing, the
 /// batch of the MTU, the link state
-/// and the address, and the two processes of the route read, and starts no
+/// and the address, and the route read, and starts no
 /// `ip` process behind
-/// the read. The kernel refuses a replace and an append of either route in
+/// the read. The route read is two entries of the fake kernel's count of
+/// processes: its two route listings, which the fake answers as one read
+/// where the system kernel starts a process for each, and its link
+/// listing. The kernel refuses a replace and an append of either route in
 /// that state, since each stands behind another route of its key, and the
 /// fake kernel refuses the four commands. The ENI's listing shows its
 /// routes with the state flags a down link gives them, which a record
@@ -449,6 +453,138 @@ fn an_unreadable_line_of_the_complete_listing_fails_the_network_step_ahead_of_th
         "{:?} behind {:?}",
         seen.answer,
         seen.runs
+    );
+}
+
+/// A line of the route listings that an index leads, as a link line is,
+/// is no line a route command prints, and the route read refuses it by
+/// that name. The complete listing holds such a line behind its routes:
+/// the release ends at the `network` step with the reader's `InvalidData`
+/// and the record kept as the bind wrote it, behind its address and ahead
+/// of every route command. The control releases beside the same listings
+/// without the line, replaces its recorded route and removes the record.
+/// A release whose read passed over the line, or refused it only as a
+/// line it could not read, fails here.
+#[test]
+fn a_line_an_index_leads_fails_a_release_at_its_network_step_ahead_of_every_route_command() {
+    let own = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
+    let host = format!(
+        "{OWN_PREFIX}10.0.2.0/24 dev ens7 proto kernel scope link src 10.0.2.7 metric 1003 \n"
+    );
+    let control = released_beside(&own, &host, &[]);
+    assert_eq!(
+        (
+            control.answer.clone(),
+            control.kept,
+            control.route_commands()
+        ),
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "premise: the release beside these listings replaces its route: {:?}",
+        control.runs
+    );
+    let led = format!("{host}6: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001\n");
+    let seen = released_beside(&own, &led, &[]);
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref())
+                .is_err_and(|error| error.contains("InvalidData")
+                    && error.contains("a line an index leads")),
+        "{:?} behind {:?}",
+        seen.answer,
+        seen.runs
+    );
+}
+
+/// The tool runner captures 1 MiB of a tool's standard output and stops a
+/// tool that prints more. A route read prints each of its two listings
+/// from a process of its own, so each listing has that bound to itself.
+/// The complete listing holds host routes of the second interface until
+/// it has passed 1 MiB by itself: the release ends at the `network` step
+/// with the run's `FileTooLarge` and the record kept as the bind wrote it,
+/// behind its address and ahead of every route command. The control's
+/// complete listing is one route shorter and ends inside the bound, while
+/// the two listings together pass it: the same release reads both,
+/// replaces its recorded route and removes the record. A runner that
+/// captured more than 1 MiB of a tool's output, a release that went on
+/// behind the failed read, or a route read that held its two listings to
+/// one bound fails here. Only the settled read gives each listing a bound
+/// of its own:
+/// a plain run of the program is one process, so the control's two
+/// listings, fed to a plain run as two lines, fail it as `FileTooLarge`.
+#[test]
+fn a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept() {
+    /// What the tool runner captures of a tool's standard output.
+    const BOUND: usize = 1 << 20;
+    /// The bytes of one filler route.
+    const LINE: usize = 36;
+    let own = format!("{PREFIX_ROUTE} \n{OWN_LOCAL}");
+    let head = format!(
+        "{OWN_PREFIX}10.0.2.0/24 dev ens7 proto kernel scope link src 10.0.2.7 metric 1003 \n"
+    );
+    // Host routes of the second interface, each of one length.
+    let filler = |count: usize| -> String {
+        (0..count)
+            .map(|at| {
+                let (first, second, third) = (at / 10_000, at / 100 % 100, at % 100);
+                format!(
+                    "10.{}.{}.{} dev ens7 scope link \n",
+                    100 + first,
+                    100 + second,
+                    100 + third
+                )
+            })
+            .collect()
+    };
+    let inside = (BOUND - head.len()) / LINE;
+    let released = |routes: usize| {
+        let host = format!("{head}{}", filler(routes));
+        (host.len(), released_beside(&own, &host, &[]))
+    };
+    let (printed, control) = released(inside);
+    assert!(
+        printed <= BOUND && printed + LINE > BOUND && own.len() + printed > BOUND,
+        "premise: the control's complete listing ends inside the bound, less than one route short of \
+         it, and the two listings together pass it: {printed} beside {}",
+        own.len()
+    );
+    assert_eq!(
+        (
+            control.answer.clone(),
+            control.kept,
+            control.route_commands()
+        ),
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "the release beside two listings that each end inside the bound and together pass it reads \
+         both and replaces its route"
+    );
+    let (printed, seen) = released(inside + 1);
+    assert!(
+        printed > BOUND,
+        "premise: the complete listing passes the bound by itself: {printed}"
+    );
+    assert!(
+        seen.failed_ahead_of_the_routes()
+            && (seen.answer.as_ref()).is_err_and(|error| error.contains("FileTooLarge")),
+        "{:?} behind {} command lines",
+        seen.answer,
+        seen.runs.len()
+    );
+    let (fixture, _metadata) = with_secondary();
+    let binder = new_binder(&fixture);
+    let kernel = &binder.kernel;
+    for (listing, printed) in [
+        (OWN_ROUTES, own.clone()),
+        (HOST_ROUTES, format!("{head}{}", filler(inside))),
+    ] {
+        let mut outputs = kernel.outputs.borrow_mut();
+        outputs.insert(listing.into(), Some(printed));
+    }
+    let commands = [OWN_ROUTES, HOST_ROUTES].map(|line| line.trim_start_matches("ip -4 -o "));
+    let plain = kernel.run("ip", &["-4", "-o"], &format!("{}\n", commands.join("\n")));
+    assert!(
+        (plain.as_ref()).is_err_and(|error| error.kind() == std::io::ErrorKind::FileTooLarge),
+        "a plain run that prints the control's two listings is one process past the bound: {:?}",
+        plain.map(|printed| printed.len())
     );
 }
 
@@ -621,10 +757,10 @@ fn a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends
     );
 }
 
-/// The route read's process prints the two route listings alone, which fit
-/// the bound of one tool run in a bind's capture, and the link listing
-/// behind them runs in a process of its own: no run of a release asks for
-/// a bound of its own.
+/// Each of the route read's two route listings has a process and the
+/// bound of a tool run to itself, and the link listing behind them runs
+/// in a process of its own: no run of a release asks for a bound wider
+/// than a tool run's.
 #[test]
 fn every_run_of_a_release_keeps_the_one_bound_of_a_tool_run() {
     let seen = released_beside(

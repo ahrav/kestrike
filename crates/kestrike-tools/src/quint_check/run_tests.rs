@@ -16,6 +16,8 @@ use crate::quint_check::recorded_tests;
 mod cases;
 #[path = "run_family_tests.rs"]
 mod family;
+#[path = "run_session_tests.rs"]
+mod session;
 
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
@@ -591,7 +593,7 @@ fn an_absent_log_leaf_refuses_even_while_the_case_holds_the_file() {
     let error = io::Error::from_raw_os_error(libc::ENOENT);
     assert_eq!(
         read_case_log(&log, &path),
-        Err(format!("{}: {error}", path.display()))
+        Err(format!("{path:?}: {error}"))
     );
 }
 
@@ -606,10 +608,7 @@ fn a_log_symlink_to_the_held_file_refuses() {
 
     assert_eq!(
         read_case_log(&log, &path),
-        Err(format!(
-            "{}: is not the log opened for this case",
-            path.display()
-        ))
+        Err(format!("{path:?}: is not the log opened for this case"))
     );
 }
 
@@ -776,8 +775,7 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
         let directory = scratch.0.join(below);
         fs::create_dir_all(&directory).unwrap();
         let sentence = format!(
-            "{}: holds a colon, so its bin cannot be one entry of the case's PATH",
-            directory.display()
+            "{directory:?}: holds a colon, so its bin cannot be one entry of the case's PATH"
         );
         for session in [false, true] {
             let refused =
@@ -794,6 +792,127 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     let quiet = ("CARGO_TERM_QUIET".into(), "false".into());
     assert_eq!(taken, Ok(vec![("PATH".into(), path), quiet]));
     assert!(sibling.join("bin/quint").is_file());
+}
+
+/// A sentence names its path in a form from which a reader can tell which path it was: a byte
+/// outside UTF-8 and a line feed stand as escapes between double quotes, so the path's field stays
+/// one line, and two names that differ in such a byte alone give two sentences. A backslash of the
+/// name stands doubled, so a name that spells an escape reads otherwise than the byte it spells.
+#[test]
+fn a_path_sentence_escapes_a_byte_outside_utf_8_and_a_line_feed_between_double_quotes() {
+    let scratch = Scratch::new("quint-path-form");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let parent = format!("{:?}", scratch.0);
+    let parent = parent.strip_suffix('"').unwrap();
+    for (name, written) in [
+        (&b"out\xffput"[..], r"out\xFFput"),
+        (b"out\xfeput", r"out\xFEput"),
+        (b"out\nput", r"out\nput"),
+        (br"out\xFFput", r"out\\xFFput"),
+    ] {
+        let standing = scratch.0.join(OsStr::from_bytes(name));
+        fs::create_dir(&standing).unwrap();
+        let sentence = format!("{parent}/{written}\": {exists}");
+        assert_eq!(mkdir(&standing), Err(sentence));
+    }
+}
+
+#[test]
+fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
+    let scratch = Scratch::new("quint-temporal");
+    let jar = scratch.0.join("it's a jar.jar");
+    fs::write(&jar, "").unwrap();
+    let real = scratch.0.join("jdk");
+    fs::create_dir(&real).unwrap();
+    let told = b"#!/bin/sh\nprintf '%s\\n' \"PATH=$PATH\" \"$@\"\n";
+    write_new(&real.join("java"), told, true).unwrap();
+    let inherited = format!("{}:/usr/bin:/bin", real.display());
+    let environ: Environ = vec![
+        ("PATH".into(), inherited.clone().into()),
+        ("TLA_TOOLS_JAR".into(), jar.clone().into_os_string()),
+    ];
+    let directory = scratch.0.join("case");
+    fs::create_dir(&directory).unwrap();
+    let given = tlc_environment(&directory, &environ).unwrap();
+    let ahead = format!("{}:/lib/apalache.jar", jar.display());
+    let rows: [(&[&str], &[&str]); 4] = [
+        (
+            &["-Xmx8G", "-cp", "/lib/apalache.jar", "tlc2.TLC", "a b", ""],
+            &["-Xmx8G", "-cp", &ahead, "tlc2.TLC", "a b", ""],
+        ),
+        (&["-version"], &["-version"]),
+        (
+            &["-cp", "/lib/apalache.jar", "at.forsyte.apalache.tla.Tool"],
+            &["-cp", "/lib/apalache.jar", "at.forsyte.apalache.tla.Tool"],
+        ),
+        (
+            &["-jar", "/lib/apalache.jar", "server"],
+            &["-jar", "/lib/apalache.jar", "server"],
+        ),
+    ];
+    for (words, wanted) in rows {
+        let mut java = std::process::Command::new("/bin/sh");
+        java.args(["-c", "exec java \"$@\"", "sh"]).args(words);
+        java.env_clear().envs(given.iter().cloned());
+        let output = java.output().unwrap();
+        assert!(output.status.success(), "{words:?}: {output:?}");
+        let mut lines = vec![format!("PATH={inherited}")];
+        lines.extend(wanted.iter().map(|word| (*word).to_owned()));
+        let printed = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(printed, lines.join("\n") + "\n", "{words:?}");
+    }
+}
+
+#[test]
+fn a_temporal_case_with_no_usable_jar_starts_nothing_and_another_tlc_case_asks_for_none() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let loaded = crate::quint_check::DISPATCH.load_cases(&source).unwrap();
+    let named = |name: &str| {
+        let mut cases = loaded.cases().iter();
+        cases.find(|case| case.fields().name == name).unwrap()
+    };
+    let scratch = Scratch::new("quint-temporal-refused");
+    let (colon, plain) = (scratch.0.join("a:b.jar"), scratch.0.join("plain.jar"));
+    fs::write(&colon, "").unwrap();
+    let quint = scratch.0.join("quint");
+    let started = scratch.0.join("started");
+    let body = format!("#!/bin/sh\necho >> '{}'\nexit 3\n", started.display());
+    write_new(&quint, body.as_bytes(), true).unwrap();
+    let unnamed = "TLA_TOOLS_JAR names no tla2tools.jar".to_owned();
+    let split = format!(
+        "the jar path {} holds a colon, which splits a Java class path",
+        colon.display()
+    );
+    let rows = [
+        ("tail-progress", None, Some(&unnamed)),
+        ("tail-progress", Some(&plain), Some(&unnamed)),
+        ("tail-progress", Some(&colon), Some(&split)),
+        ("tail-safety", None, None),
+    ];
+    for (row, (name, jar, refusal)) in rows.into_iter().enumerate() {
+        let mut environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+        if let Some(jar) = jar {
+            environ.push(("TLA_TOOLS_JAR".into(), jar.clone().into_os_string()));
+        }
+        let output = scratch.0.join(format!("output-{row}"));
+        fs::create_dir(&output).unwrap();
+        let (interrupt, mut out) = (Interrupt::new(), Vec::new());
+        let end = Runner::new(&environ, &interrupt, &mut out).run_case(
+            &loaded,
+            named(name),
+            &source,
+            &output,
+            quint.as_os_str(),
+            &Integer::from(1u64),
+        );
+        match refusal {
+            Some(reason) => {
+                assert_eq!(end, End::Failed(format!("{name}: {reason}")), "row {row}");
+                assert!(!started.exists(), "row {row} started the checker");
+            }
+            None => assert!(started.exists(), "row {row}: {end:?}"),
+        }
+    }
 }
 
 #[test]

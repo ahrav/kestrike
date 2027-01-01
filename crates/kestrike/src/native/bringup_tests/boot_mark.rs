@@ -8,7 +8,7 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script as Record, Scripted as
 const MARK: &str = "cell-unstopped";
 const REBOOT: &str = "reboot the host before the next start";
 
-pub(super) struct State(PathBuf);
+pub(super) struct State(pub(super) PathBuf);
 
 impl State {
     pub(super) fn new() -> Self {
@@ -42,7 +42,7 @@ impl Drop for State {
     }
 }
 
-fn laid() -> Option<Vec<u8>> {
+pub(super) fn laid() -> Option<Vec<u8>> {
     Some(BOOT.as_bytes().to_vec())
 }
 
@@ -51,9 +51,9 @@ fn claim(process: &mut Process) {
     claimed.expect("the scripted function is claimed");
 }
 
-type Taken = Rc<RefCell<Vec<(RecordStep, (usize, usize))>>>;
+pub(super) type Taken = Rc<RefCell<Vec<(RecordStep, (usize, usize))>>>;
 
-fn watched(process: &Process, outcomes: Vec<(RecordStep, Outcome)>) -> Taken {
+pub(super) fn watched(process: &Process, outcomes: Vec<(RecordStep, Outcome)>) -> Taken {
     let taken = Taken::default();
     let (noted, counted) = (Rc::clone(&taken), Arc::clone(&process.script.counted));
     SCRIPT.set(Some(Record {
@@ -64,7 +64,7 @@ fn watched(process: &Process, outcomes: Vec<(RecordStep, Outcome)>) -> Taken {
     taken
 }
 
-fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
+pub(super) fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
     let taken = taken.borrow();
     let took = taken.iter().filter(|(taken, _)| *taken == step);
     took.map(|(_, stages)| *stages).collect()

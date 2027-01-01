@@ -533,6 +533,34 @@ fn a_publish_refuses_an_entry_at_its_name_that_is_not_the_file_it_wrote() {
     assert!(!super::state::replaced(&other), "{other}");
 }
 
+/// A replacement that the record writer saw is not withdrawn. At the rename another writer's file takes the
+/// staged file's place, so the head form's writer reads it at the name behind its rename, and it is gone from the
+/// name at the failed directory sync, ahead of the publication's own look. The publication still reads a
+/// replacement. The start form's writer takes no look, and the publication returns the failed sync's error there.
+#[test]
+fn a_replacement_that_the_writer_saw_stands_where_the_name_is_vacant_behind_it() {
+    use super::binding::{RecordStep, Scripted};
+    let scratch = Scratch::new();
+    let dir = scratch.path().to_owned();
+    let (staged, record) = (dir.join("record.tmp"), dir.join("record"));
+    let observe = Box::new(move |at| match at {
+        RecordStep::Rename => {
+            std::fs::remove_file(&staged).unwrap();
+            std::fs::write(&staged, b"other\n").unwrap();
+        }
+        RecordStep::DirectorySync => std::fs::remove_file(&record).unwrap(),
+        _ => {}
+    });
+    let failed = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+    let (published, reached) =
+        super::owner_tests::scripted(vec![failed], observe, || publish(&dir, "record", b"two\n"));
+    assert_eq!(reached.last(), Some(&(failed.0, Some(failed.1))), "premise");
+    let refused = published.unwrap_err();
+    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
+    assert_eq!(super::state::replaced(&refused), head, "{refused}");
+    assert_eq!(names(&dir), [""; 0], "the name stays vacant");
+}
+
 /// A publication that fails removes the staging file it created and no other. Behind a failed file sync,
 /// ahead of its rename, nothing of the call stands at the staging name, and a regular file that another writer
 /// put in the staging file's place at that sync keeps its inode and its bytes: the writer's cleanup unlinks
@@ -1153,7 +1181,16 @@ fn outside_the_start_form(path: &str) -> bool {
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
+            | "counted.rs"
+            | "lent.rs"
+            | "owners.rs"
+            | "owners_tests.rs"
+            | "shipped.rs"
+            | "shipped_tests.rs"
+            | "shipped_ebs_tests.rs"
+            | "shipped_hdd_tests.rs"
     ) || path.starts_with("binding/")
+        || path.starts_with("counted/")
 }
 
 #[test]

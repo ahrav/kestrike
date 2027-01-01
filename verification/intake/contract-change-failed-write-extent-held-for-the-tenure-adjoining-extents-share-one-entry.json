@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-failed-write-extent-held-for-the-tenure-adjoining-extents-share-one-entry",
+  "kind": "contract-change",
+  "changed": "The invariant of failed-write-extent-held-for-the-tenure follows the entries of the hold set, which count runs of adjoining units and no longer extents (ExtentAllocator::hold of crates/kestrike/src/storage/extent/allocator.rs). Before this change it said that of the 65 and of the 70 one-unit members of one failed command 64 are held and the others are kept beside the set, behind which every fill is refused. It now says that each of the commands of 64, 65 and 70 members holds every member's extent in one entry, that an extent between two held runs joins them, and that a set of 64 entries takes an extent that adjoins a run and refuses one that adjoins none. The caps on entries and on units, the two terms of the floor and the order of the offers stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "failed-write-extent-held-for-the-tenure",
+    "reason": "The record's invariant states the joined entry, and its cases a_failed_run_holds_every_member_s_extent_in_one_entry and a_hold_that_adjoins_a_held_run_extends_it_and_a_full_set_admits_it hold it."
+  }
+}

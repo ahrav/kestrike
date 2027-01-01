@@ -3,8 +3,6 @@
 //! and the lane's compiled test listings. Each crate, target, module and test name stays inside
 //! the directory it is joined to.
 
-use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -15,8 +13,7 @@ use super::lane::{Arch, LaneRoot};
 use super::rooting::{Kind, Rooting, names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
-use crate::classes::is_word;
-use crate::control_text::{Root, module_scopes, placed_root, source_root, spliced};
+use crate::control_text::{Root, lexed, placed_root, source_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -85,14 +82,14 @@ pub(super) fn manifest_text(path: &Path) -> Result<String, Fault> {
 }
 
 /// The text of a target's Rust root as [`source_text`] reads it, without one byte order mark
-/// at its start, which Rust drops too. A carriage return with no line
+/// at its start, which Rust drops too, and as [`lexed`] gives it. A carriage return with no line
 /// feed behind it is refused: Rust reads on through it inside a line comment, so taking it for
 /// a line end would list the comment's rest as code. A manifest is read by [`manifest_text`].
 ///
 /// # Errors
 ///
-/// The faults of [`source_text`], and a `ValueError` fault with the path and the line of the
-/// first such carriage return.
+/// The faults of [`source_text`] and of [`lexed`], and a `ValueError` fault with the path and the
+/// line of the first such carriage return.
 fn root_text(path: &Path) -> Result<String, Fault> {
     let mut text = decoded(path)?;
     if text.starts_with('\u{feff}') {
@@ -100,7 +97,7 @@ fn root_text(path: &Path) -> Result<String, Fault> {
     }
     match lone_return(&text) {
         Some(line) => Err(returned(path, line)),
-        None => Ok(newlines(text)),
+        None => Ok(lexed(newlines(text), path)?),
     }
 }
 
@@ -181,7 +178,7 @@ impl LibtestRoot {
 /// Each root is read as Rust source: one that holds a carriage return with no line feed behind
 /// it is refused, since Rust reads on through it inside a line comment. That refusal is a
 /// `ValueError` fault for `tests/<target>.rs` and an `OSError` fault for a root of `src` or a
-/// sibling file it includes.
+/// sibling file it includes. One that [`lexed`] refuses is an `OSError` fault for each of them.
 /// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
 /// the place of its include. No library root includes a module list of the tools crate's build
 /// script: a walk from the tools crate's library root reads `src/tools/mod.rs` spliced.
@@ -282,20 +279,16 @@ fn holds_test(file: &Path) -> Result<bool, Fault> {
     Ok(ownership::is_file(file)? && source_text(file)?.contains("#[test]"))
 }
 
-fn declares(scope: &str, function: &str) -> bool {
-    scope
-        .match_indices(&format!("fn {function}("))
-        .any(|(at, _)| !scope[..at].chars().next_back().is_some_and(is_word))
-}
-
 /// `witness_sources` returns diagnostics for required `modules` and `tests` of library target
 /// `target` of the crate `krate`, the modules first and then the tests, each in the given order:
 /// `<crate>/<target>: required module <module> holds no #[test] in its sources` where
 /// `crates/<crate>/src/<module path>` is a directory with no `*.rs` file at any depth that holds
 /// the text `#[test]`. For a non-directory `path`, the same diagnostic applies if
 /// `path.with_extension("rs")` does not name a file containing `#[test]`. The second diagnostic
-/// is `<crate>/<target>: required test <id> names no fn of its module's scope` where the first
-/// scope the walk reaches for the id holds no `fn <name>(` at a word edge. For a directory,
+/// is `<crate>/<target>: required test <reason>` with the reason that [`Catalog::unresolved`] gives
+/// for a test that the workspace lane cites in that target: among them one that no build of the
+/// lane declares, one that the target's build drops and one of a target whose manifest roots it at
+/// another file. For a directory,
 /// `witness_sources` checks `.rs` paths in sorted order and stops at the first file containing
 /// `#[test]`.
 ///
@@ -303,7 +296,8 @@ fn declares(scope: &str, function: &str) -> bool {
 ///
 /// `witness_sources` propagates directory-listing, file-read, and scope-walk faults and returns
 /// a `ValueError` if `krate` or a module name is empty, equals `.` or `..`, or contains `/` or
-/// NUL.
+/// NUL. The catalog that resolves a test is compiled for Linux alone, so a call elsewhere that
+/// names a test is a `Crash` fault that says so.
 pub fn witness_sources(
     top: &Path,
     krate: &str,
@@ -339,22 +333,42 @@ pub fn witness_sources(
             ));
         }
     }
-    // A test's scope depends on its module path alone, so each path is walked once.
-    let mut scopes: HashMap<&str, String> = HashMap::new();
+    problems.extend(unresolved(top, krate, target, tests)?);
+    Ok(problems)
+}
+
+/// The diagnostics of [`witness_sources`] for its required tests, in their order.
+#[cfg(target_os = "linux")]
+fn unresolved(top: &Path, krate: &str, target: &str, tests: &[&str]) -> Result<Vec<String>, Fault> {
+    use super::catalog::{Builds, Catalog};
+    use super::placement::{Place, Resolved};
+    use super::{lane::Mode, quint_cases::Runner, starts::Starts};
+
+    let quint = Runner::new(Starts::own(top));
+    let declaration = super::quint_declaration::QuintDeclaration::new(top);
+    let mut catalog = Catalog::new(top, &quint, &declaration, &Value::Null, &[], &[]);
+    let (named, held) = (Text::from(krate), Text::from(target));
+    let place = Resolved::Target(Place {
+        krate: &named,
+        target: &held,
+    });
+    let mut problems = Vec::new();
     for test in tests {
-        let (path, function) = test.rsplit_once("::").unwrap_or(("", test));
-        if !scopes.contains_key(path) {
-            let walked = module_scopes(top, test, OsStr::new(krate))?;
-            let first = walked.into_iter().next().map(|scope| scope.text);
-            scopes.insert(path, first.unwrap_or_default());
-        }
-        if !declares(&scopes[path], function) {
-            problems.push(format!(
-                "{krate}/{target}: required test {test} names no fn of its module's scope"
-            ));
+        let builds = Builds::Each(Mode::Plain);
+        if let Some(reason) = catalog.unresolved(&Text::from(*test), place, builds)? {
+            problems.push(format!("{krate}/{target}: required test {reason}"));
         }
     }
     Ok(problems)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn unresolved(_: &Path, _: &str, _: &str, tests: &[&str]) -> Result<Vec<String>, Fault> {
+    if tests.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reason = "a required test is resolved by the catalog, which is compiled for Linux alone";
+    Err(Fault::new("Crash", reason.to_owned()))
 }
 
 /// `compiled_ignores` returns `None` when `compiled` and `declared` contain the same names in

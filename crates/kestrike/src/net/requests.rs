@@ -155,12 +155,17 @@ impl<T> RequestTable<T> {
         if let Err(pressure) = self.room(peer) {
             return Err((pressure, state));
         }
-        let entry = Entry {
+        Ok(self.place(peer, || state))
+    }
+
+    #[inline]
+    pub(super) fn place(&mut self, peer: PeerId, build: impl FnOnce() -> T) -> RequestId {
+        let entry = || Entry {
             peer: peer.0,
             draining: false,
-            state,
+            state: build(),
         };
-        let Ok((slot, generation)) = self.records.insert(entry) else {
+        let Some((slot, generation)) = self.records.insert_with(entry) else {
             unreachable!("a free slot takes the entry")
         };
         debug_assert!(
@@ -168,10 +173,10 @@ impl<T> RequestTable<T> {
             "a generation fits the wire's 48 bits"
         );
         self.peers[usize::from(peer.0)].live += 1;
-        Ok(RequestId {
+        RequestId {
             slot: slot as u16,
             generation,
-        })
+        }
     }
 
     pub fn room(&self, peer: PeerId) -> Result<(), RequestPressure> {

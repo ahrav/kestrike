@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-codec-replay-appender-witnesses-a-dropped-insert-is-counted",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of the obligation record suffix-codec-replay-appender-witnesses in verification/obligations.json. It said that an insert behind a hole is dropped and named. The replay names no dropped insert: it counts one where the hole is damage, and none where the hole is the tail. No code and no test changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-codec-replay-appender-witnesses",
+    "reason": "In crates/kestrike/src/storage/recovery/delta_replay.rs, SuffixReport::dropped is a number: Fold::apply adds one for each insert behind the first hole, and Fold::leave sets the number back to what it was at the hole where that hole is the tail. The batch replay of the tests lists each dropped insert, and alike of crates/kestrike/src/storage/recovery/delta_replay_oracle.rs holds the fold's report to the count of that list in every case that replays through it."
+  }
+}

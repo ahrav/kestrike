@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-owner-configuration-refuses-before-any-write-the-key-clock",
+  "kind": "contract-change",
+  "changed": "The invariant of a-owner-configuration-refuses-before-any-write gains one clause behind its last clause, and no other word of it changes. The clause, whole: for an otherwise valid file with at most one clock line, the loaded value names as its clock source the bounded-clock daemon's segment for clock=segment and the fixture for clock=fixture or for no clock line, with every other field the same in all three loads, and a clock value that matches neither word byte for byte is refused as Value naming clock. Before, the loader knew no key clock and refused a clock line as Unknown with its line number, as it refuses each key outside the format. The key is one a file may omit, so no file that loaded before is refused, and none loads into another value of a field it had. What the clause leaves out stands in the record's transition and tests: the examples of a refused value, and the repeated line, which the invariant already holds for every key.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-owner-configuration-refuses-before-any-write",
+    "reason": "The record's invariant states the contract as it now stands, and the case host::config::tests::the_key_clock_takes_one_of_two_words_and_a_file_without_it_reads_the_fixture of its tests holds each part of the clause. It loads the valid text with clock=segment, with clock=fixture and with no clock line, requires the segment, the fixture and the fixture as the clock source, and compares each of the two loads with a line, whole, with the load without one, the clock apart. It requires Value naming clock for the word scripted, for an empty value, for Segment with a capital letter and for fixture ahead of a space. Two plants fail it at clock=scripted: a loader that reads an unknown word as the segment, and one that reads it as the fixture."
+  }
+}

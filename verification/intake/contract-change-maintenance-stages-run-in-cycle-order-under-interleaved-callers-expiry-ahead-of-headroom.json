@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-maintenance-stages-run-in-cycle-order-under-interleaved-callers-expiry-ahead-of-headroom",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of maintenance-stages-run-in-cycle-order-under-interleaved-callers in verification/obligations.json. The old words: \"persists the stage after the run\". The new words: \"persists the stage after the run, or Expiry where that stage is Headroom and the run held Headroom\". Under the old words a call that stopped in front of Headroom left each later call that ran all five stages at Headroom again, so each of them evicted ahead of its sweep and the sweep then found a volume with room and visited nothing.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "maintenance-stages-run-in-cycle-order-under-interleaved-callers",
+    "reason": "A volume short of room evicted living residents while ended ones stood, without end: over a full table of 1,000,000 keys whose lives are 60 s, 600 s and none by thirds, at 1,000 fills a second, the storage of an ebs plan evicted 249,174 living residents in 500,000 fills while 403,383 ended ones stood in the mean. The case and its control hold the new clause on 2,048 slots."
+  }
+}

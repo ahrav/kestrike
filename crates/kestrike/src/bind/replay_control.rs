@@ -85,7 +85,7 @@ thread_local! {
 /// The registration of one act on this thread. Dropping it cancels the
 /// pending act only when that act's token matches `token`.
 #[must_use = "dropping the registration cancels its act"]
-pub(super) struct Ahead {
+pub(crate) struct Ahead {
     token: u64,
     thread: PhantomData<*const ()>,
 }
@@ -100,7 +100,7 @@ impl Drop for Ahead {
 
 /// Registers `act` for one execution on this thread before a step named
 /// `phase`.
-pub(super) fn ahead_of(phase: &'static str, act: impl FnOnce() + 'static) -> Ahead {
+pub(crate) fn ahead_of(phase: &'static str, act: impl FnOnce() + 'static) -> Ahead {
     assert!(
         ACT.with_borrow(Option::is_none),
         "a thread holds one act at a time"
@@ -294,7 +294,7 @@ pub(super) fn lists(line: &str) -> bool {
     matches!(
         words[..],
         ["ip", "-V"]
-            | ["ip", "-json", "-details", "link", "show"]
+            | ["ip", "-json", "link", "show"]
             | ["ip", "-4", "-o", "route", "show", "table", "all"]
             | ["ip", "-4", "-o", "route", "show", "table", "all", "dev", _]
     )

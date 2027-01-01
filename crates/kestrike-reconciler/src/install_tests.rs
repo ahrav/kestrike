@@ -11,6 +11,8 @@ use kestrike::failover::zone_loop::directory::SuccessionRefusal;
 use serde_json::{Value, json};
 
 use super::{Installed, Name, Order, Placing, Real, Step, Stopped, install};
+use crate::base::Unbased;
+use crate::base::tests::refusing;
 use crate::check::{Change, Prior, Refused, Words};
 use crate::fixture::{DIRECTORY, Scratch};
 use crate::state::LockedState;
@@ -737,7 +739,7 @@ fn a_kept_name_that_stands_is_left_as_it_is_and_the_copy_takes_the_next_name() {
 }
 
 #[test]
-fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follows_is_refused() {
+fn a_repair_goes_in_over_the_file_the_loop_s_document_refuses_and_over_no_file_put_there_since() {
     let site = Site::new("install-repair");
     let admitted = site.written("directory.json.kept.admitted", |d| d["version"] = json!(4));
     site.scratch.directory(|d| {
@@ -764,6 +766,7 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
         prior: Some(recorded(&admitted)),
         ..Words::default()
     };
+    refusing(&site.scratch, &admitted);
     assert!(crate::check::check(&site.config, &candidate, &words).is_ok());
     let before = fs::read(&admitted).unwrap();
     site.scratch.directory(|d| {
@@ -775,7 +778,11 @@ fn a_repair_goes_in_over_the_refused_file_under_prior_and_a_prior_the_file_follo
         .install(&candidate, &digest, &words, &mut Recorded::new())
         .unwrap_err();
     assert!(
-        matches!(&stale, Stopped::Refused(Some(_), Refused::Prior { .. })),
+        matches!(
+            &stale,
+            Stopped::Refused(Some(_), Refused::Base(unbased))
+                if matches!(**unbased, Unbased::Standing { .. })
+        ),
         "{stale}"
     );
     assert!(site.entries() == newer, "an entry changed");
@@ -816,6 +823,7 @@ fn a_former_file_that_others_may_read_is_kept_under_a_repair_word_and_one_they_m
                 _ => uncompared.clone(),
             };
             fs::set_permissions(&site.configured, fs::Permissions::from_mode(mode)).unwrap();
+            refusing(&site.scratch, &admitted);
             let former = fs::read(&site.configured).unwrap();
             let (candidate, digest) = site.candidate(|d| d["version"] = json!(2));
             let plain = site
@@ -864,18 +872,33 @@ fn an_install_that_retires_a_host_needs_the_word_that_names_it() {
         directory["hosts"][1]["state"] = json!("retired");
     });
     let former = fs::read(&site.configured).unwrap();
-    let stopped = site
-        .install(&candidate, &digest, &Words::default(), &mut Recorded::new())
-        .unwrap_err();
-    assert!(
-        matches!(&stopped, Stopped::Refused(Some(_), Refused::Retire { .. })),
-        "{stopped}"
-    );
-    assert_eq!(stopped.code(), 2);
-    assert_eq!(fs::read(&site.configured).unwrap(), former);
-    let words = Words {
-        retire: vec![Host::new(12).unwrap()],
+    let host = Host::new(12).unwrap();
+    let named = Words {
+        retire: vec![host],
         ..Words::default()
+    };
+    for (words, lacking) in [
+        (Words::default(), "--retire 12"),
+        (named.clone(), "--lost 12"),
+    ] {
+        let stopped = site
+            .install(&candidate, &digest, &words, &mut Recorded::new())
+            .unwrap_err();
+        assert!(
+            matches!(&stopped, Stopped::Refused(Some(_), Refused::Retire { .. })),
+            "{stopped}"
+        );
+        let text = stopped.to_string();
+        assert!(
+            text.contains(&format!("and no `{lacking}` names that host")),
+            "{text}"
+        );
+        assert_eq!(stopped.code(), 2);
+        assert_eq!(fs::read(&site.configured).unwrap(), former);
+    }
+    let words = Words {
+        lost: vec![host],
+        ..named
     };
     let installed = site.install(&candidate, &digest, &words, &mut Recorded::new());
     assert!(installed.is_ok(), "{:?}", installed.err());

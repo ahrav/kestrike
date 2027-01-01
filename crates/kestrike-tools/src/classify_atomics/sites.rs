@@ -12,6 +12,10 @@ use crate::python::same;
 use crate::rust_text::back;
 use crate::text::Text;
 
+/// The glob of the files whose definitions the census's accessors are searched in: the Rust
+/// sources under the cache crate's `src`.
+pub const PRODUCTION: &str = "crates/kestrike/src/**/*.rs";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
     pub file: Text,
@@ -107,13 +111,13 @@ impl Store {
         Ok(found)
     }
 
-    /// Returns each file matching `crates/kestrike/src/**/*.rs` that defines `name`, paired with its first
+    /// Returns each file matching [`PRODUCTION`] that defines `name`, paired with its first
     /// matching visibility header.
     pub fn accessors(&mut self, name: &Text) -> Result<Vec<(Text, String)>, End> {
         if let Some(found) = self.accessors.get(name) {
             return Ok(found.clone());
         }
-        let files = self.globbed(&[Value::String(Text::from("crates/kestrike/src/**/*.rs"))])?;
+        let files = self.globbed(&[Value::String(Text::from(PRODUCTION))])?;
         let mut found = Vec::new();
         for file in files.iter() {
             if let Some(header) = self.definition(&Value::String(file.clone()), name)? {

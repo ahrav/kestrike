@@ -36,8 +36,15 @@
 //! gives one: the driver's own count of its calls of [`Client::poll`] where the answer states
 //! the driver's thread, and the count of the client's runtime where it states a thread of that
 //! runtime and the runtime gives a count. A line holds no such count where the answer states
-//! neither thread or the runtime gives none.
-//! The read-back writes those two lines and no row between them.
+//! neither thread or the runtime gives none. Behind the count a line states the two times of
+//! a runtime's thread that the answer gives, its CPU time and, on a closing line, its longest
+//! turn; the driver reads no clock for either.
+//! The read-back writes those two lines and no row between them. For the saturation alone the
+//! driver also asks the client for a reading of the volume's statistics page at each bound:
+//! the open ahead of the ask of the counters that stands ahead of the begin, and the close
+//! behind the ask that stands behind the end, so no span holds either. It writes each
+//! answer's lines as given, outside the phase's two lines, and no line for a client that
+//! answers none.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
@@ -457,13 +464,25 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// counters are asked directly ahead of the reading of the begin and directly behind the
     /// reading of the end, of a phase that stops as well, so neither call stands inside the
     /// span; the opening line holds the first answer and the closing line the second, each
-    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it. Returns
-    /// the phase's rows, so a pass over them stands behind the phase's end.
+    /// with the count of the poll's turns at that bound, as [`Run::poll_turns`] gives it, and
+    /// with the readings of the polling thread that the answer holds: its CPU time on both
+    /// lines and its longest turn on the closing line. The
+    /// saturation's two readings of the volume's page are asked outside those two calls, as
+    /// [`Run::page`] asks them: the open's lines stand directly ahead of the opening line and
+    /// the close's directly behind the closing line, and a phase that stopped is asked no
+    /// close. Returns the phase's rows, so a pass over them stands behind the phase's end.
+    ///
+    /// # Errors
+    ///
+    /// The stop of `body`, behind the opening line and the rows that ended; the stop of
+    /// [`Run::page`], at the open ahead of the phase's begin and of every line of the phase,
+    /// and at the close in the place of the closing line; and a write that fails.
     fn phase(
         &mut self,
         phase: Phase,
         body: impl FnOnce(&mut Self, u64, &mut Vec<Option<Row>>) -> Result<(), Stop>,
     ) -> Result<Vec<Option<Row>>, Stop> {
+        let opened = self.page(phase, Bound::Begin)?;
         let ahead = self.client.bound(phase, Bound::Begin);
         let opens = self.poll_turns(&ahead);
         let begin_us = self.now();
@@ -472,25 +491,53 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let end_us = self.now();
         let behind = self.client.bound(phase, Bound::End);
         let closes = self.poll_turns(&behind);
+        let closed = ended.and_then(|()| self.page(phase, Bound::End));
+        self.samples.page(&opened)?;
         self.samples.begin(phase, begin_us, &ahead, opens)?;
         for row in rows.iter().flatten() {
             self.samples.row(row)?;
         }
-        ended?;
+        let closed = closed?;
         self.samples.end(phase, end_us, &behind, closes)?;
+        self.samples.page(&closed)?;
         Ok(rows)
+    }
+
+    /// The lines of the client's reading of the volume's statistics page at `bound` of the
+    /// saturation, and no line for another phase, which is asked nothing, and for a client
+    /// that answers none.
+    ///
+    /// # Errors
+    ///
+    /// `Stop::Client` for an answer of no line, of more than three or with a line feed inside
+    /// a line.
+    fn page(&mut self, phase: Phase, bound: Bound) -> Result<Vec<String>, Stop> {
+        let asked = (phase == Phase::Saturation).then(|| self.client.page(bound));
+        let Some(lines) = asked.flatten() else {
+            return Ok(Vec::new());
+        };
+        let formed =
+            (1..=3).contains(&lines.len()) && !lines.iter().any(|line| line.contains('\n'));
+        match formed {
+            true => Ok(lines),
+            false => Err(Stop::Client(
+                "a reading of the volume's page is no one to three lines without a line feed",
+            )),
+        }
     }
 
     /// The count of turns of the thread that turns the client's poll, as the run stands at the
     /// bound of `counters`: the run's own count of its calls of [`Client::poll`] where the
     /// client states the driver's thread, the count of the client's runtime where it states a
     /// thread of that runtime, which is `None` where the runtime gives none, and `None` where
-    /// the client states neither thread.
+    /// the client states neither thread. The driver counts turns and reads no thread's clock:
+    /// the CPU time and the longest turn of a runtime's thread stand in the client's answer
+    /// and reach the line from there.
     fn poll_turns(&self, counters: &Counters) -> Option<u64> {
         match counters.poll {
             Poll::Unstated => None,
             Poll::Driver => Some(self.turns),
-            Poll::Runtime(turns) => turns,
+            Poll::Runtime(readings) => readings.turns,
         }
     }
 

@@ -300,7 +300,6 @@
   "power-loss": "backend durability and power loss are unmeasured: the reset and kill leave the host and volume powered, and no case cuts volume power",
   "provider-phenomena": "unresolved provider phenomena stay unmeasured: the END provider contract and holder-only runtime preemption are open, and the model cases resting on them are blocked",
   "store-restore": "no case restores the store, so the reopen claim has no run behind it",
-  "trace-replay": "registered model-to-Rust trace replay of the history cases is open: hand-written tests witness their outcomes, and no trace binds a test to its model case",
   "package-retention": "the CR-1 and PK-1 retention verdict judges the served set, the unaffected bytes and the warm-load install; no package row measures fault-local damage or the recent unprotected suffix",
   "package-conservation": "the CR-1 and PK-1 residuals verdict and their proxy sample residuals once the second tenure's reservations drop, and no checkpoint or frontier publication follows, so neither cites conservation and the publish-aligned boundary is unmeasured for those classes"
  },

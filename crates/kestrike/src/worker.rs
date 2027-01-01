@@ -21,9 +21,11 @@
 //! store lane a case starts run their jobs on the worker thread, so the
 //! process stays on one thread between stopped boundaries.
 //!
-//! The module tree's tests and their fixtures compile here without the
-//! harness that runs them, so the worker allows the dead code and unused
-//! imports and macros they leave; its own cases keep those lints.
+//! A module of the tree's tests compiles here without the harness that runs
+//! them, by its plain `mod` or, where `test_module!` declares it, because the
+//! worker's root macros pass its tokens through. So the worker allows the
+//! dead code and unused imports and macros that the fixtures leave; its own
+//! cases keep those lints.
 
 #![allow(
     dead_code,
@@ -35,6 +37,40 @@
 )]
 
 ::core::include!("mod.rs");
+
+// The worker brings in no test attribute, so a test function of the tree is a
+// standard `#[test]`, which a build without the harness drops, and only
+// `test_module!` reaches the root macros. Each passes its tokens through: the
+// worker compiles every module of the tree, whichever target keeps its tests.
+macro_rules! library_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use library_unit_test;
+
+macro_rules! net_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use net_unit_test;
+
+macro_rules! failover_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use failover_unit_test;
+
+macro_rules! storage_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use storage_unit_test;
+
+macro_rules! cell_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use cell_unit_test;
+
+macro_rules! command_unit_test {
+    ($($test:tt)*) => { $($test)* };
+}
+pub(crate) use command_unit_test;
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 fn main() {
@@ -118,7 +154,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 68 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 69 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -337,6 +373,10 @@ mod cases {
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
+        (
+            OTHER_SEEDS,
+            traces_of_sixteen_other_seeds_replay_against_the_grace_words,
+        ),
         #[cfg(protocol_contract)]
         (contract::NAME, contract::every_form_parses),
     ];
@@ -426,12 +466,15 @@ mod cases {
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
 
+    /// The long-run lane selects `OTHER_SEEDS` with `--ignored`.
+    const OTHER_SEEDS: &str = "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words";
+
     /// The cases of [`CASES`] a run reports ignored unless `--ignored` or
     /// `--include-ignored` selects them, as libtest treats an ignore
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 24] = [
+    pub(super) const IGNORED: [&str; 25] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -456,6 +499,7 @@ mod cases {
         ATTACHED_CUTS,
         ATTACHED_REPLACEMENTS,
         COLLISION,
+        OTHER_SEEDS,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -4367,8 +4411,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// Fresh worker processes branch and explore recorded histories at turn
     /// and script milestones. c4 records no upload and advances its clock
-    /// once after several turns; h5-put's step 3 returns `STAY` before it
-    /// completes. Each branch forks two suffixes, and every child is
+    /// several times, each time behind further turns; h5-put's step 3
+    /// returns `STAY` before it completes. Each branch forks two suffixes, and every child is
     /// credited: c4 at `turn-0`, at `turn-1` (twice, alike) and at
     /// `script-5`, h5-put at `script-3`, the faulted upload at `turn-0`,
     /// before any upload state, and at `turn-3`, whose upload is not
@@ -4393,14 +4437,15 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let scratch = Scratch::new("sim-milestones")?;
         let dir = &scratch.dir;
         let executable = own_digest()?;
-        // Root 228 gives the cluster-broad run a second stopped boundary,
-        // where `turn-1` forks (`boundary=2`), and a tree at
-        // `turn-1` in which every leaf reaches its goal.
+        // Root 1 gives the cluster-broad run a second stopped boundary,
+        // where `turn-1` forks (`boundary=2`), and a tree at `turn-1` in
+        // which every leaf reaches its goal. It is the first root from 1
+        // upward that holds both.
         let roots = [
             ("c4", 3),
             ("h5-put", 3),
             ("faulted", 3),
-            ("cluster-broad", 228),
+            ("cluster-broad", 1),
         ];
         for (profile, root) in roots {
             let text = crate::sim::manifest_tests::sample(profile, &executable, &platform())
@@ -4425,7 +4470,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ("c4", "turn-0", 1, "none", "c4-turn-0", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1", 2),
             ("c4", "turn-1", 2, "none", "c4-turn-1-again", 2),
-            ("c4", "script-5", 2, "none", "c4-script-5", 2),
+            ("c4", "script-5", 3, "none", "c4-script-5", 2),
             ("h5-put", "script-3", 2, "none", "h5-script-3", 1),
             ("cluster-broad", "turn-1", 2, "none", "cluster-turn-1", 2),
             ("faulted", "turn-0", 1, "none", "faulted-turn-0", 2),
@@ -4454,10 +4499,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         if printed[1] != printed[2] {
             return Err(format!("{} against {}", printed[1], printed[2]));
         }
-        for (profile, name) in [
-            ("c4", "turn-1"),
-            ("c4", "script-5"),
-            ("cluster-broad", "turn-1"),
+        for (profile, name, boundary) in [
+            ("c4", "turn-1", 2),
+            ("c4", "script-5", 3),
+            ("cluster-broad", "turn-1", 2),
         ] {
             let output = format!("explore-{profile}-{name}");
             let (code, text, _) = run(("--explore", profile, name), &[], &output)?;
@@ -4472,7 +4517,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             }
             if code != Some(COUNTS)
                 || !text.contains(&format!(
-                    "\nwitness: {name} holds=true boundary=2 upload=none "
+                    "\nwitness: {name} holds=true boundary={boundary} upload=none "
                 ))
                 || !text.lines().any(|line| line.starts_with("leaf: "))
                 || !credited
@@ -4587,7 +4632,12 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// them replays in a third into a bundle with the same three, and
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
-    /// dimensions, with no unsuccessful line. A cluster-version-end run
+    /// dimensions, with no unsuccessful line. The same bundle with one draw
+    /// changed does not replay: a fourth process reports that it diverged at
+    /// a semantic record behind the changed draw and no later than the
+    /// record of the turn that the draw selected, the places read from the
+    /// bundle's own records.
+    /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
     fn cluster_bundles_agree() -> Result<(), String> {
@@ -4650,6 +4700,52 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 "the replay bundle recorded {:?} against {:?}",
                 (again.digest, again.decisions, again.terminal),
                 loaded[0]
+            ));
+        }
+        // The control: the recorded bundle with one draw changed, the first
+        // selection among several candidates moved to the next candidate.
+        // The places are of the semantic records, which count `Begin` as 0
+        // and which the edited records start behind: the changed selection's
+        // and that of the first turn record behind it, which holds the
+        // candidate that the selection chose.
+        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let (mut drawn, mut turned) = (0, 0);
+        let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
+            let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
+            let at = (records.iter())
+                .position(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
+                .expect("a selection among several candidates");
+            let selection = &mut records[at];
+            let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
+            let next = (value + 1) % bound(&selection[..]);
+            selection[5..13].copy_from_slice(&next.to_le_bytes());
+            let turn = crate::sim::trace::Tag::Turn as u8;
+            let behind = (records[at + 1..].iter())
+                .position(|record| record[0] == turn)
+                .expect("a turn record behind the selection");
+            (drawn, turned) = (at + 1, at + 1 + behind + 1);
+        });
+        create(dir, "changed.bundle", &changed)?;
+        let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
+        let diverged = scratch.run(&[
+            "--replay".as_ref(),
+            changed.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ])?;
+        let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
+        // The replay takes the changed draw as the tape gives it and departs
+        // from the tape where the turn it selects does something else: at a
+        // decision that turn draws, or at the turn's own record.
+        let placed = printed
+            .strip_prefix("replay: diverged at semantic record ")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(at, _)| at.parse::<usize>().ok())
+            .is_some_and(|at| drawn < at && at <= turned);
+        if diverged.status.code() != Some(DIVERGED) || !placed {
+            return Err(format!(
+                "the cluster bundle with one changed draw, its semantic record {drawn}, whose turn's record is {turned}, replayed {}: {printed}",
+                diverged.status
             ));
         }
         let inspected = scratch.run(&[
@@ -6167,6 +6263,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "the fingerprint-collision scenario on 16 roots, each with a run behind a warm restart, and root 1 with the keys apart; the long-run lane runs it with --ignored"]
     fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
         for line in crate::net::world_tests::boundary::tests::collision_lines()? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// The pinned Quint makes one trace of the grace model under each of sixteen seeds that no committed trace
+    /// records, and each replays against the `grace` module; one of them then fails under a driver whose unpin
+    /// runs nothing. The case starts the trace writer and `quint` as child processes and reads of the host
+    /// `KESTRIKE_REPLAY_TOOLS`, `PATH`, `TMPDIR` and `HOME`, which select those tools and the scratch place.
+    #[ignore = "sixteen traces of the grace model under seeds no committed trace records, made with the pinned Quint and replayed; the long-run lane runs it with --ignored"]
+    fn traces_of_sixteen_other_seeds_replay_against_the_grace_words() -> Result<(), String> {
+        for line in crate::storage::grace_replay_tests::traces_of_other_seeds()? {
             println!("{line}");
         }
         Ok(())

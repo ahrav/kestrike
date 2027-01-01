@@ -97,6 +97,7 @@ fn again(records: &str) -> Vec<Refused> {
             quint: Runner::new(Starts::own(&top)),
             declaration: QuintDeclaration::new(&top),
             catalog: json::parse(&format!(r#"{{"records": {records}}}"#)).unwrap(),
+            committed: inventory.clone(),
             inventory: inventory.clone(),
             fuzz: vec![Text::from("fuzz")],
             qualified: Vec::new(),
@@ -302,7 +303,7 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     let shown = path.display();
     let read = || {
         let read = imported(path.as_os_str());
-        read.map(|read| matches!(read, Value::Object(_)))
+        read.map(|(read, _)| matches!(read, Value::Object(_)))
             .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
@@ -320,6 +321,36 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
         "{blamed:?}"
     );
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
+}
+
+/// The open of an imported receipt takes no link: a link is refused in its own words with the bytes of
+/// the file that it leads to unread, a name with no entry is the crash of an unreadable receipt, and
+/// the control is that file under its own name. A look at the entry ahead of the open would give the
+/// same words here, so the case does not show that none stands there.
+#[test]
+fn the_open_of_an_imported_receipt_takes_no_link() {
+    let scratch = Scratch::new("verify-receipts-import-link");
+    let [file, link, none] =
+        ["receipt.json", "link.json", "none.json"].map(|name| scratch.0.join(name));
+    fs::write(&file, "{}").expect("the receipt is written");
+    std::os::unix::fs::symlink(&file, &link).expect("the link is made");
+    let read = |path: &Path| {
+        let read = imported(path.as_os_str()).map(|(_, digest)| digest);
+        read.map_err(|refused| refused.to_string())
+    };
+    let refused = format!(
+        "Refusal: the imported receipt '{}' is a symbolic link",
+        link.display()
+    );
+    assert_eq!(read(&link), Err(refused));
+    let absent = format!(
+        "Crash: unreadable {0}: [Errno 2] No such file or directory: '{0}'",
+        none.display()
+    );
+    assert_eq!(read(&none), Err(absent));
+    // The SHA-256 digest of the two bytes `{}`.
+    let digest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    assert_eq!(read(&file), Ok(digest.to_owned()));
 }
 
 /// A record whose `id` passes 256 characters fails the shape rule, so the second judgment names
@@ -633,7 +664,7 @@ fn a_mount_case_behind_a_carriage_return_in_a_comment_is_no_case_that_credit_ask
         fs::write(scratch.0.join("unheld.txt"), unheld).expect("the output is written");
         let digest = python::hexdigest(unheld.as_bytes());
         let inputs = json::parse(&format!(r#"{{"unheld.txt": "{digest}"}}"#)).unwrap();
-        super::unheld_gap(&bounds.script, &scratch.0, &inputs)
+        super::listed_gap(&super::MOUNTED, &bounds.script, &scratch.0, &inputs)
             .expect("the inputs are an object")
             .map(|gap| gap.to_string())
     };
@@ -663,6 +694,7 @@ fn a_fault_of_the_lane_s_settings_stops_the_credit_of_the_workspace_lane_alone()
                 quint: Runner::new(Starts::own(&top.0)),
                 declaration: QuintDeclaration::new(&top.0),
                 catalog: json::parse(r#"{"records": []}"#).unwrap(),
+                committed: json::parse(inventory).unwrap(),
                 inventory: json::parse(inventory).unwrap(),
                 fuzz: vec![Text::from("fuzz")],
                 qualified: Vec::new(),
@@ -753,11 +785,15 @@ fn a_setting_assigned_on_two_lines_is_a_fault_in_either_order() {
             assert_eq!(refused, Err(fault.clone()), "{script}");
         }
     }
-    let mounts = format!("{LANE}MOUNT_CASE=unit::one\nMOUNT_CASE=(\n  unit::two\n)\n");
-    assert_eq!(
-        declared("bounds-two-mounts", &mounts).map(|_| ()),
-        Err("AttributeError: scripts/rust-lane.sh assigns MOUNT_CASE on 2 lines".to_owned())
-    );
+    for list in ["MOUNT_CASE", "LAB_CASES"] {
+        let twice = format!("{LANE}{list}=unit::one\n{list}=(\n  unit::two\n)\n");
+        assert_eq!(
+            declared("bounds-two-lists", &twice).map(|_| ()),
+            Err(format!(
+                "AttributeError: scripts/rust-lane.sh assigns {list} on 2 lines"
+            ))
+        );
+    }
     let read = "# LIBRARY_TREE_PEAK_MIB=4096\nOTHER_LIBRARY_PEAK_MIB=1\n\
                 echo \"$LIBRARY_PEAK_MIB=$CONTRACT_CASE\"\n\
                 for process in \"${UNIT_TEST_PROCESSES[@]}\"; do seen[$process]=1; done\n\
@@ -844,6 +880,7 @@ fn a_refused_reservation_in_the_credit_of_an_imported_receipt_is_the_command_s_f
         quint: Runner::new(Starts::own(&top)),
         declaration: QuintDeclaration::new(&top),
         catalog: json::parse(r#"{"records": []}"#).unwrap(),
+        committed: json::parse(inventory).unwrap(),
         inventory: json::parse(inventory).unwrap(),
         fuzz: Vec::new(),
         qualified: vec![Text::from("isa-x86-64")],

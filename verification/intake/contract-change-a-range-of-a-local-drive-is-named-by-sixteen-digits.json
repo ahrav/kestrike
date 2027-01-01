@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-range-of-a-local-drive-is-named-by-sixteen-digits",
+  "kind": "contract-change",
+  "changed": "The name of a range in a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write goes from vol- and 17 digits to vol- and 16: the drive's part has 14 digits in the place of 15, and the count and the index keep one each. Of the 256 endings of a name of 17 digits 35 are a count of 2 to 8 and an index below it, and an EC2 volume ID has 17 digits, so the bind of the kind nvme and the plan of a whole drive refused a drive whose name ended so. No name of 17 digits is a range now, and a name of 16 digits that ends so was none and is one. A volume's name holds 1 to 17 digits in every record, as before, so no stored form changes. An earlier build reads a name of 16 digits as a whole drive's. No shipped program binds or serves a range of a drive.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-wrong-range-is-refused-ahead-of-the-connect-or-of-every-write",
+    "reason": "A case of the record draws a thousand names of 8 and of 17 digits over the sixteen hexadecimal digits and a thousand over the ten decimal ones, and none reads as a range: with 15 digits for the drive it finds 141 ranges among the first thousand of 17. The case of the names and places holds each range of 2 to 8 to its literal of 16 digits, and the bind's case binds a drive of the kind nvme under a name of 17 digits that ends in a count and an index and refuses one of 16."
+  }
+}

@@ -11,7 +11,7 @@ const NAMED: [u8; 32] = [7; 32];
 /// The final offer and the calls behind it. The offer that takes `u64::MAX` is one send call and returns that number where the transport takes its frame, and `RequestPressure` where the transport takes none, `taken` saying which. Either way the number is used: the next call, with the transport ready, is refused `RequestNumbersSpent` and reaches no send call. The one INVALIDATE on the link is the frame the transport took, with `u64::MAX` as its request field under the final offer's send sequence. The refusals that stand come ahead of the count, the first and the last of them read here: a client at the count's last value with no session reads `NoSession`, and a call whose interval is reversed reads `Interval`. The session's send sequence stands one draw behind the final offer's, so no refused call took one. A later session leaves the count where it stood: the first invalidate under it is refused alike, with no send call.
 fn the_last_request_number_is_used_once(taken: bool) {
     let (pool, releases) = (receive_pool(), releases());
-    let (client_end, mut owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let (transport, limits) = Throttled::new(client_end);
     let mut client = client(&pool, &releases, transport);

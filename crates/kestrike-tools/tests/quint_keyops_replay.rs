@@ -29,7 +29,7 @@ fn the_keyops_cli_matches_the_frozen_run_evidence() {
             module_path: "quint/keyops_check.py",
             module_blob: "af881482c7dc6110d238c06469f39a79ceaf4c50",
             model_path: "quint/keyops.qnt",
-            model_blob: "357dd8fbdf12144ec37c371a614e2a9457f9c901",
+            model_blob: "50b49d7e83a6a84a584f2f35e109f902b66e0cc5",
         },
         &refusals,
         include_str!("../src/quint_check/keyops_cli_recorded.json"),

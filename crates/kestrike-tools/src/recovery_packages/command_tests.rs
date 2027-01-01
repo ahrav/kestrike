@@ -504,6 +504,10 @@ fn a_refused_manifest_is_refused_ahead_of_the_campaign() {
         (packages.exit, packages.out.as_str(), packages.err),
         (2, "", refused(PACKAGES_REFUSED))
     );
+    // A row that gives the command a manifest of its own holds that manifest as a fixture. Later changes of
+    // the committed manifest were carried into it, so it is no byte-for-byte copy of the manifest its row was
+    // recorded over. The comparison below is of the package check's output for the two paths, the explicit
+    // one and the default, and not of the manifests' bytes.
     let control = held("check_manifest_given");
     assert_eq!(
         (control.exit, control.out),
@@ -1265,7 +1269,13 @@ fn a_campaign_whose_value_finds_no_room_is_refused_and_the_earlier_receipt_stays
         scratch.0.join("package.json"),
     );
     let empty = json::line(&Value::Object(campaign_of("CR-1", Vec::new())));
-    let zeros = vec!["0"; 1_000_000].join(",");
+    let runs = 1_000_000;
+    assert!(
+        runs * size_of::<Value>() > UNFIT_LIMIT,
+        "the values of {runs} runs take no more than UNFIT_LIMIT, {UNFIT_LIMIT} bytes, so their \
+         parse may find room"
+    );
+    let zeros = vec!["0"; runs].join(",");
     let text = empty.replace("\"runs\": []", &format!("\"runs\": [{zeros}]"));
     assert_ne!(text, empty, "the campaign lists its runs");
     create(&path, empty.as_bytes());

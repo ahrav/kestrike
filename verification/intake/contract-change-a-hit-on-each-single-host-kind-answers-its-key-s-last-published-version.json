@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version",
+  "kind": "contract-change",
+  "changed": "The new record a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version states I1 for the kinds nvme and hdd, which no record stated on a history of each kind's own identity.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version",
+    "reason": "The record's two tests compare every answered GET with the bytes the case published, on the identity of the kind nvme and of the kind hdd, and its control serves another key's bytes where the read compares no identity."
+  }
+}

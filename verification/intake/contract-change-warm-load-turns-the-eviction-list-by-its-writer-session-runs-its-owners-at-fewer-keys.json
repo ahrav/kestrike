@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-warm-load-turns-the-eviction-list-by-its-writer-session-runs-its-owners-at-fewer-keys",
+  "kind": "contract-change",
+  "changed": "The owner clauses of the invariant of warm-load-turns-the-eviction-list-by-its-writer-session state smaller owners, with the shares they stated. The owner of the popular set holds 512 keys for 4,096, with popular sets of 128, 32 and 51 keys for 1,024, 256 and 410, over eight counted tenures behind two for six. Its journal holds four changes a key as before, and its capture ceiling is an eighth of the plan's, since its tenures end in an eighth of the time. The clause of the 60 s lifetime keeps 4,096 keys and the plan's ceiling, over one counted tenure behind two. The owner of the moved keys holds 4,096 keys for 65,536 and 256 popular keys for 4,096, and its power is cut a quarter of a block a key behind each open, where the journal's bound ended its tenures before. Two clauses go: four reads in five of the popular set kept, and at most one in four of each tenure's first reads Missing. The clause of one read in a thousand Missing, which the same tenures hold, is stricter than both. The clause that no read of a key ends Missing behind a read of it in the same tenure stays.",
+  "property_action": {
+    "action": "none",
+    "reason": "Each share that a clause asks is unchanged, and the planted forms still fail the cases that state them: an install that sets no mark and a writer that sets none, a load that starts at the hand its checkpoint's pass read, and a load that starts at the lowest slot. an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred holds what an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set held, over the same tenures."
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-the-payload-model-takes-a-resent-fragment-and-asks-the-session-behind-the-second-tag",
+  "kind": "contract-change",
+  "changed": "The record payload-ahead-of-its-body-s-check-model changes its invariant, and no record is new. Two statements of quint/payload.qnt were false of the code. The model let each fragment pass once and ended the upload at every false tag, where the code takes a second copy of a fragment as a pass of its own and, where a tag is false over a piece that no pass has taken, gives the place back and lets the fragment come again. And MovedSessionEndsUpload asked the revocation and the ownership behind the second tag, where the code asks the session and its key alone there and asks the other two at the listing. The model gains the step resend, and settle asks what the code asks. FailedCheckEndsUpload now speaks of a false tag over a piece that was taken, and AuthorityAtListing carries the revocation and the ownership. The nine safety searches hold with the counts they had, 19,733,651 distinct states in the widest. Three directed runs reach the steps: place-freed-by-a-false-tag-taken-again, second-copy-passes-ahead-of-the-first and piece-passes-behind-a-revocation. Five controls are new: place-of-a-taken-piece-freed breaks FailedCheckEndsUpload, second-copy-taken-unchecked breaks AckBehindBodyTag, second-copy-over-a-taken-piece breaks HitReturnsItsOwnBytes, and listing-asks-no-revocation and listing-asks-no-ownership break AuthorityAtListing. The last two stand in the place of second-read-asks-no-revocation and second-read-asks-no-ownership, which went. LIMITS: no trace ties the model to the code; a resent copy ends the pass it replaces at once, where the code lets both run and takes the first that ends well.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "payload-ahead-of-its-body-s-check-model"
+  }
+}

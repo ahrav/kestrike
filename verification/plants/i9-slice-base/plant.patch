@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike/src/storage/device/spdk/disk.rs b/crates/kestrike/src/storage/device/spdk/disk.rs
+index bf189c24a9..6b7f073c47 100644
+--- a/crates/kestrike/src/storage/device/spdk/disk.rs
++++ b/crates/kestrike/src/storage/device/spdk/disk.rs
+@@ -2857,7 +2857,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
+         }
+         let limits = self.limits;
+         let placed = place(
+-            self.slice.base,
++            0,
+             self.slice.length,
+             device.start(),
+             device.end(),

@@ -74,6 +74,13 @@ module settle {
     st' = {...freed(st), table: st.table.setBy(st.active, r => {...r, unbound: true}),
       ev: event("unbind", if (st.refused != 0) "UnboundRaised" else "Unbound", st.table.get(st.active).gen, st.active, false)}
   }
+  /// A fresh generation `g` ends the request that holds the binding and frees it, behind a session's
+  /// replacement as well: the record drains, marked unbound.
+  action supersede(g: int): bool = all {
+    tick, st.active != 0, g > st.mark,
+    st' = {...freed(st), table: st.table.setBy(st.active, r => {...r, ended: true, unbound: true}),
+      ev: event("supersede", if (st.refused != 0) "SupersededRaised" else "Superseded", g, st.active, false)}
+  }
   /// A release frees an ended record the slot binds or the mark names; a bound one frees its binding.
   action release(h: int): bool = {
     val rec = st.table.get(h)
@@ -120,6 +127,10 @@ module settle {
   val witnessReleasedRaised = st.ev.res == "ReleasedRaised"
   val witnessReplaced = st.ev.res == "Replaced"
   val witnessReplacedRefusal = st.ev.res == "Replaced" and st.ev.gen != 0
+  val witnessSuperseded = st.ev.res == "Superseded"
+  val witnessSupersededRaised = st.ev.res == "SupersededRaised"
+  /// The superseded request was admitted ahead of the session's replacement: the slot holds no watermark.
+  val witnessSupersededReplaced = st.ev.res == "Superseded" and st.mark == 0
   val witnessOlder = st.ev.res == "Older"
   val witnessFresh = st.ev.res == "Fresh"
   val witnessSame = st.ev.res == "Same"
@@ -148,6 +159,10 @@ module settle {
     {
       nondet g = GENS.oneOf()
       route(g)
+    },
+    {
+      nondet g = GENS.oneOf()
+      supersede(g)
     },
   }
 }

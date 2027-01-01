@@ -130,7 +130,7 @@ impl Row {
 /// The rounds a tenure's duties turn behind its fills.
 const SETTLES: u64 = 600;
 
-const PASS: u64 = 33;
+const PASS: u64 = 32;
 
 /// The label of a refill of object `n` at `version`: no label another publication of the history carries.
 pub(super) fn relabelled(n: u8, version: u64) -> Label {
@@ -1073,7 +1073,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     assert_eq!(
         (&shown.acts[2], shown.changed, moved(&name, &shown)),
         (
-            &"fill 10: Err(Publish(History))".to_string(),
+            &"fill 10: Err(Publish(History(Room)))".to_string(),
             (0, 1, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1106,7 +1106,7 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
         ),
         (
             &"fill 10: Ok(())".to_string(),
-            &"fill 11: Err(Publish(History))".to_string(),
+            &"fill 11: Err(Publish(History(Room)))".to_string(),
             (0, 2, 3),
             (Vec::new(), Vec::new())
         ),
@@ -1371,6 +1371,7 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
     changes_no_unit_beside_the_registration(captured(&[Act::Stage]));
     let row = Row {
         fills: &[6, 7],
+        settles: SETTLES - PASS / 2,
         ..captured(&[Act::Stage])
     };
     let (name, shown) = seen(row);
@@ -1392,7 +1393,7 @@ fn a_checkpoint_the_readmitted_owner_stages_over_its_successors_refuses_the_next
     );
     changes_no_unit_beside_the_registration(row);
     let earlier = Row {
-        settles: SETTLES - PASS,
+        settles: row.settles - PASS,
         ..row
     };
     let (name, shown) = seen(earlier);
@@ -1435,7 +1436,7 @@ fn an_idle_readmitted_owner_reads_its_deposition_ahead_of_its_next_pass_and_writ
             &shown.history
         ),
         (
-            "clocked: 129 turns, exit Some(Deposed)",
+            "clocked: 133 turns, exit Some(Deposed)",
             (0, 1, 1),
             (Vec::new(), Vec::new()),
             &vec![9],
@@ -1478,7 +1479,11 @@ fn a_young_readmitted_owner_reads_its_deposition_ahead_of_its_second_pass_and_wr
 
 #[test]
 fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_view() {
-    for strategy in [honest(0), slow(0)] {
+    let fills = [
+        (honest(0), "fill 9: Err(Unready(None))"),
+        (slow(0), "fill 9: Ok(())"),
+    ];
+    for (strategy, fill) in fills {
         let row = Row {
             moving: Some(strategy),
             ..Row::of(&[F9])
@@ -1493,14 +1498,15 @@ fn a_readmitted_owner_ends_at_its_first_report_and_at_its_duties_first_record_vi
                 &shown.history
             ),
             (
-                "fill 9: Err(Unready(None))",
+                fill,
                 "Withdrawn",
                 (0, 0, 1),
                 (Vec::new(), Vec::new()),
                 &Ok(4)
             ),
-            "a Report of the unheld table withdraws C ahead of its fill's publication, with the fill's bytes \
-             taken and its record not wholly written: {name}"
+            "a Report of the unheld table withdraws C: under the honest clock ahead of its fill's publication, \
+             with the fill's bytes taken and its record not wholly written, and under the slow clock, whose \
+             Report leaves in the fill's first round, one round behind that publication: {name}"
         );
     }
     let (name, shown) = seen(Row::of(&[Act::Duties(4096)]));
@@ -1668,7 +1674,7 @@ fn reads_no_block_the_tick_wrote() {
             &shown.history
         ),
         (
-            "clocked: 112 turns, exit Some(Deposed)",
+            "clocked: 117 turns, exit Some(Deposed)",
             "Withdrawn",
             (0, 1, 1),
             (Vec::new(), Vec::new()),
@@ -1721,7 +1727,7 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &shown.history
         ),
         (
-            "turn: 123 turns, exit Some(Deposed)",
+            "turn: 128 turns, exit Some(Deposed)",
             (0, 0, 1),
             (Vec::new(), Vec::new()),
             &Ok(4)
@@ -1738,7 +1744,7 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &shown.history
         ),
         (
-            "turn: 112 turns, exit Some(Deposed)",
+            "turn: 117 turns, exit Some(Deposed)",
             (2, 1, 1),
             (Vec::new(), Vec::new()),
             &Ok(4)
@@ -1755,7 +1761,7 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
     let (name, shown) = seen(idle);
     assert_eq!(
         (shown.acts[0].as_str(), shown.writes),
-        ("clocked: 124 turns, exit Some(Deposed)", 0),
+        ("clocked: 129 turns, exit Some(Deposed)", 0),
         "the duties start no pass and write nothing ahead of their record view: {name}"
     );
     let (name, shown) = seen(lived(false, &[Act::Clocked(TURNS)]));
@@ -1768,7 +1774,7 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
             &shown.history
         ),
         (
-            "clocked: 113 turns, exit Some(Deposed)",
+            "clocked: 118 turns, exit Some(Deposed)",
             2,
             (2, 0, 0),
             (Vec::new(), Vec::new()),

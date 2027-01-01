@@ -20,11 +20,12 @@ const SEED: u64 = 0x5245_434F_5645_5259;
 /// The edits of each generation in the sweep.
 const EDITS: usize = 600;
 
-/// The first byte of the key of the first insert of either blocks generation: behind the payload's sequence and
+/// The first byte of the key of the first insert of each blocks generation: behind the payload's sequence and
 /// count and the part's header.
 const INSERT_KEY: usize = HEADER + 10 + 16;
 
-/// The first byte of the key of the atomic slot's second entry, whose one row is the fifth of unit 2.
+/// The first byte of the key of the second entry of each slot of [`BlockWrite::Atomic`], whose one row is the fifth
+/// of unit 2.
 const ROW_KEY: usize = 2 * UNIT_LEN + HEADER + 8 + 4 * 96;
 
 /// The lowest byte of the session in a unit's header, behind the key and the allocation word: the low byte of the
@@ -113,11 +114,140 @@ fn every_stored_generation_loads_whole_under_the_judge_s_literals_and_agrees() {
     }
 }
 
+/// `parts` joined, then zeros up to the end of a unit's payload.
+fn payload(parts: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = parts.concat();
+    assert!(bytes.len() <= UNIT_LEN - HEADER);
+    bytes.resize(UNIT_LEN - HEADER, 0);
+    bytes
+}
+
+/// The key, the allocation, the session and the version, then the deadline, the lifetime and the tail: the first 70
+/// bytes of a checkpoint row and of an insert's body.
+fn leading(entry: &CaptureEntry) -> Vec<u8> {
+    let words = [
+        entry.allocation,
+        entry.session,
+        entry.version,
+        entry.deadline_ns,
+    ];
+    let mut bytes = entry.key.to_vec();
+    bytes.extend(words.into_iter().flat_map(u64::to_le_bytes));
+    bytes.extend(entry.lifetime_ms.to_le_bytes());
+    bytes.extend(entry.tail.to_le_bytes());
+    bytes
+}
+
+/// The rows of `entry` in a slot that states places: behind the leading fields the extent's index and the extent
+/// count, the read mark, the place in five bytes that are zero for an entry with none, the extent and a zero word.
+fn rows(entry: &CaptureEntry, marked: bool, place: Option<u64>) -> Vec<Vec<u8>> {
+    let count = entry.extents.len() as u16;
+    let row = |(index, extent): (u16, &u64)| {
+        let mut row = leading(entry);
+        row.extend(index.to_le_bytes());
+        row.extend(count.to_le_bytes());
+        row.push(u8::from(marked && index == 0));
+        row.extend(&place.unwrap_or(0).to_le_bytes()[..5]);
+        row.extend(extent.to_le_bytes());
+        row.extend([0; 8]);
+        row
+    };
+    (0..).zip(&entry.extents).map(row).collect()
+}
+
+/// Part `index` of the `count` parts of the record `seq` of kind `kind`.
+fn part(kind: u8, seq: u64, (index, count): (u16, u16), body: &[u8]) -> Vec<u8> {
+    let mut part = vec![kind, 0];
+    part.extend((body.len() as u16).to_le_bytes());
+    part.extend(seq.to_le_bytes());
+    part.extend(index.to_le_bytes());
+    part.extend(count.to_le_bytes());
+    part.extend(body);
+    part
+}
+
+/// The two generations that state places hold, byte for byte of their payloads, the entries written by hand, laid
+/// where the format puts each field and by neither its encoder nor its decoder: the slot in form 2 in every unit, with
+/// a key pair, a hand and one read mark, and the blocks with a record of kind 4, one of kind 5 and one of kind 1 over
+/// both blocks. A file of another form or kind, or with another place, differs.
+#[test]
+fn the_generations_that_state_places_hold_the_entries_written_by_hand_in_form_2_and_in_kinds_4_and_5()
+ {
+    let payloads = |stored: &Generation| -> Vec<Vec<u8>> {
+        let units = stored.bytes.as_chunks::<UNIT_LEN>().0;
+        units.iter().map(|unit| unit[HEADER..].to_vec()).collect()
+    };
+    let slot = placed_slot();
+    let laid: Vec<_> = (slot.iter().enumerate())
+        .flat_map(|(at, (entry, place))| rows(entry, at == 1, *place))
+        .collect();
+    assert_eq!((laid.len(), laid[0].len()), (48, 96));
+    let first = [
+        &48_u64.to_le_bytes()[..],
+        &4_u64.to_le_bytes(),
+        &3_u32.to_le_bytes(),
+        &2_u32.to_le_bytes(),
+        &3_u64.to_le_bytes(),
+        &0x1112_1314_1516_1718_u64.to_le_bytes(),
+        &0x2122_2324_2526_2728_u64.to_le_bytes(),
+    ];
+    let data = |rows: &[Vec<u8>]| {
+        let head = [rows.len() as u8, 0, 0, 0, 2, 0, 0, 0];
+        payload(&[&head, &rows.concat()])
+    };
+    let expected = [payload(&first), data(&laid[..41]), data(&laid[41..])];
+    assert!(payloads(&GENERATIONS[4]) == expected, "the slot");
+
+    let inserted = |(entry, place): &(CaptureEntry, Option<u64>)| {
+        let mut body = leading(entry);
+        body.extend((entry.extents.len() as u16).to_le_bytes());
+        body.extend(entry.extents.iter().flat_map(|bits| bits.to_le_bytes()));
+        body.extend(place.iter().flat_map(|place| place.to_le_bytes()));
+        body
+    };
+    let [insert, replacement, wide] = &placed_inserts()[..] else {
+        unreachable!("three records insert");
+    };
+    let mut replaced = b"delta placed 1: REPLACE old.....".to_vec();
+    for word in [
+        0x0000_0014_0000_0004_u64,
+        0x0000_0005_0000_0002,
+        0x0102_0304_0506_0734,
+    ] {
+        replaced.extend(word.to_le_bytes());
+    }
+    // The cause of an eviction.
+    replaced.push(0);
+    replaced.extend(inserted(replacement));
+    let seq = 0x0A0B_0C0D_0E0F_1061_u64;
+    let whole = [
+        part(4, seq, (0, 1), &inserted(insert)),
+        part(5, seq + 1, (0, 1), &replaced),
+    ]
+    .concat();
+    let wide = inserted(wide);
+    let (ahead, behind) = wide.split_at(UNIT_LEN - HEADER - 10 - whole.len() - 16);
+    let blocks = [
+        payload(&[
+            &seq.to_le_bytes(),
+            &[3, 0],
+            &whole,
+            &part(1, seq + 2, (0, 2), ahead),
+        ]),
+        payload(&[
+            &(seq + 2).to_le_bytes(),
+            &[1, 0],
+            &part(1, seq + 2, (1, 2), behind),
+        ]),
+    ];
+    assert!(payloads(&GENERATIONS[5]) == blocks, "the blocks");
+}
+
 /// [`EDITS`] edits of each generation from [`SEED`], each of one to four bytes in one unit up to all of them, judged
 /// beside that generation. Every edited unit is damaged, so ENTRIES-OF-THE-STORED-IMAGE bears on every image. Each
 /// generation's sweep reaches images whose load installs an entry and images whose load installs none. Each image
-/// agrees through [`judge_recovery`] as well, which judges it beside the same generation, or beside the atomic one
-/// where every unit differs, also where the image shares more bytes with the sealed one.
+/// agrees through [`judge_recovery`] as well, which judges it beside the same generation, or beside the first of its
+/// length where every unit differs, also where the image shares more bytes with another one.
 #[test]
 fn a_seeded_sweep_of_edits_of_each_stored_generation_agrees() {
     let mut words = SplitMix64::new(SEED);
@@ -142,7 +272,9 @@ fn a_seeded_sweep_of_edits_of_each_stored_generation_agrees() {
                 Err(fails) => panic!("generation {n}, edit {edit}: {fails}"),
             }
             let tied = stored.differing(&image).len() == units;
-            let beside = if tied { &GENERATIONS[n & !1] } else { stored };
+            let alike = |other: &&Generation| other.bytes.len() == stored.bytes.len();
+            let first = GENERATIONS.iter().find(alike);
+            let beside = if tied { first.unwrap() } else { stored };
             let nearest = nearest(&image).expect("the image has a generation's length");
             assert!(std::ptr::eq(nearest, beside), "generation {n}, edit {edit}");
             let judged = judge_recovery(&image);
@@ -171,7 +303,13 @@ fn an_image_of_no_stored_generation_s_length_is_refused_with_no_load() {
 /// bytes.
 #[test]
 fn a_sealed_edit_that_the_decoder_accepts_encodes_back() {
-    for (n, entry, place) in [(0, 1, ROW_KEY), (2, 0, INSERT_KEY), (3, 0, INSERT_KEY)] {
+    for (n, entry, place) in [
+        (0, 1, ROW_KEY),
+        (2, 0, INSERT_KEY),
+        (3, 0, INSERT_KEY),
+        (4, 1, ROW_KEY),
+        (5, 0, INSERT_KEY),
+    ] {
         let stored = &GENERATIONS[n];
         let image = flipped(stored.bytes, place);
         let at = place / UNIT_LEN;
@@ -208,17 +346,18 @@ fn a_block_that_fails_one_checksum_alone_is_damaged_and_refused() {
 /// both blocks, install.
 #[test]
 fn a_damaged_last_block_is_damage_in_the_one_run_and_the_tail_in_the_other() {
-    for stored in &GENERATIONS[2..] {
+    for n in [2, 3, 5] {
+        let stored = &GENERATIONS[n];
         let Format::Blocks(first) = stored.format else {
-            unreachable!("the last two generations are blocks");
+            unreachable!("generation {n} is blocks");
         };
         let image = flipped(stored.bytes, UNIT_LEN + HEADER);
         let ahead = stored.entries[..stored.entries.len() - 1].to_vec();
         let (end, start) = (stored.units() as u64, 0);
         let damage = stored.replayed(first, end, &image);
-        assert_eq!(damage, None, "{:?}", stored.write);
+        assert_eq!(damage, None, "generation {n}");
         let tail = stored.replayed(first, start, &image);
-        assert_eq!(tail, Some(ahead), "{:?}", stored.write);
+        assert_eq!(tail, Some(ahead), "generation {n}");
     }
 }
 
@@ -346,9 +485,10 @@ fn every_byte_of_each_stored_generation_edited_alone_under_checksums_that_hold_a
 /// it decoded to unit 0's counts accepts one, and the encoder counts what it writes.
 #[test]
 fn a_slot_whose_unit_0_miscounts_its_rows_or_entries_by_one_is_not_accepted() {
-    for (n, stored) in GENERATIONS[..2].iter().enumerate() {
+    for n in [0, 1, 4] {
+        let stored = &GENERATIONS[n];
         let Format::Slot(checkpoint) = stored.format else {
-            unreachable!("the first two generations are slots");
+            unreachable!("generation {n} is a slot");
         };
         // The low byte of the row count and of the entry count, each one up and one down.
         for (count, step) in [(0, 1), (0, 0xFF), (8, 1), (8, 0xFF)] {
@@ -497,4 +637,63 @@ fn control_an_encoder_that_leaves_its_buffer_s_bytes_in_a_unit_does_not_encode_a
     let written = "an accepted slot of the written form encoded again differs from its bytes";
     let compact = "an accepted slot of the compact form loads other entries than its encoding";
     assert_eq!(judged, [Err(written), Err(written), Err(compact)]);
+}
+
+#[test]
+fn a_pad_s_empty_part_list_packs_to_its_mark_and_seals_again_to_the_pad_s_bytes() {
+    use super::super::recovery::delta_tests::{SESSION, block, pad_unit};
+    let crc = Crc32c::detect();
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let block = block(7);
+        let pad = pad_unit(write, block, 3, |_| {});
+        let mut opened = *pad;
+        let parts = delta::open(crc, write, block, SESSION, &mut opened, vec![]);
+        let parts = parts.expect("the reader accepts a pad");
+        assert!(parts.is_empty(), "{write:?}");
+        let mut payload = packed(&parts);
+        assert_eq!(payload, b"IMGCKPAD\0\0", "{write:?}");
+        delta::restate(&mut payload, 3);
+        let mut again = [!0; UNIT_LEN];
+        delta::seal_under(crc, write, block, &payload, &mut again);
+        assert!(again == *pad, "{write:?}");
+    }
+}
+
+#[test]
+fn a_block_of_short_removals_seals_again_to_its_bytes_in_each_form() {
+    use super::super::recovery::delta::Cause;
+    use super::super::recovery::delta_tests::{
+        SESSION, TAIL_UNIT, block, packed_bodies, placed, short_body, wide,
+    };
+    let crc = Crc32c::detect();
+    let (own, joined, alone) = (wide(1, 8, 1), placed(3, 24), wide(5, 40, 2));
+    let earlier = CaptureEntry {
+        session: SESSION - 2,
+        ..wide(2, 16, 1)
+    };
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let mut bodies = Vec::new();
+        for old in [&own, &earlier] {
+            for new in [None, Some((&alone, None)), Some((&joined, Some(TAIL_UNIT)))] {
+                for cause in [Cause::Evict, Cause::Invalidate, Cause::Expire] {
+                    bodies.push(short_body(old, cause, SESSION, new));
+                }
+            }
+        }
+        let units = packed_bodies(write, block(7), (0..).zip(bodies));
+        assert_eq!(units.len(), 1, "premise: one block");
+        let mut opened = *units[0];
+        let parts = delta::open(crc, write, block(7), SESSION, &mut opened, vec![]);
+        let parts = parts.expect("the reader accepts the block");
+        assert_eq!(parts.len(), 18, "{write:?}");
+        for (head, body) in &parts {
+            assert!(
+                Record::decode(head.kind, body).is_some(),
+                "{write:?}: {head:?}"
+            );
+        }
+        let mut again = [!0; UNIT_LEN];
+        delta::seal_under(crc, write, block(7), &packed(&parts), &mut again);
+        assert!(again == *units[0], "{write:?}");
+    }
 }

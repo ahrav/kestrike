@@ -13,8 +13,8 @@ use super::commands_tests::{private_scratch, stalled, stalled_child_root};
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
 use super::merge::{
-    BOUND_PPM, Effects, Given, Listed, Part, apart, command, in_step, merged, parts, prepared,
-    read_units, summed,
+    BOUND_PPM, Given, Listed, Part, apart, command, in_step, merged, parts, prepared, read_units,
+    summed,
 };
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
@@ -62,7 +62,10 @@ fn share(stated: u64) -> Value {
 }
 
 fn share_over(text: &str, stated: u64) -> Value {
-    let (hit_bytes, span_us) = saturation_of(text);
+    share_of(saturation_of(text), stated)
+}
+
+fn share_of((hit_bytes, span_us): (u64, u64), stated: u64) -> Value {
     let whole = PATTERN_BYTES as u128 * u128::from(span_us);
     let pattern_us = (u128::from(stated) * whole).div_ceil(u128::from(hit_bytes) * 1_000_000);
     let pattern_us = u64::try_from(pattern_us).unwrap();
@@ -77,7 +80,23 @@ fn share_over(text: &str, stated: u64) -> Value {
     })
 }
 
+fn opened(open: super::owner::Opened) -> super::owner::OpenRecord {
+    super::owner::OpenRecord {
+        open,
+        reason_code: "Open".to_owned(),
+        reason: None,
+        stop: None,
+        generation: Some(3),
+        session: Some(1),
+        owner_file: open == super::owner::Opened::Warm,
+        fallback: false,
+        unproven: false,
+        cut: None,
+    }
+}
+
 fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
+    use super::owner::Opened::{Cold, Warm};
     let mut inputs = inputs(unit.path());
     let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
     state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
@@ -91,14 +110,17 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
     };
     let ran = Ran {
         samples: Samples::bounded(0),
-        opens: Vec::new(),
+        opens: [Cold, Warm, Cold].map(opened).to_vec(),
         peaks: Vec::new(),
         drained: Vec::new(),
         written: Vec::new(),
+        drive_seconds: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
         concurrency: 2,
         fills: 2,
+        journal: Default::default(),
+        lives: Vec::new(),
         cut: None,
     };
     let judged = || Ok(Vec::new());
@@ -133,6 +155,49 @@ fn merging(run: &Path, units: &[&Path], bound: Option<&str>) -> (i32, Value) {
 }
 
 type Publish<'p> = dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + 'p;
+type Remove<'r> = dyn FnMut(&Path, &str) -> std::io::Result<()> + 'r;
+
+/// The effects of a merge whose case scripts a publication's result and each removal by its name.
+struct Effects<'e> {
+    built: &'e dyn Fn() -> std::io::Result<String>,
+    placed: &'e dyn Fn(&Path) -> std::io::Result<(u64, u64)>,
+    lock: &'e mut dyn FnMut(&Path) -> std::io::Result<OwnerLock>,
+    publish: &'e mut Publish<'e>,
+    remove: &'e mut Remove<'e>,
+    told: &'e mut dyn FnMut(&str),
+}
+
+/// Runs the merge's command under `effects`. The script's publications hand no file back, and its `remove` takes
+/// each retirement as well, so these cases hold when the merge asks for a removal and what it says of one that
+/// fails. The cases that call [`retired`](super::merge::retired) hold which entry a retirement removes.
+fn commanded(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    out: &mut impl std::io::Write,
+    effects: Effects<'_>,
+) -> i32 {
+    let Effects {
+        built,
+        placed,
+        lock,
+        publish,
+        remove,
+        told,
+    } = effects;
+    let remove = std::cell::RefCell::new(remove);
+    let effects = super::merge::Effects {
+        built,
+        placed,
+        lock,
+        publish: &mut |dir, name, bytes| (None, publish(dir, name, bytes)),
+        remove: &mut |dir, name| (remove.borrow_mut())(dir, name),
+        retire: &mut |dir, name, _| {
+            let removed = (remove.borrow_mut())(dir, name);
+            removed.err().into_iter().collect()
+        },
+        told,
+    };
+    command(var, out, effects)
+}
 
 fn merging_through(
     run: &Path,
@@ -166,7 +231,7 @@ fn merging_with(
         variables.insert("KESTRIKE_CELL_GENERATOR_PPM", bound.to_owned());
     }
     let mut out = Vec::new();
-    let exit = command(
+    let exit = commanded(
         &|name| variables.get(name).cloned().map(Into::into),
         &mut out,
         effects,
@@ -683,7 +748,7 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
             remove: &mut state::remove,
             told: &mut super::merge::told,
         };
-        let exit = command(
+        let exit = commanded(
             &|name| variables.get(name).cloned().map(Into::into),
             &mut out,
             effects,
@@ -1726,29 +1791,21 @@ fn a_merge_reads_a_unit_from_the_directory_its_lock_holds_behind_a_re_pointed_un
 fn a_record_or_samples_file_replaced_behind_its_rename_is_neither_published_again_nor_removed() {
     for replaced in [RECORD, CELL_SAMPLES] {
         let pair = Pair::golden();
-        let (run, units) = (
-            pair.run.path(),
-            [pair.units[0].path(), pair.units[1].path()],
-        );
-        let other = run.join("another-file");
-        std::fs::write(&other, b"").unwrap();
-        let other = std::fs::File::open(&other).unwrap();
         let mut puts = 0;
         let mut replacing = |dir: &Path, name: &str, bytes: &[u8]| {
-            if name != replaced {
-                return state::publish(dir, name, bytes);
-            }
-            puts += 1;
-            state::publish(dir, name, bytes)?;
-            state::installed(&dir.join(name), &other)
+            (name == replaced).then(|| {
+                puts += 1;
+                published_under_another(dir, name, bytes).0
+            })
         };
-        let (exit, printed) = merging_through(run, &units, None, &mut replacing);
+        let (exit, printed, notes) = retiring(&pair, &mut replacing);
         assert_eq!((exit, puts), (1, 1), "{replaced}: {printed}");
         assert_eq!(
-            read(run, CELL_SAMPLES).is_some(),
+            read_file(&pair, CELL_SAMPLES).is_some(),
             replaced == CELL_SAMPLES,
             "{replaced}: the samples file stays where it was the replaced entry"
         );
+        assert_eq!(notes, [format!("{replaced}: {KEPT}")]);
     }
 }
 
@@ -2028,11 +2085,15 @@ fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_runni
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let expected = sha256_of(&bytes);
     let mut image = super::tools::memory_file(super::tools::anonymous).unwrap();
-    image.write_all(&bytes).unwrap();
-    drop(bytes);
+    let mut digest = <sha2::Sha256 as sha2::Digest>::new();
+    crate::exact_child::executable_blocks(|block| {
+        sha2::Digest::update(&mut digest, block);
+        image.write_all(block).unwrap();
+    })
+    .unwrap();
+    let digest = sha2::Digest::finalize(digest);
+    let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let mut command = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
     command
         .args(["--exact", CASE, "--test-threads=1"])
@@ -2363,7 +2424,11 @@ fn an_owner_cpu_at_the_driver_s_bound_or_a_recovery_count_outside_the_set_is_ref
 
 #[test]
 fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused() {
-    let unnamed = "cell-identity or cell-record names no device or owner CPU";
+    let unnamed = format!("cell-record {}", super::merge::OFF_NODE);
+    assert_eq!(
+        unnamed,
+        "cell-record states an arena_node or a storage_node other than the memory node of its cpus, which reads 0 where they state none"
+    );
     let placed = |node: Value, arena: u64, storage: u64| json!({"owner": 0, "recovery": 1, "node": node, "arena_node": arena, "storage_node": storage});
     for cpus in [
         placed(json!(1), 0, 1),
@@ -2371,8 +2436,14 @@ fn a_unit_whose_arena_or_storage_lies_off_the_node_of_its_owner_s_cpu_is_refused
         placed(Value::Null, 1, 1),
     ] {
         let refusal = form_refused("cpus", cpus.clone());
-        assert!(refusal.ends_with(unnamed), "{cpus}: {refusal}");
+        assert!(refusal.ends_with(&unnamed), "{cpus}: {refusal}");
     }
+    let bound = u64::from(spdk_sys::RTE_MAX_LCORE);
+    let both =
+        json!({"owner": bound, "recovery": 1, "node": 1, "arena_node": 0, "storage_node": 0});
+    let refusal = form_refused("cpus", both);
+    let counted = "cell-identity or cell-record names no device or owner CPU";
+    assert!(refusal.ends_with(counted), "{refusal}");
     for cpus in [placed(json!(1), 1, 1), placed(Value::Null, 0, 0)] {
         let mut pair = Pair::golden();
         set(&mut pair, 0, "cpus", cpus.clone());
@@ -2884,7 +2955,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 52] = [
+const RECORD_KEYS: [&str; 54] = [
     "form",
     "run",
     "cycle",
@@ -2913,6 +2984,7 @@ const RECORD_KEYS: [&str; 52] = [
     "opens",
     "gets_reported_from_draining",
     "payload_writes",
+    "drive_seconds",
     "restart_wait_us",
     "cut",
     "teardown",
@@ -2936,6 +3008,7 @@ const RECORD_KEYS: [&str; 52] = [
     "concurrency",
     "fills_in_flight",
     "journal",
+    "bodies",
     "phases",
 ];
 const IDENTITY_KEYS: [&str; 6] = ["form", "run", "cycle", "bytes", "serial", "namespace"];
@@ -3005,18 +3078,20 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         unit_refused(&pair, 1, named);
     }
     let counts = "gets_reported_from_draining";
-    let unwritten: [fn(&mut Value); 6] = [
+    let unwritten: [fn(&mut Value); 8] = [
         |record| record["other"] = 1.into(),
         |record| record["unsynced"] = Value::Null,
         |record| record["gets_reported_from_draining"]["open"] = json!({"hit": 0, "other": 0}),
         |record| record["gets_reported_from_draining"]["load"]["late"] = 0.into(),
         |record| record["payload_writes"]["open"] = json!({"commands": 0, "members": 0}),
         |record| record["payload_writes"]["load"]["late"] = 0.into(),
+        |record| record["drive_seconds"]["open"] = json!([]),
+        |record| record["drive_seconds"]["load"] = json!([[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
     ];
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 35] = [
+    let typed: [(&str, Value); 40] = [
         ("rustc", 1.into()),
         ("install_patches", 1.into()),
         ("commit_patches", Value::Null),
@@ -3043,6 +3118,14 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         ("payload_writes", json!([])),
         ("payload_writes", json!({"load": {"commands": 0}})),
         ("payload_writes", Value::Null),
+        ("drive_seconds", json!([])),
+        ("drive_seconds", json!({"load": [[0, 0, 0]]})),
+        ("drive_seconds", json!({"load": [[0, 0, 0, 0]]})),
+        (
+            "drive_seconds",
+            json!({"load": [[0, 0, 0, null, 0, 0, 0, 0, 0]], "steady": [], "saturation": []}),
+        ),
+        ("drive_seconds", Value::Null),
         ("cut", 1.into()),
         ("limit", json!({})),
         ("restart_wait_us", "0".into()),
@@ -3073,7 +3156,8 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         record["load_source"] = "elsewhere".into();
         (record["load_start"], record["load_end"]) = (Value::Null, Value::Null);
         record["io"] = json!({"depth": 8});
-        record["opens"] = json!([{"session": 1}, 2]);
+        record["opens"][1]["reason_code"] = "another".into();
+        record["opens"][2]["session"] = Value::Null;
         record["measures"] = 7.into();
         record["verdict"] = "none".into();
         (record["authority"], record["coverage"]) = ("a".into(), "c".into());
@@ -4309,7 +4393,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 23);
+    assert_eq!(keys_of(&unitless).len(), 26);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -4431,13 +4515,14 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         let stated = match *key {
             "shape" => shape("a", 0),
             "pool_bytes" => json!(1_u64 << 31),
+            "recovery_share" => json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1}),
             _ => stated.clone(),
         };
         assert!(!stated.is_null(), "{key}");
         let mut record = unitless.clone();
         record[*key] = stated;
         changed.push((format!("no unit beside a stated {key}"), record));
-        if !["shape", "pool_bytes"].contains(key) {
+        if !["shape", "pool_bytes", "recovery_share"].contains(key) {
             let mut record = merged.clone();
             record[*key] = Value::Null;
             changed.push((format!("units beside a null {key}"), record));
@@ -4904,7 +4989,19 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
     let pages =
         |share: u64, arena: u64, free: u64| json!({"share": share, "arena": arena, "free": free});
     let state = merged["units"][0]["state"].as_str().unwrap();
-    let refused: [(&str, usize, &str, Value); 16] = [
+    let refused: [(&str, usize, &str, Value); 18] = [
+        (
+            "unit 1's opens of a refused restart",
+            0,
+            "opens",
+            json!({"load": "cold", "restart": "refused", "refill": "cold"}),
+        ),
+        (
+            "unit 2's opens of no refill",
+            1,
+            "opens",
+            json!({"load": "cold", "restart": "warm"}),
+        ),
         ("unit 1's serial of nothing", 0, "serial", "".into()),
         ("unit 2's serial of a /b", 1, "serial", "a /b".into()),
         ("unit 1's namespace of nothing", 0, "namespace", "".into()),
@@ -4971,7 +5068,13 @@ fn copied_members(merged: &Value) -> (Rows, Rows) {
             format!("{state}/").into(),
         ),
     ];
-    let admitted: [(&str, usize, &str, Value); 4] = [
+    let admitted: [(&str, usize, &str, Value); 5] = [
+        (
+            "unit 1's opens of a cold restart under the closed journal",
+            0,
+            "opens",
+            json!({"load": "cold", "restart": "cold", "refill": "cold"}),
+        ),
         (
             "unit 2's namespace of one letter",
             1,
@@ -5156,6 +5259,7 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         "shape_selected",
         "shape_run",
         "shape_product",
+        "opens",
     ];
     let phase = [
         "phase",
@@ -5304,6 +5408,13 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
             with(&phased, "cell-samples: permission denied"),
         ),
         (
+            "five phases beside another writer's entry of a kind that the merge writes with none",
+            with(
+                &phased,
+                "cell-samples: another writer's entry stays: StorageFull",
+            ),
+        ),
+        (
             "units of one device beside a text of no step",
             with(&one_device, "x"),
         ),
@@ -5361,6 +5472,10 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
         (
             "five phases beside a rewrite's notes",
             with(&phased, rewritten),
+        ),
+        (
+            "five phases beside another writer's entry",
+            with(&phased, "cell-samples: another writer's entry stays: Other"),
         ),
         (
             "five phases beside a failed print",
@@ -5507,7 +5622,9 @@ fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(2 * share));
+    let pages = hugepaged(Some(share), (measured.cell_pools(), (0, 0)), |_| {
+        Some(2 * share)
+    });
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -5870,7 +5987,7 @@ fn unprinted(pair: &Pair, effects: Effects<'_>) -> i32 {
         ("KESTRIKE_CELL_UNITS", units.join(":")),
     ]);
     let var = |name: &str| variables.get(name).cloned().map(Into::into);
-    command(&var, &mut Broken, effects)
+    commanded(&var, &mut Broken, effects)
 }
 
 fn stored(pair: &Pair) -> Option<Value> {
@@ -5948,6 +6065,631 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
     );
     assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
     assert_eq!(again["phases"], record["phases"]);
+}
+
+/// The merge of `pair` as [`retiring_to`] runs it, printed to a buffer. Returns the exit, the record as printed
+/// and the lines on standard error.
+fn retiring(pair: &Pair, scripted: &mut Scripted<'_>) -> (i32, Value, Vec<String>) {
+    let mut out = Vec::new();
+    let (exit, notes) = retiring_to(pair, &mut out, scripted, &mut super::merge::retired);
+    let printed = String::from_utf8(out).unwrap();
+    let record = printed.trim().strip_prefix("RECORD ").unwrap();
+    (exit, serde_json::from_str(record).unwrap(), notes)
+}
+
+/// The merge of `pair` through its own publication and through `retire`, with `scripted` in the place of the
+/// publication for the calls where it returns an answer. Returns the exit and the lines on standard error.
+fn retiring_to(
+    pair: &Pair,
+    out: &mut impl Write,
+    scripted: &mut Scripted<'_>,
+    retire: &mut Retire<'_>,
+) -> (i32, Vec<String>) {
+    let units = [&pair.units[0], &pair.units[1]].map(|unit| unit.path().to_str().unwrap());
+    let run = pair.run.path().to_str().unwrap().to_owned();
+    let variables = HashMap::from([
+        ("KESTRIKE_CELL_STATE", run),
+        ("KESTRIKE_CELL_UNITS", units.join(":")),
+    ]);
+    let var = |name: &str| variables.get(name).cloned().map(Into::into);
+    let mut notes = Vec::new();
+    let effects = super::merge::Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut OwnerLock::acquire,
+        publish: &mut |dir, name, bytes| {
+            scripted(dir, name, bytes).unwrap_or_else(|| state::published(dir, name, bytes))
+        },
+        remove: &mut state::remove,
+        retire,
+        told: &mut |note| notes.push(note.to_owned()),
+    };
+    (command(&var, out, effects), notes)
+}
+
+type Published = (Option<std::fs::File>, std::io::Result<()>);
+type Scripted<'s> = dyn FnMut(&Path, &str, &[u8]) -> Option<Published> + 's;
+type Retire<'r> = dyn FnMut(&Path, &str, &[std::fs::File]) -> Vec<std::io::Error> + 'r;
+
+/// A standard output that refuses every write and runs its act ahead of each refusal.
+struct Refusing<A: FnMut()>(A);
+
+impl<A: FnMut()> Write for Refusing<A> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        (self.0)();
+        Broken.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Renames a file of another writer to `named` and returns its device and inode.
+fn another_takes(named: &Path) -> (u64, u64) {
+    let side = named.with_file_name("side");
+    std::fs::write(&side, "another writer's file\n").unwrap();
+    std::fs::rename(&side, named).unwrap();
+    super::measure_steps_tests::identity_of(named)
+}
+
+/// A publication through [`state::published`] at whose directory sync, which fails, another writer renames a file
+/// of its own over the written one. Returns the publication's answer and that file's device and inode.
+fn published_under_another(dir: &Path, name: &str, bytes: &[u8]) -> (Published, (u64, u64)) {
+    use super::binding::{RecordStep, eio_on};
+    let other = b"another writer's file\n".to_vec();
+    let (observe, planted) =
+        super::measure_steps_tests::replaced_at_a_sync_by(dir.join(name), other);
+    let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+    let publish = || state::published(dir, name, bytes);
+    let (published, reached) = super::owner_tests::scripted(unsynced, observe, publish);
+    let failed = |(step, took): &(RecordStep, Option<super::binding::Scripted>)| {
+        *step == RecordStep::DirectorySync && *took == Some(eio_on(dir))
+    };
+    assert!(reached.iter().any(failed), "the sync took the error");
+    (
+        published,
+        planted.get().expect("the other file took the name"),
+    )
+}
+
+const KEPT: &str = "another writer's entry stays: Other";
+
+/// The merge removes no entry of another writer. The first write of the record fails at its directory sync while
+/// another writer's file takes the record's name: the merge writes no record again, that file keeps its inode
+/// and its bytes, and the merge names it on standard error and in the printed record of exit 1. The merge's own
+/// samples file is removed, also where the further sync of the record's retirement fails, which the merge names
+/// behind that file.
+#[test]
+fn a_merge_leaves_another_writer_s_file_that_took_its_record_s_name_at_a_failed_sync() {
+    use super::binding::{RecordStep, eio_on};
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let unsynced = format!("{RECORD}: its removal failed: {eio:?}");
+    for behind in [None, Some(unsynced)] {
+        let pair = Pair::golden();
+        let (mut records, mut planted) = (0, None);
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != RECORD {
+                return None;
+            }
+            records += 1;
+            let (published, other) = published_under_another(dir, name, bytes);
+            planted = Some(other);
+            Some(published)
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            let fails = behind.is_some() && name == RECORD;
+            let outcomes = (fails.then(|| (RecordStep::DirectorySync, eio_on(dir)))).into_iter();
+            let retire = || super::merge::retired(dir, name, held);
+            super::owner_tests::scripted(outcomes.collect(), Box::new(|_| {}), retire).0
+        };
+        let mut out = Vec::new();
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, &mut retire);
+        let printed = String::from_utf8(out).unwrap();
+        assert_eq!((exit, records), (1, 1), "{printed}");
+        let named = pair.run.path().join(RECORD);
+        assert_eq!(
+            Some(super::measure_steps_tests::identity_of(&named)),
+            planted,
+            "the other writer's file: {printed}"
+        );
+        assert_eq!(
+            read_file(&pair, RECORD).as_deref(),
+            Some("another writer's file\n")
+        );
+        let mut expected = vec![format!("{RECORD}: {KEPT}")];
+        expected.extend(behind.clone());
+        assert_eq!(notes, expected);
+        let refusal = format!("{RECORD}: Other; {}", expected.join("; "));
+        let printed = printed.trim().strip_prefix("RECORD ").unwrap();
+        let printed: Value = serde_json::from_str(printed).unwrap();
+        assert_eq!(
+            (&printed["exit"], &printed["refusal"]),
+            (&json!(1), &json!(refusal))
+        );
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    }
+}
+
+/// The samples file that a publication read as another writer's stays also behind a later retraction of the record,
+/// which asks for the removal of the samples file: the record written again names it.
+#[test]
+fn a_merge_leaves_another_writer_s_samples_file_behind_a_later_retraction_of_its_record() {
+    let pair = Pair::golden();
+    let (mut records, mut planted) = (0, None);
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            let (published, other) = published_under_another(dir, name, bytes);
+            planted = Some(other);
+            return Some(published);
+        }
+        records += 1;
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        (records == 1).then_some((None, Err(full)))
+    };
+    let (exit, printed, notes) = retiring(&pair, &mut scripted);
+    assert_eq!((exit, records), (1, 3), "{printed}");
+    let named = pair.run.path().join(CELL_SAMPLES);
+    assert_eq!(
+        Some(super::measure_steps_tests::identity_of(&named)),
+        planted,
+        "the other writer's file: {printed}"
+    );
+    let staying = format!("{CELL_SAMPLES}: {KEPT}");
+    assert_eq!(notes, [staying.as_str(), staying.as_str()]);
+    let refusal = format!("{CELL_SAMPLES}: Other; {RECORD}: StorageFull; {staying}; {staying}");
+    assert_eq!(printed["refusal"], refusal.as_str());
+    assert_eq!(stored(&pair), Some(printed));
+    let (exit, again) = pair.merged(None);
+    let read = (exit, &again["refusal"]);
+    assert_eq!(read, (0, &Value::Null), "the next merge takes that record");
+}
+
+/// The merge removes its own samples file also where the publication read another writer's file at the name and
+/// the merge's file stands there again behind that look: no samples file stays beside a record without its digest.
+#[test]
+fn a_merge_removes_its_own_samples_file_that_returned_behind_a_reported_replacement() {
+    let pair = Pair::golden();
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        (name == CELL_SAMPLES).then(|| {
+            let (wrote, _) = state::published(dir, name, bytes);
+            let other = std::fs::File::open(dir).unwrap();
+            (wrote, state::installed(&dir.join(name), &other))
+        })
+    };
+    let (exit, printed, notes) = retiring(&pair, &mut scripted);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None, "{printed}");
+    let refusal = format!("{CELL_SAMPLES}: Other");
+    let read = (exit, &printed["samples_sha256"], &printed["refusal"]);
+    assert_eq!(read, (1, &Value::Null, &json!(refusal)));
+    assert_eq!(notes, [""; 0]);
+    assert_eq!(stored(&pair), Some(printed));
+}
+
+/// The merge writes no record over a file of another writer that its look ahead of the write finds at the name. A
+/// failed print asks for the record of exit 1. In the first row the other writer's file takes the record's name
+/// ahead of that print, behind the merge's record of exit 0. In the second row it takes the name behind the
+/// record of exit 1, which another writer's entry at the samples' name has the merge write once more.
+#[test]
+fn a_merge_writes_no_record_over_another_writer_s_file_that_took_the_name_behind_its_write() {
+    for (writes, samples_taken) in [(1, false), (2, true)] {
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let planted = std::cell::Cell::new(None);
+        let mut out = Refusing(|| {
+            let name = if samples_taken { CELL_SAMPLES } else { RECORD };
+            planted.set(Some(another_takes(&run.join(name))));
+        });
+        let mut records = 0;
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name != RECORD {
+                return None;
+            }
+            records += 1;
+            let published = state::published(dir, name, bytes);
+            if records == 2 {
+                planted.set(Some(another_takes(&dir.join(name))));
+            }
+            Some(published)
+        };
+        let retire = &mut super::merge::retired;
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, retire);
+        assert_eq!((exit, records), (1, writes), "{notes:?}");
+        let stands = super::measure_steps_tests::identity_of(&run.join(RECORD));
+        assert_eq!(Some(stands), planted.get(), "the other writer's file");
+        assert_eq!(read_file(&pair, CELL_SAMPLES).is_some(), samples_taken);
+        let named = [(CELL_SAMPLES, samples_taken), (RECORD, true)];
+        let kept = (named.iter()).filter(|(_, taken)| *taken);
+        let mut expected = vec![UNPRINTED.to_owned()];
+        expected.extend(kept.map(|(name, _)| format!("{name}: {KEPT}")));
+        assert_eq!(notes, expected);
+    }
+}
+
+/// A removal that finds another writer's file at the record's name ends the merge's writes of the record: at a
+/// later failed print it writes none, also where that file has left the name.
+#[test]
+fn a_merge_whose_removal_found_another_writer_s_record_writes_none_at_a_later_failed_print() {
+    use super::binding::{RecordStep, eio_on};
+    let pair = Pair::golden();
+    let named = pair.run.path().join(RECORD);
+    let mut out = Refusing(|| std::fs::remove_file(&named).unwrap());
+    let mut records = 0;
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            return None;
+        }
+        records += 1;
+        if records == 2 {
+            another_takes(&dir.join(name));
+            return Some((None, Err(std::io::ErrorKind::StorageFull.into())));
+        }
+        let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+        let publish = || state::published(dir, name, bytes);
+        Some(super::owner_tests::scripted(unsynced, Box::new(|_| {}), publish).0)
+    };
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, retire);
+    assert_eq!((exit, records), (1, 2), "{notes:?}");
+    assert_eq!(notes, [UNPRINTED, &format!("{RECORD}: {KEPT}")]);
+    assert_eq!(read_file(&pair, RECORD), None);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+}
+
+/// The look ahead of a further write takes each file that the merge wrote for its own. Where the merge's record of
+/// exit 0 is back at the name behind its record of exit 1, the next write goes over it.
+#[test]
+fn a_merge_writes_again_over_an_older_record_of_its_own_that_returned_to_the_name() {
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    let mut out = Refusing(|| {
+        another_takes(&run.join(CELL_SAMPLES));
+    });
+    let mut records = 0;
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            return None;
+        }
+        records += 1;
+        let (first, named) = (dir.join("first"), dir.join(name));
+        if records == 2 {
+            std::fs::hard_link(&named, &first).unwrap();
+        }
+        let published = state::published(dir, name, bytes);
+        if records == 2 {
+            std::fs::rename(&first, &named).unwrap();
+        }
+        Some(published)
+    };
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, retire);
+    assert_eq!((exit, records), (1, 3), "{notes:?}");
+    assert_eq!(notes, [UNPRINTED, &format!("{CELL_SAMPLES}: {KEPT}")]);
+    let record = stored(&pair).unwrap();
+    let read = (&record["exit"], &record["samples_sha256"]);
+    assert_eq!(read, (&json!(1), &Value::Null), "{record}");
+}
+
+/// The merge removes the files it published: a record whose directory sync fails and whose second write fails
+/// ahead of its rename is gone, and its samples file with it.
+#[test]
+fn a_merge_removes_its_own_record_and_samples_file_behind_two_failed_writes_of_the_record() {
+    use super::binding::{RecordStep, eio_on};
+    let pair = Pair::golden();
+    let mut records = 0;
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        if name != RECORD {
+            return None;
+        }
+        records += 1;
+        if records == 2 {
+            return Some((None, Err(std::io::ErrorKind::StorageFull.into())));
+        }
+        let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+        let publish = || state::published(dir, name, bytes);
+        Some(super::owner_tests::scripted(unsynced, Box::new(|_| {}), publish).0)
+    };
+    let (exit, printed, notes) = retiring(&pair, &mut scripted);
+    assert_eq!((exit, records), (1, 2), "{printed}");
+    assert_eq!(notes, [""; 0]);
+    assert_eq!(read_file(&pair, RECORD), None);
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+}
+
+/// The volume gets the blocks of the unlinked samples file back at the file's last close, and on a full one the record of
+/// exit 1 behind that unlink needs them. So the merge holds that file open over no later write of its record. The case holds
+/// a descriptor of its own, so no other file takes the inode number, and that one alone is left at each such write. In the
+/// second row another writer's file takes the samples' name behind the unlink. It stays at the retraction that a failed write
+/// of the record brings, and the merge, which has no file to compare it with, names it as a removal that failed. In the third
+/// row the directory's sync behind the unlink fails, which the merge names, and the file is let go all the same.
+#[test]
+fn a_merge_holds_its_unlinked_samples_file_open_over_no_later_write_of_its_record() {
+    use super::binding::{RecordStep, eio_on};
+    use std::os::unix::fs::MetadataExt;
+    let identity = |meta: std::fs::Metadata| (meta.dev(), meta.ino());
+    let open_here = |file: &std::fs::File| {
+        let file = identity(file.metadata().unwrap());
+        let entries = std::fs::read_dir("/proc/self/fd").unwrap();
+        let files = entries.filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok());
+        files.filter(|meta| identity(meta.clone()) == file).count()
+    };
+    let eio = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    for row in ["removed", "taken", "unsynced"] {
+        let pair = Pair::golden();
+        let (mut records, mut wrote, mut planted) = (0, None, None);
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            if name == CELL_SAMPLES {
+                let outcomes = vec![(RecordStep::DirectorySync, eio_on(dir))];
+                let publish = || state::published(dir, name, bytes);
+                let (published, _) =
+                    super::owner_tests::scripted(outcomes, Box::new(|_| {}), publish);
+                let file = published.0.as_ref().expect("the file handed back");
+                let own = wrote.insert(file.try_clone().unwrap());
+                assert_eq!(open_here(own), 2, "the look finds an open file");
+                return Some(published);
+            }
+            records += 1;
+            let own = wrote.as_ref().expect("the samples go ahead of the record");
+            assert_eq!(open_here(own), 1, "{row}: at write {records} of the record");
+            (row == "taken" && records == 1).then(|| {
+                planted = Some(another_takes(&dir.join(CELL_SAMPLES)));
+                (None, Err(std::io::ErrorKind::StorageFull.into()))
+            })
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            let fails = row == "unsynced" && name == CELL_SAMPLES;
+            let outcomes = (fails.then(|| (RecordStep::DirectorySync, eio_on(dir)))).into_iter();
+            let retire = || super::merge::retired(dir, name, held);
+            super::owner_tests::scripted(outcomes.collect(), Box::new(|_| {}), retire).0
+        };
+        let mut out = Vec::new();
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut scripted, &mut retire);
+        let printed = String::from_utf8(out).unwrap();
+        let printed = printed.trim().strip_prefix("RECORD ").unwrap();
+        let printed: Value = serde_json::from_str(printed).unwrap();
+        let first = format!("{CELL_SAMPLES}: {eio:?}");
+        let staying = format!("{CELL_SAMPLES}: its removal failed: AlreadyExists");
+        let unsynced = format!("{CELL_SAMPLES}: its removal failed: {eio:?}");
+        let (writes, named, refusal) = match row {
+            "removed" => (1, vec![], first),
+            "taken" => {
+                let refusal = format!("{first}; {RECORD}: StorageFull; {staying}");
+                (3, vec![staying], refusal)
+            }
+            _ => {
+                let refusal = format!("{first}; {unsynced}");
+                (1, vec![unsynced], refusal)
+            }
+        };
+        assert_eq!((exit, records), (1, writes), "{row}: {printed}");
+        assert_eq!(notes, named, "{row}");
+        assert_eq!(printed["refusal"], refusal.as_str());
+        assert_eq!(stored(&pair), Some(printed));
+        let stands = pair.run.path().join(CELL_SAMPLES);
+        let stands = std::fs::symlink_metadata(stands).ok().map(identity);
+        assert_eq!(stands, planted);
+    }
+}
+
+/// The look ahead of the rewrite that a failed print asks for can fail by itself, and another writer's entry at the record's
+/// staging name can refuse that rewrite. The merge then writes no record again and removes its record and its samples file,
+/// and it names that failure beside the print's: with the print alone on standard error a reader finds no reason for the
+/// absent record.
+#[test]
+fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print() {
+    use std::os::unix::fs::PermissionsExt;
+    for (staged, writes, failed) in [(false, 1, "PermissionDenied"), (true, 2, "AlreadyExists")] {
+        if !staged && !super::binding_tests::closed_directories_refuse_lookups() {
+            eprintln!(
+                "not run: this process searches a directory of mode 0o000, so no look fails there"
+            );
+            continue;
+        }
+        let pair = Pair::golden();
+        let run = pair.run.path();
+        let staging = run.join(format!("{RECORD}.tmp"));
+        let _reopened = super::binding_tests::Reopened(run.to_path_buf());
+        let mode = |mode| std::fs::set_permissions(run, PermissionsExt::from_mode(mode)).unwrap();
+        let mut planted = None;
+        let mut out = Refusing(|| match staged {
+            true => {
+                planted.get_or_insert_with(|| {
+                    std::fs::write(&staging, "another writer's file\n").unwrap();
+                    std::fs::File::open(&staging).unwrap()
+                });
+            }
+            false => mode(0o000),
+        });
+        let mut records = 0;
+        let mut counted = |_: &Path, name: &str, _: &[u8]| {
+            records += usize::from(name == RECORD);
+            None
+        };
+        let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+            mode(0o700);
+            super::merge::retired(dir, name, held)
+        };
+        let (exit, notes) = retiring_to(&pair, &mut out, &mut counted, &mut retire);
+        mode(0o700);
+        assert_eq!((exit, records), (1, writes), "{notes:?}");
+        let unwritten = format!("{RECORD}: its rewrite failed: {failed}");
+        assert_eq!(notes, [UNPRINTED, unwritten.as_str()]);
+        assert_eq!(read_file(&pair, RECORD), None);
+        assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+        let read = read_file(&pair, &format!("{RECORD}.tmp"));
+        assert_eq!(read.as_deref(), staged.then_some("another writer's file\n"));
+        if let Some(file) = planted {
+            let identity = super::measure_steps_tests::held_identity(&file);
+            assert_eq!(super::measure_steps_tests::identity_of(&staging), identity);
+        }
+    }
+}
+
+/// A merge clears the names aside of its own process ahead of its first publication. A file that an earlier merge
+/// of this process number left there would refuse the removal of the samples file behind a failed print.
+#[test]
+fn a_merge_clears_the_names_aside_that_would_refuse_its_own_removals() {
+    let pair = Pair::golden();
+    let asides = [RECORD, CELL_SAMPLES].map(|name| pair.run.path().join(state::aside_name(name)));
+    for aside in &asides {
+        std::fs::write(aside, "an earlier merge's\n").unwrap();
+    }
+    let retire = &mut super::merge::retired;
+    let (exit, notes) = retiring_to(&pair, &mut Broken, &mut |_, _, _| None, retire);
+    assert_eq!((exit, notes), (1, vec![UNPRINTED.to_owned()]));
+    assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+    let record = stored(&pair).unwrap();
+    assert_eq!(record["exit"], json!(1), "{record}");
+    let left = asides.iter().filter(|aside| aside.exists()).count();
+    assert_eq!(left, 0, "the names aside");
+}
+
+/// A record or a samples file that stands at its name behind a write that handed no file back, as behind a failed
+/// unlock that follows the rename, is an entry whose writer the merge cannot tell. The merge leaves it and names it
+/// as a failed removal. Beside such a record, which can read exit 0, the samples file stays as well.
+#[test]
+fn a_merge_leaves_and_names_an_entry_that_stands_behind_a_write_that_handed_no_file_back() {
+    for unreturned in [RECORD, CELL_SAMPLES] {
+        let pair = Pair::golden();
+        let mut records = 0;
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            records += usize::from(name == RECORD);
+            if name == unreturned && (name != RECORD || records == 1) {
+                let (_, published) = state::published(dir, name, bytes);
+                published.unwrap();
+                return Some((None, Err(std::io::ErrorKind::Other.into())));
+            }
+            let lost = unreturned == RECORD && name == RECORD;
+            lost.then(|| (None, Err(std::io::ErrorKind::StorageFull.into())))
+        };
+        let (exit, printed, notes) = retiring(&pair, &mut scripted);
+        assert_eq!(exit, 1, "{unreturned}: {printed}");
+        let named = format!("{unreturned}: its removal failed: AlreadyExists");
+        assert_eq!(notes, [named.as_str()]);
+        let refusal = format!("{unreturned}: Other; {named}");
+        assert_eq!(printed["refusal"], refusal.as_str());
+        assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+        let stands = i32::from(unreturned == CELL_SAMPLES);
+        let record = stored(&pair).unwrap();
+        assert_eq!(record["exit"], json!(stands), "{unreturned}: {record}");
+    }
+}
+
+/// A retirement removes the file it holds and no other entry. Where the name is vacant or holds another writer's
+/// file it unlinks nothing and makes one further sync of the directory, with that sync's error handed on, and it
+/// reads the other file as a replacement, ahead of that sync's error. So it does where the other file takes the name
+/// between its look and its rename aside, and the sync behind that file's return fails. Where it holds no file it
+/// takes no step, and it returns an error for an entry that stands at the name.
+#[test]
+fn a_retirement_of_the_merge_removes_the_file_it_holds_alone_and_syncs_where_it_removes_none() {
+    use super::binding::{RecordStep, eio_on};
+    let once = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    let eio = (false, std::io::Error::from_raw_os_error(libc::EIO).kind());
+    let other = (true, std::io::ErrorKind::Other);
+    let rows = [
+        ("held", vec![]),
+        ("vacant", vec![]),
+        ("vacant unsynced", vec![eio]),
+        ("another", vec![other]),
+        ("another unsynced", vec![other, eio]),
+        ("taken unsynced", vec![other, eio]),
+        ("none", vec![(false, std::io::ErrorKind::AlreadyExists)]),
+        ("none vacant", vec![]),
+    ];
+    for (row, expected) in rows {
+        let scratch = Scratch::new();
+        let (dir, named) = (scratch.path(), scratch.path().join(RECORD));
+        let (wrote, _) = state::published(dir, RECORD, b"wrote\n");
+        let mut held = Vec::from([wrote.expect("the file handed back")]);
+        let side = dir.join("side");
+        std::fs::write(&side, b"wrote\n").unwrap();
+        match row {
+            "held" => {}
+            "vacant" | "vacant unsynced" | "none vacant" => std::fs::remove_file(&named).unwrap(),
+            "taken unsynced" => {
+                let to = named.clone();
+                let take = Box::new(move || std::fs::rename(side, to).unwrap());
+                state::TAKING.set(Some(take));
+            }
+            _ => std::fs::rename(side, &named).unwrap(),
+        }
+        if row.starts_with("none") {
+            held.clear();
+        }
+        let outcomes = match row.ends_with("unsynced") {
+            true => vec![(RecordStep::DirectorySync, eio_on(dir))],
+            false => Vec::new(),
+        };
+        let retire = || super::merge::retired(dir, RECORD, &held);
+        let (retired, reached) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), retire);
+        let reached: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        assert_eq!(errors_of(retired), expected, "{row}");
+        match row {
+            "held" => assert!(reached.contains(&RecordStep::Unlink), "{row}: {reached:?}"),
+            "none" | "none vacant" => assert_eq!(reached, [], "{row}"),
+            _ => assert_eq!(reached, once, "{row}"),
+        }
+        let stands = named.symlink_metadata().is_ok();
+        let stays = ["another", "another unsynced", "taken unsynced", "none"].contains(&row);
+        assert_eq!(stands, stays, "{row}");
+    }
+}
+
+/// Each error of a retirement as whether it reads as another writer's entry, and its kind.
+fn errors_of(retired: Vec<std::io::Error>) -> Vec<(bool, std::io::ErrorKind)> {
+    let kind = |error: std::io::Error| (state::replaced(&error), error.kind());
+    retired.into_iter().map(kind).collect()
+}
+
+/// A retirement that holds two files goes on to the older one behind the newer: an older file that stands at the
+/// name, or returns to it while the newer one is removed, is removed as well, and another writer's file that
+/// takes the name then stays and is reported. An older file that takes the name between the newer one's look and its
+/// rename aside is removed as well where the sync behind its return fails.
+#[test]
+fn a_retirement_of_the_merge_goes_on_to_the_older_file_it_holds_behind_the_newer_one() {
+    use super::binding::{RecordStep, eio_on};
+    for row in ["stands", "returns", "another", "taken unsynced"] {
+        let scratch = Scratch::new();
+        let (dir, named) = (scratch.path(), scratch.path().join(RECORD));
+        let side = dir.join("side");
+        let publish = |line: &[u8]| state::published(dir, RECORD, line).0.unwrap();
+        let older = publish(b"older\n");
+        match row {
+            "another" => std::fs::write(&side, b"older\n").unwrap(),
+            _ => std::fs::hard_link(&named, &side).unwrap(),
+        }
+        let held = [older, publish(b"newer\n")];
+        let mut renamed = Some((side, named.clone()));
+        let mut rename: Box<dyn FnMut()> = Box::new(move || {
+            if let Some((from, to)) = renamed.take() {
+                std::fs::rename(from, to).unwrap();
+            }
+        });
+        let mut outcomes = Vec::new();
+        match row {
+            "stands" => rename(),
+            "taken unsynced" => {
+                let take = std::mem::replace(&mut rename, Box::new(|| {}));
+                state::TAKING.set(Some(Box::new(take)));
+                outcomes.push((RecordStep::DirectorySync, eio_on(dir)));
+            }
+            _ => {}
+        }
+        let observe = Box::new(move |at: RecordStep| {
+            if at == RecordStep::Unlink {
+                rename();
+            }
+        });
+        let retire = || super::merge::retired(dir, RECORD, &held);
+        let (retired, _) = super::owner_tests::scripted(outcomes, observe, retire);
+        let expected = match row {
+            "another" => vec![(true, std::io::ErrorKind::Other)],
+            _ => Vec::new(),
+        };
+        assert_eq!(errors_of(retired), expected, "{row}");
+        let stands = named.symlink_metadata().is_ok();
+        assert_eq!(stands, row == "another", "{row}");
+    }
 }
 
 fn read_file(pair: &Pair, name: &str) -> Option<String> {
@@ -6591,7 +7333,7 @@ fn a_refusal_that_states_the_limit_is_printed_as_it_is_stored_where_its_first_pu
     ]);
     let var = |name: &str| variables.get(name).cloned().map(Into::into);
     let mut out = Vec::new();
-    let exit = command(&var, &mut out, effects);
+    let exit = commanded(&var, &mut out, effects);
     assert_eq!((exit, records), (1, 2));
     let stored = std::fs::read(run.join(RECORD)).unwrap();
     assert!(stored.len() <= limit, "{}", stored.len());
@@ -6849,7 +7591,9 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(4 * share));
+    let pages = hugepaged(Some(share), (measured.cell_pools(), (0, 0)), |_| {
+        Some(4 * share)
+    });
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -6878,7 +7622,7 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(64), measured.cell_pools(), |_| Some(128));
+    let pages = hugepaged(Some(64), (measured.cell_pools(), (0, 0)), |_| Some(128));
     let pages = pages.unwrap().unwrap();
     let arena = pages["arena"].as_u64().unwrap();
     assert_eq!(
@@ -6913,7 +7657,7 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
     drop(unshaped);
 
     use super::shape::Arena;
-    let stand = hugepaged(Some(64), measured.pools(), |_| Some(128));
+    let stand = hugepaged(Some(64), (measured.pools(), (0, 0)), |_| Some(128));
     let stand = stand.unwrap().unwrap()["arena"].as_u64().unwrap();
     assert!(
         stand < arena,
@@ -7041,7 +7785,8 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
     let refusal = refused(&short, None);
     assert!(refusal.ends_with(five), "a short run's record: {refusal}");
     drop(short);
-    for (key, value) in [("compare", json!("edges")), ("journal", json!("open"))] {
+    {
+        let (key, value) = ("compare", json!("edges"));
         let mut pair = Pair::golden();
         let pooled = |pair: &mut Pair, at: usize| {
             if key == "compare" {
@@ -7127,6 +7872,459 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
         (&json!("scripted"), &json!("whole"), &json!("closed"))
     );
     assert_eq!(record["phases"].as_array().unwrap().len(), 5);
+}
+
+fn journal_opening(region_blocks: u64) -> Value {
+    json!({"region_blocks": region_blocks, "share_bytes": 67_108_864, "share_interval_us": 1_000_000,
+        "pass_unit_ns": 61_036, "pass_run_units": 32})
+}
+
+fn journal_phases(phases: &[&str]) -> Value {
+    let refusals =
+        json!({"queue": 0, "certificate": 1, "capacity": 0, "full": 0, "closed": 0, "unread": 0});
+    let phase = json!({
+        "blocks": 3,
+        "records": 5,
+        "fill_bytes_staged": 640,
+        "fill_bytes_acknowledged": 640,
+        "publications": 0,
+        "passes": 0,
+        "quarantined": 0,
+        "store_steps": 2,
+        "page_commits": 0,
+        "pass_ns": 0,
+        "pass_bytes_written": 0,
+        "pass_bytes_read": 0,
+        "store_step_ns": null,
+        "refusals": refusals,
+        "drain": "whole",
+        "drain_us": 40,
+        "drain_blocks": 1,
+        "drain_store_steps": 1,
+        "drain_store_step_ns": null,
+        "drain_publications": 0,
+        "drain_passes": 0,
+        "drain_quarantined": 0,
+        "drain_pass_ns": 0,
+        "drain_pass_bytes_written": 0,
+        "drain_pass_bytes_read": 0,
+    });
+    let phases = phases
+        .iter()
+        .map(|name| ((*name).to_owned(), phase.clone()));
+    Value::Object(phases.collect())
+}
+
+const OTHER: &str = "cell-record is not of the form the measure command writes";
+
+#[test]
+fn a_closed_unit_s_record_holds_no_member_of_an_open_journal_and_an_open_one_holds_all_three() {
+    for (key, value) in [
+        ("store", json!("memory")),
+        ("journal_opening", json!(null)),
+        ("journal_opening", journal_opening(259)),
+        ("journal_phases", journal_phases(&PHASES)),
+    ] {
+        let refusal = form_refused(key, value.clone());
+        assert!(
+            refusal.ends_with(OTHER),
+            "closed beside {key} {value}: {refusal}"
+        );
+    }
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "journal", json!("open"));
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.ends_with(OTHER),
+        "open beside none of its members: {refusal}"
+    );
+}
+
+fn planted_run(
+    unit: &Scratch,
+    (ran, share): (&Ran, Option<crate::storage::HostShare>),
+    serial: &str,
+    owner: u32,
+) -> Value {
+    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    let (header, text) = (tape.header(), ran.samples.text());
+    let mut inputs = inputs(unit.path());
+    inputs.seed = header.seed;
+    let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
+    state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
+    let cpus = CpuSet::from_cpus(&[owner as usize, owner as usize + 1]).unwrap();
+    let saturation = &parts(text, &header_line(header, &inputs.run)).unwrap()[2];
+    let spanned = (
+        saturation.hit_bytes,
+        saturation.end_us - saturation.begin_us,
+    );
+    let provenance = super::record::Provenance {
+        samples_sha256: Some(sha256_of(text.as_bytes())),
+        workload_sha256: header.workload_sha256.clone(),
+        cpus: cpus_of(Ok(cpus), Ok(owner)).unwrap(),
+        generator: share_of(spanned, 1000),
+        ..provenance()
+    };
+    let attached = super::record::Attached {
+        clock: "segment",
+        journal: super::journal::Word::Plan,
+        recovery_share: share,
+        ..super::record::Attached::scripted()
+    };
+    let (sets, run) = (
+        super::binding::patch_sets(),
+        (&inputs, header.kind.as_str()),
+    );
+    let released = Ok("ok".to_owned());
+    let end = super::record::ended_attached(sets, run, ran, released, (provenance, attached));
+    assert_eq!(end.exit, 0, "{}", end.record);
+    inputs.state = unit.anchored();
+    sealed(&inputs, end, true).record
+}
+
+fn opened_share(ran: &Ran) -> Option<crate::storage::HostShare> {
+    let opening = ran.journal.opening?;
+    Some(crate::storage::HostShare {
+        bytes: opening.share_bytes,
+        interval: opening.share_interval,
+        owners: 1,
+    })
+}
+
+fn open_pair(ran: &Ran) -> Pair {
+    open_pair_stating(ran, opened_share(ran))
+}
+
+fn open_pair_stating(ran: &Ran, share: Option<crate::storage::HostShare>) -> Pair {
+    let quiet = super::binding::spawn_quiet();
+    let units = [Scratch::new(), Scratch::new()];
+    let records = [
+        planted_run(&units[0], (ran, share), "vol0a", 0),
+        planted_run(&units[1], (ran, share), "vol0b", 2),
+    ];
+    Pair {
+        run: private_scratch(),
+        held: [units[0].anchored(), units[1].anchored()],
+        units,
+        records,
+        quiet: Some(quiet),
+    }
+}
+
+fn changed(ran: &Ran, change: &dyn Fn(&mut Value)) -> Pair {
+    let mut pair = open_pair(ran);
+    for at in 0..2 {
+        let (dir, record) = pair.unit(at);
+        change(record);
+        rewritten(dir, record);
+    }
+    pair
+}
+
+super::binding::head_form! {
+    fn produced() -> Ran {
+        let plan = super::journal_tests::journaled_plan();
+        let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
+        assert_eq!(ran.cut, None);
+        ran
+    }
+
+    /// For a named shape on `ebs`, the journal plan supplies 67,108,864 bytes per 1,000,000 ticks for one owner. The merge requires each unit's `recovery_share` to match the share in its journal opening.
+    #[test]
+    fn a_named_shape_under_an_open_journal_states_its_opening_s_share_and_the_merge_holds_the_two_to_one() {
+        use super::inputs_tests::{admitted, given};
+        use super::measure_tests::{cell_checked, on_low_cpus};
+        let scratch = Scratch::new();
+        let whole = admitted(&scratch);
+        let workload = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+        let mut text = WORKLOAD.to_owned();
+        for (from, to) in [
+            ("\"kind\":\"made\"", "\"kind\":\"ebs\""),
+            ("\"object_bytes\":[4096,1048576]", "\"object_bytes\":[4096,200000]"),
+            ("\"large_object_bytes\":1048576", "\"large_object_bytes\":200000"),
+        ] {
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text = text.replace(from, to);
+        }
+        std::fs::write(&workload, text).unwrap();
+        let named = json!(super::shape::Values::absent(2)).to_string();
+        let file = scratch.path().join("shape.json");
+        std::fs::write(&file, named).unwrap();
+        let words = [
+            ("SHAPE", file.to_str().unwrap()),
+            ("CLOCK", "segment"),
+            ("JOURNAL", "plan"),
+            ("CLASS", "characterization"),
+        ];
+        let asked = given(&whole, &words);
+        let read = on_low_cpus(|| cell_checked(&|name| asked.get(name).cloned().map(Into::into)));
+        let checked = read.unwrap_or_else(|why| panic!("{why}")).plan.shape;
+        let record = checked.record.clone().expect("the named record");
+        assert_eq!(record.share(), None, "a named record carries no share of its own");
+        assert!(record.journal().is_some(), "the plan's journal is laid into the named record");
+        let planned = crate::storage::HostShare {
+            bytes: 64 << 20,
+            interval: 1_000_000,
+            owners: 1,
+        };
+        assert_eq!(checked.recovery_share(), Ok(planned), "the share of the checked plan");
+
+        let mut plan = super::journal_tests::journaled_plan();
+        plan.shape.record = Some(record);
+        let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
+        assert_eq!(ran.cut, None);
+        let stated = plan.shape.recovery_share();
+        assert_eq!(stated, Ok(planned), "the share of the plan that the run's attaches took");
+        let pair = open_pair_stating(&ran, stated.ok());
+        let share = json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1});
+        for unit in &pair.records {
+            let opening = &unit["journal_opening"];
+            let opened = (&opening["share_bytes"], &opening["share_interval_us"]);
+            assert_eq!(opened, (&share["bytes"], &share["interval"]), "{opening}");
+            assert_eq!(unit["recovery_share"], share);
+        }
+        let (exit, merged) = pair.merged(None);
+        assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
+        assert_eq!(merged["recovery_share"], share);
+        drop(pair);
+
+        type Change = fn(&mut Value);
+        let differing: [(&str, Change); 4] = [
+            ("the fixture's share", |record| {
+                record["recovery_share"] = json!({"bytes": 1_u64 << 40, "interval": 1, "owners": 1});
+            }),
+            ("other bytes", |record| record["recovery_share"]["bytes"] = json!(67_108_865)),
+            ("another interval", |record| record["recovery_share"]["interval"] = json!(999_999)),
+            ("no share", |record| {
+                drop(record.as_object_mut().unwrap().remove("recovery_share"));
+            }),
+        ];
+        for (name, change) in differing {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(OTHER), "an opening beside {name}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_unit_s_journal_members_are_held_to_its_journal_word_and_the_units_to_one_opening() {
+        let other = OTHER;
+        let ran = produced();
+        let pair = open_pair(&ran);
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        assert_eq!(
+            (&record["journal"], &record["clock"]),
+            (&json!("open"), &json!("segment"))
+        );
+        let opens = json!({"load": "cold", "restart": "warm", "refill": "cold"});
+        for at in 0..2 {
+            assert_eq!(record["units"][at]["opens"], opens, "unit {at}");
+        }
+        drop(pair);
+
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 12] = [
+            ("a store of file", |record| record["store"] = json!("file")),
+            ("a store of null", |record| record["store"] = json!(null)),
+            ("an opening of no share_bytes", |record| {
+                let opening = record["journal_opening"].as_object_mut().unwrap();
+                opening.remove("share_bytes");
+            }),
+            ("an opening of null", |record| {
+                record["journal_opening"] = json!(null)
+            }),
+            ("phases of null", |record| {
+                record["journal_phases"] = json!(null)
+            }),
+            ("phases of no refill", |record| {
+                let phases = record["journal_phases"].as_object_mut().unwrap();
+                phases.remove("refill");
+            }),
+            ("a sixth phase", |record| {
+                record["journal_phases"]["open"] = record["journal_phases"]["load"].clone();
+            }),
+            ("records of a string", |record| {
+                record["journal_phases"]["load"]["records"] = json!("5");
+            }),
+            ("refusals of an array", |record| {
+                record["journal_phases"]["load"]["refusals"] = json!([0, 1, 0, 0, 0, 0]);
+            }),
+            ("no store", |record| {
+                drop(record.as_object_mut().unwrap().remove("store"))
+            }),
+            ("no journal_opening", |record| {
+                drop(record.as_object_mut().unwrap().remove("journal_opening"));
+            }),
+            ("no journal_phases", |record| {
+                drop(record.as_object_mut().unwrap().remove("journal_phases"));
+            }),
+        ];
+        for (name, change) in changes {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(other), "open beside {name}: {refusal}");
+        }
+
+        let mut pair = open_pair(&ran);
+        let mut opening = pair.records[1]["journal_opening"].clone();
+        opening["region_blocks"] = (opening["region_blocks"].as_u64().unwrap() + 4).into();
+        set(&mut pair, 1, "journal_opening", opening);
+        let refusal = refused(&pair, None);
+        assert!(
+            refusal.contains("differs from unit 1 in journal_opening"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn an_open_unit_s_record_is_held_to_the_measure_command_s_bounds_and_to_its_samples() {
+        let ran = produced();
+        let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+        let sampled = parts(
+            ran.samples.text(),
+            &header_line(tape.header(), "made-run-1"),
+        )
+        .unwrap();
+        let load = (sampled[0].fills, sampled[0].fill_bytes);
+        assert_eq!(
+            load,
+            (8, 3 * 4096 + 5 * 200_000),
+            "the tape's load: three fills of 4096 body bytes and five of 200000"
+        );
+
+        // Rounding adds three blocks to the planned journal size, so valid `region_blocks` values run from 259 through 65,539 in steps of four.
+        for region in [259u64, 263, 65_539] {
+            let pair = changed(&ran, &|record| {
+                record["journal_opening"]["region_blocks"] = region.into()
+            });
+            let (exit, record) = pair.merged(None);
+            assert_eq!(
+                (exit, &record["refusal"]),
+                (0, &Value::Null),
+                "a region of {region}"
+            );
+        }
+        type Change = fn(&mut Value);
+        let formed: [(&str, Change); 14] = [
+            ("the scripted clock", |record| {
+                record["clock"] = json!("scripted")
+            }),
+            ("the blocks a plan asks at least, ahead of the rounding", |record| {
+                record["journal_opening"]["region_blocks"] = json!(256);
+            }),
+            ("a region below the plan's", |record| {
+                record["journal_opening"]["region_blocks"] = json!(258);
+            }),
+            ("a region between two that a layout holds", |record| {
+                record["journal_opening"]["region_blocks"] = json!(260);
+            }),
+            ("a region above the plan's", |record| {
+                record["journal_opening"]["region_blocks"] = json!(65_540);
+            }),
+            ("a region a root's unit above the plan's", |record| {
+                record["journal_opening"]["region_blocks"] = json!(65_543);
+            }),
+            ("a share of no bytes", |record| {
+                record["journal_opening"]["share_bytes"] = json!(0)
+            }),
+            ("a share of no interval", |record| {
+                record["journal_opening"]["share_interval_us"] = json!(0);
+            }),
+            ("a pass of no pace", |record| {
+                record["journal_opening"]["pass_unit_ns"] = json!(0);
+            }),
+            ("a pass of no run", |record| {
+                record["journal_opening"]["pass_run_units"] = json!(0);
+            }),
+            ("a partial drain", |record| {
+                record["journal_phases"]["load"]["drain"] = json!("partial");
+            }),
+            ("no drain", |record| {
+                record["journal_phases"]["steady"]["drain"] = json!("none")
+            }),
+            ("a drain of no span", |record| {
+                record["journal_phases"]["refill"]["drain_us"] = json!(null);
+            }),
+            ("staged bytes below the acknowledged ones", |record| {
+                let load = &mut record["journal_phases"]["load"];
+                load["fill_bytes_staged"] =
+                    (load["fill_bytes_acknowledged"].as_u64().unwrap() - 1).into();
+            }),
+        ];
+        for (name, change) in formed {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(OTHER), "open beside {name}: {refusal}");
+        }
+        let counted: [(&str, Change, &str); 3] = [
+            (
+                "a record more than the load's fills",
+                |record| record["journal_phases"]["load"]["records"] = json!(9),
+                "a journal of 9 records and 1013760 acknowledged bytes under load, and its samples' load holds 8 acknowledged fills of 1012288 body bytes",
+            ),
+            (
+                "no record beside the restart's fill",
+                |record| record["journal_phases"]["restart"]["records"] = json!(0),
+                "a journal of 0 records and 4160 acknowledged bytes under restart, and its samples' restart holds 1 acknowledged fills of 4096 body bytes",
+            ),
+            (
+                "acknowledged bytes below the fills' bodies",
+                |record| {
+                    record["journal_phases"]["load"]["fill_bytes_acknowledged"] = json!(1_012_287);
+                },
+                "a journal of 8 records and 1012287 acknowledged bytes under load, and its samples' load holds 8 acknowledged fills of 1012288 body bytes",
+            ),
+        ];
+        for (name, change, why) in counted {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(why), "open beside {name}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_restart_that_opened_cold_under_an_open_journal_merges_for_characterization_alone() {
+        let ran = produced();
+        let cold = |record: &mut Value| record["opens"][1]["open"] = json!("cold");
+        let mut pair = open_pair(&ran);
+        let (dir, record) = pair.unit(1);
+        cold(record);
+        rewritten(dir, record);
+        let refusal = refused(&pair, None);
+        let why = "cell-record reads a restart that opened cold under an open journal, which the class characterization alone takes";
+        assert!(
+            refusal.starts_with("unit 2 ") && refusal.ends_with(why),
+            "{refusal}"
+        );
+        for at in 0..2 {
+            set(&mut pair, at, "class", json!("characterization"));
+        }
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        let restarts = [0, 1].map(|unit| record["units"][unit]["opens"]["restart"].clone());
+        assert_eq!(restarts, [json!("warm"), json!("cold")]);
+        drop(pair);
+
+        type Change = fn(&mut Value);
+        let opens: [(&str, Change); 3] = [
+            ("two opens", |record| {
+                drop(record["opens"].as_array_mut().unwrap().pop())
+            }),
+            ("a refused open", |record| {
+                record["opens"][0]["open"] = json!("refused")
+            }),
+            ("an open of no word", |record| {
+                record["opens"][2]["open"] = json!(null)
+            }),
+        ];
+        for (name, change) in opens {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(OTHER), "{name}: {refusal}");
+        }
+    }
 }
 
 #[test]
@@ -7401,7 +8599,7 @@ fn units_that_state_other_rates_of_their_volumes_are_refused_by_volume_rates_and
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(record["volume_rates"], rates(256_000, 4_194_304_000));
-    assert_eq!(keys_of(&record).len(), 24, "the merge's keys and the rates");
+    assert_eq!(keys_of(&record).len(), 27, "the merge's keys and the rates");
     let again = pair.merged(None);
     assert_eq!(again, (exit, record), "the rated record is a merge's");
     drop(pair);
@@ -7519,6 +8717,48 @@ fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
         (&json!(32), &json!(2))
     );
     drop(filling);
+    let plan = json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1});
+    let fixture = json!({"bytes": 1_u64 << 40, "interval": 1, "owners": 1});
+    let unstated = Pair::golden();
+    assert_eq!(unstated.records[0].get("recovery_share"), None);
+    let (exit, record) = unstated.merged(None);
+    assert_eq!(
+        (exit, &record["recovery_share"]),
+        (0, &Value::Null),
+        "{record}"
+    );
+    drop(unstated);
+    let mut shared = Pair::golden();
+    set(&mut shared, 1, "recovery_share", plan.clone());
+    let refusal = refused(&shared, None);
+    assert!(
+        refusal.contains("differs from unit 1 in recovery_share"),
+        "a share beside a record that states none: {refusal}"
+    );
+    set(&mut shared, 0, "recovery_share", fixture);
+    let refusal = refused(&shared, None);
+    assert!(
+        refusal.contains("differs from unit 1 in recovery_share"),
+        "two shares: {refusal}"
+    );
+    set(&mut shared, 0, "recovery_share", plan.clone());
+    let (exit, record) = shared.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["recovery_share"], plan);
+    drop(shared);
+    for share in [
+        Value::Null,
+        json!(1),
+        json!({"bytes": 0, "interval": 1, "owners": 1}),
+        json!({"bytes": 1, "interval": 0, "owners": 1}),
+        json!({"bytes": 1, "interval": 1, "owners": 0}),
+        json!({"bytes": 1, "interval": 1, "owners": 129}),
+        json!({"bytes": 1, "interval": 1}),
+        json!({"bytes": 1, "interval": 1, "owners": 1, "other": 1}),
+    ] {
+        let refusal = form_refused("recovery_share", share.clone());
+        assert!(refusal.ends_with(other), "{share}: {refusal}");
+    }
     let refusal = form_refused("fills_in_flight", json!(0));
     assert!(refusal.ends_with(other), "no fill in flight: {refusal}");
     let refusal = form_refused("fills_in_flight", Value::Null);
@@ -7612,4 +8852,313 @@ fn a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal() {
     let exit = std::fs::read_to_string(root.join("ended"));
     assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
     assert!(ended.success(), "{ended}");
+}
+
+/// The `bodies` and `fragments` members of a run whose fills took their bodies in fragments, each ready at its offer.
+fn fragments() -> (Value, Value) {
+    let bodies = json!({
+        "word": "fragments",
+        "begins": "at the offer, every fragment ready",
+        "arrival": "in the turn",
+        "pace_us": 0,
+        "gap_ns": 0,
+        "buffer_bytes": 16_384,
+        "arena_bytes": 4_429_676_544_u64,
+        "lies": "the volume's arena, pool packet-receive",
+        "fragment_at": 4096,
+        "check": "tag and crc32c",
+        "edged": [false, true],
+        "checker_cpu": 7,
+        "turn_fragments": 32,
+        "turn_copy_bytes": 270_336,
+    });
+    let counts = json!({
+        "bodies": 3, "checked": 90, "mismatched": 0, "ahead": 0, "checks_us": 12, "checks_us_max": 7,
+        "lists": 6, "copied": 0, "unlisted": 0, "by_checker": 90, "by_owner": 0, "waited": 0,
+        "first_lent": 0, "first_copied": 3, "last_lent": 0, "last_copied": 3,
+        "turns": 40, "checker_turns": 12,
+    });
+    (bodies, json!({"load": counts}))
+}
+
+/// The same run at a pace of 100 us over thirty fragments, 3,333 ns apart.
+fn paced() -> (Value, Value) {
+    let (mut bodies, counts) = fragments();
+    bodies["begins"] = json!("when the last fragment landed");
+    bodies["arrival"] = json!("paced, a diagnostic");
+    (bodies["pace_us"], bodies["gap_ns"]) = (json!(100), json!(3_333));
+    (bodies, counts)
+}
+
+/// Sets unit `at` to the edges compare of a characterization run with `bodies`, and with `counts` where they are not null.
+fn bodied(pair: &mut Pair, at: usize, (bodies, counts): (Value, Value)) {
+    set(pair, at, "class", json!("characterization"));
+    set(pair, at, "compare", json!("edges"));
+    set(pair, at, "pool_bytes", json!(1_u64 << 31));
+    set(pair, at, "bodies", bodies);
+    let (dir, record) = pair.unit(at);
+    match counts.is_null() {
+        true => drop(record.as_object_mut().unwrap().remove("fragments")),
+        false => record["fragments"] = counts,
+    }
+    rewritten(dir, record);
+}
+
+/// A merge that reads the word alone, or that takes a unit's record by its word with no look at the compare beside it, joins a counted unit with a paced one and takes a unit whose fragments no pool could lay.
+#[test]
+fn units_of_two_forms_of_bodies_are_refused_and_a_unit_s_bodies_are_held_to_the_form_the_measure_command_writes()
+ {
+    let other = "cell-record is not of the form the measure command writes";
+    let unlike = "differs from unit 1 in bodies";
+    let mut pair = Pair::golden();
+    bodied(&mut pair, 0, (json!({"word": "whole"}), Value::Null));
+    bodied(&mut pair, 1, fragments());
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "two words: {refusal}");
+    bodied(&mut pair, 0, paced());
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "a pace beside none: {refusal}");
+    let (bodies, _) = fragments();
+    bodied(&mut pair, 0, (bodies.clone(), json!({})));
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bodies"], bodies, "the run's record states them");
+    for at in 0..2 {
+        bodied(&mut pair, at, paced());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bodies"], paced().0, "a diagnostic run's record");
+    drop(pair);
+    let pair = Pair::golden();
+    let (_, record) = pair.merged(None);
+    assert_eq!(record["bodies"], json!({"word": "whole"}));
+    drop(pair);
+
+    let refused_as = |name: &str, change: &dyn Fn(&mut Value, &mut Value)| {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            let (mut bodies, mut counts) = fragments();
+            change(&mut bodies, &mut counts);
+            bodied(&mut pair, at, (bodies, counts));
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "{name}: {refusal}");
+    };
+    type Change = fn(&mut Value, &mut Value);
+    let changes: [(&str, Change); 23] = [
+        ("another word", |bodies, _| bodies["word"] = json!("pieces")),
+        ("the whole word beside a turn", |bodies, _| {
+            bodies["word"] = json!("whole");
+        }),
+        ("a word of a number", |bodies, _| bodies["word"] = json!(1)),
+        ("no beginning", |bodies, _| {
+            bodies.as_object_mut().unwrap().remove("begins");
+        }),
+        ("a beginning of null", |bodies, _| {
+            bodies["begins"] = Value::Null;
+        }),
+        ("the paced beginning with no pace", |bodies, _| {
+            bodies["begins"] = json!("when the last fragment landed");
+        }),
+        ("the paced arrival with no pace", |bodies, _| {
+            bodies["arrival"] = json!("paced, a diagnostic");
+        }),
+        ("the counted words beside a pace", |bodies, _| {
+            (bodies["pace_us"], bodies["gap_ns"]) = (json!(100), json!(3_333));
+        }),
+        ("a gap with no pace", |bodies, _| {
+            bodies["gap_ns"] = json!(1)
+        }),
+        ("a pace above a second", |bodies, _| {
+            *bodies = paced().0;
+            bodies["pace_us"] = json!(1_000_001);
+        }),
+        ("a pace with no gap", |bodies, _| {
+            *bodies = paced().0;
+            bodies["gap_ns"] = json!(0);
+        }),
+        ("a gap above the pace", |bodies, _| {
+            *bodies = paced().0;
+            bodies["gap_ns"] = json!(100_001);
+        }),
+        ("a buffer below a fragment at its byte", |bodies, _| {
+            bodies["buffer_bytes"] = json!(12_287);
+        }),
+        ("an arena in another place", |bodies, _| {
+            bodies["lies"] = json!("the heap");
+        }),
+        ("a fragment at another byte", |bodies, _| {
+            bodies["fragment_at"] = json!(192);
+        }),
+        ("a phase's counts with no lists", |_, counts| {
+            counts["load"].as_object_mut().unwrap().remove("lists");
+        }),
+        ("a check of another name", |bodies, _| {
+            bodies["check"] = json!("none");
+        }),
+        ("three holds for two edges", |bodies, _| {
+            bodies["edged"] = json!([true, true, true]);
+        }),
+        ("a phase's counts with no checker's share", |_, counts| {
+            counts["load"].as_object_mut().unwrap().remove("by_checker");
+        }),
+        ("an arena below a buffer", |bodies, _| {
+            bodies["arena_bytes"] = json!(16_383);
+        }),
+        ("a turn of no fragment", |bodies, _| {
+            bodies["turn_fragments"] = json!(0);
+        }),
+        ("a turn that copies no whole fragment", |bodies, _| {
+            bodies["turn_copy_bytes"] = json!(8_191);
+        }),
+        ("a phase's counts of another member", |_, counts| {
+            counts["load"]["late"] = json!(0);
+        }),
+    ];
+    for (name, change) in changes {
+        refused_as(name, &change);
+    }
+    refused_as("no counts beside fragments", &|_, counts| {
+        *counts = Value::Null
+    });
+    let mut unpooled = Pair::golden();
+    for at in 0..2 {
+        bodied(&mut unpooled, at, fragments());
+        set(&mut unpooled, at, "compare", json!("whole"));
+        set(&mut unpooled, at, "pool_bytes", Value::Null);
+    }
+    let refusal = refused(&unpooled, None);
+    assert!(refusal.ends_with(other), "the whole compare: {refusal}");
+    drop(unpooled);
+    let mut counted = Pair::golden();
+    for at in 0..2 {
+        set(&mut counted, at, "fragments", fragments().1);
+    }
+    let refusal = refused(&counted, None);
+    assert!(refusal.ends_with(other), "counts beside whole: {refusal}");
+}
+
+/// A reader that counts a restart row by its place alone, or that takes its words from load's, reads other sums here.
+#[test]
+fn a_restart_holds_a_row_of_each_word_and_sums_the_hit_and_the_acknowledged_fill_alone() {
+    let first = "[9200050,9950000,9950280,\"get\",4,1048576,\"hit\"]\n";
+    let last = "[11866716,11866720,11867000,\"get\",1,1048576,\"hit\"]\n";
+    let (from, to) = (SAMPLES.find(first).unwrap(), SAMPLES.find(last).unwrap());
+    let words = [
+        ("get", "hit", 10),
+        ("get", "miss", 20),
+        ("get", "refused", 30),
+        ("get", "error", 40),
+        ("get", "mismatched", 50),
+        ("fill", "acked", 60),
+        ("fill", "refused", 70),
+        ("fill", "error", 80),
+    ];
+    let rows: String = (words.iter())
+        .map(|(op, word, bytes)| {
+            format!("[9200050,9950000,9950280,\"{op}\",4,{bytes},\"{word}\"]\n")
+        })
+        .collect();
+    let text = [&SAMPLES[..from], &rows, &SAMPLES[to + last.len()..]].concat();
+    let figures = |text: &str| -> Vec<(u64, u64, u64)> {
+        let parts = parts(text, &header()).unwrap();
+        let figures = parts.iter();
+        figures
+            .map(|part| (part.rows, part.hit_bytes, part.fill_bytes))
+            .collect()
+    };
+    let mut expected = figures(SAMPLES);
+    expected[3] = (8, 10, 60);
+    assert_eq!(figures(&text), expected);
+    let unread = "the samples file holds no whole restart in its place".to_owned();
+    for (op, word) in [
+        ("fill", "hit"),
+        ("fill", "miss"),
+        ("fill", "mismatched"),
+        ("get", "acked"),
+    ] {
+        let row = format!("[9200050,9950000,9950280,\"{op}\",4,10,\"{word}\"]\n");
+        let text = [&SAMPLES[..from], &row, &SAMPLES[to + last.len()..]].concat();
+        assert_eq!(
+            parts(&text, &header()).map(drop),
+            Err(unread.clone()),
+            "{op} {word}"
+        );
+    }
+}
+
+fn bounded(pair: &mut Pair, at: usize, (gets, fills): (u64, u64)) {
+    set(pair, at, "class", json!("characterization"));
+    set(pair, at, "fills_in_flight", json!(fills));
+    let (dir, record) = pair.unit(at);
+    record["bounds"] = json!({"gets": gets, "fills": fills});
+    let waited = json!({"most": gets, "waited": 3, "wait_p99_us": 271});
+    let idle = json!({"most": 1, "waited": 0, "wait_p99_us": null});
+    record["in_flight"] = json!({"steady": {"gets": waited, "fills": idle}});
+    rewritten(dir, record);
+}
+
+/// The merge requires `bounds` and `in_flight` to follow the measure command's record format. All units must agree on the presence and value of `bounds`. When all units omit `bounds`, the merge emits `"one count"`.
+#[test]
+fn units_that_differ_in_their_bounds_are_refused_and_a_unit_with_none_reads_as_one_count() {
+    let other = "cell-record is not of the form the measure command writes";
+    let unlike = "differs from unit 1 in bounds";
+    let pair = Pair::golden();
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bounds"], json!("one count"), "units with no member");
+    drop(pair);
+
+    let mut pair = Pair::golden();
+    bounded(&mut pair, 1, (8, 32));
+    set(&mut pair, 0, "class", json!("characterization"));
+    set(&mut pair, 0, "fills_in_flight", json!(32));
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "one count beside two: {refusal}");
+    bounded(&mut pair, 0, (9, 32));
+    let refusal = refused(&pair, None);
+    assert!(refusal.contains(unlike), "two counts of gets: {refusal}");
+    bounded(&mut pair, 0, (8, 32));
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["bounds"], json!({"gets": 8, "fills": 32}));
+    assert_eq!(record["fills_in_flight"], json!(32));
+    drop(pair);
+
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 9] = [
+        ("no gets", |record| record["bounds"]["gets"] = json!(0)),
+        ("fills other than the record's", |record| {
+            record["bounds"]["fills"] = json!(31);
+        }),
+        ("a member more", |record| {
+            record["bounds"]["sum"] = json!(40)
+        }),
+        ("bounds of the merge's words", |record| {
+            record["bounds"] = json!("one count");
+        }),
+        ("bounds of null", |record| record["bounds"] = Value::Null),
+        ("a sealed class", |record| record["class"] = json!("noise")),
+        ("no places beside the bounds", |record| {
+            record.as_object_mut().unwrap().remove("in_flight");
+        }),
+        ("places beside no bounds", |record| {
+            record.as_object_mut().unwrap().remove("bounds");
+        }),
+        ("a kind's places of another member", |record| {
+            record["in_flight"]["steady"]["gets"]["least"] = json!(0);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut pair = Pair::golden();
+        for at in 0..2 {
+            bounded(&mut pair, at, (8, 32));
+            let (dir, record) = pair.unit(at);
+            change(record);
+            rewritten(dir, record);
+        }
+        let refusal = refused(&pair, None);
+        assert!(refusal.ends_with(other), "{name}: {refusal}");
+    }
 }

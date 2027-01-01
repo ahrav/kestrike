@@ -6,21 +6,38 @@
 //! force. [`load`] rejects unknown fields, reads the
 //! directory file and the status key file the configuration names, builds the zone listings over the configured
 //! region, and returns the first failed check, so a [`Service`] exists only for a configuration whose every file
-//! and value passed. The service reads this file and the status key file once, at its start.
+//! and value passed. The service reads this file and the status key file once, at its start. The words that make
+//! reads only, `verdict`, `sealed` and `report`, load the same files through [`load_unguarded`]: a [`Service`]
+//! keeps the writer and the status key, which `sealed` verifies a status under, and the directory file's path,
+//! which `report` reads again for a host's report key, since a `Service` keeps no key of the directory.
+//!
+//! NO-FILE-VALUE: three refusals of the configuration file print no value that the file gives. A parse error
+//! reads as `file::shape`'s text: the kind of a fault with its line and column, or the parser's text for a
+//! syntax error and for a field it names. A `format` other than [`FORMAT`] reads as one of two fixed
+//! sentences: the one of format 1, which a way back goes by, or a format other than [`FORMAT`], with the
+//! file's number left out. A refused zone value reads as the name of its check and the requirement of that
+//! check, neither with a number of the file. The rule covers no other text of a line. A printable name of an
+//! unknown member is the file's (`file::shape`), the line of an input in the state directory names the
+//! `state` path ([`ConfigError::InState`]), the lines on the directory file and on the status key file name
+//! the paths the configuration gives, and [`ConfigError::DirectoryZone`] prints both zone numbers. So the
+//! opening words of a line do not show that the rest of it is free of the file's text.
 
 use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use kestrike::failover::bounds::BoundsError;
 use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, Fraction, OwnerBounds, ZoneBounds, ZoneConfig, debt_max_default,
+    ConfigRefusal, Controller, Fraction, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
+    debt_max_default,
 };
 use serde::Deserialize;
 
+use crate::change::Keyed;
 use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
 use crate::state::{LockedState, StateError};
@@ -210,6 +227,9 @@ pub enum ConfigError {
     /// A JSON parse or shape error in `file::shape`'s text: the line, the column and, for an unknown, missing or
     /// repeated field, its name, and no value of the file.
     Syntax(String),
+    /// The file's `format`, another number than [`FORMAT`]. The refusal's text names the format this build
+    /// reads and leaves the file's number out, but for a file of format 1, whose fixed sentence a way back
+    /// goes by.
     Format(u32),
     /// The named field's value is outside its type.
     Value(&'static str),
@@ -220,6 +240,8 @@ pub enum ConfigError {
         config: Zone,
         directory: Zone,
     },
+    /// The first check of the zone's values that failed. The refusal's text is the name of the check and its
+    /// requirement, and leaves out the numbers a variant carries.
     Zone(ConfigRefusal),
     StatusKey(PathBuf, FileError),
     /// The status key file holds something other than 64 lowercase hexadecimal digits and an optional newline.
@@ -270,14 +292,14 @@ impl fmt::Display for ConfigError {
         match self {
             Self::File(error) => write!(f, "configuration file: {error}"),
             Self::Syntax(error) => write!(f, "configuration file: {error}"),
-            Self::Format(format) => {
-                write!(f, "configuration file: format {format}, expected {FORMAT}")?;
+            Self::Format(format) => match format {
                 // Format 1 includes the `replacement` field.
-                match format {
-                    1 => f.write_str(", which states no `replacement`"),
-                    _ => Ok(()),
-                }
-            }
+                1 => write!(
+                    f,
+                    "configuration file: format 1, expected {FORMAT}, which states no `replacement`"
+                ),
+                _ => write!(f, "configuration file: a format other than {FORMAT}"),
+            },
             Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
             Self::Directory(path, error) => named(f, "directory file", path, error),
             Self::DirectoryZone {
@@ -291,7 +313,11 @@ impl fmt::Display for ConfigError {
                 directory.0,
                 config.0
             ),
-            Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}: {refusal}"),
+            Self::Zone(refusal) => {
+                f.write_str("zone configuration refused: ")?;
+                kind(refusal, f)?;
+                write!(f, ": {refusal}")
+            }
             Self::StatusKey(path, error) => named(f, "status key file", path, error),
             Self::StatusKeyDigits(path) => write!(
                 f,
@@ -315,6 +341,43 @@ impl fmt::Display for ConfigError {
             ),
             Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
         }
+    }
+}
+
+/// Writes the name of `refusal`'s check: the names of its variants and none of the numbers a variant carries.
+/// The `Debug` text of the two window refusals prints the window the file gave and the bound or the settle
+/// time beside it; every other variant holds names alone and prints as its `Debug` text. The match names
+/// every variant, so a new one does not compile until it is placed.
+fn kind(refusal: &ConfigRefusal, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match refusal {
+        ConfigRefusal::Bounds(BoundsError::WindowTooShort { .. }) => {
+            f.write_str("Bounds(WindowTooShort)")
+        }
+        ConfigRefusal::WindowSettle { .. } => f.write_str("WindowSettle"),
+        ConfigRefusal::Bounds(BoundsError::Zero(_) | BoundsError::Overflow)
+        | ConfigRefusal::Name
+        | ConfigRefusal::Directory
+        | ConfigRefusal::Zero(_)
+        | ConfigRefusal::PairCap
+        | ConfigRefusal::FreshPeriods
+        | ConfigRefusal::SilentPeriods
+        | ConfigRefusal::LossTicks
+        | ConfigRefusal::TickFloor
+        | ConfigRefusal::Tick
+        | ConfigRefusal::ReportPeriod
+        | ConfigRefusal::Dwell(_)
+        | ConfigRefusal::AttachStuck
+        | ConfigRefusal::DetachSettle
+        | ConfigRefusal::EnrollStuck
+        | ConfigRefusal::FenceBound
+        | ConfigRefusal::DebtMax
+        | ConfigRefusal::Backoff
+        | ConfigRefusal::CreateAttempts
+        | ConfigRefusal::HostHold
+        | ConfigRefusal::PopulationCap
+        | ConfigRefusal::Calls
+        | ConfigRefusal::Overflow
+        | ConfigRefusal::Silence => write!(f, "{refusal:?}"),
     }
 }
 
@@ -466,6 +529,7 @@ pub struct Target {
     pub directory: PathBuf,
     pub state: PathBuf,
     pub capped: bool,
+    pub tick_us: u64,
 }
 
 /// `target` can return the configured `directory` path even when that path is unreadable.
@@ -484,6 +548,7 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
         directory: parsed.directory,
         state: parsed.state,
         capped: parsed.population_cap.is_some(),
+        tick_us: parsed.tick_us.unwrap_or(TICK_US),
     })
 }
 
@@ -492,6 +557,28 @@ fn printable(field: &'static str, path: &Path) -> Result<(), ConfigError> {
         true => Err(ConfigError::Value(field)),
         false => Ok(()),
     }
+}
+
+/// The directory that `bytes` hold, the bytes of the directory file at `path`, with its keys, for a
+/// configuration of `zone`. The loaders make this check of the directory file they read, and the word `report`
+/// makes it of the file it reads again for a report key, so the listing a key is taken from is one of the
+/// configuration's zone, whichever read gave its bytes.
+///
+/// # Errors
+///
+/// [`ConfigError::Directory`] for bytes that fail a check of a directory file, then
+/// [`ConfigError::DirectoryZone`] for a listing of another zone than `zone`.
+pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, ConfigError> {
+    let keyed = directory::checked(bytes)
+        .map_err(|error| ConfigError::Directory(path.to_owned(), error))?;
+    if keyed.0.zone() != zone {
+        return Err(ConfigError::DirectoryZone {
+            path: path.to_owned(),
+            config: zone,
+            directory: keyed.0.zone(),
+        });
+    }
+    Ok(keyed)
 }
 
 /// The service the configuration file at `path` describes, for `init` and `run`: each input is opened by one
@@ -512,8 +599,10 @@ pub fn load(path: &Path) -> Result<Service, ConfigError> {
     })
 }
 
-/// [`load`] for a command that opens no state directory, as `verdict` is: each input is opened as the kernel
-/// resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`] refuses it.
+/// [`load`] for a command that locks no state directory and compares no input with one: each input is opened
+/// as the kernel resolves its path (`file::read`), and the service holds no walk, so [`Service::outside`]
+/// refuses it. `verdict` and `report` open no state directory, and `sealed` reads one file of it,
+/// `status.sealed`, by its path.
 ///
 /// # Errors
 ///
@@ -546,16 +635,8 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
         .map_err(|error| directory_file(&parsed.directory, error))?;
-    let (directory, _) = directory::checked(&bytes)
-        .map_err(|error| ConfigError::Directory(parsed.directory.clone(), error))?;
     let zone = Zone(parsed.zone);
-    if directory.zone() != zone {
-        return Err(ConfigError::DirectoryZone {
-            path: parsed.directory,
-            config: zone,
-            directory: directory.zone(),
-        });
-    }
+    let (directory, _) = listed(&parsed.directory, &bytes, zone)?;
     let Object(o) = &parsed.owner;
     let owner = OwnerBounds {
         registrant_max: o.registrant_max,

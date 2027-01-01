@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-histories-send-a-late-get-judge-a-late-cover-and-ask-a-missing-key-s-page",
+  "kind": "contract-change",
+  "changed": "The invariants of three obligation records change with the judgment of their histories, and no code of the product changes. In single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device each history whose old owner read its successor's record now sends a GET two rounds or more behind that read, while that owner serves or drains or behind its shutdown, and fails where it sends none; the clause that no such GET hands a byte stood before with no such GET in a history that runs no plant. The same record holds a covered INVALIDATE that the old owner acknowledges two rounds or more behind that read to the rule that its late FILLs stood under. In single-reach-replacements-check-the-old-owner-and-the-old-device the clause on that comparison names such an INVALIDATE and a history that sends no such GET, with one further control over seed 10. In single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger a key whose covered INVALIDATE is held with no acknowledgment may read missing only where the cut's store holds its coverage page or the served prefix holds the removal, where it might read missing under the held cover alone, which would have passed the loss of a durable FILL.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device"
+  }
+}

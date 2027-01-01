@@ -28,6 +28,8 @@
 //! - COLD: a restart behind the fallback's drop answers every GET missing.
 //! - KEPT: a restart behind the fallback's drop reads a shard record whose `checkpoint` is `None`.
 //! - OLDER: a restart over an earlier tenure's image serves a prefix of the cut tenure's ledger.
+//! - THIRD: if the restart reaches `Live`, a third start from its resulting image serves exactly the objects the
+//!   restart served.
 
 use std::collections::BTreeMap;
 
@@ -45,7 +47,7 @@ use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
 use crate::storage::gate_fixture::Control;
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, OneBlock, Unit};
-use crate::storage::warm_sim::ReplayPlant;
+use crate::storage::warm_sim::{ReplayPlant, on_case_threads};
 use crate::storage::{IO_UNIT, LoadRefusal, OpenReason, SECTOR};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,13 +63,31 @@ enum Got {
     Other(String),
 }
 
+/// How many changes of the ledger the tenure's journal blocks hold at a cut. A change counts where each of its blocks
+/// lies below the count's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InBlocks {
+    /// Below the log's durable end as the tenure last read it.
+    read: usize,
+    /// Below the first block, from that durable end on, that does not stand whole on the medium of the cut. A restart
+    /// owes these changes, whether or not the tenure saw their blocks complete.
+    whole: usize,
+    /// Whether `whole` counts a change that `read` does not, and the last such change is an INVALIDATE.
+    removed: bool,
+}
+
 /// The state a tenure left at its cut, or at its clean stop when it ran uncut.
 struct Left {
     store: Shared,
     media: Media,
     acked: Vec<Mutation>,
+    passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
+    /// The changes that blocks of the log hold, also where the log was not idle. A cut over an empty ledger gives counts
+    /// of 0, also ahead of the first reading of the log. `None` where the last reading of the log or the log's end
+    /// behind a change is missing, and for a tenure that no cut ended.
+    held: Option<InBlocks>,
     certified: usize,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -78,8 +98,14 @@ struct Left {
     released: usize,
     publications: u64,
     record: ShardRecord,
+    publishes: Vec<Asked>,
+    /// The reads that the device held and that had moved no byte, each by its first byte and its length.
+    reads: Vec<(u64, u64)>,
+    /// What the turn had done ahead of a cut inside it.
+    within: Within,
     covers: Vec<u8>,
     covers_acked: Vec<u8>,
+    paged: Vec<u8>,
     queued: usize,
     table: (Vec<Registrant>, u8),
     refused: u64,
@@ -87,6 +113,7 @@ struct Left {
     ended: Option<Exit>,
     first_ack: Option<u64>,
     own: Option<(u64, u64)>,
+    notes: later_walk_tests::Notes,
 }
 
 /// A defect a control plants behind a cut.
@@ -115,6 +142,7 @@ enum Planted {
     Reached,
     Unread,
     Incomplete,
+    Hasty,
     Impatient,
     Unheld,
     Stopped,
@@ -211,6 +239,7 @@ fn damage(left: &Left) {
             | Planted::Reached
             | Planted::Unread
             | Planted::Incomplete
+            | Planted::Hasty
             | Planted::Impatient
             | Planted::Unheld
             | Planted::Stopped
@@ -341,6 +370,17 @@ struct Shape {
     periodic: bool,
     ahead: bool,
     once: bool,
+    late: Option<u64>,
+    sealing: bool,
+    blocks: bool,
+    thrice: bool,
+    /// `Some(slots)` has a pass of the tenure visit `slots` slots a turn and fills [`Left::notes`].
+    walk: Option<u32>,
+    /// A covered tenure removes under no coverage page until its Publish of this number.
+    paged_from: u64,
+    /// `Some` moves the cut from the start of its round to this place inside the duties' turn of the round. A turn that
+    /// does not come to the place leaves the tenure uncut.
+    instant: Option<Instant>,
 }
 
 impl Shape {
@@ -363,6 +403,13 @@ const PLAIN: Shape = Shape {
     periodic: false,
     ahead: false,
     once: false,
+    late: None,
+    sealing: false,
+    blocks: false,
+    thrice: false,
+    walk: None,
+    paged_from: 0,
+    instant: None,
 };
 
 const GROWN: Shape = Shape {
@@ -444,17 +491,110 @@ fn stored_record(store: &Shared) -> ShardRecord {
     ShardRecord::decode(&item.value).expect("the shard record decodes")
 }
 
+fn object_under(key: &[u8; 32]) -> Option<u8> {
+    let mut keys = KEYS;
+    keys.find(|n| object_key(*n) == *key)
+}
+
 fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> {
-    let object = |(key, _): &crate::storage::page_coverage::Entry| {
-        let mut keys = KEYS;
-        keys.find(|n| object_key(*n) == *key)
+    let objects = acknowledged.iter().map(|(key, _)| object_under(key));
+    objects.flatten().collect()
+}
+
+/// `paged_in` returns the objects with an entry in `store`'s coverage pages and every object of a saturated page.
+fn paged_in(store: &Shared) -> Vec<u8> {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::page_coverage::{decode_entries, page_of};
+    let pages = stored_record(store).pages;
+    let store = store.0.borrow();
+    let page_at = |at: u16| {
+        let item = store.current(&Key::Page(shard(), at))?;
+        Some(CoveragePage::decode(&item.value).expect("a stored coverage page decodes"))
     };
-    acknowledged.iter().filter_map(object).collect()
+    let mut paged = Vec::new();
+    for (at, page) in (0..pages.get()).filter_map(|at| page_at(at).map(|page| (at, page))) {
+        let entries = decode_entries(&page.entries).expect("a stored page's entries decode");
+        paged.extend(covered_by(&entries));
+        let on_page = |n: &u8| page.saturated && page_of(&object_key(*n), pages) == at;
+        paged.extend(KEYS.filter(on_page));
+    }
+    paged
+}
+
+/// A write of the shard record that names another checkpoint than the record did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Asked {
+    from: Option<NamedCheckpoint>,
+    to: NamedCheckpoint,
+    /// The arm that the store was given for the write.
+    arm: Option<Arm>,
+    /// The record's version ahead of the write and behind it.
+    versions: (Version, Version),
+    /// Whether a version of the record is this request's own write.
+    took: bool,
+    answer: Option<crate::storage::store::Outcome>,
+}
+
+impl Asked {
+    /// Whether the store answered nothing known, by the timeout that was drawn, and the write had the effect that `commit`
+    /// says: the record's version rose by one and is this request's own, or it stayed and the request committed none.
+    fn timed_out(&self, commit: bool) -> bool {
+        let (ahead, behind) = self.versions;
+        let expected = match commit {
+            true => ahead.next(),
+            false => Some(ahead),
+        };
+        self.arm == Some(Arm::Timeout { commit })
+            && self.answer == Some(crate::storage::store::Outcome::Unknown)
+            && expected == Some(behind)
+            && self.took == commit
+    }
+}
+
+fn stored_version(store: &Shared) -> Version {
+    let store = store.0.borrow();
+    let item = store.current(&Key::Shard(shard()));
+    item.expect("the store holds the shard record").version
+}
+
+/// Whether the last request that `store` received wrote a version of the shard record.
+fn last_request_took(store: &Shared) -> bool {
+    let store = store.0.borrow();
+    let mut writers = (0..).map_while(|at| store.writer(&Key::Shard(shard()), at));
+    writers.any(|serial| serial == store.received())
+}
+
+/// The shard record that stands in `store` and the one that `write` puts in its place, where it writes that record and
+/// not another shard's.
+fn rewrites(
+    store: &Shared,
+    key: &Key,
+    write: &crate::storage::store::Write,
+) -> Option<(ShardRecord, ShardRecord)> {
+    use crate::failover::records::Record;
+    use crate::storage::store::Write;
+    let Write::Exact { value, .. } = write else {
+        return None;
+    };
+    (*key == Key::Shard(shard())).then(|| {
+        let next = ShardRecord::decode(value).expect("a written shard record decodes");
+        (stored_record(store), next)
+    })
+}
+
+/// Whether `next` keeps the record's last suffix and its checkpoint and moves that suffix's certified or reserved end.
+fn moves_an_end(stood: &ShardRecord, next: &ShardRecord) -> bool {
+    let last = |record: &ShardRecord| record.ancestry.as_slice().last().copied();
+    let moved = last(stood).zip(last(next)).is_some_and(|(from, to)| {
+        from.session == to.session && (from.certified, from.end) != (to.certified, to.end)
+    });
+    moved && stood.checkpoint == next.checkpoint
 }
 
 struct Faulty {
     inner: Shared,
     arms: Option<Choices>,
+    publishes: Rc<RefCell<Vec<Asked>>>,
 }
 
 impl crate::storage::store::Store for Faulty {
@@ -476,6 +616,7 @@ impl crate::storage::store::Store for Faulty {
         key: &Key,
         write: &crate::storage::store::Write,
     ) -> crate::storage::store::Outcome {
+        let mut drawn = None;
         if let Some(arms) = self.arms.as_mut()
             && arms.next(6) == 0
         {
@@ -490,13 +631,48 @@ impl crate::storage::store::Store for Faulty {
                 Arm::Hold,
                 Arm::Duplicate,
             ][arms.next(9) as usize];
+            drawn = Some(arm);
             self.inner.schedule(arm);
         }
-        self.inner.write(key, write)
+        let Some((stood, next)) = rewrites(&self.inner, key, write) else {
+            return self.inner.write(key, write);
+        };
+        let Some(to) = (next.checkpoint).filter(|to| stood.checkpoint != Some(*to)) else {
+            let outcome = self.inner.write(key, write);
+            let committed = matches!(outcome, crate::storage::store::Outcome::Committed(_));
+            if committed && moves_an_end(&stood, &next) {
+                stepping();
+            }
+            return outcome;
+        };
+        let version = stored_version(&self.inner);
+        self.publishes.borrow_mut().push(Asked {
+            from: stood.checkpoint,
+            to,
+            arm: drawn,
+            versions: (version, version),
+            took: false,
+            answer: None,
+        });
+        // The two sides of this call are the two instants at a Publish. The inline lane runs the Publish inside the turn
+        // that submits it. `Inline::defer` is not used: a deferred Publish runs between two turns.
+        reached(Instant::AheadOfPublish);
+        let outcome = self.inner.write(key, write);
+        if let Some(asked) = self.publishes.borrow_mut().last_mut() {
+            asked.versions.1 = stored_version(&self.inner);
+            asked.took = last_request_took(&self.inner);
+            asked.answer = Some(outcome);
+        }
+        reached(Instant::BehindPublish);
+        outcome
     }
 
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
     }
 }
 
@@ -557,6 +733,122 @@ fn pooled<R>(run: impl FnOnce() -> R) -> (R, (u64, u64)) {
     (ran, POOL.get())
 }
 
+fn slow_journal(control: &crate::storage::device::sim::SimControl, now: u64, late_us: u64) {
+    use crate::host::serve::loop_tests::journal_units;
+    use crate::storage::device::sim::Stage as Ready;
+    control.advance_to(now);
+    let journal = journal_units(&layout());
+    let ready = control.ready(Ready::Execute);
+    let candidates = control.candidates(Ready::Execute);
+    for (token, candidate) in ready.into_iter().zip(candidates) {
+        let [.., write, _, _, high, mid, low] = candidate.0;
+        let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
+        if write == 1 && journal.contains(&unit) {
+            let _ = control.try_delay(token, now + late_us);
+        }
+    }
+}
+
+fn landed_by_blocks(
+    control: &crate::storage::device::sim::SimControl,
+    media: &Media,
+    waiting: &[(u64, u64)],
+    (seed, turn): (u64, u64),
+    due: u64,
+) -> Vec<u64> {
+    use crate::storage::seeded::SplitMix64;
+    let before = copied_media(media);
+    control.advance_to(due);
+    for _ in 0..8 {
+        control.tick(64);
+    }
+    let unmoved = |held: &crate::storage::device::sim::HeldCommand| {
+        held.operation == Operation::Write && !held.moved
+    };
+    assert!(
+        !control.held().iter().any(unmoved),
+        "premise: each waiting write moved its bytes ahead of the cut"
+    );
+    let mut landed = Vec::new();
+    {
+        let (old, mut new) = (before.borrow(), media.borrow_mut());
+        for &(unit, units) in waiting {
+            for at in unit..unit + units {
+                let span = at as usize * IO_UNIT..(at as usize + 1) * IO_UNIT;
+                let drawn = seed ^ turn.rotate_left(17) ^ at.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                if SplitMix64::new(drawn).below(2) == 0 {
+                    new[span.clone()].copy_from_slice(&old[span]);
+                } else if new[span.clone()] != old[span] {
+                    landed.push(at);
+                }
+            }
+        }
+    }
+    let _ = control.cut(seed);
+    landed.sort_unstable();
+    landed
+}
+
+/// What a power cut leaves in the store and on the device.
+struct CutVolume {
+    store: Shared,
+    media: Media,
+    image: Vec<u8>,
+    waiting: Vec<(u64, u64)>,
+    landed: Vec<u64>,
+    reads: Vec<(u64, u64)>,
+    released: usize,
+}
+
+/// Cuts the power in round `turn`. The draw `seed` says which waiting writes land, and an odd one releases the writes
+/// that the store parked.
+fn cut_power(
+    (store, media): (&Shared, &Media),
+    control: &crate::storage::device::sim::SimControl,
+    shape: Shape,
+    (turn, seed): (u64, u64),
+) -> Result<CutVolume, String> {
+    let waiting = waiting_on(control)?;
+    let events = control.capture().events;
+    let reads = (control.held().iter())
+        .filter(|held| held.operation == Operation::Read && !held.moved)
+        .map(|held| {
+            let lost = || {
+                format!(
+                    "the capture holds no submit of the held read {}",
+                    held.ordinal
+                )
+            };
+            submitted_bytes(&events, held.ordinal).ok_or_else(lost)
+        })
+        .collect::<Result<_, _>>()?;
+    let mut landed: Vec<u64> = match shape.blocks {
+        true => {
+            let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
+            landed_by_blocks(control, media, &waiting, (seed, turn), due)
+        }
+        false => (control.cut(seed).sectors.iter())
+            .map(|sector| sector / IO_UNIT as u64)
+            .collect(),
+    };
+    landed.dedup();
+    let kept = copied_store(store);
+    kept.0.borrow_mut().unschedule();
+    let released = match seed & 1 {
+        1 => kept.release().len(),
+        _ => 0,
+    };
+    Ok(CutVolume {
+        store: kept,
+        media: copied_media(media),
+        image: image_of(media, &waiting),
+        waiting,
+        landed,
+        reads,
+        released,
+    })
+}
+
 fn rewritten(control: &crate::storage::device::sim::SimControl) -> u64 {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every write");
@@ -607,6 +899,7 @@ fn tenure_or_cut(
         cut,
         taken,
     };
+    let _reserve = super::plan_reserve_in_small();
     let ran = crate::sim::unwind::caught(|| {
         fn served<D: crate::storage::Disk>(
             mut stage: Stage<'_, D>,
@@ -628,11 +921,18 @@ fn tenure_or_cut(
             if PLANTED.get() == Some(Planted::Overflow) {
                 stage.rounds.control.set_capture_bound(0);
             }
+            let publishes = Rc::<RefCell<Vec<Asked>>>::default();
             let faulty = Faulty {
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
+                publishes: Rc::clone(&publishes),
             };
-            let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            let policy = policy_every(1_000_000);
+            let policy = match shape.walk {
+                Some(slots) => policy.walking(slots).expect("a walk of one slot or more"),
+                None => policy,
+            };
+            let mut duties = step_duties_on(&stage, faulty, Some(policy), STEP_US);
             duties.periods = crate::host::duties::tests::brisk_periods()
                 .with_step(NonZeroU64::new(STEP_US).unwrap());
             if matches!(acquire, Start::Owner) {
@@ -642,7 +942,8 @@ fn tenure_or_cut(
                 duties.records.instance = &crate::host::serve::record_tests::no_instance;
             }
             if let Some(flush_ns) = shape.flush_ns {
-                duties.bounds.limits.flush_ns = flush_ns;
+                duties.bounds.limits.flush_ns =
+                    u32::try_from(flush_ns).expect("the interval fits 32 bits");
             }
             (duties.period_only, duties.margin_only) = (shape.periodic, !shape.ahead);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
@@ -662,13 +963,17 @@ fn tenure_or_cut(
             let mut target = None::<(u8, Vec<u8>, bool)>;
             let (ended, dead) = (Cell::new(false), Cell::new(false));
             let acked = RefCell::new(Vec::<Mutation>::new());
+            let passes = RefCell::new(PassNotes::default());
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
+            // The log's end behind each change of the ledger: a block below it holds each record of the change.
+            let ends = RefCell::new(Vec::<Option<u64>>::new());
             let publications = Cell::new(0);
             let covers = RefCell::new(Vec::<u8>::new());
             let last = RefCell::new(String::new());
             let histories = Cell::new(0);
             let own = Cell::new(None::<(u64, u64)>);
+            let notes = RefCell::new(later_walk_tests::Notes::default());
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = RefCell::new(Vec::<u8>::new());
             let queued = Cell::new(0);
@@ -683,67 +988,107 @@ fn tenure_or_cut(
             }
             let readable = Cell::new(None::<u8>);
             let mut asked = None::<RequestId>;
+            let control = stage.rounds.control.clone();
+            // The tenure's session and its log's durable end as `noted` last read it, where that reading succeeded.
+            let read = Cell::new(None::<(u64, u64)>);
+            // Notes the own suffix, and the durable floor where the log is idle, and gives the record that it read.
+            let noted = |session: u64| {
+                let position = storage.with_suffix(|log| (log.idle(), log.durable()));
+                let record = stored_record(&store);
+                let recorded =
+                    (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+                read.set(position.ok().map(|(_, durable)| (session, durable)));
+                if let (Ok((idle, durable)), Some(recorded)) = (position, recorded) {
+                    own.set(Some((recorded.start, durable)));
+                    if idle {
+                        let done = acked.borrow().len();
+                        let certified = recorded.certified == durable;
+                        floors.set((done, if certified { done } else { floors.get().1 }));
+                    }
+                }
+                record
+            };
+            let held_by_blocks = |media: &Media| {
+                let acked = acked.borrow();
+                if acked.is_empty() {
+                    return Some(InBlocks::default());
+                }
+                let (session, durable) = read.get()?;
+                let ends: Vec<u64> = ends.borrow().iter().copied().collect::<Option<_>>()?;
+                let below = |hole: u64| ends.iter().take_while(|end| **end <= hole).count();
+                let hole = later_walk_tests::first_hole(media, session, durable);
+                let (read, whole) = (below(durable), below(hole));
+                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)));
+                Some(InBlocks {
+                    read,
+                    whole,
+                    removed,
+                })
+            };
+            let left_by = |kept: CutVolume, within: Within, turn: u64| {
+                let ((durable, certified), held) = (floors.get(), held_by_blocks(&kept.media));
+                Left {
+                    record: stored_record(&kept.store),
+                    paged: paged_in(&kept.store),
+                    store: kept.store,
+                    media: kept.media,
+                    image: kept.image,
+                    acked: acked.borrow().clone(),
+                    passes: passes.borrow().clone(),
+                    pending: pending.borrow().clone(),
+                    durable,
+                    held,
+                    certified,
+                    waiting: kept.waiting,
+                    landed: kept.landed,
+                    rounds: turn,
+                    first: span.get().0,
+                    window: windowed.get().unwrap_or(turn),
+                    released: kept.released,
+                    publications: publications.get(),
+                    publishes: publishes.borrow().clone(),
+                    reads: kept.reads,
+                    within,
+                    covers: covers.borrow().clone(),
+                    covers_acked: covers_acked.borrow().clone(),
+                    queued: queued.get(),
+                    table: table_of(&table),
+                    refused: histories.get(),
+                    cut: true,
+                    ended: None,
+                    first_ack: first_ack.get(),
+                    own: own.get(),
+                    notes: notes.take(),
+                }
+            };
+            let ends_by = |kept: Result<CutVolume, String>, within: Within, turn: u64| match kept {
+                Ok(kept) => {
+                    taken.replace(Some(left_by(kept, within, turn)));
+                    dead.set(true);
+                }
+                Err(lost) => {
+                    failure.replace(Some(lost));
+                }
+            };
             let (served, _) = stage.serve_until(
                 |rounds, turn, stop| {
                     span.set((span.get().0.min(turn), turn));
+                    if let Some(late_us) = shape.late
+                        && !dead.get()
+                    {
+                        slow_journal(&rounds.control, turn * ROUND_US, late_us);
+                    }
                     let count = shape.window.map_or(0, |(count, _)| count);
                     if windowed.get().is_none() && acked.borrow().len() >= count {
                         windowed.set(Some(turn));
                     }
-                    if let Some((offset, seed)) = cut
+                    if let Some((offset, seed)) = cut.filter(|_| shape.instant.is_none())
                         && turn == span.get().0 + offset
                         && !dead.get()
                         && failure.borrow().is_none()
                     {
-                        let waiting = match waiting_on(&rounds.control) {
-                            Ok(waiting) => waiting,
-                            Err(lost) => {
-                                failure.replace(Some(lost));
-                                stop.store(true, Ordering::Release);
-                                return;
-                            }
-                        };
-                        let landed = rounds.control.cut(seed);
-                        let mut units: Vec<u64> = (landed.sectors.iter())
-                            .map(|sector| sector / IO_UNIT as u64)
-                            .collect();
-                        units.dedup();
-                        let (durable, certified) = floors.get();
-                        let image = image_of(&media, &waiting);
-                        let kept = copied_store(&store);
-                        kept.0.borrow_mut().unschedule();
-                        let released = match seed & 1 {
-                            1 => kept.release().len(),
-                            _ => 0,
-                        };
-                        let recorded = stored_record(&kept);
-                        *taken.borrow_mut() = Some(Left {
-                            store: kept,
-                            media: copied_media(&media),
-                            image,
-                            acked: acked.borrow().clone(),
-                            pending: pending.borrow().clone(),
-                            durable,
-                            certified,
-                            waiting,
-                            landed: units,
-                            rounds: turn,
-                            first: span.get().0,
-                            window: windowed.get().unwrap_or(turn),
-                            released,
-                            publications: publications.get(),
-                            record: recorded,
-                            covers: covers.borrow().clone(),
-                            covers_acked: covers_acked.borrow().clone(),
-                            queued: queued.get(),
-                            table: table_of(&table),
-                            refused: histories.get(),
-                            cut: true,
-                            ended: None,
-                            first_ack: first_ack.get(),
-                            own: own.get(),
-                        });
-                        dead.set(true);
+                        let kept = cut_power((&store, &media), &rounds.control, shape, (turn, seed));
+                        ends_by(kept, Within::default(), turn);
                     }
                     if blocked && ended.get() && failure.borrow().is_none() {
                         rounds.frozen.set(true);
@@ -770,7 +1115,25 @@ fn tenure_or_cut(
                     let room = storage.with_suffix(|log| log.headroom()).ok().flatten();
                     let within = room.is_none_or(|(left, _)| left <= duties.bounds.margin);
                     let owed_before = owed(&duties) || within || owner.replacing();
-                    let exit = duties.turn(owner, now);
+                    let turn = span.get().1;
+                    let armed = (shape.instant.zip(cut))
+                        .filter(|(_, (offset, _))| turn == span.get().0 + offset);
+                    let exit = match armed {
+                        None => duties.turn(owner, now),
+                        Some((at, (_, seed))) => {
+                            // The duties' turn makes no change of the ledger, so what is noted here holds at the cut.
+                            let named = noted(owner.tenure().get()).checkpoint;
+                            let (volume, control) = ((store.clone(), media.clone()), control.clone());
+                            let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
+                            let (exit, cut) = struck(at, cuts, || duties.turn(owner, now));
+                            if let Some((kept, mut ahead)) = cut {
+                                ahead.named = named;
+                                ends_by(kept, ahead, turn);
+                                return None;
+                            }
+                            exit
+                        }
+                    };
                     if !owed_before && owed(&duties) {
                         AHEAD.set(AHEAD.get() + 1);
                     }
@@ -788,6 +1151,7 @@ fn tenure_or_cut(
                             "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}",
                             last.borrow()
                         )));
+                        return exit;
                     }
                     let ledger = storage.pool_report().and_then(|report| report.ledger);
                     let now_retired = ledger.map_or(retired, |ledger| ledger.slots.retired);
@@ -800,18 +1164,18 @@ fn tenure_or_cut(
                         .borrow_mut()
                         .extend(covered_by(duties.acknowledged()));
                     queued.set(owner.held_invalidations());
-                    let position = storage.with_suffix(|log| (log.idle(), log.durable()));
-                    let record = stored_record(&store);
                     let session = owner.tenure().get();
-                    let recorded = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
-                    if let (Ok((_, durable)), Some(recorded)) = (position, recorded) {
-                        own.set(Some((recorded.start, durable)));
+                    let record = noted(session);
+                    // `Notes::turned` states why it stands ahead of the turn's mutation.
+                    if shape.walk.is_some()
+                        && duties.open == Open::Opened
+                        && let Err(hole) = notes.borrow_mut().turned(storage, (&record, session), &media)
+                    {
+                        failure.replace(Some(hole));
+                        return exit;
                     }
-                    if let (Ok((true, durable)), Some(own)) = (position, recorded) {
-                        let done = acked.borrow().len();
-                        let before = floors.get().1;
-                        floors.set((done, if own.certified == durable { done } else { before }));
-                    }
+                    let pass = duties.capture.as_ref().map(|capture| &capture.pass);
+                    passes.borrow_mut().turned(storage, pass, (session, turn), acked.borrow().len());
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
                     }
@@ -835,7 +1199,8 @@ fn tenure_or_cut(
                         match *fill {
                             false => {
                                 let mut budget = WorkBudget::new(1 << 20);
-                                let removed = match shape.cover {
+                                let paged = shape.cover && published(&duties) >= shape.paged_from;
+                                let removed = match paged {
                                     false => owner.invalidate(&object_key(n), 4, &mut budget),
                                     true => {
                                         let interval = Interval::new(CacheVersion(0), CacheVersion(5))
@@ -880,6 +1245,9 @@ fn tenure_or_cut(
                             true => {
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
                                 pending.replace(filling.is_some().then(|| (n, payload.clone())));
+                                if matches!(filled, Some(Err(_))) {
+                                    passes.borrow_mut().refused = acked.borrow().len();
+                                }
                                 match filled {
                                     None if filling.is_none() => target = None,
                                     None => {}
@@ -891,10 +1259,10 @@ fn tenure_or_cut(
                                         target = None;
                                     }
                                     Some(Err(
-                                        refusal @ (FillPublishError::History | FillPublishError::Superseded),
+                                        refusal @ (FillPublishError::History(_) | FillPublishError::Superseded),
                                     )) => {
                                         last.replace(format!("fill of {n}: {refusal:?}"));
-                                        if refusal == FillPublishError::History {
+                                        if matches!(refusal, FillPublishError::History(_)) {
                                             histories.set(histories.get() + 1);
                                         }
                                         target = None;
@@ -912,8 +1280,35 @@ fn tenure_or_cut(
                             }
                         }
                     }
+                    if ends.borrow().len() < acked.borrow().len() {
+                        let end = storage.with_suffix(|log| log.blocks_from(0)).ok().flatten();
+                        ends.borrow_mut().push(end);
+                    }
+                    if shape.walk.is_some() {
+                        notes.borrow_mut().changed(storage, &acked.borrow());
+                        passes.borrow_mut().changed(storage, &acked.borrow());
+                    }
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
+                    }
+                    if shape.sealing {
+                        let sealed = storage.with_suffix(|log| {
+                            if log.queued().1 > 0 {
+                                log.seal();
+                            }
+                            log.queued().1 == 0
+                        });
+                        // A tenure that ends, or a store fault, can have closed the log.
+                        match sealed {
+                            Ok(true) => {}
+                            Err(crate::storage::CaptureError::Closed)
+                                if exit.is_some() || shape.faults.is_some() => {}
+                            _ => {
+                                failure.replace(Some(format!(
+                                    "the log did not seal its open block: {sealed:?}"
+                                )));
+                            }
+                        }
                     }
                     queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
@@ -935,6 +1330,10 @@ fn tenure_or_cut(
             }
             if let Some(failure) = failure.take() {
                 return Err(failure);
+            }
+            // An unwound turn or lane job is no store fault, so this exit fails the run also where faults are drawn.
+            if served.exit == Exit::Rerun(Rerun::Unwound) {
+                return Err(format!("the tenure unwound and ended {:?}", served.exit));
             }
             if dead.get() {
                 assert!(
@@ -963,8 +1362,10 @@ fn tenure_or_cut(
                 store: stage.store.clone(),
                 media: stage.media.clone(),
                 acked: acked.take(),
+                passes: passes.take(),
                 pending: None,
                 durable,
+                held: None,
                 certified,
                 waiting: Vec::new(),
                 landed: Vec::new(),
@@ -975,8 +1376,12 @@ fn tenure_or_cut(
                 released: 0,
                 publications: publications.get(),
                 record: stored_record(&stage.store),
+                publishes: publishes.take(),
+                reads: Vec::new(),
+                within: Within::default(),
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
+                paged: paged_in(&stage.store),
                 queued: queued.get(),
                 table: table_of(&stage.registry),
                 refused: histories.get(),
@@ -984,6 +1389,7 @@ fn tenure_or_cut(
                 ended: Some(served.exit),
                 first_ack: first_ack.get(),
                 own: own.get(),
+                notes: notes.take(),
             }))
         }
         match (acquire, shape.wide()) {
@@ -1024,6 +1430,7 @@ fn tenure_or_cut(
     let cut_left = left.borrow_mut().take();
     match (ran, cut_left) {
         (Err(panic), Some(left)) => Err((format!("panicked at {panic} behind its cut"), left.cut)),
+        (Ok(Err(failure)), Some(left)) => Err((format!("{failure}, with its cut taken"), left.cut)),
         (_, Some(left)) => Ok(left),
         (Ok(Ok(Some(left))), None) => Ok(left),
         (Ok(Ok(None)), None) => Err(("the tenure ended before the cut's round".to_owned(), false)),
@@ -1621,6 +2028,7 @@ struct Ledger<'l> {
     pending: Option<&'l (u8, Vec<u8>)>,
     durable: usize,
     covers: &'l [u8],
+    paged: &'l [u8],
     acknowledged: &'l [u8],
 }
 
@@ -1631,6 +2039,7 @@ impl Left {
             pending: self.pending.as_ref(),
             durable: self.durable,
             covers: &self.covers,
+            paged: &self.paged,
             acknowledged: &self.covers_acked,
         }
     }
@@ -1665,13 +2074,13 @@ fn prefix_and_marks(
             ));
         }
     }
-    let uncovered = |held: Held| -> Held {
-        (held.into_iter())
-            .filter(|(n, _)| !left.covers.contains(n))
-            .collect()
-    };
+    // For an object in both `left.covers` and `left.paged`, the stored coverage justifies its absence at every log
+    // prefix. The served prefix must account for every other removal.
+    let excused = |n: &u8| left.covers.contains(n) && left.paged.contains(n);
+    let uncovered =
+        |held: Held| -> Held { (held.into_iter()).filter(|(n, _)| !excused(n)).collect() };
     let unacknowledged: Held = (shown.iter())
-        .filter(|(n, _)| left.covers.contains(n) && !left.acknowledged.contains(n))
+        .filter(|(n, _)| excused(n) && !left.acknowledged.contains(n))
         .map(|(n, bytes)| (*n, bytes.clone()))
         .collect();
     let shown = uncovered(shown);
@@ -1702,10 +2111,7 @@ fn prefix_and_marks(
                 );
             } else {
                 let differs: Vec<u8> = (KEYS.clone())
-                    .filter(|n| {
-                        let covered = left.covers.contains(n);
-                        disagrees(&last, n) || (!covered && last.get(n) != shown.get(n))
-                    })
+                    .filter(|n| disagrees(&last, n) || (!excused(n) && last.get(n) != shown.get(n)))
                     .collect();
                 marks.push(format!(
                     "PREFIX: the served set equals no prefix; objects {differs:?} differ from the whole ledger"
@@ -1716,7 +2122,8 @@ fn prefix_and_marks(
     (prefix, marks)
 }
 
-/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart.
+/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart. `pass` is
+/// `pass_at` of the cut. `witnesses` counts the rows of `left_to_their_removes` in a shape that states its walk.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
@@ -1726,12 +2133,15 @@ struct Row {
     waiting: String,
     landed: String,
     named: bool,
+    pass: Option<AtCut>,
+    witnesses: usize,
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
     queued: (usize, usize),
     shown: usize,
     durable: usize,
+    held: Option<InBlocks>,
     certified: usize,
     cut: bool,
     ended: Option<Exit>,
@@ -1866,6 +2276,25 @@ fn single_store(reach: Reach) -> Shared {
     created(record, |shared| fresh::store(shared, volume))
 }
 
+pub(crate) fn on_a_blank_single_volume<R>(
+    kind: Kind,
+    body: impl for<'w> FnOnce(Stage<'w, crate::storage::device::sim::SimDisk>) -> R,
+) -> R {
+    let _facts = facts_of(kind.1);
+    staged_single_reach(
+        (
+            single_store(kind.0),
+            crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA),
+        ),
+        plain_storage,
+        |store, media, arena, serving| single_tenure((store, media), arena, serving),
+        |staged| match staged {
+            Ok(stage) => body(stage),
+            Err(short) => panic!("{kind:?}: the bring-up ended {short:?}"),
+        },
+    )
+}
+
 fn sealed_base(
     over: Base,
     prior: usize,
@@ -1929,6 +2358,7 @@ fn sweep(
 ) -> Result<Swept, String> {
     let sealed = !matches!(over, Base::Warm | Base::Dropped);
     let _facts = over.facts();
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut reached = Reached::default();
     let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
@@ -2081,6 +2511,19 @@ fn sweep(
                     if over.kind().is_some() {
                         marks.extend(cut_path_mark(named, &left.record));
                     }
+                    if shape.thrice {
+                        let third = restart_over(&left.store, &left.media, shape.wide(), &again);
+                        match third {
+                            Opened::Live { served: third, .. } if third == served => {}
+                            Opened::Live { .. } => marks.push(
+                                "THIRD: the third start serves another set than the second"
+                                    .to_owned(),
+                            ),
+                            Opened::Short { .. } | Opened::Panicked(_) => {
+                                marks.push("THIRD: the third start ended short of Live".to_owned())
+                            }
+                        }
+                    }
                     served_prefix = prefix;
                     shown = hits(&served);
                 }
@@ -2102,6 +2545,8 @@ fn sweep(
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
+            let witnesses = (shape.walk).map_or(0, |_| left_to_their_removes(&left).len());
+            let pass = pass_at(&left);
             rows.push(Row {
                 round,
                 draw: cut_seed,
@@ -2110,12 +2555,15 @@ fn sweep(
                 waits: left.waiting,
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
+                pass,
+                witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
                 covered: left.covers_acked.len(),
                 queued: (left.covers.len(), left.queued),
                 shown,
                 durable: left.durable,
+                held: left.held,
                 certified: left.certified,
                 cut: true,
                 ended: left.ended,
@@ -2126,6 +2574,18 @@ fn sweep(
         }
     }
     Ok(Swept { lines, rows, cuts })
+}
+
+/// The first byte and the length of the command that the device accepted at `ordinal`.
+fn submitted_bytes(events: &[Captured], ordinal: u64) -> Option<(u64, u64)> {
+    events.iter().find_map(|event| match event {
+        Captured::Submitted {
+            device,
+            ordinal: at,
+            ..
+        } if *at == ordinal => Some((device.start(), u64::from(device.byte_len()))),
+        _ => None,
+    })
 }
 
 fn waiting_on(
@@ -2142,23 +2602,13 @@ fn waiting_on(
         ));
     }
     let events = capture.events;
-    let range = |ordinal: u64| {
-        events.iter().find_map(|event| match event {
-            Captured::Submitted {
-                device,
-                ordinal: at,
-                ..
-            } if *at == ordinal => Some((
-                device.start() / IO_UNIT as u64,
-                u64::from(device.byte_len()).div_ceil(IO_UNIT as u64),
-            )),
-            _ => None,
-        })
-    };
     (control.held().iter())
         .filter(|held| held.operation == Operation::Write && !held.moved)
         .map(|held| {
-            range(held.ordinal).ok_or_else(|| {
+            let bytes = submitted_bytes(&events, held.ordinal);
+            let units =
+                bytes.map(|(start, len)| (start / IO_UNIT as u64, len.div_ceil(IO_UNIT as u64)));
+            units.ok_or_else(|| {
                 format!(
                     "the capture holds no submit of the waiting write {}",
                     held.ordinal
@@ -2278,6 +2728,7 @@ fn writes_to_live(base: &(Shared, Media)) -> Result<usize, String> {
             })?;
             if PLANTED.get() == Some(Planted::Write) {
                 let owner = stage.owner.as_mut().expect("a Live stage holds its owner");
+                owner.replaced();
                 let mut filling: Filling<'_> = None;
                 let _ = fill_sized(owner, stage.storage, &mut filling, (12, &sized(12, 0, 40)));
                 owner.poll(stage.rounds.round());
@@ -2421,6 +2872,7 @@ fn swept_open(name: &str, base: &(Shared, Media), expected: &Held) -> Swept {
 }
 
 fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
     let mut fills = 0;
@@ -2583,6 +3035,7 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64, over: Base) -> Swept 
 }
 
 fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String> {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut held = warm_objects();
     let mut reached = Reached::default();
@@ -2705,6 +3158,7 @@ fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String>
 }
 
 fn sweep_stale_tenures(seed: u64, prior: usize) -> Result<Swept, String> {
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut fills = 0;
     let mut held = warm_objects();
@@ -2946,7 +3400,7 @@ fn a_cut_at_every_round_taken_over_by_the_standby_serves_a_durable_prefix_of_the
         takeover: true,
         ..PLAIN
     };
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("takeover", &swept(seed, prior, 4, shape, Base::Warm));
     }
 }
@@ -2957,7 +3411,7 @@ fn a_cut_at_every_round_under_store_faults_restarts_on_a_durable_prefix_of_the_l
         faults: Some(7),
         ..PLAIN
     };
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("store faults", &swept(seed, prior, 4, shape, Base::Warm));
     }
 }
@@ -3443,7 +3897,7 @@ fn displaced(seed: u64, prior: usize) -> Swept {
 
 #[test]
 fn a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing() {
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         unmarked("returned", &displaced(seed, prior));
     }
 }
@@ -3607,7 +4061,7 @@ fn older_image(seed: u64, prior: usize) -> Swept {
 fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold()
  {
     let mut floors = 0;
-    for (seed, prior) in [(1, 0), (2, 1)] {
+    for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         let swept = older_image(seed, prior);
         unmarked("older image", &swept);
         let (dropped, opened): (Vec<&Row>, Vec<&Row>) =
@@ -3625,7 +4079,9 @@ fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_
     }
     assert!(
         floors > 0,
-        "no warm open over a certified prefix above zero"
+        "no warm open over a certified prefix above zero: behind three prior tenures the record's certified end \
+         stands above zero at six cuts that open warm; behind none and behind one a publication comes ahead \
+         of the step that certifies"
     );
 }
 
@@ -3921,7 +4377,9 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
             .map(|(counts, _)| counts.to_owned());
         (counts.expect("the line ends in its identity"), pool)
     };
-    for kind in [INSTANCE, ATTACHED] {
+    let kinds = [INSTANCE, ATTACHED];
+    on_case_threads(kinds.len(), |at| {
+        let kind = kinds[at];
         let name = named(kind);
         let (maintained, (returned, again)) = swept(kind);
         let (unmaintained, idle) = {
@@ -3943,7 +4401,7 @@ fn a_maintained_single_reach_sweep_reaches_each_count_of_the_unmaintained_one_an
             (0, 0),
             "{name}unmaintained: slots returned, units written again"
         );
-    }
+    });
 }
 
 #[test]
@@ -3958,15 +4416,15 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 32 short of the ledger and 33 over a durable floor;",
-        " 52 that changed payload bytes under a waiting two-unit write;",
-        " 73 behind an acknowledged cover;",
+        " 32 short of the ledger and 55 over a durable floor;",
+        " 12 that changed payload bytes under a waiting two-unit write;",
+        " 76 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity a19a37a3bb2846c9",
+        " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round that each line of its sweep names and with it the identity, and a suffix step that the appender needs goes ahead of the page job: 73 cuts behind an acknowledged cover, where 70 stood; the other counts stand"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 32 cuts short of the ledger and 55 over a durable floor, where 28 and 42 stood, and 76 behind an acknowledged cover, where 73 stood; the identity folds each line's round"
         );
     }
 }
@@ -3983,15 +4441,15 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 16 short of the ledger and 27 over a durable floor;",
-        " 13 that changed payload bytes under a waiting two-unit write;",
-        " 47 behind an acknowledged cover;",
+        " 15 short of the ledger and 38 over a durable floor;",
+        " 3 that changed payload bytes under a waiting two-unit write;",
+        " 48 behind an acknowledged cover;",
         " 46 ahead of the first named checkpoint and 42 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity eb3a73afbb179558",
+        " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd",
     ] {
         assert!(
             line.contains(reached),
-            "{reached}: {line}: the cold tenure's open reads its delta region twice, which moves the round of every later command of its sweep: 46 cuts ahead of the first named checkpoint and 42 behind it, where 47 and 40 stood. A suffix step that the appender needs goes ahead of the page job: 47 cuts behind an acknowledged cover, where 46 stood. The identity folds each line's round"
+            "{reached}: {line}: a tenure behind an earlier suffix takes its first fill once its log opens, and a due suffix step and a due page leave in one lane job. A checkpoint-unit command goes out beside a journal block, which moves the rounds of a pass's commands: 15 cuts short of the ledger and 38 over a durable floor, where 14 and 31 stood, and 48 behind an acknowledged cover, where 47 stood; the identity folds each line's round"
         );
     }
 }
@@ -3999,7 +4457,7 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
 #[test]
 fn control_a_replay_that_excludes_nothing_fails_the_prefix_of_the_attached_reach_sweep() {
     let plant = Planted::Replay(ReplayPlant::NoExclusion);
-    let unexcluded = planted(plant, || swept(1, 1, 4, PLAIN, Base::Single(ATTACHED)));
+    let unexcluded = planted(plant, || swept(1, 2, 4, PLAIN, Base::Single(ATTACHED)));
     let failure = failure_of("plain", &unexcluded);
     assert!(
         failure.contains("PREFIX: the served set equals no prefix"),
@@ -4082,24 +4540,23 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
     let (kept, filled) = (sized(n, 0, 40), sized(m, 1, 40));
     let start: Held = [(n, kept.clone())].into();
     let acked = [Mutation::Invalidate(n), Mutation::Fill(m, filled.clone())];
+    let served = |shown: &[(u8, &Vec<u8>)]| -> BTreeMap<u8, Got> {
+        let got = |key| {
+            let bytes = shown.iter().find(|(of, _)| *of == key);
+            bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone()))
+        };
+        KEYS.map(|key| (key, got(key))).collect()
+    };
     let judged = |acknowledged: &[u8], shown: &[(u8, &Vec<u8>)]| {
-        let served: BTreeMap<u8, Got> = KEYS
-            .map(|key| {
-                let bytes = shown.iter().find(|(of, _)| *of == key);
-                (
-                    key,
-                    bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone())),
-                )
-            })
-            .collect();
         let ledger = Ledger {
             acked: &acked,
             pending: None,
             durable: 0,
             covers: &[n],
+            paged: acknowledged,
             acknowledged,
         };
-        prefix_and_marks(&ledger, &start, &served)
+        prefix_and_marks(&ledger, &start, &served(shown))
     };
     assert_eq!(judged(&[], &[(m, &filled)]), (Some(2), Vec::new()));
     assert_eq!(judged(&[], &[]), (Some(1), Vec::new()));
@@ -4129,23 +4586,15 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
         Mutation::Fill(m, filled.clone()),
     ];
     let beside = |durable: usize, shown: &[(u8, &Vec<u8>)]| {
-        let served: BTreeMap<u8, Got> = KEYS
-            .map(|key| {
-                let bytes = shown.iter().find(|(of, _)| *of == key);
-                (
-                    key,
-                    bytes.map_or(Got::Missing, |(_, bytes)| Got::Bytes((*bytes).clone())),
-                )
-            })
-            .collect();
         let ledger = Ledger {
             acked: &acked,
             pending: None,
             durable,
             covers: &[n, k],
+            paged: &[n],
             acknowledged: &[n],
         };
-        prefix_and_marks(&ledger, &start, &served)
+        prefix_and_marks(&ledger, &start, &served(shown))
     };
     assert_eq!(
         beside(0, &[(n, &kept), (k, &other)]),
@@ -4161,6 +4610,26 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
             vec!["DURABLE: the served prefix 1 is below the durable prefix 2".to_owned()]
         )
     );
+    let acked = [
+        Mutation::Fill(n, kept.clone()),
+        Mutation::Fill(m, filled.clone()),
+        Mutation::Invalidate(n),
+    ];
+    let behind = |paged: &[u8], shown: &[(u8, &Vec<u8>)]| {
+        let ledger = Ledger {
+            acked: &acked,
+            pending: None,
+            durable: 1,
+            covers: &[n],
+            paged,
+            acknowledged: &[],
+        };
+        prefix_and_marks(&ledger, &Held::new(), &served(shown))
+    };
+    assert_eq!(behind(&[n], &[]), (Some(1), Vec::new()));
+    assert_eq!(behind(&[], &[(m, &filled)]), (Some(3), Vec::new()));
+    let lost = "DURABLE: the served prefix 0 is below the durable prefix 1";
+    assert_eq!(behind(&[], &[]), (Some(0), vec![lost.to_owned()]));
 }
 
 #[test]
@@ -4322,19 +4791,19 @@ fn tight_sweep(shape: Shape) -> Swept {
 fn a_restart_under_the_same_limits_and_another_index_key_pair_opens_warm_at_every_cut() {
     let same = made((tight, tight), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("one pair", &same);
-    assert_eq!((warm_cuts(&same), same.cuts), (35, 35), "one pair");
+    assert_eq!((warm_cuts(&same), same.cuts), (37, 37), "one pair");
     let rekeyed = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(PLAIN));
     unmarked("another pair", &rekeyed);
     assert_eq!(
         (warm_cuts(&rekeyed), rekeyed.cuts),
-        (35, 35),
+        (37, 37),
         "another pair"
     );
     let writing = |row: &&Row| row.waiting.contains("slot1.unit");
     let writing: Vec<u64> = (rekeyed.rows.iter().filter(writing))
         .map(|row| row.round)
         .collect();
-    assert_eq!(writing, [30, 36], "premise: cuts inside a checkpoint write");
+    assert_eq!(writing, [30, 38], "premise: cuts inside a checkpoint write");
 }
 
 #[test]
@@ -4355,7 +4824,7 @@ fn a_tenure_that_opened_from_a_stated_pair_states_it_again_and_a_restart_under_a
     ] {
         let returned = made((tight_third, tight_rekeyed), wrote, || tight_sweep(shape));
         unmarked(what, &returned);
-        assert_eq!((warm_cuts(&returned), returned.cuts), (35, 35), "{what}");
+        assert_eq!((warm_cuts(&returned), returned.cuts), (37, 37), "{what}");
         let publications = "publications 1";
         assert!(
             returned.lines[0].contains(publications),
@@ -4373,10 +4842,10 @@ fn a_tenure_of_this_build_over_a_slot_that_states_no_pair_holds_only_ahead_of_th
     });
     let failure = failure_of("an earlier build's slot", &adopted);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&adopted), Vec::from_iter(34..=41), "{failure}");
+    assert_eq!(held_rounds(&adopted), Vec::from_iter(36..=42), "{failure}");
     assert_eq!(
         (marked_cuts(&adopted), warm_cuts(&adopted), adopted.cuts),
-        (8, 27, 35),
+        (7, 30, 37),
         "{failure}"
     );
 }
@@ -4389,7 +4858,7 @@ fn a_takeover_under_the_same_limits_and_another_index_key_pair_opens_warm_at_eve
     };
     let taken = made((tight, tight_rekeyed), Wrote::Writer, || tight_sweep(shape));
     unmarked("the standby's pair", &taken);
-    assert_eq!((warm_cuts(&taken), taken.cuts), (35, 35));
+    assert_eq!((warm_cuts(&taken), taken.cuts), (37, 37));
 }
 
 #[test]
@@ -4401,7 +4870,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
     let failure = failure_of("no stated pair", &unstated);
     let holds = held_cuts(&unstated);
     assert!(failure.contains("Some(Unloadable(Limits))"), "{failure}");
-    assert_eq!(held_rounds(&unstated), Vec::from_iter(34..=42), "{failure}");
+    assert_eq!(held_rounds(&unstated), Vec::from_iter(36..=42), "{failure}");
     assert_eq!(
         (
             holds,
@@ -4409,7 +4878,7 @@ fn a_restart_over_a_slot_that_states_no_pair_under_another_index_key_pair_holds_
             warm_cuts(&unstated),
             unstated.cuts
         ),
-        (9, 9, 26, 35),
+        (7, 7, 30, 37),
         "{failure}"
     );
 }
@@ -4443,7 +4912,7 @@ fn control_a_load_routed_under_the_restarting_process_s_pair_holds_where_a_shard
             warm_cuts(&own),
             own.cuts
         ),
-        (9, 9, 26, 35),
+        (7, 7, 30, 37),
         "{failure}"
     );
 }
@@ -4654,8 +5123,56 @@ fn a_takeover_over_a_slot_of_a_later_version_keeps_its_checkpoint() {
     });
 }
 
+#[test]
+fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_drops_one_of_this_version()
+ {
+    use crate::storage::warm_sim::SuffixRecord;
+    crate::storage::warm_sim::STATES_PAIR.set(true);
+    for ahead in [false, true] {
+        crate::host::serve::tests::inline(|| {
+            let malformed = |replace, _: &[_]| {
+                let SuffixRecord::Replace {
+                    old,
+                    cause,
+                    mut new,
+                } = replace
+                else {
+                    panic!("{replace:?}");
+                };
+                (new.deadline_ns, new.lifetime_ms) = (1, 0);
+                vec![SuffixRecord::Replace { old, cause, new }]
+            };
+            let (store, media, _) =
+                crate::host::serve::tests::warm_volume_holding((1, 1), false, malformed);
+            if ahead {
+                later(&store, &media);
+            }
+            let before = media.borrow().clone();
+            let again = reopened(&store, &media, (false, &Start::Owner));
+            let cause = if ahead { "Later" } else { "Saved" };
+            let named = format!("LoadRefusal::StaleWrite cause={cause};");
+            assert!(
+                again.refused && again.text.contains(&named),
+                "{}",
+                again.text
+            );
+            assert_eq!(again.dropped, !ahead, "{}", again.text);
+            if ahead {
+                assert!(stored_record(&store).checkpoint.is_some());
+                assert!(*media.borrow() == before, "a held start wrote the volume");
+            }
+        });
+    }
+}
+
 #[path = "duties_replacement_tests.rs"]
 mod replacement_tests;
+
+#[path = "duties_later_walk_tests.rs"]
+mod later_walk_tests;
+use later_walk_tests::walk_removal_tests::{
+    AtCut, Instant, PassNotes, Within, left_to_their_removes, pass_at, reached, stepping, struck,
+};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 
@@ -4667,11 +5184,13 @@ pub(crate) use replacement_tests::single_reach_replacements;
 #[test]
 fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume_are_refused_behind_a_takeover()
  {
-    older_images_planted(35, true);
-    older_images_planted(30, false);
+    let _memory = crate::host::plan::tests::holding_mib(660);
+    // The draws of this seed end with the later block certified, which about one seed in twelve gives.
+    older_images_planted(35, true, 31);
+    older_images_planted(30, false, 3);
 }
 
-fn older_images_planted(least: usize, journal: bool) {
+fn older_images_planted(least: usize, journal: bool, seed: u64) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     use crate::storage::warm_sim::block_unit;
     let shape = Shape {
@@ -4685,7 +5204,7 @@ fn older_images_planted(least: usize, journal: bool) {
         crate::host::serve::tests::inline(|| {
             let base = warm_volume_certified(0);
             let volume = (copied_store(&base.0), copied_media(&base.1));
-            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (mut choices, mut fills) = (Choices::of(seed), 0);
             let (held, start) = (warm_objects(), Start::Owner);
             tenure(volume, &held, &mut choices, &mut fills, shape, &start, cut)
         })
@@ -4722,9 +5241,11 @@ fn older_images_planted(least: usize, journal: bool) {
         .map(|cut| unit_of(&cut.media, block_at))
         .expect("premise: a cut behind the tenure's first certified block");
     assert!(
-        !journal || (suffix.start <= again && block != unit_of(&whole.media, block_at)),
-        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut: \
-         {suffix:?}"
+        !journal
+            || ((suffix.start..suffix.certified).contains(&again)
+                && block != unit_of(&whole.media, block_at)),
+        "premise: the tenure wrote the unit of its block {first} again as block {again}, above its cut and under \
+         its certified end, so that the block is no tail: {suffix:?}"
     );
     let slot_at = FIRST_SLOT_UNIT + u64::from(named.slot) * u64::from(layout.slot_units);
     let older = (earlier.iter()).find(|cut| {
@@ -4746,7 +5267,12 @@ fn older_images_planted(least: usize, journal: bool) {
             panic!("{what}: the takeover is not Live");
         };
         let (prefix, marks) = prefix_and_marks(&whole.ledger(), &warm_objects(), &served);
-        let wrong = |mark: &&String| !mark.starts_with("PREFIX:") && !mark.starts_with("DURABLE:");
+        let wrong = |mark: &&String| {
+            !mark.starts_with("PREFIX:")
+                && !mark.starts_with("DURABLE:")
+                && !(what.starts_with("payload unit")
+                    && mark.ends_with("ended Failed(IntegrityError)"))
+        };
         assert_eq!(
             marks.iter().find(wrong),
             None,
@@ -4803,8 +5329,11 @@ fn older_images_planted(least: usize, journal: bool) {
             .filter(|n| served.get(n) != clean.get(n))
             .collect();
         assert!(
-            lost.iter().all(|n| served.get(n) == Some(&Got::Missing)),
-            "payload unit {at}: an object over the planted place reads missing: {lost:?}"
+            lost.iter()
+                .all(|n| !matches!(served.get(n), None | Some(Got::Bytes(_)))),
+            "payload unit {at}: an object over the planted place hands out no byte. It reads missing where the \
+             older record names another key, and ends IntegrityError where the record names an earlier version of \
+             the object's own key: {lost:?}"
         );
         missed += lost.len();
     }
@@ -4850,7 +5379,7 @@ fn unit_0_of_an_earlier_publication_planted_in_the_named_slot_changes_nothing_th
         crate::host::serve::tests::inline(|| {
             let _facts = over.facts();
             let write = over.kind().map_or(BlockWrite::Atomic, |kind| kind.1);
-            let (mut choices, mut fills) = (Choices::of(3), 0);
+            let (mut choices, mut fills) = (Choices::of(12), 0);
             let (base, held, acquire) = match over {
                 Base::Warm => (warm_volume_certified(0), warm_objects(), Start::Owner),
                 _ => sealed_base(over, 1, shape, &mut choices, &mut fills)
@@ -5065,4 +5594,192 @@ fn control_flipped_payload_bytes_fail_the_third_start_behind_a_cut_restart() {
         "{failure}"
     );
     assert!(failure.contains("PREFIX:"), "{failure}");
+}
+
+const RUNS: Shape = Shape {
+    least: 40,
+    closing: true,
+    sealing: true,
+    thrice: true,
+    ..PLAIN
+};
+
+/// `Commands` groups journal writes pending at each power cut by which blocks reached the device.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Commands {
+    cuts: usize,
+    several: usize,
+    longest: u64,
+    unlanded: usize,
+    whole: usize,
+    front: usize,
+    holed: usize,
+    at_wrap: usize,
+    lost: usize,
+}
+
+fn commands_of(swept: &Swept) -> Commands {
+    let journal = crate::host::serve::loop_tests::journal_units(&layout());
+    let mut commands = Commands {
+        cuts: swept.cuts,
+        ..Commands::default()
+    };
+    for row in &swept.rows {
+        let waits = (row.waits.iter()).filter(|(unit, _)| journal.contains(unit));
+        for &(unit, units) in waits {
+            assert!(
+                unit + units <= journal.end,
+                "a journal command passes the region's last unit: {row:?}"
+            );
+            commands.longest = commands.longest.max(units);
+            commands.at_wrap += usize::from(unit + units == journal.end);
+            if units == 1 {
+                continue;
+            }
+            let landed: Vec<bool> = (unit..unit + units)
+                .map(|at| row.changed.contains(&at))
+                .collect();
+            let count = landed.iter().filter(|landed| **landed).count();
+            let ahead = landed.iter().take_while(|landed| **landed).count();
+            commands.several += 1;
+            match (count, ahead) {
+                (0, _) => commands.unlanded += 1,
+                (count, _) if count == landed.len() => commands.whole += 1,
+                (count, ahead) if count == ahead => commands.front += 1,
+                _ => commands.holed += 1,
+            }
+        }
+        if let Some(prefix) = row.prefix {
+            commands.lost = commands.lost.max(row.ledger.saturating_sub(prefix));
+        }
+    }
+    commands
+}
+
+struct Maintained(u32);
+
+impl Drop for Maintained {
+    fn drop(&mut self) {
+        MAINTENANCE_LEN.set(self.0);
+    }
+}
+
+fn runs_swept(shape: Shape, (prior, draws): (usize, u64), plant: Option<Planted>) -> Swept {
+    use crate::bind::DeviceKind;
+    use crate::storage::volume_fixture::OfKind;
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let _maintained = Maintained(MAINTENANCE_LEN.replace(ATOMIC_UNIT));
+    let run = || swept(1, prior, draws, shape, Base::Single(INSTANCE));
+    match plant {
+        Some(plant) => planted(plant, run),
+        None => run(),
+    }
+}
+
+fn run_of_nvme() -> u64 {
+    let fixture = u64::from(ATOMIC_UNIT) / IO_UNIT as u64;
+    crate::storage::AttachShape::suffix_run(crate::bind::DeviceKind::Nvme).min(fixture)
+}
+
+fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
+    let run = run_of_nvme();
+    on_case_threads(arms.len(), |at| {
+        let (blocks, prior) = arms[at];
+        let shape = Shape {
+            late: Some(late),
+            blocks,
+            ..RUNS
+        };
+        let name = format!("a write of {late} us, block landings {blocks}, prior {prior}");
+        let swept = runs_swept(shape, (prior, draws), None);
+        unmarked(&name, &swept);
+        let commands = commands_of(&swept);
+        println!("timed cuts: {name}: {commands:?}");
+        assert!(commands.cuts >= 40, "{name}: {commands:?}");
+        assert_eq!(commands.longest, run, "{name}: {commands:?}");
+        assert_eq!(commands.several > 0, run > 1, "{name}: {commands:?}");
+        assert!(commands.at_wrap > 0, "{name}: {commands:?}");
+        if blocks && run > 1 {
+            let shapes = [
+                commands.unlanded,
+                commands.whole,
+                commands.front,
+                commands.holed,
+            ];
+            assert!(
+                shapes.iter().all(|cuts| *cuts > 0),
+                "{name}: each shape of a torn command is reached: {commands:?}"
+            );
+        }
+    });
+}
+
+const OWNERS: [(bool, usize); 3] = [(false, 1), (true, 1), (true, 0)];
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_400_us_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(400, &OWNERS, 4);
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_1_ms_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(1_000, &OWNERS, 4);
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_2_1_ms_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(2_100, &[(true, 1)], 2);
+}
+
+#[test]
+fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_4_1_ms_restarts_on_a_durable_prefix_and_a_third_start_serves_the_same()
+ {
+    timed_cuts(4_100, &[(true, 1)], 2);
+}
+
+#[test]
+fn an_acknowledged_cover_keeps_its_object_missing_behind_a_cut_of_an_nvme_tenure_whose_journal_write_is_slow()
+ {
+    let run = run_of_nvme();
+    let shape = Shape {
+        late: Some(1_000),
+        blocks: true,
+        cover: true,
+        closing: false,
+        least: 0,
+        ..RUNS
+    };
+    let covered = runs_swept(shape, (0, 4), None);
+    unmarked("covered", &covered);
+    let commands = commands_of(&covered);
+    println!("timed cuts: covered: {commands:?}");
+    let behind = (covered.rows.iter()).filter(|row| row.covered > 0).count();
+    assert!(behind > 0, "no cut fell behind an acknowledged cover");
+    assert_eq!(commands.longest, run, "{commands:?}");
+    let paged = runs_swept(shape, (0, 4), Some(Planted::Pages));
+    let failure = failure_of("covered", &paged);
+    assert!(failure.contains("COVERED: object"), "{failure}");
+}
+
+#[test]
+fn control_a_replay_that_reads_on_behind_a_hole_fails_the_cuts_that_tear_a_journal_command_of_several_blocks()
+ {
+    let shape = Shape {
+        late: Some(1_000),
+        blocks: true,
+        ..RUNS
+    };
+    let plant = Planted::Replay(ReplayPlant::SkipHoles);
+    let skipping = runs_swept(shape, (1, 4), Some(plant));
+    match run_of_nvme() {
+        1 => unmarked("one block a command", &skipping),
+        _ => {
+            let failure = failure_of("several blocks a command", &skipping);
+            assert!(failure.contains("PREFIX:"), "{failure}");
+            assert!(skipping.marked("PREFIX") > 0);
+        }
+    }
 }

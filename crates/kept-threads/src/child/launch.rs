@@ -1828,9 +1828,28 @@ pub(super) type Word = libc::c_long;
 /// borrow rely on.
 pub(super) unsafe fn raw(number: libc::c_long, words: [Word; 6]) -> libc::c_long {
     let [first, second, third, fourth, fifth, sixth] = words;
+    // ThreadSanitizer's fork hooks mark the raw `clone3` call as a fork.
+    #[cfg(kestrike_tsan)]
+    if number == libc::SYS_clone3 {
+        // SAFETY: the matching post hook follows on this thread.
+        unsafe { __sanitizer_syscall_pre_impl_fork() };
+    }
     // SAFETY: the caller's contract covers the words the call uses, and
     // the kernel ignores each word past the call's own arguments.
-    unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) }
+    let result = unsafe { libc::syscall(number, first, second, third, fourth, fifth, sixth) };
+    #[cfg(kestrike_tsan)]
+    if number == libc::SYS_clone3 {
+        // SAFETY: the calling thread ran the matching pre hook before
+        // `clone3`.
+        unsafe { __sanitizer_syscall_post_impl_fork(result) };
+    }
+    result
+}
+
+#[cfg(kestrike_tsan)]
+unsafe extern "C" {
+    fn __sanitizer_syscall_pre_impl_fork();
+    fn __sanitizer_syscall_post_impl_fork(result: libc::c_long);
 }
 
 /// `called` decodes the result of system call `number`. The kernel

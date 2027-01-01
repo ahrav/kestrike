@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-this-build-reads-a-move",
+  "kind": "contract-change",
+  "changed": "One clause joins the invariant of the record deploy-gate-admission-grading-and-halts, behind the one on the forms of a page that several objects share, and one test joins the record; no other clause changes. It says that a MOVE, which gives a member of such a page another page, is suffix run version 6, that this build reads it and does not write it, that the gate admits this build beside the writer of the page's forms and beside the writer of a MOVE, in both orders, at a Start and at a Rollback, and that it refuses the writer of a MOVE beside each build that reads version 5 alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "The replay of this build takes a MOVE. Declared as no reader, the build would be refused beside each later writer of one, and no zone could reach one."
+  }
+}

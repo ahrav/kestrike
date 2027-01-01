@@ -14,7 +14,7 @@ use crate::failover::rollout::{Canary, MAX_KEPT, Member, Members};
 const LOAD_DAMAGE: (State, Option<Reason>) = (State::Halted, Some(Reason::LoadDamage));
 const OTHER: [u8; 32] = [0x33; 32];
 
-fn rollback(color: Color, release: Release) -> Command {
+pub(super) fn rollback(color: Color, release: Release) -> Command {
     let Command::Start {
         release,
         authorization,

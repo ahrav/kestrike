@@ -1,17 +1,25 @@
 //! The ends of an incarnation ahead of serving that hand the host a final status with a report entry (EARLY-END
 //! of `recover`), read where an operator reads them. Each case drives its end through [`incarnate`], takes the
 //! status the link's cell holds behind it into a turn of the host's agent, and reads the report that turn seals
-//! through the report's reader. The cases of the ends beside them drive those the same way and find no such
-//! entry, and the builders' tables hold each builder to its own end.
+//! through the report's reader. The cases of the ends beside them drive those the same way: a request to retire
+//! seals the entry of its request (REQUEST-PARK of `recover`), and every other finds no such entry. One case
+//! reads the entries of a standby's own held load and of its own serving tenure behind its wait. The builders'
+//! tables hold each builder to its own end.
 
 use super::*;
 use crate::failover::report::{
-    Health, Members, Metadata, RecordedRole, Recovery as Part, RecoveryCheck, RecoveryNext,
-    RecoveryOutcome, RecoveryRefusal, StoreClass, VolumeEntry,
+    ClockClass, Health, Members, Metadata, RecordedRole, Recovery as Part, RecoveryCheck,
+    RecoveryNext, RecoveryOutcome, RecoveryRefusal, Retention, StoreClass, VolumeEntry,
+    Withdrawal as Reported, tests::undamaged,
 };
 use crate::failover::single_reach::SingleReachCheck;
+use crate::failover::takeover::tests::fence_owner;
 use crate::host::Inbound;
-use crate::host::recover::{fresh_rerun_status, setup_fault_status, unsupported_status};
+use crate::host::recover::{
+    fresh_request_status, fresh_rerun_status, setup_fault_status, short_request_status,
+    unsupported_status,
+};
+use crate::net::ownership::Shard;
 use crate::storage::page_coverage::Withdraw;
 use crate::storage::{MetadataOutcome, Slot};
 
@@ -28,18 +36,28 @@ const MISSING: Members = Members::Known { used: 1, limit: 1 };
 /// One turn of `agent` at `now` over `statuses` and a sync of `store`'s shard record, and what the report it
 /// seals reads through the report's reader.
 pub(super) fn turned(
-    (agent, placement): (&mut Agent, &[(Host, Partition)]),
+    host: (&mut Agent, &[(Host, Partition)]),
     store: &Shared,
     now: u64,
     statuses: &[Status],
 ) -> Sealed {
-    let synced = Synced {
-        records: &[shard_now(store)],
-        directory: &directory(1, placement),
-    };
+    turned_over(host, Some(shard_now(store)), now, statuses)
+}
+
+/// [`turned`] over a sync of `record`, or with no sync where there is none.
+fn turned_over(
+    (agent, placement): (&mut Agent, &[(Host, Partition)]),
+    record: Option<ShardRecord>,
+    now: u64,
+    statuses: &[Status],
+) -> Sealed {
+    let directory = directory(1, placement);
     let turn = Turn {
         statuses,
-        sync: Some(synced),
+        sync: record.as_ref().map(|record| Synced {
+            records: std::slice::from_ref(record),
+            directory: &directory,
+        }),
         clock: clock(now),
         ..Turn::NONE
     };
@@ -53,6 +71,28 @@ pub(super) fn turned(
         missing: report.host.producer_missing,
         health: report.host.health,
     }
+}
+
+/// The turns of C's agent, each at a count of status periods and over a sync of the record it is given, if any.
+type Turns = Rc<dyn Fn(u64, Option<ShardRecord>)>;
+
+/// What each turn sealed, behind the phases of the statuses it took.
+type Reports = Rc<RefCell<Vec<(Vec<Phase>, Sealed)>>>;
+
+/// The turns of the agent of C, the standby that `world`'s record names beside its owner, and their reports. A
+/// turn takes the status that `link`'s cell holds.
+fn turns_of_c(world: &World, link: &'static Link) -> (Turns, Reports) {
+    let (agent, placement) = agent_on(c_host(), shard_now(&world.store).owner);
+    let (agent, sealed) = (RefCell::new(agent), Reports::default());
+    let reports = Rc::clone(&sealed);
+    let turns = move |period, record| {
+        let statuses: Vec<Status> = link.status.take().into_iter().collect();
+        let phases = statuses.iter().map(|status| status.phase).collect();
+        let host = (&mut *agent.borrow_mut(), &placement[..]);
+        let report = turned_over(host, record, period * STATUS_US, &statuses);
+        reports.borrow_mut().push((phases, report));
+    };
+    (Rc::new(turns), sealed)
 }
 
 /// What the agent of the volume's owner seals of one incarnation over `world`: the status the link's cell holds
@@ -313,33 +353,19 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
     let world = World::fenced();
     let link: &'static Link = Box::leak(Box::default());
     let witness = standby::witness_of(&world.store);
-    let (agent, placement) = agent_on(c_host(), shard_now(&world.store).owner);
-    let (agent, store) = (RefCell::new(agent), world.store.clone());
-    let sealed = Rc::new(RefCell::new(Vec::new()));
-    let reports = Rc::clone(&sealed);
-    let turn: Rc<dyn Fn(u64)> = Rc::new(move |period| {
-        let statuses: Vec<Status> = link.status.take().into_iter().collect();
-        let phases: Vec<Phase> = statuses.iter().map(|status| status.phase).collect();
-        let report = turned(
-            (&mut agent.borrow_mut(), &placement),
-            &store,
-            period * STATUS_US,
-            &statuses,
-        );
-        reports.borrow_mut().push((phases, report));
-    });
-    let (first, second) = (Rc::clone(&turn), Rc::clone(&turn));
-    let mut deliver = move || {
+    let (turn, sealed) = turns_of_c(&world, link);
+    let (second, store) = (Rc::clone(&turn), world.store.clone());
+    let mut deliver = || {
         let _ = link.inbox.deliver(Inbound::Nominate(witness));
-        first(1);
+        turn(1, Some(shard_now(&world.store)));
     };
     let drive = Drive {
         issued: true,
-        connecting: Box::new(move || second(2)),
+        connecting: Box::new(move || second(2, Some(shard_now(&store)))),
         ..standby::nominated(&mut deliver)
     };
     let ran = incarnation(&world, link, drive);
-    turn(3);
+    turn(3, Some(shard_now(&world.store)));
     let ending = ran.ending.expect("the setup fault ends the incarnation");
     let fault = "storage: the facade is already issued".to_owned();
     assert_eq!(ending.exit, Exit::Fault(fault));
@@ -370,6 +396,153 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
     let last = &sealed[2].1;
     assert_eq!(last.entries, [early(Phase::Starting, Label::Fault)]);
     assert_eq!(last.missing, MISSING, "the entry credits no owned role");
+}
+
+/// C's own entry behind the takeovers of its wait takes the place of the wait's entry in its host's reports, and
+/// it counts both takeovers. The first nomination names a target one attempt below the record's, so its takeover
+/// is refused and the wait goes on. The owner's attach then ends, and the takeover of the second nomination
+/// acquires the tenure `(g, 10)`. C's agent turns over each status it takes from the link's cell, with a sync of
+/// the record in the two view periods and with none from the takeover's connect on, so its last sync names the
+/// former owner. The first report, behind the `Starting` status, holds no entry. The report sealed in the connect
+/// holds the wait's entry with the refused takeover. The report sealed in the caller's stop holds one entry, of
+/// role `owner` at the tenure, whose recovery part reads a completed takeover, two attempts, and the time from 999,
+/// the witness clock's reading at the second takeover's start, to the turn clock's reading that dates the status.
+///
+/// Where the load is refused for the clock, that entry is the held load's. It first appears in the stop's report,
+/// while its status is fresh, under the stale last sync. It stands unchanged in three later reports: one with no
+/// sync, sealed past that status's freshness bound, one under a sync that names C owner, and one under a sync that
+/// names the former owner its standby, which alone turns the host unhealthy. Where the load is accepted, the entry
+/// is the serving tenure's, in the status of its stop turn, the first turn whose owner has an entry.
+#[test]
+fn a_standby_s_own_entry_behind_its_takeovers_takes_the_place_of_its_wait_s_entry() {
+    for held in [true, false] {
+        let world = World::standby();
+        let link: &'static Link = Box::leak(Box::default());
+        let waited = shard_now(&world.store);
+        let witness = standby::witness_of(&world.store);
+        let mut stale = witness;
+        stale.target.attempts -= 1;
+        let (turn, sealed) = turns_of_c(&world, link);
+        let (connected, stopped) = (Rc::clone(&turn), Rc::clone(&turn));
+        let mut period = 0;
+        let mut park = || {
+            period += 1;
+            let nominated = match period {
+                1 => stale,
+                2 => witness,
+                _ => return,
+            };
+            turn(period, Some(shard_now(&world.store)));
+            if period == 2 {
+                fence_owner(&world.store);
+            }
+            assert!(link.inbox.deliver(Inbound::Nominate(nominated)));
+        };
+        let drive = Drive {
+            untrusted: held,
+            entered: true,
+            park_periods: 3,
+            connecting: Box::new(move || connected(3, None)),
+            stopping: Box::new(move || stopped(4, None)),
+            ..standby::nominated(&mut park)
+        };
+        let ran = incarnation(&world, link, drive);
+        let record = shard_now(&world.store);
+        assert_eq!(
+            (record.owner, record.standby, record.attempts),
+            (c_host(), None, 5),
+            "held {held}: the second takeover alone committed"
+        );
+        if held {
+            let beside = ShardRecord {
+                standby: Some(waited.owner),
+                ..record
+            };
+            turn(8, None);
+            turn(9, Some(record));
+            turn(10, Some(beside));
+        }
+        let sealed = sealed.take();
+        let taken: Vec<&[Phase]> = sealed.iter().map(|(phases, _)| &phases[..]).collect();
+        let own = if held { Phase::Held } else { Phase::Serving };
+        assert_eq!(
+            taken[..4],
+            [
+                &[Phase::Starting][..],
+                &[Phase::Standby],
+                &[Phase::Standby],
+                &[own]
+            ],
+            "each status of the cell, in its order"
+        );
+        assert_eq!(sealed[0].1.entries, [], "held {held}: the first report");
+        let tenure = |epoch| ActivatedEpoch::new(epoch).map(|epoch| (record.generation, epoch));
+        let refused = Part {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Stale),
+            next: Some(RecoveryNext::Stop),
+            attempts: Some(1),
+            ..Part::UNAVAILABLE
+        };
+        // The turn clock reads 100 microseconds more at each reading, and the last one ahead of this point dates
+        // the status.
+        let point = if held { "short" } else { "turn" };
+        let dated = ran.order.iter().rposition(|&passed| passed == point);
+        let ahead = &ran.order[..dated.expect("the point that follows the status's reading")];
+        let readings = ahead.iter().filter(|&&passed| passed == "clock").count() as u64;
+        let completed = Part {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Completed),
+            attempts: Some(2),
+            age_us: Some(readings * 100 - 999),
+            ..Part::UNAVAILABLE
+        };
+        let read = |entry: &VolumeEntry| (entry.role, entry.phase, entry.tenure, entry.recovery);
+        let entries: Vec<Vec<_>> = (sealed[1..4].iter())
+            .map(|(_, report)| report.entries.iter().map(read).collect())
+            .collect();
+        let (standby, waits) = (Some(RecordedRole::Standby), Some(Phase::Standby));
+        assert_eq!(
+            entries,
+            [
+                [(standby, waits, None, Part::UNAVAILABLE)],
+                [(standby, waits, tenure(6), refused)],
+                [(Some(RecordedRole::Owner), Some(own), tenure(10), completed)]
+            ],
+            "held {held}: the wait's entry, the same behind the refused takeover, and C's own in its place"
+        );
+        if held {
+            let entry = VolumeEntry {
+                tenure: tenure(10),
+                metadata: Some(Metadata::Unloadable),
+                load_refusal: Some(LoadRefusal::Unrestorable),
+                load_cause: Some(LoadCause::Clock),
+                clock_class: Some(ClockClass::MissingInput),
+                retention: Some(Retention {
+                    suffix_wide: Some(0),
+                    ..undamaged(0)
+                }),
+                served: Some(0),
+                recovery: completed,
+                ..early(Phase::Held, Label::Held)
+            };
+            let read: Vec<_> = (sealed[3..].iter())
+                .map(|(_, report)| (&report.entries[..], report.health))
+                .collect();
+            let (healthy, unhealthy) = (Some(Health::Healthy), Some(Health::Unhealthy));
+            assert_eq!(
+                read,
+                [
+                    (&[entry][..], healthy),
+                    (&[entry], healthy),
+                    (&[entry], healthy),
+                    (&[entry], unhealthy)
+                ],
+                "the held load's entry under each sync"
+            );
+        }
+    }
 }
 
 /// A bring-up that holds short of `Live` over a root of an unsupported version hands its host the entry of that
@@ -461,12 +634,15 @@ fn a_hold_short_of_live_over_an_unsupported_root_hands_over_the_entry_of_that_ho
 }
 
 /// A fresh first acquisition that refuses with a request to retire hands over no final status: its park
-/// publishes a parked status with no entry, so the report holds no entry of the volume. The connect
-/// refuses here, and the acquisition retires behind its bump. At the caller's stop, which runs ahead of the
-/// park's first publication, the cell still holds the `Starting` status, which carries no entry: the parked
-/// status replaced no final one.
+/// publishes the parked status of that request, so the report holds the request's entry of the volume, which
+/// names no tenure. The producer gauge reads no owned role missing behind it: the agent counts a parked entry
+/// as its role's, since the process that parks still runs. The connect refuses here, and the acquisition
+/// retires behind its bump. At the caller's stop, which runs ahead of the park's first publication, the cell
+/// still holds the `Starting` status, which carries no entry: the parked status replaced no final one. Where the
+/// reading that dates the status, the turn clock's second, unwinds, the incarnation ends on the same request and
+/// parks on the same status dated at the start, so its age reads zero.
 #[test]
-fn a_fresh_refusal_that_asks_to_retire_seals_no_entry() {
+fn a_fresh_refusal_that_asks_to_retire_seals_the_entry_of_its_request() {
     let world = World::fresh();
     let (link, stopped, stopping) = watched();
     let drive = Drive {
@@ -483,9 +659,44 @@ fn a_fresh_refusal_that_asks_to_retire_seals_no_entry() {
         (Phase::Starting, None),
         "ahead of the park"
     );
-    assert_eq!((last.phase, last.entry), (Phase::Parked, None));
-    assert_eq!(sealed.entries, []);
-    assert_eq!(sealed.missing, MISSING);
+    assert_eq!(last, refused_connect_request(&world.store));
+    assert_eq!(
+        sealed.entries,
+        [fresh_request_entry(RecoveryCheck::HostId, None)]
+    );
+    assert_eq!(sealed.missing, Members::Known { used: 0, limit: 1 });
+
+    let world = World::fresh();
+    let drive = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        reading: Box::new(|reading, _, _| {
+            if reading == 2 {
+                std::panic::resume_unwind(Box::new("the turn clock unwound"));
+            }
+        }),
+        ..Drive::plain()
+    };
+    let (ran, last, sealed) = sealed_behind(&world, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    let undated = VolumeEntry {
+        recovery: Part {
+            age_us: Some(0),
+            ..fresh_request_entry(RecoveryCheck::HostId, None).recovery
+        },
+        ..fresh_request_entry(RecoveryCheck::HostId, None)
+    };
+    let target = Target::of(&shard_now(&world.store));
+    assert_eq!(
+        (ending.exit, ending.left, ran.custody),
+        (
+            Exit::Retire(target),
+            Some(Exit::Stopped),
+            Some(Handed::Refused)
+        ),
+        "the request, its park and its stop stand behind the reading that unwound"
+    );
+    assert_eq!(last, final_of(undated, Some(target)));
+    assert_eq!(sealed.entries, [undated]);
 }
 
 /// A fault outside the bring-up's setup hands over no final status. The caller's vetting step refuses the
@@ -544,7 +755,8 @@ type Rise = fn() -> (World, Drive<'static>);
 /// names no tenure. Each row states the root's outcome by the first word of the refused open's cause, or
 /// `opened` for an open that was accepted, the phase of the incarnation's last status and the entries the
 /// report holds of the volume. A root that opens brings its owner `Live`, whose statuses name its tenure. A
-/// root another build formatted ends with a request to retire, whose park publishes no entry. A warm load that
+/// root another build formatted ends with a request to retire, whose park publishes the entry of that request,
+/// which names the bring-up's tenure. A warm load that
 /// ends refused is `Unloadable`: behind a refusal the cold fallback drops, no final status is handed over, and a
 /// load refused for the clock hands over the held load's entry, at the tenure's `(g, 2E)`. A stop request
 /// during the bootstrap holds with no refused load over a root that is still `Bootstrapping`, and hands over
@@ -567,7 +779,7 @@ fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
                 (world, Drive::plain())
             },
             Phase::Parked,
-            0,
+            1,
         ),
         (
             "LoadRefusal::StaleWrite",
@@ -605,7 +817,8 @@ fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
         let (link, stopped, stopping) = watched();
         drive.stopping = stopping;
         let (ran, last, sealed) = sealed_over(&world, link, drive);
-        let ending = ran.ending.expect("a restart role runs its sequence");
+        let ending = ran.ending.as_ref();
+        let ending = ending.expect("a restart role runs its sequence");
         let cause = match &ending.open {
             Opening::Refused(_) => first_word(&ending.open),
             _ => "opened".to_owned(),
@@ -623,6 +836,19 @@ fn a_rise_over_a_root_of_another_outcome_seals_no_entry_of_an_early_end() {
             "{outcome}: {:?}",
             sealed.entries
         );
+        let retires = matches!(ending.exit, Exit::Retire(_));
+        let foreign = outcome == "MetadataOutcome::ForeignFormat";
+        assert_eq!(retires, foreign, "{outcome}: premise: the one request");
+        if retires {
+            let request = foreign_format_entry(&ran, &shard_now(&world.store));
+            assert_eq!(sealed.entries, [request], "{outcome}");
+            let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(request);
+            assert_eq!(
+                firing,
+                [("retirement-by-format".to_owned(), 1)],
+                "{outcome}: the alarm rows over the park's entry"
+            );
+        }
     }
 }
 
@@ -843,5 +1069,164 @@ fn the_final_status_of_a_bring_up_s_early_end_is_built_for_its_own_end_alone() {
     assert_eq!(retiring, None, "a request to retire");
 }
 
+/// The final status of a fresh first acquisition whose bump the client did not send and that reruns, as that
+/// end's own builder makes it (`recover::fresh_rerun_status`) for the run `key` names: from the recovery
+/// status that one refused attempt of kind `fresh` leaves, read at the time its attempt started. Its entry
+/// reads kind `fresh`, outcome `refused` and the next step `stop`. A store request that the class refused ends
+/// no cycle (`CycleEnd::of`), so an owner's process behind this refusal exits as a rerun and its supervisor
+/// starts the next one; behind a read of the records that failed as unavailable, the sequence's other rerun,
+/// that process's cycle ends and no successor follows. The cases of a supervised host's sealed reports,
+/// which stand outside the host module, lay the status out as a frame of a stub child that exits as a rerun.
+pub(crate) fn fresh_refusal_final(key: (&Holder, Shard, Run)) -> Status {
+    let refusal = fresh::Refused {
+        check: fresh::Check::Bump(StoreError::Refused(crate::storage::store::Refusal::Unsent)),
+        flip: None,
+    };
+    let recovery = refused(RecoveryKind::Fresh, RecoveryRefusal::from(&refusal));
+    let exit = Exit::Rerun(Rerun::Unactivated);
+    fresh_rerun_status(key, &exit, &recovery, 0).expect("a fresh refusal's final status")
+}
+
+/// The final status of a bring-up that held short of `Live` under the authority state and over the root's
+/// outcome that `risen` gives, as that end's own builder makes it (`recover::unsupported_status`) for the run
+/// `key` names: behind a restart's sequence that completed, read at the time its attempt started, with the
+/// tenure of the holder's own host as its target. `None` where the builder builds no status, as over a root
+/// that reads open. For the cases of a supervised host's sealed reports, as [`fresh_refusal_final`] is.
+pub(crate) fn short_rise_final(
+    key: (&Holder, Shard, Run),
+    risen: (State, MetadataOutcome),
+) -> Option<Status> {
+    let acquired = Target {
+        owner: key.0.host,
+        ..Target::of(&fresh_tests::shard_record(1))
+    };
+    let held = Exit::Held { recovery: acquired };
+    let mut completed = running(RecoveryKind::Restart);
+    completed.complete();
+    unsupported_status(key, &held, risen, completed, 0)
+}
+
 #[path = "incarnation_held_back_status_tests.rs"]
 mod held_back;
+
+/// The builders of the parked status of a request to retire each build for their own end alone (REQUEST-PARK of
+/// `recover`). A fresh acquisition's is built for a request behind a refused attempt of kind `fresh`: the
+/// request's `(g, owner, E)` as its target and the refusal's recovery part at the reading it is given, with the
+/// store class of a check that has one. It is not built for a restart role's request, which its incarnation
+/// hands to its caller, for another exit behind the same refusal, or for a request with no refused attempt
+/// behind it. A bring-up's is built for a request alone, and its entry reads what the builder is given of the
+/// owner in custody: under an authority that stands, the tenure, the state and the metadata with no flip flag
+/// and no withdrawal, and under one that withdrew with a flip request, the state `withdrawn`, the flag set and
+/// the withdrawal's cause.
+#[test]
+fn the_parked_status_of_a_request_to_retire_is_built_for_its_own_end_alone() {
+    let fixed = inputs();
+    let key = (fixed.holder(), fixed.shard(), run(2));
+    let record = fresh_tests::shard_record(1);
+    let at = Target::of(&record);
+    let (retire, held) = (Exit::Retire(at), Exit::Held { recovery: at });
+    let asks = |check: fresh::Check| {
+        let flip = Some(at);
+        let refusal = RecoveryRefusal::from(&fresh::Refused { check, flip });
+        refused(RecoveryKind::Fresh, refusal)
+    };
+    let register = || fresh::Check::Register(restart::Failed(None));
+    let unknown = fresh::Check::Bump(StoreError::Unknown);
+    let built = [
+        (register(), RecoveryCheck::Register, None),
+        (unknown, RecoveryCheck::Bump, Some(StoreClass::Unknown)),
+    ];
+    for (check, class, store) in built {
+        let part = Part {
+            kind: Some(RecoveryKind::Fresh),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(class),
+            next: Some(RecoveryNext::Flip),
+            store,
+            attempts: Some(1),
+            age_us: Some(7),
+        };
+        let entry = VolumeEntry {
+            recovery: part,
+            ..early(Phase::Parked, Label::Retire)
+        };
+        let status = fresh_request_status(key, &retire, &asks(check), 7);
+        assert_eq!(status, Some(final_of(entry, Some(at))), "{class:?}");
+    }
+    let restart_refusal = RecoveryRefusal::from(&restart::Refused {
+        check: restart::Check::Records(StoreError::Unavailable),
+        flip: Some(at),
+        recovery: None,
+    });
+    let none = [
+        (
+            "a restart role's request",
+            retire.clone(),
+            refused(RecoveryKind::Restart, restart_refusal),
+        ),
+        (
+            "a refusal that reruns",
+            Exit::Rerun(Rerun::Unactivated),
+            asks(register()),
+        ),
+        ("a refusal that holds", held.clone(), asks(register())),
+        (
+            "a sequence that unwound",
+            retire.clone(),
+            running(RecoveryKind::Fresh),
+        ),
+        ("no attempt", retire.clone(), RecoveryStatus::NO_ATTEMPT),
+    ];
+    for (end, exit, recovery) in none {
+        let status = fresh_request_status(key, &exit, &recovery, 7);
+        assert_eq!(status, None, "{end}");
+    }
+
+    let mut completed = running(RecoveryKind::Restart);
+    completed.complete();
+    let epoch = ActivatedEpoch::new(2 * record.attempts).expect("the tenure's epoch");
+    let tenure = (record.generation, epoch);
+    let part = Part {
+        kind: Some(RecoveryKind::Restart),
+        outcome: Some(RecoveryOutcome::Completed),
+        attempts: Some(1),
+        age_us: Some(7),
+        ..Part::UNAVAILABLE
+    };
+    let rose = VolumeEntry {
+        tenure: Some(tenure),
+        recovery: part,
+        ..early(Phase::Parked, Label::Retire)
+    };
+    let foreign = MetadataOutcome::ForeignFormat {
+        slot: Slot::A,
+        version: 0x8003,
+    };
+    let stands = VolumeEntry {
+        serving: Some(State::Recovering),
+        metadata: Some(Metadata::ForeignFormat),
+        ..rose
+    };
+    let withdrew = VolumeEntry {
+        serving: Some(State::Withdrawn),
+        flip: true,
+        withdrawal: Some(Reported::ForceDetach),
+        metadata: Some(Metadata::Bootstrapping),
+        ..rose
+    };
+    let detached = Some(Withdrawal::ForceDetach);
+    let rows = [
+        ((tenure, State::Recovering, None, None), foreign, stands),
+        (
+            (tenure, State::Withdrawn, Some(at), detached),
+            MetadataOutcome::Bootstrapping,
+            withdrew,
+        ),
+    ];
+    for (risen, metadata, entry) in rows {
+        let status = short_request_status(key, &retire, (risen, metadata), completed, 7);
+        assert_eq!(status, Some(final_of(entry, Some(at))), "{:?}", risen.1);
+        let status = short_request_status(key, &held, (risen, metadata), completed, 7);
+        assert_eq!(status, None, "{:?}: a hold", risen.1);
+    }
+}

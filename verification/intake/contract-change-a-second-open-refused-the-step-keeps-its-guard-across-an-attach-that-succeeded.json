@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-second-open-refused-the-step-keeps-its-guard-across-an-attach-that-succeeded",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-second-open-refused in verification/obligations.json; no code, test, rule text, model or linked item changes. The clause said that the acceptance step drops its guard of the device lock behind a phase that ended inside its deadline. The step has two phases, and step of crates/kestrike/src/soak/acceptance.rs treats their ends apart: behind an attach that was refused inside its deadline it drops the guard at once; behind an attach that succeeded inside its deadline it keeps the guard, through its print and its stop; and behind a stop that ended inside its deadline the guard is dropped when the step returns. The clause now states those three ends. Its words on a late phase stand: the step keeps the guard for the life of the process past a late phase, a detach that succeeded late included.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-second-open-refused",
+    "reason": "The record's invariant states when the step's guard is dropped as the step's code takes it. soak::acceptance_tests::a_step_that_ends_inside_its_deadlines_releases_the_device_lock asserts the three ends over the scripted native, with and without a claim taken ahead of the step: at the step's one print the device lock is held behind an attach that succeeded and free behind an attach that was refused, and behind the step's return it is free in every row. No device was measured."
+  }
+}

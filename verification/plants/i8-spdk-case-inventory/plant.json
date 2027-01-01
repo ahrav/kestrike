@@ -1,0 +1,18 @@
+{
+  "id": "i8-spdk-case-inventory",
+  "row": 20,
+  "fix": {
+    "commit": "40c3207ddc536ee917a5680a4e455c82221250ec"
+  },
+  "files": [
+    "crates/kestrike/src/storage/device/spdk/record_tests.rs"
+  ],
+  "restores": "The declared cases of the SPDK driver's records hold `refusal/enomem` twice and `refusal/enxio` not at all, so a required case gives no witness; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::device::spdk::record_tests::the_spdk_case_inventory_is_frozen",
+  "target": "storage_unit",
+  "expected": [],
+  "miss_cause": {
+    "cause": "environment",
+    "evidence": "The planted file holds cases of the target `storage_unit`, which the simulation worker runs none of: a scratch trace at the cases' one runner, `witness`, fired in none of 3,478,155 runs of two sweeps on the code of commit e51c54259385, the second over each of the 656 profiles that the worker lists, its 45 controls and 585 scripted histories among them; no ignored case of the worker's target runs them either."
+  }
+}

@@ -207,16 +207,20 @@ fn run(arguments: &[String]) -> Result<String, String> {
             let synced = modes::sync(&parsed, family, &earlier);
             write(&path, &synced.register.render())?;
             let mut out = format!(
-                "{}: {} added, {} removed\n",
+                "{}: {} added, {} removed, {} moved\n",
                 path.display(),
                 synced.added.len(),
-                synced.removed.len()
+                synced.removed.len(),
+                synced.moved.len()
             );
             for name in &synced.added {
                 out.push_str(&format!("added {name}\n"));
             }
             for name in &synced.removed {
                 out.push_str(&format!("removed {name}\n"));
+            }
+            for row in &synced.moved {
+                out.push_str(&format!("moved {row}"));
             }
             Ok(out)
         }

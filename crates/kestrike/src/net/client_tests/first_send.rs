@@ -20,7 +20,7 @@ fn opened<'m>(
     Rc<RefCell<Net<'m>>>,
     u64,
 ) {
-    let (client_end, mut owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let mut owner = Owner::new(vec![]);
     let (transport, limits) = Throttled::new(client_end);
     let config = ClientConfig {

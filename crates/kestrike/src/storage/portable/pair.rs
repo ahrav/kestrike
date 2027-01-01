@@ -20,6 +20,13 @@ impl PortableExpiry {
         lifetime_ms: 0,
     };
 
+    /// The earliest bound of the reading that the pair came from, zero for [`ABSENT`](Self::ABSENT).
+    #[inline(always)]
+    pub(crate) fn reading(self) -> u64 {
+        let lifetime_ns = u64::from(self.lifetime_ms) * NANOS_PER_MILLI;
+        self.deadline_ns.saturating_sub(lifetime_ns)
+    }
+
     /// The pair for `reading`, taken before the monotonic `sample`, of a binding whose whole-second live deadline is `live_s`, under `contract`.
     ///
     /// [`portable`]'s lifetime counts true time. A stepped scale's labels can lag true time by one leap second per month end, so the pair subtracts the scale's [leap allowance](super::ClockScale::leap_allowance_ns) from both `lifetime_ms` and `deadline_ns`.

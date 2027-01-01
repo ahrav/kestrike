@@ -120,25 +120,17 @@ fn run(flood: bool) -> Run {
     }
 }
 
-/// The GET's START and its fragments in order.
 fn every_frame() -> Vec<(Kind, u32)> {
-    std::iter::once((Kind::Start, 0))
-        .chain((0..FRAGMENTS).map(|index| (Kind::Data, index)))
-        .collect()
+    (0..FRAGMENTS).map(|index| (Kind::Data, index)).collect()
 }
 
-/// Under a flood that holds a batch of replies at every poll, the first poll's batch goes to the
-/// replies, and from then on every poll that stages the GET's frames first is followed by a poll
-/// the replies fill, until the GET has sent its START and every fragment: thirteen frames, two to
-/// each of six requests-first polls and the last with one reply behind it. The replies fill every
-/// poll after that.
+/// Under reply flood, replies fill odd-numbered polls 1–11. Each even-numbered poll from 2 through 12 sends two GET fragments. Replies fill polls 13–20.
 #[test]
 fn replies_and_a_ready_request_alternate_poll_by_poll_under_a_reply_flood() {
     let mut polls = Vec::new();
     for _ in 0..6 {
         polls.extend([Poll::Replies(BATCH), Poll::RequestsFirst(BATCH, 0)]);
     }
-    polls.extend([Poll::Replies(BATCH), Poll::RequestsFirst(1, 1)]);
     polls.resize(POLLS as usize, Poll::Replies(BATCH));
     assert_eq!(
         run(true),
@@ -149,12 +141,10 @@ fn replies_and_a_ready_request_alternate_poll_by_poll_under_a_reply_flood() {
     );
 }
 
-/// Control without the flood: the same GET over the same polls sends the same thirteen frames two
-/// to a poll in consecutive polls, and the polls after them send nothing.
+/// With the GET alone, polls 1–6 each send two fragments; polls 7–20 are empty.
 #[test]
 fn the_same_get_without_the_flood_sends_in_consecutive_polls() {
     let mut polls = vec![Poll::RequestsFirst(BATCH, 0); 6];
-    polls.push(Poll::RequestsFirst(1, 0));
     polls.resize(POLLS as usize, Poll::Idle);
     assert_eq!(
         run(false),

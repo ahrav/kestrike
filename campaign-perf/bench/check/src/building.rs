@@ -22,6 +22,9 @@ pub(crate) const DRIVER_NAME: &str = "driver";
 
 pub(crate) const CHECK_NAME: &str = "check";
 
+/// When the build runs from the published check, `/proc/self/exe` still exposes the running executable after [`withdraw`] unlinks its published path.
+const OWN: &str = "/proc/self/exe";
+
 pub(crate) const NAMES: [&str; 4] = [MEASURE_NAME, TOOLS_NAME, CHECK_NAME, DRIVER_NAME];
 
 pub(crate) const TURN: &str = "campaign-perf.lock";
@@ -126,9 +129,7 @@ pub(crate) fn built_by(
     let measure = cargo(top, &native, "kestrike-measure", &measure_arguments, &held)?;
     let measure = Staged::copy(&measure, &out, MEASURE_NAME)?;
     let measure = vetted(top, &tools.path, measure)?;
-    let exe = std::env::current_exe()
-        .map_err(|error| format!("the check's own executable cannot be found: {error}"))?;
-    let check = Staged::copy(&exe, &out, CHECK_NAME)?;
+    let check = Staged::copy(Path::new(OWN), &out, CHECK_NAME)?;
     let core = vec![measure, tools, check];
     let driver = || {
         if survey {

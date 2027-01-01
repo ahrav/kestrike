@@ -25,10 +25,39 @@ use super::Duties;
 use crate::failover::report::{Ended, Observed, Phase, RecoveryStatus};
 use crate::failover::serving::{Event, State};
 use crate::net::{Datagrams, Owner};
-use crate::storage::store::{Store, WatermarkLog};
+use crate::storage::store::{CallTimes, SLOW_CALL_US, Store, WatermarkLog};
 use crate::storage::{Disk, Platform};
 
 pub const STATUS_US: u64 = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorePace {
+    /// `silent` counts asks that reached the short deadline without an answer.
+    pub silent: u64,
+    pub calls: Option<CallTimes>,
+}
+
+impl std::fmt::Display for StorePace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let silent = self.silent;
+        write!(
+            f,
+            "store calls: asks with no answer at the short deadline {silent}, "
+        )?;
+        let slow_ms = SLOW_CALL_US / 1_000;
+        match self.calls {
+            Some(CallTimes { slow, longest_us }) => write!(
+                f,
+                "calls over {slow_ms} ms {slow}, longest call of the last hour {} ms",
+                longest_us / 1_000
+            ),
+            None => write!(
+                f,
+                "calls over {slow_ms} ms unread, longest call of the last hour unread"
+            ),
+        }
+    }
+}
 
 /// The link an owner process publishes its status to and drains its inbox from.
 pub struct Linked<'l> {
@@ -100,6 +129,8 @@ pub(super) struct Linking<'l> {
     unpublished: Option<Status>,
     /// The status of the turn that ended the tenure, whether the cell took it or refused it.
     ending: Option<Status>,
+    /// The commands the status turns saw at the owner's device, and the ones they counted as held with no answer.
+    unanswered: super::unanswered::Unanswered,
 }
 
 impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
@@ -119,6 +150,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             phase: None,
             unpublished: None,
             ending: None,
+            unanswered: super::unanswered::Unanswered::default(),
         });
     }
 
@@ -132,13 +164,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// until a suffix step sampled the signals, unless [`Duties::roll_due`] returns true. `publication_due` reads true while
     /// the capture holds a publication due and otherwise the publication bit of the last step's signal, so it is
     /// unavailable while the capture holds none due and the last step sampled no signal.
+    /// `unanswered` is the count the status turns keep of the commands the device held with no answer, which
+    /// duties with no link do not take.
     pub fn observed(&self) -> Observed {
         let monitors = self.lane.monitors();
         let observed = Observed {
             enumeration: self.enumeration,
             alarm: monitors.map(|monitors| monitors.alarm),
             store: (self.baseline.zip(monitors))
-                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline)),
+                .map(|(baseline, monitors)| monitors.outcomes.since(&baseline.outcomes)),
+            store_silent: (self.baseline.zip(monitors))
+                .map(|(baseline, monitors)| monitors.silent.saturating_sub(baseline.silent)),
             recovery: (self.linking.as_ref()).and_then(|linking| linking.linked.recovery),
             captures: self.captures(),
             quarantine: self.quarantine(),
@@ -146,6 +182,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),
             roll_active: Some(self.restart_active()),
             spent: self.open == super::Open::Stopped && self.spent,
+            unanswered: (self.linking.as_ref())
+                .map(|linking| crate::failover::report::wide_count(linking.unanswered.count())),
         };
         #[cfg(test)]
         let observed = zeroed(observed);
@@ -154,8 +192,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Whether the tenure owes a checkpoint publication, as its entry reports it. It reads true while the capture
     /// holds a publication due, which a suffix step that sampled the log's publication signal raises, as do a
-    /// refused suffix reservation that left the log closed and the open of a cold tenure, whose opened record names
-    /// no checkpoint, and which only a settled Publish clears. Otherwise it reads the publication bit of the last
+    /// refused suffix reservation that left the log closed, the open of a cold tenure, whose opened record names
+    /// no checkpoint, a capture start that found the volume replacing a lost unit, holding its fills for a
+    /// Publish, or taking fills while the units its load left out stay held until one settles, and that start's
+    /// reading of the log ahead where it found a publication due and the set held a
+    /// spare slot, and which only a settled Publish clears. Otherwise it reads the publication bit of the last
     /// suffix step's signal, and unavailable when that step sampled none or none ran. A settled Publish clears the
     /// flag and, where a step sampled a signal, that signal's bit, so the entry then reads no publication owed until
     /// a later step samples the signal again. Where no step sampled one, as behind a cold tenure's first Publish,
@@ -168,6 +209,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             true => Some(true),
             false => self.due.map(|due| due.publication),
         }
+    }
+
+    /// `None` before the lane has adopted a completion that carries its monitors.
+    pub fn store_pace(&self) -> Option<StorePace> {
+        let monitors = self.lane.monitors()?;
+        Some(StorePace {
+            silent: monitors.silent,
+            calls: monitors.calls,
+        })
     }
 
     /// The latest `Request` the inbox delivered and no call took yet; a later delivery replaces an untaken one. Duties
@@ -246,8 +296,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// tenure when the owner's state names an exit ([`serve::ended`](super::super::serve::ended)), as the serving
     /// loop reads it after the duties. The period, phase and exit test reads the turn's time, the serving machine's
     /// state and the owner's loss, poison and closed-transport flags and its volume's metadata outcome, so a turn
-    /// between statuses returns from it. A turn that builds a
-    /// status takes one serving-clock reading, which dates the status's ages and its entry. When the held cell
+    /// between statuses returns from it. The period is due on the turn's sample, and a status of the period can
+    /// come one turn late (TURN-SAMPLE in `duties.rs`). A turn that builds a
+    /// status takes one serving-clock reading, which dates the status's ages and its entry. It also takes the
+    /// status turn's sighting of the commands the device owes an answer, which it dates and judges on `now`
+    /// (AGE-INSIDE in `duties_unanswered.rs`). When the held cell
     /// refuses a status, a later turn builds the next one, and the status of the turn that ends the tenure waits for
     /// [`Duties::take_unpublished`].
     pub(super) fn publish<'a, D: Disk, T: Datagrams<'a>>(
@@ -271,6 +324,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let (link, run) = (linking.linked.link, linking.linked.run);
         let label = linking.linked.ended;
+        if let Some(linking) = self.linking.as_mut() {
+            let (owed, proven) = owner.owed_commands();
+            linking.unanswered.turn(owed, proven, now);
+        }
         let observed = self.observed();
         let authority = owner.authority_report();
         let volume = owner.volume_report();

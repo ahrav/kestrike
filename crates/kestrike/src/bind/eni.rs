@@ -78,7 +78,8 @@
 //! index leads, and a line behind that one that no index leads refuses
 //! with `"text"`. An alternative name of the device that holds a line feed
 //! refuses with `"text"` as well, since a rule that selects by it prints
-//! over two lines and an index can lead the second. The listing by device prints no route's device and the
+//! over two lines and an index can lead the second, and so does one that
+//! holds no word, since a rule that selects by it holds no word of it. The listing by device prints no route's device and the
 //! complete listing prints the device of each route that has one, so the
 //! first route that names its device ends the listing by device. `ip` looks the word `all` of `table all` up among the
 //! host's table names before it reads it as every table, and on a host
@@ -106,13 +107,40 @@
 //! the same: a device that is up with IPv6 enabled can take one, and
 //! holds the kernel's `multicast ff00::/8` in the local table once its
 //! link is ready. On a host with
-//! IPv6, where the IPv6 listing holds no witness and the namespace no
-//! address, the capture therefore reads, behind the three programs' end, the
+//! IPv6 the capture therefore reads, behind the four programs' end, the
 //! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
 //! (see `settled_table`), which no table's name narrows and which rests
-//! on the state of no one device. Where that listing holds a route, or
-//! cannot be read, the capture refuses with `"tables"`, as beside an
-//! address; where it holds nothing but the entries the kernel lists for
+//! on the state of no one device, on each capture that no refusal ahead
+//! of that read ends. It is the capture's
+//! second view of the device's IPv6 routes: the tool's listing can lack
+//! a route with no change on the host, since the kernel's dump prints
+//! the siblings of a multipath route as one record and goes on behind
+//! the last of them, past a route that stands between two of them, and
+//! the kernel's own listing prints each route as a line of its own. A
+//! line of that listing on the device that is none of the kernel's own
+//! entries for it (see `kernel_line6`) refuses with `"routes"`, as a
+//! line outside the listing's form of ten fields does. The listing
+//! prints no table and no protocol, so a line in an entry's shape may
+//! be a route of another table: the capture admits no more lines of an
+//! entry than the tool's listing holds routes of it, and a line beyond
+//! them refuses with `"routes"` as well. The listing names one device
+//! a line, and the capture takes a line for the device's by that name.
+//! It prints a route through a nexthop group, whose hops can stand on
+//! several devices, on one line under the device of the group's first
+//! hop: a run on Linux 6.1.193 with iproute2 6.10.0 shows it, on that
+//! one kernel. A route through a group whose hop on the device is a
+//! later one, at a place that the tool's dump skips, is therefore seen
+//! by neither view. The capture then admits the device, and the group
+//! loses its member on it, as stated below for a group that spans
+//! devices. A listing that
+//! cannot be read, of which no two readings under a still census agree,
+//! or that is larger than the bound of a mount table refuses with
+//! `"ipv6_route"`, with a witness in the tool's listing and with none. Where the IPv6
+//! listing holds no witness and the namespace no address, that listing
+//! also decides whether the witness is asked: where it holds a route,
+//! the capture refuses with `"tables"`, as beside an
+//! address, unless a line of it refuses with `"routes"`, which is
+//! judged first; where it holds nothing but the entries the kernel lists for
 //! the roots of its tables (see `null_entry6`), the namespace holds no IPv6 route for
 //! a listing to have left out, and the capture asks no witness of the
 //! IPv6 listing. A namespace with no IPv6 address
@@ -131,34 +159,109 @@
 //! address, including another scope, any label other than the device's name,
 //! a peer's `address` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule that holds, as a word behind its priority, the device's
-//! name, a word of an altname or one of its IPv4 addresses, an IPv6 rule
-//! whose `iif` or `oif` is, whole, the device's name or an altname, or
-//! whose `src` or `dst` is its link-local address, and any IPv6 address beyond one link-local
-//! address. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
+//! name, a word of an altname or one of its IPv4 addresses, a rule of
+//! either family whose `iif` or `oif` is, whole, the device's name or an
+//! altname, an IPv6 rule
+//! whose `src` or `dst` is its link-local address, a rule of either
+//! family of the
+//! host whose `iif` or `oif` the kernel does not mark as detached and no
+//! link of the link listing of the rule's own `ip` process holds as a
+//! name (`unheld`), which
+//! may select the device by a name it has lost, and any IPv6 address beyond one link-local
+//! address, in the kernel's address table or, as a second view of the
+//! device's addresses, among the `inet6` objects of its address listing,
+//! where an address the table did not give refuses whatever its state. The
+//! capture reads the host's IPv4 rules twice, in two processes at two
+//! instants. The printed lines of its IPv4 program are read for their
+//! words: by the lookup of each recorded gateway (`Reach`), and against
+//! the device's name, each word of each altname and each of its IPv4
+//! addresses, alone or ahead of a prefix length. A printed line shows
+//! neither a rule's name whole, since a name with white space prints as
+//! several words, nor what the rule is attached to, since the kernel's
+//! mark of a detached name is a word that a name can spell. So the
+//! capture lists the IPv4 rules a second time as JSON, beside the host's
+//! links in one process (`IP_RULES4`), on a host with IPv6 and on one
+//! without, and judges each rule of that listing as it judges an IPv6
+//! rule: by the name it selects by, whole, and by the links of its own
+//! process. No judgment rests on the agreement of the two listings: each
+//! reads one of them, and a rule that arrives between them is to each
+//! judgment a rule that came ahead of its listing or behind it. The
+//! kernel resolves the name a rule selects by to a device's index when
+//! the rule is made and matches by that index from then on, so a rule
+//! made by an altname still selects its device once the name is taken
+//! off: it lists with no mark, under a name that no link holds. A host
+//! that holds such a rule, for whatever device, binds no ENI until the
+//! rule is removed or a device carries the name again, since the bind
+//! would detach the rule and no release attaches it again. A rule whose
+//! name another device holds by now is admitted, also where the kernel
+//! still has it attached to this device: no listing shows the index a
+//! rule is attached to. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
-//! route through a nexthop object, `nhid N`, refuses in either family, since
-//! `route replace` needs the object and the kernel removes it with the
-//! device. The capture supports Linux 5.14 and later: an earlier kernel
+//! route through a nexthop object, `nhid N`, refuses in either family
+//! where a listing shows it on the device, in a next hop on it, or with
+//! neither a device nor a next hop, since
+//! `route replace` needs the object, which the kernel removes with the
+//! device or, where it is a group that spans devices, leaves without
+//! its member on the device; one with no next hop on the device stays
+//! where it names another device, or where it names no device of its
+//! own and lists next hops on other devices.
+//! An IPv4 route of a type that belongs to no device is judged by its
+//! own line instead: through an object it refuses where the line names
+//! no device or names this one, whatever its next hops, and stays where
+//! it names another. The capture supports Linux 5.14 and later: an earlier kernel
 //! also derives a `broadcast` entry for a prefix's network address, so the
-//! capture returns `"routes"`. The capture finishes its three `ip` programs
+//! capture returns `"routes"`. The capture finishes its four `ip` programs
 //! ahead of its first judgment of any listing, so each of its answers
-//! behind their feed waits for the three finishes, inside each program's
-//! bounds. A refusal ahead of the feed leaves the three programs to their
-//! drops, each of which kills a listing run of the system kernel, for
-//! each of the two programs that list routes and rules the first run of
-//! a settled listing run, and awaits its reap for up to the tool runner's
-//! cleanup bound; no further run has started by then. Each of those two
-//! programs is a settled listing run (`Kernel::start_settled_listing`): the
+//! behind their feed waits for the four finishes, inside each program's
+//! bounds. A refusal ahead of the feed leaves the four programs to their
+//! drops. The drop of the IPv6 program, that of the program of the links
+//! and the IPv4 rules and that of the address listing
+//! each kills a listing run of the system kernel, for each of the first
+//! two
+//! the first run of its settled listing run, and awaits its reap for up
+//! to the tool runner's cleanup bound; the IPv4 program, which takes one
+//! command a process, has started none by then, and no further run has
+//! started. Each of the three programs that list routes and rules
+//! is a settled listing run (`Kernel::start_settled_listing`): the
 //! kernel flags no listing of routes or of rules whose table changed
-//! between two of its replies, so the capture runs each of the two again
-//! until two runs in a row agree and hold each line or element of the runs before
+//! between two of its replies, so the capture runs each of the three again
+//! until two runs that count agree, with no run that counts between them,
+//! and hold each line or element of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
-//! none do, as it does for a route that leaves a table while the capture
-//! reads it. No one change of a table hides a route from both of those
+//! none do. Every run of the IPv4 program and of the program of the
+//! links and the IPv4 rules counts, and a run of the IPv6
+//! program counts under the census below. Two runs that agree and lack a
+//! route that a run before them printed, which a route that leaves a
+//! table between two runs of the capture is, do not settle the read: it
+//! runs on, and fails where no two later runs agree and hold that route
+//! inside the six. A route that left ahead of every run's listing of it
+//! stands in no run, so no later run has to hold it; the deletion of such
+//! an IPv6 route can still move the census below and keep a run from
+//! counting. No one change of a table hides a route from both of those
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
-//! out). The third program, the address listing, lists no route and no
+//! out). On a host with IPv6 the capture also holds the runs of its IPv6
+//! program to the census of the IPv6 route tables (`Host::shown_census`),
+//! four of the seven counts of `route_census`, which
+//! it reads ahead of the first run and behind each run, on the calling
+//! thread and under no bound of the runs': the kernel begins
+//! a listing of those tables again at the root once the tree changed
+//! between two of its replies and passes over as many of the tree's nodes
+//! that hold routes as it had finished,
+//! so two runs can each lose a route that stood throughout and agree, and
+//! each such loss has a deletion ahead of it, which the census counts. The
+//! three counts that census leaves out move with traffic while no route
+//! is deleted. The kernel's own files, `ipv6_route` and `if_inet6`, are
+//! read under all seven (`settled_table`): the listing of `ipv6_route`
+//! can pass over a record with no route deleted. A
+//! run the census moved across does not count toward the agreement, its
+//! elements still bind the answer, and it costs one further run of the six;
+//! a reading of the census that fails around those runs refuses with
+//! `"ip"`, behind the resolution's `"ipv6_route"` and the capture's
+//! `"addresses"`, which a host whose census cannot be read at all meets
+//! first. The fourth program,
+//! the address listing, lists no route and no
 //! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
@@ -186,9 +289,10 @@
 //! route another device gains between the read and a route's command is not
 //! seen, and neither is a route that stood through the read while every
 //! run of it left the route out, as each listing of several
-//! replies can while the route table changes under it, and as each can
-//! on a host that nothing changes where a reply ends among a route's
-//! cached exceptions; a route's command
+//! replies can while the route table changes under it. The read's `ip`
+//! processes take one command each and no batch, so each listing is a
+//! strict one, which walks no cached exception of a route, and leaves a
+//! route that stood throughout out only behind a write to the table; a route's command
 //! can still fail on such a
 //! route or write over it (`HostRoutes` lists what the read does not see).
 //! The kernel derives the returned device's other
@@ -227,7 +331,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::host::{Host, Kernel, Started, SysfsKernel, batch};
+use super::host::{Census, Host, Kernel, MOUNT_TABLE_BYTES, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
@@ -236,13 +340,20 @@ use super::names::{self, NamesRefusal};
 /// The ENA PCI vendor and device IDs the pinned driver probes.
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
 pub(crate) const ENA_DRIVER: &str = "ena";
-/// `ip IP_SHOW` prints, one per line, the show commands' output on its
-/// standard input. A capture feeds it the device's IPv4 routes in every
+/// `ip IP_SHOW <command>` prints one show command's output, one entry
+/// per line. The program holds no `-batch`: a settled listing run starts
+/// it once for each command of its input, the command's words behind
+/// these ([`Kernel::start_settled_listing`]), since `ip` asks the kernel
+/// for a strict route listing, which walks no cached exception of a
+/// route, only where it runs one command of its arguments. A capture
+/// feeds the run the device's IPv4 routes in every
 /// table, every IPv4 route of the host and the host's IPv4 rules; a
 /// release's route read feeds it
 /// [`HostRoutes::shows`]. Either input asks for its route listings ahead of
-/// every listing that prints a text as it stands.
-pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
+/// every listing that prints a text as it stands, and the run's output is
+/// the listings in that order. Each listing has to itself the 1 MiB a
+/// tool's run may print.
+pub(crate) const IP_SHOW: [&str; 2] = ["-4", "-o"];
 /// `ip IP_SHOW6` prints one JSON array for each command a capture feeds
 /// it on a host with IPv6, each on a line of its own, read in the closed
 /// form of [`listing`]: the host's links, every IPv6 route of the host and
@@ -271,6 +382,35 @@ const IP_SHOW6: [&str; 6] = ["-6", "-json", "-details", "-N", "-batch", "-"];
 /// `host.rs`) tells the kind of each array by the first two words of the
 /// line that asked for it.
 pub(super) const SHOWS6: &str = "link show\nroute show table all\nrule show\n";
+/// `ip IP_RULES4` prints one JSON array for each of the two commands a
+/// capture feeds it ([`SHOWS4`]), each on a line of its own, read in the
+/// closed form of [`listing`]: the host's links and the host's IPv4
+/// rules, on a host with IPv6 and on one without. It is the capture's
+/// second listing of the IPv4 rules, beside the printed one of
+/// `ip IP_SHOW`, and the one that says what a rule is attached to: the
+/// tool prints the name a rule selects by as the one string of the
+/// member `iif` or `oif`, and the kernel's mark of a detached name as a
+/// member of its own, where a printed line gives the name as words, of
+/// which a name with white space is several, and the mark as a word that
+/// a name can spell. The two arrays come from one process, since each
+/// rule is held to the links of its own process ([`unheld`],
+/// [`selects`]) and a settled listing run compares and holds what one
+/// run printed: a name that leaves its device between two runs makes
+/// them differ. The program is a batch, so `ip` asks the kernel for
+/// listings that are not strict. For the rules and for the links that
+/// changes what the kernel checks of the request and nothing of what it
+/// lists: a rule holds no cached exception. The options are those of
+/// [`IP_SHOW6`] but for the family, so a rule's table prints as its
+/// number and no name of a host's file stands in a member. The two
+/// arrays share the 1 MiB a tool's run may print: a link's object takes
+/// about 500 bytes of it and a rule's about 80, so about 2,000 links fit
+/// beside a few rules, and a host whose two listings print more refuses
+/// each bind with `ip`.
+const IP_RULES4: [&str; 6] = ["-4", "-json", "-details", "-N", "-batch", "-"];
+/// The commands a capture feeds `ip IP_RULES4`, one on a line: the links
+/// ahead of the rules, as in [`SHOWS6`]. The two hold no word of a host,
+/// so the input is this text as it stands.
+pub(super) const SHOWS4: &str = "link show\nrule show\n";
 /// The numbers `-N` prints for what the kernel's own IPv6 entries of a
 /// device hold: the route types unicast, local and multicast, the local
 /// table and the protocol of a route the kernel wrote.
@@ -290,14 +430,43 @@ const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// standard input, each on a line of its own, which a neighbor read takes
 /// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
 /// entries, and under `-N` the tool prints an entry's protocol as its
-/// number and reads no names file of the host. The two arrays of a read
-/// share the 1 MiB a tool's run may print, entries of addresses no peer
-/// routes through and proxy entries of other devices among them. A
-/// reachable entry with its hardware address takes 69 to 77 bytes of it
-/// by the length of its address, so a table of about 13,600 to 15,000
-/// such entries fits one read and a larger one refuses each bind with
-/// `neighbors`.
+/// number and reads no names file of the host. A neighbor read starts
+/// the program for each of its two listings with that listing's one
+/// command, the proxy listing in two to six runs where it succeeds and
+/// the ordinary listing in one, so each array of each run has to itself
+/// the 1 MiB a tool's run may
+/// print: the proxy listing with the proxy entries of other devices among
+/// them, and the ordinary listing with the entries of addresses no peer
+/// routes through. A reachable entry with its hardware address and no
+/// flag or protocol member takes 69
+/// to 77 bytes by the length of its address, so a table of about 13,600
+/// to 15,000 such entries fits the ordinary listing, fewer where entries
+/// hold more members. The ordinary listing names the ENI's device, so one
+/// that prints more refuses each bind of that ENI with `neighbors`; the
+/// proxy listing names no device, so one that prints more refuses each
+/// bind of an ENI in the network namespace.
 const IP_NEIGHBORS: [&str; 5] = ["-4", "-json", "-N", "-batch", "-"];
+/// `ip IP_LOOKUPS` asks the kernel for one proxy entry with each command
+/// on its standard input ([`without_proxy`]). `-force` makes the tool run
+/// each command whatever became of those before it, so one run answers for
+/// every hop of a read, and end with a failure where one of them failed.
+/// The other options are those of [`IP_NEIGHBORS`], so an entry the kernel
+/// finds prints as one of the proxy listing.
+const IP_LOOKUPS: [&str; 6] = ["-4", "-json", "-N", "-force", "-batch", "-"];
+/// What `ip` prints for a proxy entry the kernel answered with `ENOENT`:
+/// the message the kernel sends with that answer, behind `Error: ` and
+/// closed with a full stop by the tool. The kernel gives the message at
+/// one place, `neigh_get` of `net/core/neighbour.c`, for this answer
+/// alone, in the same words at 5.6, 5.10, 5.14, 6.1, 6.6, 6.12, 6.16 and
+/// 6.18; an ordinary entry it does not find reads `Neighbour entry not
+/// found`. An `ip` built with libmnl prints that message in the place of
+/// the error's own text, and one built without it the error's text alone.
+/// No other wording shows an entry absent: on a host whose kernel words
+/// the message otherwise, or whose `ip` prints none, no hop is shown
+/// absent and no bind of an ENI takes a MAC. A bind that resolves a next
+/// hop refuses there with `neighbors`, or with `Neighbor` for a proxy
+/// entry that a listing or a lookup shows.
+const NO_PROXY_ENTRY: &str = "Error: Proxy neighbour entry not found.";
 const IFF_UP: u32 = 1;
 /// Listings of one table [`settled_table`] takes before it refuses, and
 /// runs of one program a settled listing run takes
@@ -306,9 +475,16 @@ pub(super) const TABLE_LISTINGS: usize = 6;
 /// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
 const NAME_PASSES: u32 = 8;
 
-/// The seven counts of `proc/thread-self/net/rt6_stats`, the IPv6 tables' nodes and routes among them. A route's deletion moves
-/// `fib_rt_entries` and `fib_discarded_routes`, which never falls, and a change to the tables' shape moves
-/// `fib_nodes`.
+/// The seven counts of `proc/thread-self/net/rt6_stats`, as the kernel prints them, the IPv6 tables' nodes and
+/// routes among them. A route's deletion moves
+/// `fib_rt_entries` and `fib_discarded_routes`, a count of 32 bits that each deletion raises and that wraps, and a
+/// change to the tables' shape moves
+/// `fib_nodes`. The third count, `fib_rt_alloc`, the fifth, `fib_rt_cache`, and the sixth, the destination entries
+/// that live, move with traffic while no route is added or deleted: the kernel allocates a destination entry for
+/// each neighbor-discovery message it sends, which a peer on the link can ask of it at will, and for each cached
+/// exception it inserts, and `fib_rt_cache` counts the cached exceptions. The two readers hold different counts:
+/// [`settled_table`] compares all seven around a listing of the kernel's own files, and [`Host::shown_census`]
+/// hands the capture's IPv6 program the four that traffic leaves still.
 ///
 /// # Errors
 ///
@@ -328,33 +504,67 @@ fn route_census(net: &Path) -> io::Result<[u32; 7]> {
 }
 
 /// The text of `table`, `ipv6_route` or `if_inet6` under `proc/thread-self/net`, from two listings that agree, each between two
-/// equal reads of [`route_census`]. The kernel resumes either listing at each `read` call by a count of the records
+/// equal reads of [`route_census`], and each behind a call of `judged` of its own, which fails the read where the
+/// table is not to be opened, as [`Host::shown_table`] judges the mounts ahead of each listing's open. Two
+/// listings agree where their lines are equal, a line of ten fields, a route's of `ipv6_route`, without its
+/// seventh field, the route's reference count, which use of the route moves with no change of the table; the
+/// later listing's text is returned as the kernel printed it. A listing is read to `MOUNT_TABLE_BYTES`, the
+/// bound of a mount table, and a larger one fails the read. The kernel resumes either listing at each `read` call by a count of the records
 /// it has returned, over the whole route table or within one bucket of the address table, so a record deleted
 /// between two calls keeps a later record, present throughout, out of the listing, in the route table at any size
 /// above one call's page and in the address table wherever a call ends, and one added lists a record twice. An
-/// address that leaves or arrives takes its local route with it, which moves the census. The kernel updates its
+/// address that leaves or arrives takes its local route with it, which moves the census. The census is all seven
+/// counts, for both tables. The route table's listing keeps no count of the nodes it has returned, so where the
+/// serial of a table's root is renewed inside one `read` call it begins again at the first node that call
+/// returned: it returns records twice, its count of records runs ahead, and the next call passes over records it
+/// never returned. A cached exception's insert renews that serial with no route added or deleted, and the third
+/// count, `fib_rt_alloc`, is the one count that moves at every such insert, also where the exception replaces
+/// another. The kernel updates its
 /// counts apart from the tables its listings walk, so a listing under a still census can still have lost a record;
 /// two such listings that lost the same record would each have raced a change, and the answer takes at most
 /// `TABLE_LISTINGS` listings, else refuses.
 ///
 /// # Errors
 ///
-/// The error of opening the table, `NotFound` for a host without IPv6 included. Otherwise an error of another kind
-/// when a read fails, `rt6_stats` is missing or malformed, or no two listings under a still census agreed.
-fn settled_table(net: &Path, table: &str) -> io::Result<String> {
+/// The error of opening the table, `NotFound` for a host without IPv6 included, and the error of `judged`.
+/// Otherwise an error of another kind
+/// when a read fails, a listing is larger than its bound, `rt6_stats` is missing or malformed, or no two listings under a still census agreed.
+fn settled_table(
+    net: &Path,
+    table: &str,
+    judged: impl Fn() -> io::Result<()>,
+) -> io::Result<String> {
     // Once the table opens, a missing census is a failure to verify, not a host without IPv6.
     let census = || route_census(net).map_err(|error| io::Error::other(error.to_string()));
+    // A line of ten fields is a route's, and counts without its seventh, the route's reference count.
+    fn counted(line: &str) -> Vec<&str> {
+        let mut fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        match fields.len() {
+            10 => drop(fields.remove(6)),
+            _ => fields = vec![line],
+        }
+        fields
+    }
     let mut still: Option<String> = None;
     for _ in 0..TABLE_LISTINGS {
+        judged()?;
         // The kernel starts the listing at the first `read`, so the open may precede the census.
-        let mut listing = fs::File::open(net.join(table))?;
+        let listing = fs::File::open(net.join(table))?;
         let before = census()?;
         let mut text = String::new();
-        listing.read_to_string(&mut text)?;
+        listing
+            .take(MOUNT_TABLE_BYTES + 1)
+            .read_to_string(&mut text)?;
+        if u64::try_from(text.len()).is_ok_and(|read| read > MOUNT_TABLE_BYTES) {
+            return Err(io::Error::other(
+                "the table is larger than the bound of a listing",
+            ));
+        }
         if census()? != before {
             continue;
         }
-        if still.as_ref() == Some(&text) {
+        let agrees = |still: &String| still.lines().map(counted).eq(text.lines().map(counted));
+        if still.as_ref().is_some_and(agrees) {
             return Ok(text);
         }
         still = Some(text);
@@ -387,6 +597,62 @@ fn null_entry6(line: &str) -> bool {
         && fields[8] == "00200200"
 }
 
+/// The lines of `table`, a listing of `ipv6_route` under `proc/thread-self/net`, each as its ten fields in the
+/// order [`null_entry6`] names, cut at ASCII white space; `None` where a line holds another count of fields, which
+/// no reader of the table takes for a route or for none.
+fn table6(table: &str) -> Option<Vec<[&str; 10]>> {
+    (table.lines())
+        .map(|line| {
+            // Ten fields are taken and an eleventh is asked for, so a line of any length costs no
+            // collection of its words.
+            let mut fields = line.split_ascii_whitespace();
+            let mut row = [""; 10];
+            for field in &mut row {
+                *field = fields.next()?;
+            }
+            fields.next().is_none().then_some(row)
+        })
+        .collect()
+}
+
+/// Which entry the kernel keeps of its own for the device `line`, a line of `ipv6_route` on the device, reads
+/// as, by its place among the entries [`kernel_entry6`] admits in the tool's listing, or `None` where it reads
+/// as none: `fe80::/64` at the metric 256 with the flags
+/// `00000001`, beside a link-local address; the device's one link-local address `link_local`, whole, at the metric
+/// 0 with the flags `80200001`, those of a local entry; and `ff00::/8` at the metric 256 with the flags
+/// `00000001`. Each has no source and no next hop. The line holds no protocol and no table, so the check holds a
+/// line to the shape of an entry the kernel makes again on the returned device; it does not show who wrote the
+/// route, and a route of another table in that shape reads as the entry. The capture therefore admits no more
+/// lines of one entry than the tool's listing holds routes of it, whose table and protocol that listing gives.
+fn kernel_line6(line: &[&str; 10], link_local: Option<Ipv6Addr>) -> Option<usize> {
+    let [
+        destination,
+        length,
+        source,
+        source_length,
+        hop,
+        metric,
+        _,
+        _,
+        flags,
+        _,
+    ] = *line;
+    let none = |address: &str| address.len() == 32 && address.bytes().all(|digit| digit == b'0');
+    let own = |address: &str| {
+        let address = u128::from_str_radix(address, 16).ok().map(Ipv6Addr::from);
+        address.is_some() && address == link_local
+    };
+    let entry = match (destination, length, metric, flags) {
+        ("fe800000000000000000000000000000", "40", "00000100", "00000001") => link_local.map(|_| 0),
+        (address, "80", "00000000", "80200001") => {
+            (address.len() == 32 && own(address)).then_some(1)
+        }
+        ("ff000000000000000000000000000000", "08", "00000100", "00000001") => Some(2),
+        _ => None,
+    };
+    entry.filter(|_| none(source) && source_length == "00" && none(hop))
+}
+
 /// The `if_inet6` scope bits of host, link and site addresses. An address
 /// with all three bits clear has global scope.
 const IPV6_LOCAL_SCOPES: u32 = 0x10 | 0x20 | 0x40;
@@ -404,9 +670,13 @@ const REQUESTS_AT_ONCE: usize = 1 + 32 + 5;
 /// included.
 pub(crate) const DISCOVERY_LIMIT: Duration = Duration::from_secs(15);
 /// When each round reads the neighbor table again, by time since its
-/// solicitations went out. A round that leaves a hop unresolved ends at the
-/// last offset. A hop that answers before the first offset resolves at
-/// that read.
+/// solicitations went out: the earliest instant at which a read feeds its
+/// listings, the proxy listing first and the ordinary one right behind
+/// it, with the lookup of the hops' proxy entries behind both. A read whose
+/// instant the reads before it ran past feeds at once. A
+/// round that leaves a hop unresolved ends when its last read finishes,
+/// no earlier than the last offset. A hop that answers before the first
+/// offset resolves at that read.
 /// A hop that never answers is refused after at least 5 s.
 const READS: [Duration; 4] = [
     Duration::from_millis(1),
@@ -415,38 +685,60 @@ const READS: [Duration; 4] = [
     Duration::from_millis(1000),
 ];
 
-/// The `ip IP_SHOW`, `ip IP_SHOW6` and `ip IP_DEVICE` programs a network
-/// read feeds and finishes. The first two, which list routes and rules,
+/// The `ip IP_SHOW`, `ip IP_SHOW6`, `ip IP_RULES4` and `ip IP_DEVICE`
+/// programs a network read feeds and finishes. The first three, which
+/// list routes and rules,
 /// are each a settled listing run
 /// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
-/// to its standard error fails its run, a listing of which no two runs in
-/// a row agree and hold each line or element of the runs before them fails it as
+/// to its standard error fails its run, a listing of which no two runs
+/// that count, with no run that counts between them, agree and hold each
+/// line or element of the runs before them fails it as
 /// well, and the read refuses as
 /// it refuses a failed run. The kernel flags no listing of routes or of
 /// rules whose table changed between two of its replies, so each of the
-/// two programs
-/// is run again until two runs in a row agree and hold each line or element of the
-/// runs before them: a route that leaves a table while its program runs
-/// is a line the later runs lack, and the read refuses with `"ip"` for
-/// it. The IPv6 listings are settled by
-/// that agreement alone: no count of the IPv6 tables' changes
-/// (`route_census`) is read around the runs, as one is around each
-/// listing of the address table, so two runs that each lost the same
-/// IPv6 route to a change of the tree between two replies agree and pass.
-/// The third program, the address listing, lists no route and no rule: it
+/// three programs
+/// is run again until two such runs agree and hold each line or element of the
+/// runs before them. Two runs that agree and lack a route that a run
+/// before them printed, as a route that leaves a table between two runs
+/// of its program is, do not settle the read, which refuses with `"ip"`
+/// where no two later runs agree and hold that route inside its bound. A
+/// route that left ahead of every run's listing of it stands in no run,
+/// so no later run has to hold it; the deletion of such an IPv6 route can
+/// still move the census and keep a run from counting. Every run of the
+/// IPv4 program counts. A run of the IPv6 program counts toward that agreement only under
+/// a still census of the IPv6 route tables ([`Host::shown_census`]), which the
+/// read takes ahead of the first run and behind each run, as it takes
+/// one of all seven counts around each listing of the address table: two runs that each lost
+/// the same IPv6 route to a change of the tree between two replies
+/// agree, and each stands across a deletion the census counts. The elements
+/// of a run that does not count still bind the answer, and a reading of
+/// the census that fails fails the run. The census counts no link, no rule and no IPv4
+/// route, so it shows no lost link or rule; it still decides whether a run of the
+/// IPv6 program counts, with that program's listings of links and of rules. The IPv4
+/// program's listings and those of the program that lists the links and
+/// the IPv4 rules as JSON are
+/// settled by the agreement alone.
+/// The fourth program, the address listing, lists no route and no rule: it
 /// is a plain listing run ([`Kernel::start_listing`]), read once, and a
 /// listing beside which `ip` wrote to its standard error fails its run.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
+    rules4: Box<dyn Started + 'k>,
     device: Box<dyn Started + 'k>,
 }
 
 impl<'k> IpShows<'k> {
-    pub(crate) fn start(kernel: &'k dyn Kernel) -> io::Result<Self> {
+    /// Starts the IPv6 program, the program of the links and the IPv4
+    /// rules and the address listing on `kernel`, the
+    /// IPv6 program held to the route census of `host`'s network
+    /// namespace ([`Host::shown_census`]), and takes the IPv4 program's
+    /// settled listing run, whose processes start at its finish.
+    pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
         Ok(Self {
-            ip: kernel.start_settled_listing("ip", &IP_SHOW)?,
-            ip6: kernel.start_settled_listing("ip", &IP_SHOW6)?,
+            ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
+            ip6: kernel.start_settled_listing("ip", &IP_SHOW6, Some(host.shown_census()))?,
+            rules4: kernel.start_settled_listing("ip", &IP_RULES4, None)?,
             device: kernel.start_listing("ip", &IP_DEVICE, None)?,
         })
     }
@@ -523,7 +815,10 @@ pub struct EniClasses {
     /// The device's `default` routes of the main table, of either family.
     pub defaults: EniClass,
     pub tables: EniClass,
-    /// The rules of either family that name the device, one of its altnames or one of its addresses.
+    /// The rules of either family that name the device, one of its altnames or one of its addresses, and the
+    /// rules of either family attached to a name that no link of the link listing of their own `ip` process
+    /// holds. An IPv4 rule that names the device by a word stands as its printed line, and one that only its
+    /// JSON listing shows, as an IPv6 rule does, by its members.
     pub rules: EniClass,
 }
 
@@ -531,6 +826,7 @@ pub struct EniClasses {
 pub(crate) struct Listings {
     output: Option<String>,
     output6: Option<String>,
+    rules4: Option<String>,
     device: Option<String>,
     netdev: String,
     link_local: Option<Ipv6Addr>,
@@ -577,13 +873,61 @@ impl Listings {
         );
         selected.sort_unstable();
         let own = |address: &str| selected.binary_search(&address).is_ok();
-        let naming = (rules.iter())
+        let naming: Vec<String> = (rules.iter())
             .filter(|rule| names_device(rule, &names, own))
-            .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
-        classes.rules.whole = led && device.is_some() && ruled6;
-        classes.rules.listed = naming.chain(rules6).collect();
+            .map(|rule| rule.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        let (ruled4, rules4) = self.classes4(device.as_ref(), &naming);
+        classes.rules.whole = led && device.is_some() && ruled4 && ruled6;
+        classes.rules.listed = (naming.into_iter()).chain(rules4).chain(rules6).collect();
         (classes.defaults.whole, classes.tables.whole) = (whole, whole);
         classes
+    }
+
+    /// The IPv4 rules that [`classes`](Self::classes) lists from the
+    /// capture's JSON listing of the links and the IPv4 rules, beside the
+    /// printed lines that name the device: each rule that selects the
+    /// device by a name held whole ([`selects`]) or is attached to a name
+    /// that no link of that listing holds ([`unheld`]), as the listing
+    /// shows it member by member, and whether those rules were read
+    /// whole. `device` is the device's address listing where it was read,
+    /// which gives the device's interface index and its alternative
+    /// names, and `printed` the printed lines the class lists, each with
+    /// one space between two words: a rule that one of those lines shows
+    /// ([`shows`]) stands in the class as that line and is not listed a
+    /// second time. The two listings are two processes, so a rule of this
+    /// listing that no listed line shows is listed by its members,
+    /// whatever its name: the class then holds each rule that refused the
+    /// capture, but for a rule that `shows` cannot tell from the rule of
+    /// a listed line. Where the
+    /// listing is outside the closed form or holds a rule outside its
+    /// row, no rule is listed; where it holds a link outside its row or
+    /// no link at the index, the rules read are listed all the same, by
+    /// the address listing's names, and do not count as read whole.
+    fn classes4(
+        &self,
+        device: Option<&listing::Addressed>,
+        printed: &[String],
+    ) -> (bool, Vec<String>) {
+        let Some(Ok([links, rules])) = self.rules4.as_deref().map(listing::arrays) else {
+            return (false, Vec::new());
+        };
+        let Ok(rules) = listing::rules(&rules) else {
+            return (false, Vec::new());
+        };
+        let altnames = device.map_or(&[][..], |device| &device.altnames);
+        let links = listing::links(&links).ok();
+        let own = device
+            .zip(links.as_deref())
+            .and_then(|(device, links)| (links.iter()).find(|link| link.index == device.index));
+        let listed = (rules.iter())
+            .filter(|rule| {
+                selects(rule, &self.netdev, altnames, own, None)
+                    || links.as_deref().is_some_and(|links| unheld(rule, links))
+            })
+            .filter(|rule| !printed.iter().any(|line| shows(line, rule)))
+            .map(listing::Rule::words);
+        (own.is_some(), listed.collect())
     }
 
     /// The IPv6 half of [`classes`](Self::classes): the device's IPv6
@@ -596,7 +940,8 @@ impl Listings {
     /// it gives the device's interface index and its alternative names.
     /// The rules are held against those names and against the names of
     /// the link at that index in the IPv6 program's own link listing
-    /// ([`names6`]). Where that listing is outside its row or holds no
+    /// ([`selects`]), and a rule attached to a name that no link of that
+    /// listing holds is listed with them ([`unheld`]). Where that listing is outside its row or holds no
     /// link at the index, the rules read are listed all the same, by the
     /// address listing's names, and neither they nor the route classes
     /// count as read whole.
@@ -622,7 +967,10 @@ impl Listings {
             .and_then(|(device, links)| (links.iter()).find(|link| link.index == device.index));
         let rules = listing::rules(&rules).ok().map(|rules| {
             (rules.iter())
-                .filter(|rule| names6(rule, &self.netdev, altnames, own, self.link_local))
+                .filter(|rule| {
+                    selects(rule, &self.netdev, altnames, own, self.link_local)
+                        || links.as_deref().is_some_and(|links| unheld(rule, links))
+                })
                 .map(listing::Rule::words)
                 .collect::<Vec<String>>()
         });
@@ -646,7 +994,7 @@ impl Listings {
                     && (route.device.is_some() || !route.hops.is_empty());
                 continue;
             }
-            if kernel_entry6(route, self.link_local) {
+            if kernel_entry6(route, self.link_local).is_some() {
                 continue;
             }
             match (route.table, route.destination) {
@@ -749,7 +1097,9 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
 /// selects by as it stands in the rule's line, whose words
 /// [`names_device`] compares one by one, and the kernel takes an
 /// alternative name that holds whitespace: a rule that selects by such a
-/// name holds each of its words. A name is cut at ASCII whitespace, as
+/// name holds each of its words. A name that holds no word refuses the
+/// capture where its address listing is read (`addressed`), so each name
+/// here gives a word. A name is cut at ASCII whitespace, as
 /// `names_device` cuts the rule's line and as `ip` ends a word: cut at
 /// any other whitespace, a name with a space outside ASCII would give
 /// words that no word of the rule's line equals, and a rule that selects
@@ -790,11 +1140,17 @@ pub enum EniError {
     /// The device carries the main IPv4 table's default route or an IPv6 default route, so it manages the host.
     Management,
     /// A route or neighbor table or the device's network state is
-    /// unreadable, the device's address listing is outside the binder's
+    /// unreadable, a neighbor read's lookups of its hops' proxy entries end
+    /// in neither a hop's entry nor the kernel's not-found of each hop, or
+    /// that read's device gives no interface index, another one at the
+    /// read's end or a count of uevents that moved (`"neighbors"`; an
+    /// entry the lookups find refuses as `Neighbor`), the device's address
+    /// listing is outside the binder's
     /// closed form, is of another device or holds no `addr_info`,
     /// or a route object contains a duplicate member name, or the
-    /// IPv6 program's output is outside that form or holds a link outside
-    /// its row (`"ip"`),
+    /// output of the IPv6 program or of the program of the links and the
+    /// IPv4 rules is outside that form, holds a link outside
+    /// its row or holds no link at the device's index (`"ip"`),
     /// the MTU is zero or malformed, an address has a `broadcast`
     /// that is no IPv4 address, a route has more than one next hop, an
     /// address or route holds a word `ip -batch` would not replay as itself,
@@ -825,7 +1181,7 @@ pub enum EniError {
     /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first IPv4
     /// rule that no index leads, as the words behind a newline of
     /// the device name a rule selects by print, or an alternative name of
-    /// the device that holds a line feed
+    /// the device that holds a line feed or no word
     /// (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
     /// one table a host names `all`, an IPv6 route without its member
@@ -833,13 +1189,24 @@ pub enum EniError {
     /// route listing with no route outside the main table in a
     /// network namespace that holds an IPv6 address, or, on a host with
     /// IPv6, in one that holds none while the kernel's own listing of its IPv6
-    /// routes holds a route or
-    /// cannot be read (`"tables"`), an IPv4 rule that holds, as a word behind
+    /// routes holds a route and no line of it refuses first
+    /// (`"tables"`), on a host with IPv6 a line of
+    /// that listing on the device that is none of the kernel's own entries
+    /// for it or stands beyond the routes the tool's listing holds of that
+    /// entry, or a line of it outside its form of ten fields (`"routes"`),
+    /// or such a listing that cannot be read or settled or passes its bound
+    /// (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
     /// its priority, the device's name, a word of one of its altnames or
-    /// one of its IPv4 addresses, or an IPv6 rule outside its row or one
+    /// one of its IPv4 addresses, or a rule of the JSON listing of either
+    /// family outside its row or one
     /// whose `iif` or `oif` is, whole, the device's name or one of its
-    /// altnames, or whose `src` or `dst` is its link-local address (`"rules"`),
-    /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
+    /// altnames, or an IPv6 rule whose `src` or `dst` is its link-local
+    /// address, or a
+    /// rule of either family attached to a name that no link of the link
+    /// listing of its own `ip` process holds (`"rules"`),
+    /// an IPv6 address beyond one link-local address, or one in the
+    /// device's address listing that the kernel's table did not give
+    /// (`"ipv6"`), a master
     /// (`"master"`), or a device of its network namespace stacked on the
     /// device (`"upper"`); release
     /// replays the MTU, link state and IPv4 state.
@@ -1371,8 +1738,9 @@ impl Host {
     /// The [`settled_table`] of `table` under `proc/thread-self/net`, read where no
     /// mount [covers](Self::kernel) the table or the census that settles
     /// it. The cover check is a snapshot of the mount table taken ahead of
-    /// the opens of the table and of the census, so a mount placed between
-    /// that check and an open is not judged.
+    /// each listing's opens of the table and of the census, so a mount
+    /// placed between two listings fails the later one, and a mount placed between
+    /// a check and its open is not judged.
     ///
     /// # Errors
     ///
@@ -1381,12 +1749,59 @@ impl Host {
     /// or the census or the mount table cannot be read.
     fn shown_table(&self, table: &str) -> io::Result<String> {
         let net = self.task_net();
-        let text = self.mount_table()?;
-        let mounts = Mounts::of(&text, self)?;
-        for entry in [table, "rt6_stats"] {
-            self.shown(&mounts, &net.join(entry))?;
-        }
-        settled_table(&net, table)
+        let judged = || {
+            let text = self.mount_table()?;
+            let mounts = Mounts::of(&text, self)?;
+            [table, "rt6_stats"]
+                .into_iter()
+                .try_for_each(|entry| self.shown(&mounts, &net.join(entry)).map(drop))
+        };
+        settled_table(&net, table, judged)
+    }
+
+    /// The reading a capture's IPv6 program is held to
+    /// ([`Kernel::start_settled_listing`]): four of the seven counts of
+    /// [`route_census`] of the calling thread's network namespace, each in
+    /// its place, with the third, the fifth and the sixth as zero, read
+    /// where no mount [covers](Self::kernel) the file. The program reads
+    /// the kernel's dump of the route tables, which begins again with the
+    /// count of the nodes it had finished and takes the node it stood in
+    /// again from that node's first route: a route can print twice, and
+    /// that restart loses none unless a node ahead of it left the tree,
+    /// which takes a route's deletion, and each deletion raises the
+    /// seventh count, a count of 32 bits that wraps. The reading shows
+    /// nothing of a route that every run lacks with no change on the
+    /// host. [`Kernel::start_settled_listing`] names two causes: a route
+    /// that stands between two siblings of a multipath route, and, by a
+    /// reading of the kernel's source and no run of a host, each route
+    /// behind a multipath record that fits no reply of the kernel's dump,
+    /// on a kernel that then ends the dump as complete.
+    /// The three counts left out move with traffic while no route
+    /// is deleted, at a destination entry the kernel allocates and at a
+    /// cached exception's insert or removal ([`route_census`]), so a
+    /// reading that held one of them would count no run on a host under
+    /// such traffic and show no deletion that the seventh count does not
+    /// show. [`settled_table`] holds all
+    /// seven around the kernel's own listings, which can pass over a
+    /// record with no route deleted. Each reading judges the mounts by the
+    /// mount table read then, ahead of its open of the census, so a mount
+    /// placed between two readings fails the later one; a mount placed
+    /// between a judgment and its open is not judged. The
+    /// capture feeds its IPv6 program an input of zero bytes in a namespace
+    /// without `if_inet6`, and such a run takes no reading, so a host
+    /// without IPv6, which has no census, is asked for none.
+    ///
+    /// A reading fails with the error of the mount table's read, with an
+    /// error of a kind other than `NotFound` where a mount covers the
+    /// census, and as [`route_census`] fails.
+    fn shown_census(&self) -> Box<Census<'_>> {
+        let net = self.task_net();
+        Box::new(move || {
+            self.kernel(&net.join("rt6_stats"))?;
+            let mut counts = route_census(&net)?;
+            (counts[2], counts[4], counts[5]) = (0, 0, 0);
+            Ok(counts)
+        })
     }
 
     /// One pass of [`ena_function`](Self::ena_function): the device's sysfs
@@ -1427,15 +1842,15 @@ impl Host {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(EniError::Unverifiable("ipv6_route")),
         };
-        let v6_default = v6_table.is_some_and(|table| {
-            table.lines().any(|line| {
-                let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-                fields.len() == 10
-                    && fields[0] == "0".repeat(32)
-                    && fields[1] == "00"
-                    && fields[9] == netdev
-            })
-        });
+        let v6_default = match &v6_table {
+            Some(table) => {
+                // A line outside the table's form reads as no route and as none absent.
+                let lines = table6(table).ok_or(EniError::Unverifiable("ipv6_route"))?;
+                let zero = "0".repeat(32);
+                (lines.iter()).any(|line| line[0] == zero && line[1] == "00" && line[9] == netdev)
+            }
+            None => false,
+        };
         if default || v6_default {
             return Err(EniError::Management);
         }
@@ -1459,8 +1874,14 @@ impl Host {
     /// IPv4 route listings shows them to be of every table, or none of the
     /// IPv6 route listing in a network namespace that holds an IPv6
     /// address, or, on a host with IPv6, that holds none and whose IPv6
-    /// route table the kernel lists a route in or cannot be read
-    /// (`"tables"`), or the host's uevent
+    /// route table the kernel lists a route in, where no line of that
+    /// table refuses first
+    /// (`"tables"`), or, on a capture that reaches its read of it,
+    /// the kernel's IPv6 route table holds a line on the
+    /// device that is none of the kernel's own entries for it or stands
+    /// beyond the routes the tool's listing holds of that entry, or a line
+    /// outside its form (`"routes"`), or cannot be read on a host with
+    /// IPv6 (`"ipv6_route"`), or the host's uevent
     /// counter is unreadable, is not a number or moved while the state was
     /// read (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
@@ -1468,7 +1889,7 @@ impl Host {
     }
 
     pub(crate) fn net_state_listed<'k>(
-        &self,
+        &'k self,
         kernel: &'k dyn Kernel,
         shows: Option<IpShows<'k>>,
         netdev: &str,
@@ -1477,7 +1898,7 @@ impl Host {
         let mut kept = Listings::default();
         let shows = match shows {
             Some(shows) => Ok(shows),
-            None => IpShows::start(kernel).map_err(|_| EniError::Unverifiable("ip")),
+            None => IpShows::start(kernel, self).map_err(|_| EniError::Unverifiable("ip")),
         };
         let state = shows.and_then(|shows| self.net_state_from(shows, netdev, carried, &mut kept));
         (state, kept)
@@ -1485,7 +1906,8 @@ impl Host {
 
     /// The device's network state, as [`net_state`](Self::net_state)
     /// returns it, with the IPv4 routes and rules through `ip IP_SHOW`, the
-    /// IPv6 ones through `ip IP_SHOW6`, and the device's IPv4 addresses and
+    /// IPv6 ones through `ip IP_SHOW6`, the host's links and its IPv4
+    /// rules as JSON through `ip IP_RULES4`, and the device's IPv4 addresses and
     /// names through `ip IP_DEVICE`.
     ///
     /// The address and route tables, and `ip`, name a device by the name it
@@ -1494,7 +1916,7 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. The pass is made once, each of its two programs that
+    /// after the read. The pass is made once, each of its three programs that
     /// list routes and rules a settled listing run and its address listing a
     /// plain one, so a read the counter moved across
     /// refuses and is not repeated.
@@ -1520,7 +1942,10 @@ impl Host {
         let before = sequence()?;
         self.leader_network("addresses")?;
         let state = self.net_state_pass(shows, netdev, kept);
-        let listed = kept.output.is_some() || kept.output6.is_some() || kept.device.is_some();
+        let listed = kept.output.is_some()
+            || kept.output6.is_some()
+            || kept.rules4.is_some()
+            || kept.device.is_some();
         if state.is_err() && !listed {
             return state;
         }
@@ -1543,16 +1968,22 @@ impl Host {
     /// The one pass of [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
     /// listings, each read by the name `netdev`, and behind them, on a host
-    /// with IPv6, where the IPv6 listing holds no witness of its tables
-    /// in a network namespace with no IPv6 address, the kernel's IPv6 route
-    /// table, which decides whether that witness is asked.
+    /// with IPv6, the kernel's IPv6 route
+    /// table, the second view of the device's IPv6 routes, which also
+    /// decides whether a witness of its tables is asked of an IPv6 listing
+    /// that holds none in a network namespace with no IPv6 address.
     fn net_state_pass(
         &self,
         shows: IpShows<'_>,
         netdev: &str,
         kept: &mut Listings,
     ) -> Result<NetState, EniError> {
-        let IpShows { ip, ip6, device } = shows;
+        let IpShows {
+            ip,
+            ip6,
+            rules4,
+            device,
+        } = shows;
         // A listing by device holds the device's routes without their `dev` word, and before `ip` 6.10 leaves
         // out each route that names its device only in a next hop or a nexthop object, or names none. The
         // complete listing holds every route of the host with its device. Both route listings stand ahead
@@ -1647,44 +2078,68 @@ impl Host {
         let input = input.ok_or(EniError::Unverifiable("ip"))?;
         let input6 = if ipv6 { SHOWS6 } else { "" };
         let input_device = input_device.ok_or(EniError::Unverifiable("ip"))?;
-        // The three programs hold their commands from here, so each reads
-        // the kernel while the others do. Each is finished here,
+        // The four programs hold their commands from here. The IPv6
+        // program, the program of the links and the IPv4 rules and the
+        // address listing read the kernel from this feed
+        // on. The IPv4 program takes one command a process and starts its
+        // first at its finish, the first of the four finishes below: its
+        // listings are read one behind the other, while those three run or
+        // behind their end. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
         // any listing: a refusal below returns with no program left to
-        // its drop, and a finish
+        // its drop but one, and a finish
         // that fails has reaped its tool or given it up inside its own
-        // cleanup bound. A refusal above returns ahead of the feed and
-        // leaves the three programs to their drops. Where the system kernel's
+        // cleanup bound. The one is the first run of the IPv6 program
+        // where the census's reading at its feed failed: that run is fed,
+        // and its finish returns the reading's error and leaves the run to
+        // its drop, inside the finish. A refusal above returns ahead of the feed and
+        // leaves the four programs to their drops. Where the system kernel's
         // `start_settled_listing` and `start_listing` started them, each
-        // drop kills a listing run, for each of the two programs that list
-        // routes and rules the first run of its settled listing run, and
+        // drop kills a listing run, for the IPv6 program and for the
+        // program of the links and the IPv4 rules
+        // the first run of its settled listing run, and
         // awaits its reap for up to the cleanup
-        // bound (`Drop for Running` in `tool.rs`); no further run has
-        // started by then. The finish of each of those two runs its program
+        // bound (`Drop for Running` in `tool.rs`); the IPv4 program has
+        // started no process by then, and no further run has
+        // started. The finish of each of the three programs that list routes
+        // and rules runs its program
         // again, one run behind
-        // the end of the one before, until two runs in a row agree and hold
+        // the end of the one before, until two runs that count agree, with
+        // no run that counts between them, and hold
         // each line or element of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
+        // The IPv6 program's settled run also takes the route census at
+        // its feed, where its input is not empty, and behind each of its
+        // runs, and counts a run only under a still one (`shown_census`).
         // The address listing is a plain listing run, read once.
-        // The three finishes follow one another, so the three
+        // The four finishes follow one another, so the four
         // end within the latest program's deadline, one cleanup bound for
-        // each of the three and the start of a further run. The IPv6
+        // each of the four, the starts of their further runs and of each
+        // process of the IPv4 program, the last
+        // pass of each run's capture (`capture` in `tool.rs`) and the
+        // readings of the census, which run on this thread under no bound
+        // of the runs'. The IPv6
         // run's failure is judged where its listing is read: behind the
         // judgment of the address listing, of a line behind the first IPv4
         // rule that no index leads and of each route line of the IPv4 listing,
         // and ahead of the judgment of the IPv4 rules, of the words
         // `ip -batch` takes, of the complete listing's copies of the
         // device's routes against the listing by device, and of the tables.
+        // The failure of the program of the links and the IPv4 rules is
+        // judged where its listing is read as well: behind the judgment of
+        // the words of the IPv4 rules' printed lines.
         // Each answer behind this feed waits for
-        // the three finishes, and a resolution of the ENI that
+        // the four finishes, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
         // a refusal where a program runs past it.
-        let (ip, ip6, device) = (
+        let (ip, ip6, rules4, device) = (
             ip.feed(&input),
             ip6.feed(input6),
+            rules4.feed(SHOWS4),
             device.feed(&input_device),
         );
-        let (output, output6, device) = (ip.finish(), ip6.finish(), device.finish());
+        let (output, output6, rules4, device) =
+            (ip.finish(), ip6.finish(), rules4.finish(), device.finish());
         let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
         // On a host without IPv6 the IPv6 program is fed no command, and a program fed none
         // prints nothing. An output it prints all the same is outside the form, which holds one
@@ -1694,6 +2149,7 @@ impl Host {
         *kept = Listings {
             output: output.ok(),
             output6,
+            rules4: rules4.ok(),
             device: device.ok(),
             netdev: netdev.to_owned(),
             link_local,
@@ -1705,7 +2161,17 @@ impl Host {
             index,
             altnames,
             addresses,
+            addresses6,
         } = addressed(device, netdev)?;
+        // The device's listing is the second view of its IPv6 addresses, behind the kernel's table: an
+        // address the listing holds and the table did not give arrived between the two, or the table's
+        // listing lost it.
+        if addresses6
+            .iter()
+            .any(|address| Some(*address) != link_local)
+        {
+            return Err(EniError::Unverifiable("ipv6"));
+        }
         let names = rule_names(netdev, &altnames);
         let mut rules = Vec::new();
         // What the kernel derives each address's local-table entries from.
@@ -1897,9 +2363,9 @@ impl Host {
         let output6 = (kept.output6.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
         // A host without IPv6 fed its IPv6 program no command, and the program printed no
         // listing to read.
-        let witnessed6 = match ipv6 {
+        let (witnessed6, mut admitted6) = match ipv6 {
             true => ipv6_state(output6, index, netdev, &altnames, link_local)?,
-            false => false,
+            false => (false, [0; 3]),
         };
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
@@ -1912,6 +2378,12 @@ impl Host {
         if rules.iter().any(|rule| names_device(rule, &names, own)) {
             return Err(EniError::Unverifiable("rules"));
         }
+        // A printed line gives the name a rule selects by as words and the kernel's mark of a
+        // detached name as a word. What an IPv4 rule is attached to is judged from the JSON
+        // listing, which gives the name whole and the mark as a member beside the links of the
+        // rules' own process, on a host with IPv6 and on one without.
+        let rules4 = (kept.rules4.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
+        ipv4_rules(rules4, index, netdev, &altnames)?;
         // Release replays each address and route through `ip -batch`. A recorded route is its words
         // joined by spaces, and no word holds whitespace, so release splits it into these words.
         if batch(addresses.iter().map(|address| address.split_whitespace())).is_none() {
@@ -1940,18 +2412,35 @@ impl Host {
         // the main table, the capture refuses as beside a narrowed listing. A namespace with no
         // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
         // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
-        // no witness stands and the namespace holds no address, that listing decides, read here, behind
-        // the three programs' end: with a route in it, or unread, the witness is asked; with nothing but the
+        // no witness stands and the namespace holds no address, that listing decides: with a route in it
+        // the witness is asked; with nothing but the
         // entries the kernel keeps at its tables' roots, the namespace holds no IPv6 route for a listing
         // to have left out, and no witness is asked of the IPv6 listing.
-        let routed6 = || {
-            ipv6 && match self.shown_table("ipv6_route") {
-                Ok(table) => table.lines().any(|line| !null_entry6(line)),
-                Err(_) => true,
-            }
-        };
-        if !witnessed || (!witnessed6 && (addressed6 || routed6())) {
+        if !witnessed {
             return Err(EniError::Unverifiable("tables"));
+        }
+        // The tool's listing can lack a route of the device with no change on the host: the kernel's dump
+        // prints the siblings of a multipath route as one record and goes on behind the last of them, past
+        // a route that stands between two of them, and every run lacks that route alike. The kernel's own
+        // listing prints each route as a line of its own, so on a host with IPv6 it is read on each
+        // capture that reaches this place, behind the four programs' end and behind each refusal
+        // above: a line on the device has to be one of the kernel's own entries for it, as each route
+        // of the device in the tool's listing has to be.
+        if ipv6 {
+            let table = (self.shown_table("ipv6_route"))
+                .map_err(|_| EniError::Unverifiable("ipv6_route"))?;
+            let lines = table6(&table).ok_or(EniError::Unverifiable("routes"))?;
+            // The file prints no table and no protocol, so a line in an entry's shape beyond the routes
+            // the tool's listing held of that entry may be a route of another table, which that listing
+            // left out and the kernel does not make again.
+            for line in lines.iter().filter(|line| line[9] == netdev) {
+                let entry = kernel_line6(line, link_local).filter(|&entry| admitted6[entry] > 0);
+                admitted6[entry.ok_or(EniError::Unverifiable("routes"))?] -= 1;
+            }
+            let routed6 = table.lines().any(|line| !null_entry6(line));
+            if !witnessed6 && (addressed6 || routed6) {
+                return Err(EniError::Unverifiable("tables"));
+            }
         }
         Ok(NetState {
             mtu,
@@ -1969,10 +2458,17 @@ impl Host {
     /// finds `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or `NONE`, and
     /// one `ip -batch` flushes them before the first solicitation, so each
     /// flushed hop's next entry is a fresh resolution. Each round solicits
-    /// every unresolved hop once and reads the table at `READS` offsets after
+    /// every unresolved hop once and reads the table no earlier than each of
+    /// the `READS` offsets after
     /// its solicitations, stopping once every hop resolves. One read serves
     /// every hop: hops all resolved at the first read take one read, and hops
-    /// resolved at the first read after the solicitations take two.
+    /// resolved at the first read after the solicitations take two. A read
+    /// is two listings and a lookup (`read_neighbors`): the proxy entries, a
+    /// settled listing run of two runs of `ip` at the least, the ordinary
+    /// entries, one run, and the kernel's answer for the proxy entry of each
+    /// hop, one run for all of them. A hop has its MAC only where the lookup
+    /// of the read that gave it, and of every read behind that one, found no
+    /// proxy entry of the hop.
     ///
     /// Flushing an entry and soliciting change the ENI's neighbor state. A
     /// bind refused before its record writes no driver attribute but can
@@ -1987,8 +2483,14 @@ impl Host {
     /// `Unverifiable("neighbors")` when the calling thread's network
     /// namespace is not the process's or cannot be shown to be, which is
     /// checked once ahead of the first listing, when a listing cannot be
-    /// read, when its
-    /// output or one entry of either listing, of any address, stands
+    /// read, as a proxy listing of which no two runs in a row print the
+    /// same array cannot, when a read's lookups end in anything but the
+    /// kernel's not-found of each hop or the entry of the first hop with
+    /// one, a not-found of the second run for one hop among those ends,
+    /// when the device's interface index cannot be read or changes across
+    /// a read, when the host's count of uevents moves across a read's two
+    /// index readings or reads as no number, when a
+    /// listing's output or one entry of either listing, of any address, stands
     /// outside the closed form that `bind/listing.rs` states, as an entry
     /// whose `dst` is no IPv4 address does, or
     /// when the device's name is one `batch`
@@ -2012,7 +2514,7 @@ impl Host {
             }
         }
         let unresolved = |hops: &[Hop]| hops.iter().any(|hop| hop.mac.is_none());
-        read_neighbors(kernel, &eni.netdev, &mut hops, kernel.now())?;
+        read_neighbors(self, kernel, eni, &mut hops, kernel.now())?;
         let stale: Vec<String> = hops
             .iter()
             .filter(|hop| hop.stale)
@@ -2040,7 +2542,7 @@ impl Host {
             }
             let solicited = kernel.now();
             for after in READS {
-                read_neighbors(kernel, &eni.netdev, &mut hops, solicited + after)?;
+                read_neighbors(self, kernel, eni, &mut hops, solicited + after)?;
                 if !unresolved(&hops) {
                     break;
                 }
@@ -2061,22 +2563,93 @@ impl Host {
 }
 
 /// Reads every proxy entry of the network namespace, then every neighbor
-/// entry on `netdev` in
-/// any state (`nud all`), no earlier than `at`, and updates each unresolved
-/// hop of `hops` from its ordinary entries. Both listings come from one
-/// `ip IP_NEIGHBORS` as JSON and are read as members, in the closed form
-/// of [`listing`]: a name that holds a space or spells a word of the tool
-/// is one string of one member. `ip` lists proxy entries only for
-/// `neigh show proxy`, so that listing
-/// runs first in the same batch: a hop with a proxy entry refuses before an
+/// entry on the device of `eni` in any state (`nud all`), then asks the
+/// kernel for the proxy entry of each hop of `hops`, and updates each
+/// unresolved hop from its ordinary entries. Each listing comes from an
+/// `ip IP_NEIGHBORS` of its own as JSON and is read as members, in the
+/// closed form of [`listing`]: a name that holds a space or spells a word
+/// of the tool is one string of one member. `ip` lists proxy entries only
+/// for `neigh show proxy`, and that listing is read first, as a settled
+/// listing run ([`Kernel::start_settled_listing`]) that the read starts
+/// and feeds no earlier than `at`: the read waits for that instant ahead
+/// of the listing's start, so the listing's runs, which share the first
+/// run's deadline, keep the whole of it, and a wait that ends ahead of
+/// the instant refuses the read with no listing started. The kernel
+/// answers a proxy
+/// listing in several replies once it passes one reply's size, resumes
+/// within a bucket by a count of the entries it has passed and flags no
+/// such listing as interrupted, so an entry that leaves a bucket between
+/// two replies keeps a later one, which stood throughout, out of the
+/// listing. The listing is one array, which a settled listing run
+/// compares by its entries (`compared` in `host.rs`), so the read takes it
+/// only where two runs in a row print the same entries in the same order
+/// and hold each entry a run before them printed, at whatever place. Two
+/// runs that agree and lack a proxy entry of the namespace, of whatever
+/// device, that a run of the read before them printed do not settle the
+/// read, which refuses where no two later runs agree and hold that entry
+/// inside the bound; an entry
+/// that an earlier run lacked and those two print is read with them, and
+/// two runs that each lost the same entry agree. Proxy entries that leave
+/// in another network namespace can make two runs lose the same entry
+/// with no trace in either: the kernel counts the entries of every
+/// namespace of a bucket toward the index it resumes a listing by and
+/// prints those of the caller's namespace alone. So the listing shows
+/// entries that stand and shows none absent. That a hop has no proxy
+/// entry the kernel says itself, asked for the hop's one entry by its
+/// address and the device ([`without_proxy`]): behind both listings, and
+/// so no earlier than `at`, and ahead of the first MAC the read takes, the
+/// read asks for every hop, those an earlier read resolved among them, and
+/// refuses where the answer for one of them is anything else. A lookup
+/// that finds no entry takes back none that the listing printed. The
+/// ordinary listing is a plain listing run right behind the proxy listing
+/// ([`Kernel::list_at`], whose instant `at` has passed by then): no wait
+/// stands between the two listings and the lookup, which are still no one
+/// snapshot of the two tables. An ordinary entry changes its state while its hop resolves, so two
+/// runs of that listing need not agree, and an entry it leaves out leaves
+/// its hop unresolved. A hop with a proxy entry refuses before an
 /// ordinary entry could resolve it, and a proxy entry that a later read of
-/// the same resolution lists refuses a hop an earlier read resolved. A
-/// proxy entry added behind the resolution's last read is not seen. The
+/// the same resolution lists or finds refuses a hop an earlier read
+/// resolved. A lookup's not-found tells of the kernel's one walk for it
+/// ([`without_proxy`]): of one instant where the walk holds the table's
+/// lock, and elsewhere that no entry the lookup matches stood through the
+/// walk. A proxy entry added behind a read's lookup is not seen by that
+/// read, and one added behind the resolution's last lookup by none. The
 /// proxy listing is asked by no device: the kernel holds a proxy entry of
 /// no device for every device, and a listing asked by a device leaves it
-/// out. A proxy entry refuses its hop where it names `netdev` or no
-/// device, and one that names another device is held to its row and
-/// passed over. A hop
+/// out. A proxy entry refuses its hop where it names the ENI's device or
+/// no device, and one that names another device is held to its row and
+/// passed over.
+///
+/// The ordinary listing and the lookup name the ENI by its device's name.
+/// The read takes the interface index of the device of that name, on the
+/// ENI's PCI function ([`Host::netdev_index_on`]), ahead of the ordinary
+/// listing and again behind the lookup, and refuses where one of the two
+/// gives none, as for a name the device holds as an alternative name
+/// alone, or where they differ. A name stands for one device at a time,
+/// and one that left the ENI's device and came back between two equal
+/// readings was renamed twice. The kernel sends a uevent for a rename
+/// before another rename starts, and `sys/kernel/uevent_seqnum` counts
+/// every uevent sent on the host: the read takes that counter ahead of
+/// the first index reading and behind the second, and refuses where it
+/// moved or reads as no number. Between two equal readings under one
+/// count both programs therefore asked for the ENI's device, and an entry
+/// the lookup found refuses for its hop only behind them. The counter
+/// counts the uevents of every device, so a device event elsewhere on the
+/// host inside those readings refuses the read as well; the read is not
+/// made again.
+///
+/// Each program of a read has the tool runner's 30 seconds (`LIMITS` in
+/// `tool.rs`) from its own start: the proxy listing's runs together, the
+/// ordinary listing, the lookup, and the second lookup of one hop on the
+/// way to a refusal. The runs of a read that takes a MAC therefore have
+/// 90 seconds together, and those of one that refuses 120 seconds and the
+/// 5 seconds that a run it stops is awaited. The read's wait, the start
+/// of each run, the last pass of each run's capture (`capture` in
+/// `tool.rs`), the readings of the device's index and of the count of
+/// uevents, and the reading of the listings stand outside those sums: no
+/// deadline holds the read as a whole.
+///
+/// A hop
 /// absent from both listings stays
 /// unresolved, as does one whose
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
@@ -2089,42 +2662,78 @@ impl Host {
 /// two that resolve and the five that do not, with a `lladdr` that is no
 /// MAC, `REACHABLE` or `PERMANENT` with no `lladdr`, or resolved to a MAC
 /// that names no one station. The
-/// whole output is held to the form ahead of any entry's judgment: an
-/// unreadable listing, one `ip` flags as
-/// interrupted among them (the read is a listing run, [`Kernel::list_at`]),
+/// output of both listings is held to the form ahead of any entry's
+/// judgment: an unreadable listing, as one that `ip` flags as interrupted
+/// is, since each is a listing run, and as a proxy listing is whose runs
+/// settled on no array, lookups that end in anything but the not-found
+/// of each hop or the entry of the first hop with one, a not-found of the
+/// second run among those ends, a device that gives no index or two, a
+/// count of uevents that moved across the two or reads as no number,
 /// an output outside the form, an entry outside its row, an entry of the
 /// proxy listing without the member `proxy`, an address that two entries
 /// of one listing hold, or a `netdev`
 /// that `batch` cannot pass as one word
 /// returns `Unverifiable("neighbors")`.
 fn read_neighbors(
+    host: &Host,
     kernel: &dyn Kernel,
-    netdev: &str,
+    eni: &Eni,
     hops: &mut [Hop],
     at: Instant,
 ) -> Result<(), EniError> {
     let unreadable = || EniError::Unverifiable("neighbors");
-    let proxies = ["neigh", "show", "proxy"];
-    let entries = ["neigh", "show", "dev", netdev, "nud", "all"];
-    let show = batch([&proxies[..], &entries[..]].map(|command| command.iter().copied()))
-        .ok_or_else(unreadable)?;
-    let output = kernel
-        .list_at("ip", &IP_NEIGHBORS, &show, at)
+    let netdev = eni.netdev.as_str();
+    let proxies = batch([["neigh", "show", "proxy"]]).ok_or_else(unreadable)?;
+    let entries = batch([["neigh", "show", "dev", netdev, "nud", "all"]]).ok_or_else(unreadable)?;
+    // The proxy listing's runs share the deadline of its first run, counted from that run's start,
+    // so the wait for the read's instant ends ahead of the start.
+    let wait = at.saturating_duration_since(kernel.now());
+    if !wait.is_zero() {
+        kernel.settle(wait);
+        if kernel.now() < at {
+            return Err(unreadable());
+        }
+    }
+    let proxies = (kernel.start_settled_listing("ip", &IP_NEIGHBORS, None))
+        .and_then(|ip| ip.feed(&proxies).finish())
         .map_err(|_| unreadable())?;
-    let [proxies, entries] = listing::arrays(&output).map_err(|_| unreadable())?;
+    // The ordinary listing and the lookup name the device. A rename sends its uevent before
+    // another rename starts, so a name that gives the ENI's index on both sides of them, under a
+    // count of uevents that stood from ahead of the first reading to behind the second, named the
+    // ENI's device throughout.
+    let counter = host.sys.join("kernel/uevent_seqnum");
+    let sequence = || (host.kernel_text(&counter)).and_then(|text| text.parse::<u64>().ok());
+    let index = || host.netdev_index_on(netdev, &eni.bdf);
+    let before = sequence().ok_or_else(unreadable)?;
+    let device = index().ok_or_else(unreadable)?;
+    let entries = kernel
+        .list_at("ip", &IP_NEIGHBORS, &entries, at)
+        .map_err(|_| unreadable())?;
+    let [proxies] = listing::arrays(&proxies).map_err(|_| unreadable())?;
+    let [entries] = listing::arrays(&entries).map_err(|_| unreadable())?;
     let proxies = listing::proxies(&proxies).map_err(|_| unreadable())?;
     let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
-    // A proxy entry of no device answers on every device, and one of another device on none of
-    // this one's addresses.
-    let answers = |entry: &&listing::Neighbor<'_>| entry.device.is_none_or(|named| named == netdev);
-    for entry in proxies.iter().filter(answers).chain(&entries) {
+    // A proxy entry refuses its hop whether or not an earlier read of the same resolution gave the
+    // hop its MAC: one the listing shows here, and one the kernel finds for the hop below.
+    let asked: Vec<Ipv4Addr> = hops.iter().map(|hop| hop.address).collect();
+    let refuses = |entry: &&listing::Neighbor<'_>| {
+        answers_on(entry, netdev) && asked.contains(&entry.address)
+    };
+    if let Some(entry) = proxies.iter().find(refuses) {
+        return Err(EniError::Neighbor(entry.address));
+    }
+    // An entry the lookup found is the ENI's only where the name was: its refusal waits for that.
+    let looked = without_proxy(kernel, netdev, &asked);
+    if index() != Some(device) || sequence() != Some(before) {
+        return Err(unreadable());
+    }
+    looked?;
+    for entry in &entries {
         let address = entry.address;
         let Some(hop) = hops.iter_mut().find(|hop| hop.address == address) else {
             continue;
         };
         let refused = || EniError::Neighbor(address);
-        // A proxy entry refuses its hop whether or not an earlier entry, or an earlier read of
-        // the same resolution, gave the hop its MAC.
         if entry.proxy {
             return Err(refused());
         }
@@ -2150,6 +2759,125 @@ fn read_neighbors(
         }
     }
     Ok(())
+}
+
+/// Whether a lookup of the proxy table for the device `netdev` matches
+/// `entry`, a proxy entry: an entry of no device matches for every device
+/// of its network namespace, and one of another device for none of this
+/// one's addresses. A match is the table's alone: whether the host
+/// replies to ARP for the address rests on its routes and forwarding too.
+fn answers_on(entry: &listing::Neighbor<'_>, netdev: &str) -> bool {
+    entry.device.is_none_or(|named| named == netdev)
+}
+
+/// Asks the kernel for the proxy entry of each of `hops` that a lookup
+/// for the device `netdev` matches, and returns `Ok` only where it
+/// answered for every one that it found none. One run of `ip IP_LOOKUPS`
+/// makes one request for each hop, by the hop's address and the device
+/// (`RTM_GETNEIGH` with `NTF_PROXY`, no dump), which the kernel answers
+/// from one walk of the address's bucket, with no reply to resume: with
+/// the entry of the device or of none, and with `ENOENT` where the walk
+/// met neither, so an entry of another device alone reads as not found.
+/// Through Linux 6.16 the walk holds the table's lock, and a not-found is
+/// the table's at one instant. At 6.18 the walk stands under RCU, with no
+/// lock against a writer: it meets each entry that stands through it, and
+/// where one entry the lookup matches takes the place of another during
+/// it, as an entry of no device that of the device's own, it can meet
+/// neither. A not-found says there that no such entry stood through the
+/// walk. No answer excludes a later entry.
+///
+/// Each command names the device, and `ip` resolves the name for each: it
+/// reuses the index that its first link request cached, and resolves the
+/// name again where that request gave it none. A run alone therefore
+/// holds its hops to no one device: the index readings of
+/// [`read_neighbors`] and its count of uevents do.
+///
+/// A hop is shown absent by its own two lines on the run's standard error
+/// alone, [`NO_PROXY_ENTRY`] and the tool's line for the hop's command,
+/// and that text holds those lines, in the hops' order, and nothing else.
+/// It is the text of the `Other` error that a [`Kernel`] hands on for a
+/// listing run's nonzero exit: a kernel that hands on another text there,
+/// or captures none, shows no hop absent, and the read refuses. A run
+/// that was stopped, or whose standard error holds any other text,
+/// refuses with no second run.
+/// The first hop that is not shown absent refuses, for its entry where a
+/// run printed it. A run whose every command succeeded printed one array
+/// for each hop, in the hops' order, and is read as it stands: each array
+/// holds its hop's one entry, and the read refuses for the first hop. A
+/// run in which one command failed hands out no output, so its first hop
+/// not shown absent is asked once more alone; that second run admits
+/// nothing, and a not-found in it refuses as every other answer does.
+///
+/// Each run stays inside the tool runner's bounds (`LIMITS` in
+/// `tool.rs`): 30 seconds from its start and 1 MiB of each stream. A hop
+/// shown absent takes 63 bytes or fewer, up to the 99,999th, so a run
+/// answers for at least 16,644 hops, more than one run of the ordinary
+/// listing has room for the entries of ([`IP_NEIGHBORS`]). A read of more
+/// hops than a run answers for refuses.
+///
+/// # Errors
+///
+/// `Neighbor` for the first hop with an entry, where the kernel printed
+/// that one entry; `Unverifiable("neighbors")` for every other end: a run
+/// that fails to start or passes a bound, another text on its standard
+/// error, such as that of a device the host lacks, of a refused or of an
+/// unknown request, an output outside the form, an entry of another
+/// address or of another device, and a second run that does not print
+/// the entry it asks for, a not-found among its ends.
+pub(super) fn without_proxy(
+    kernel: &dyn Kernel,
+    netdev: &str,
+    hops: &[Ipv4Addr],
+) -> Result<(), EniError> {
+    let unreadable = || EniError::Unverifiable("neighbors");
+    let asked: Vec<String> = hops.iter().map(Ipv4Addr::to_string).collect();
+    let ask = |asked: &[String]| {
+        let lookup = |hop| ["neigh", "get", "proxy", hop, "dev", netdev];
+        let input = batch(asked.iter().map(|hop| lookup(hop.as_str())));
+        let input = input.ok_or(io::ErrorKind::InvalidInput)?;
+        kernel.list("ip", &IP_LOOKUPS, &input)
+    };
+    let answer = ask(&asked);
+    let told = match &answer {
+        Ok(_) => String::new(),
+        // The runner answers a listing run that ended with a failure, behind an input it wrote
+        // whole, with the run's standard error read to its end.
+        Err(error) if error.kind() == io::ErrorKind::Other => error.to_string(),
+        Err(_) => return Err(unreadable()),
+    };
+    let (mut rest, mut unshown) = (told.as_str(), None);
+    for at in 0..asked.len() {
+        let absent = format!("{NO_PROXY_ENTRY}\nCommand failed -:{}\n", at + 1);
+        match rest.strip_prefix(&absent) {
+            Some(behind) => rest = behind,
+            None => unshown = unshown.or(Some(at)),
+        }
+    }
+    if !rest.is_empty() {
+        return Err(unreadable());
+    }
+    let Some(at) = unshown else {
+        return Ok(());
+    };
+    // A run whose every command succeeded printed one array a hop. One in which a command failed
+    // hands out no output, and its first hop not shown absent is asked once more alone.
+    let (printed, found) = match answer {
+        Ok(printed) => (printed, hops),
+        Err(_) => {
+            let again = ask(&asked[at..=at]).map_err(|_| unreadable())?;
+            (again, &hops[at..=at])
+        }
+    };
+    let arrays = listing::arrays_of(&printed, found.len()).map_err(|_| unreadable())?;
+    for (hop, entries) in found.iter().zip(&arrays) {
+        let entries = listing::proxies(entries).map_err(|_| unreadable())?;
+        let own =
+            |entry: &listing::Neighbor<'_>| entry.address == *hop && answers_on(entry, netdev);
+        if !matches!(&entries[..], [entry] if own(entry)) {
+            return Err(unreadable());
+        }
+    }
+    Err(EniError::Neighbor(hops[at]))
 }
 
 /// The lines of `text`, each up to a newline or the text's end, from one
@@ -2260,7 +2988,7 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
 /// leads a rule, `32765:`. A
 /// route's first word is its destination, which for an IPv6 host route
 /// such as `2001:db8::` also ends in a colon.
-fn priority(word: &str) -> bool {
+pub(super) fn priority(word: &str) -> bool {
     (word.strip_suffix(':')).is_some_and(|number| number.parse::<u32>().is_ok())
 }
 
@@ -2291,9 +3019,12 @@ fn spaced(line: &str) -> bool {
 /// with the kernel's protocol under a gateway, next hops or another
 /// metric fails the check, because the kernel regenerates only its own
 /// entries when the device returns. The check also fails if an IPv6 rule
-/// names the device ([`names6`]). The check returns whether a route of
+/// names the device ([`selects`]) or is attached to a name that no link
+/// of the listing holds ([`unheld`]). The check returns whether a route of
 /// the listing stands in another table than main, which shows the listing
-/// to be of every table.
+/// to be of every table, and how many routes of the device the listing
+/// holds of each of the kernel's three entries, by the entry's place in
+/// [`kernel_entry6`].
 ///
 /// # Errors
 ///
@@ -2304,17 +3035,19 @@ fn spaced(line: &str) -> bool {
 /// members; `"routes"` for any other route outside its row, a `table`
 /// that is no number in a string, a string `encap` and a device's name
 /// that no link or two links carry among them, for a multipath route with a
-/// next hop on the device, for a route that names no device and for a
+/// next hop on the device, for a route that names neither a device nor
+/// a next hop and for a
 /// route of the device that is none of the kernel's own entries; and
-/// `"rules"` for a rule outside its row and for one that names the device
-/// or its link-local address.
+/// `"rules"` for a rule outside its row, for one that names the device
+/// or its link-local address, and for one that is attached to a name no
+/// link of the listing holds.
 fn ipv6_state(
     output: &str,
     index: u32,
     netdev: &str,
     altnames: &[String],
     link_local: Option<Ipv6Addr>,
-) -> Result<bool, EniError> {
+) -> Result<(bool, [usize; 3]), EniError> {
     let [links, routes, rules] =
         listing::arrays(output).map_err(|_| EniError::Unverifiable("ip"))?;
     let links = listing::links(&links).map_err(|_| EniError::Unverifiable("ip"))?;
@@ -2327,37 +3060,147 @@ fn ipv6_state(
         _ => EniError::Unverifiable("routes"),
     })?;
     let rules = listing::rules(&rules).map_err(|_| EniError::Unverifiable("rules"))?;
-    let mut witnessed = false;
+    let (mut witnessed, mut admitted) = (false, [0; 3]);
     for route in &routes {
         witnessed |= route.table != listing::MAIN;
         // The bind removes a multipath route whole with one next hop on the device, and a route
         // that names no device may be the device's: release replays no IPv6 route, the device's
         // own beside the kernel's entries among them.
-        if route.hops.contains(&index)
-            || (route.device.is_none() && route.hops.is_empty())
-            || (route.device == Some(index) && !kernel_entry6(route, link_local))
-        {
+        if route.hops.contains(&index) || (route.device.is_none() && route.hops.is_empty()) {
             return Err(EniError::Unverifiable("routes"));
         }
+        if route.device == Some(index) {
+            let entry = kernel_entry6(route, link_local).ok_or(EniError::Unverifiable("routes"))?;
+            admitted[entry] += 1;
+        }
     }
-    if (rules.iter()).any(|rule| names6(rule, netdev, altnames, Some(own), link_local)) {
+    if (rules.iter())
+        .any(|rule| selects(rule, netdev, altnames, Some(own), link_local) || unheld(rule, &links))
+    {
         return Err(EniError::Unverifiable("rules"));
     }
-    Ok(witnessed)
+    Ok((witnessed, admitted))
 }
 
-/// Whether `rule` selects by the device `netdev`, by one of its
+/// Checks the output of `ip IP_RULES4`, the host's links and its IPv4
+/// rules, for the device `netdev` at the interface index `index`, whose
+/// alternative names are `altnames`, as its address listing gives them.
+/// The output is held to the closed form, and each link and rule to its
+/// row, ahead of any judgment. The check fails if a rule selects the
+/// device by a name held whole ([`selects`]), which the printed line of
+/// the rule shows as words alone, or is attached to a name that no link
+/// of the listing holds ([`unheld`]), which the printed line does not
+/// show. An IPv4 rule is judged as an IPv6 rule of the IPv6 program's
+/// listing is, but for its addresses, which the words of its printed
+/// line are held against.
+///
+/// # Errors
+///
+/// `"ip"` for an output outside the form, for a link outside its row and
+/// for a link listing that holds no link at the device's index; and
+/// `"rules"` for a rule outside its row, for one that selects the device
+/// and for one that is attached to a name no link of the listing holds.
+fn ipv4_rules(output: &str, index: u32, netdev: &str, altnames: &[String]) -> Result<(), EniError> {
+    let [links, rules] = listing::arrays(output).map_err(|_| EniError::Unverifiable("ip"))?;
+    let links = listing::links(&links).map_err(|_| EniError::Unverifiable("ip"))?;
+    // By which names a rule selects the device rests on the link at the device's index, as for
+    // the IPv6 rules. A listing with no link there does not answer.
+    let own =
+        (links.iter().find(|link| link.index == index)).ok_or(EniError::Unverifiable("ip"))?;
+    let rules = listing::rules(&rules).map_err(|_| EniError::Unverifiable("rules"))?;
+    if (rules.iter())
+        .any(|rule| selects(rule, netdev, altnames, Some(own), None) || unheld(rule, &links))
+    {
+        return Err(EniError::Unverifiable("rules"));
+    }
+    Ok(())
+}
+
+/// Whether `line`, a printed IPv4 rule, shows `rule`, a rule of the JSON
+/// listing of the IPv4 rules, by what the tool prints in both forms. The
+/// line leads with the rule's priority. Behind the priority, and behind
+/// a `not`, it holds `from` with the rule's source and, where the rule
+/// holds a destination and only there, `to` with it; an address is
+/// compared ahead of its prefix length, which the JSON form gives in a
+/// member of its own. For each of `iif` and `oif` the line holds that
+/// word with the words of the rule's name directly behind it where the
+/// rule holds the member, and holds the word nowhere where it does not.
+///
+/// The match is one of words, and several rules can stand at one
+/// priority. What still collides: two rules at one priority with the
+/// same source, destination, `iif` and `oif`, which differ in a member
+/// the match does not read, as the table, or in a prefix length; and a
+/// name with white space, whose line holds the words of a shorter name
+/// and of what follows it. A class that lists one such rule as its line
+/// then lists the other by no members. Everywhere else the match errs to
+/// the other side: where the two forms print an address differently, or
+/// the word `iif` or `oif` stands in a line as a name, the line shows no
+/// rule that it should, its own among them, and the class lists that
+/// rule twice, by its line and by its members, and leaves none out.
+fn shows(line: &str, rule: &listing::Rule<'_>) -> bool {
+    let words: Vec<&str> = line.split_ascii_whitespace().collect();
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    let leads =
+        (first.strip_suffix(':')).is_some_and(|digits| digits.parse().ok() == Some(rule.priority));
+    let rest = rest.strip_prefix(&["not"]).unwrap_or(rest);
+    // An address of the line stands ahead of its prefix length.
+    fn address(word: &str) -> Option<&str> {
+        word.split('/').next()
+    }
+    let placed = match (rest, rule.destination) {
+        (["from", source, "to", destination, ..], Some(held)) => {
+            address(source) == Some(rule.source) && address(destination) == Some(held)
+        }
+        (["from", _, "to", ..], None) => false,
+        (["from", source, ..], None) => address(source) == Some(rule.source),
+        _ => false,
+    };
+    let selected = |selector: &str, name: Option<&str>| match name {
+        Some(name) => {
+            let name: Vec<&str> = name.split_ascii_whitespace().collect();
+            (words.windows(name.len() + 1))
+                .any(|window| window[0] == selector && window[1..] == name[..])
+        }
+        None => !words.contains(&selector),
+    };
+    leads && placed && selected("iif", rule.incoming) && selected("oif", rule.outgoing)
+}
+
+/// Whether `rule`, of either family, is attached to a device by a name
+/// that no device of `links` holds, the link listing of the rules' own
+/// process: its `iif`
+/// or its `oif` stands without the kernel's mark of a detached name and
+/// is no link's name or alternative name. The kernel resolves the name a
+/// rule selects by to a device's index and matches by that index from
+/// then on, and marks the name as detached where no device holds it. A
+/// rule made by an alternative name therefore still selects its device
+/// once that name is taken off, and the listing shows no device for it:
+/// the device may be the ENI, the bind would detach the rule, and no
+/// release attaches it again. A rule whose name another device holds by
+/// now is not such a rule, also where the kernel still has it attached
+/// to the ENI: no listing shows the index a rule is attached to.
+fn unheld(rule: &listing::Rule<'_>, links: &[listing::Link<'_>]) -> bool {
+    let lost = |name: Option<&str>, detached: bool| {
+        name.is_some_and(|name| !detached && !links.iter().any(|link| link.holds(name)))
+    };
+    lost(rule.incoming, rule.incoming_detached) || lost(rule.outgoing, rule.outgoing_detached)
+}
+
+/// Whether `rule`, of either family, selects by the device `netdev`, by one of its
 /// alternative names `altnames`, as the device's address listing gives
 /// them, or by a name that `link` holds, the link at the device's index
 /// in the link listing of the rules' own process; or holds the device's
-/// link-local address `link_local` as its source or its destination. The
+/// link-local address `link_local` as its source or its destination,
+/// which an IPv4 rule, read with no such address, does not. The
 /// kernel keeps the name a rule selects by as the rule was given it, and
 /// the tool prints it whole as the member `iif` or `oif`, so a name is
 /// compared whole. The two listings are two processes: a name the device
 /// gains between them stands in one alone, and a rule that selects by a
 /// name of either is the device's. A name the device gains behind both is
 /// in neither.
-fn names6(
+fn selects(
     rule: &listing::Rule<'_>,
     netdev: &str,
     altnames: &[String],
@@ -2378,8 +3221,9 @@ fn names6(
         || rule.destination.is_some_and(local)
 }
 
-/// Whether `route`, a route of the device in the IPv6 listing, reads as
-/// an entry the kernel keeps of its own for the device: the main table's
+/// Which entry the kernel keeps of its own for the device `route`, a
+/// route of the device in the IPv6 listing, reads as, by its place among
+/// the three, or `None` where it reads as none: the main table's
 /// `fe80::/64` at metric 256 and the local table's `local` entry of the
 /// device's one link-local address `link_local` at metric 0, and the
 /// local table's `multicast ff00::/8` at metric 256, which a device can
@@ -2389,7 +3233,7 @@ fn names6(
 /// members, `flags` among them: the tool prints that member on every
 /// route under `-details`. The check holds a route to the shape of an
 /// entry the kernel makes again; it does not show who wrote the route.
-fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> bool {
+fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> Option<usize> {
     const MEMBERS: [&str; 9] = [
         "type", "dst", "dev", "table", "protocol", "scope", "metric", "flags", "pref",
     ];
@@ -2402,15 +3246,15 @@ fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> bo
         && route.scope == 0
         && route.holds("pref", "medium")
         && flags;
-    own && match (route.kind, route.destination, route.table, route.metric) {
-        (UNICAST, "fe80::/64", listing::MAIN, Some(256)) => link_local.is_some(),
-        (LOCAL, address, LOCAL_TABLE, Some(0)) => address
-            .parse()
-            .ok()
-            .is_some_and(|address: Ipv6Addr| link_local == Some(address)),
-        (MULTICAST, "ff00::/8", LOCAL_TABLE, Some(256)) => true,
-        _ => false,
-    }
+    let entry = match (route.kind, route.destination, route.table, route.metric) {
+        (UNICAST, "fe80::/64", listing::MAIN, Some(256)) => link_local.map(|_| 0),
+        (LOCAL, address, LOCAL_TABLE, Some(0)) => (address.parse().ok())
+            .filter(|address: &Ipv6Addr| link_local == Some(*address))
+            .map(|_| 1),
+        (MULTICAST, "ff00::/8", LOCAL_TABLE, Some(256)) => Some(2),
+        _ => None,
+    };
+    entry.filter(|_| own)
 }
 
 /// What a capture takes from `output`, the JSON of the address listing of
@@ -2423,11 +3267,15 @@ fn kernel_entry6(route: &listing::Route<'_>, link_local: Option<Ipv6Addr>) -> bo
 /// `Unverifiable` with the word of an address outside its row; `"ip"` for
 /// a listing outside the closed form, of another device or with no
 /// `addr_info` array; and `"text"` for an alternative name that holds a
-/// line feed. `ip` prints the name a rule selects by as it stands in the
-/// rule's line, so a rule that selects by such a name prints over two
+/// line feed or no word. `ip` prints the name a rule selects by as it
+/// stands in the
+/// rule's line, so a rule that selects by a name with a line feed prints
+/// over two
 /// lines, and where an index leads the second, as behind the name of a line
 /// feed and `7:`, both read as rules' lines and no word of either is a
-/// word of the name: the rules would name no name of the device.
+/// word of the name: the rules would name no name of the device. A name of
+/// ASCII whitespace alone, or of no byte, gives [`rule_names`] no word, so
+/// a rule that selects by it would name no name of the device either.
 fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError> {
     let read = || {
         let [devices] = listing::arrays(output)?;
@@ -2437,14 +3285,24 @@ fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError>
         listing::Refusal::Address(word) => EniError::Unverifiable(word),
         _ => EniError::Unverifiable("ip"),
     })?;
-    if device.altnames.iter().any(|name| name.contains('\n')) {
+    let unprinted =
+        |name: &String| name.contains('\n') || name.split_ascii_whitespace().next().is_none();
+    if device.altnames.iter().any(unprinted) {
         return Err(EniError::Unverifiable("text"));
     }
     Ok(device)
 }
 
 /// The route types that name no device. `ip` lists a route of one by its
-/// type, and `ip -batch` from 6.10 on under every device as well.
+/// type. A listing by device can hold one: `ip` from 6.10 on passes a
+/// route with no device and no next hops through its own filter by
+/// device, and so prints each such route that the kernel sends it. A dump
+/// that is not strict, as under `-batch`, sends every route. The strict
+/// dump that `ip` asks for a command of its arguments, the form of each
+/// IPv4 listing here, is filtered by the kernel, which by its source
+/// (`fn_trie_dump_leaf`, Linux 5.14 to 6.12) sends no route of which no
+/// next hop uses the device. The capture passes such a route over
+/// wherever a listing holds it.
 const DEVICE_LESS: [&str; 6] = [
     "blackhole",
     "unreachable",
@@ -3493,7 +4351,7 @@ pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u
 ///   by their count, so a route of that destination removed between two
 ///   replies leaves a later one out of the listing. The read is therefore
 ///   a settled listing run ([`Kernel::start_settled_listing`]), as each
-///   of the two programs of a capture that list routes and rules is: `ip`
+///   of the three programs of a capture that list routes and rules is: `ip`
 ///   runs again until two runs in a row
 ///   agree and hold each line of the runs before them. No one change of
 ///   the table hides a route from both of those runs, and a route that
@@ -3507,12 +4365,11 @@ pub(crate) fn respells_tos(route: &str, named: &std::collections::BTreeMap<Vec<u
 ///   route of the destination removed between two replies of the first
 ///   run, and a main route of it removed between two replies of the
 ///   second, each make the kernel pass over the same later route, and the
-///   two outputs are equal. A route is also left out of every run on a
-///   host that nothing changes. An `ip -batch` listing is no strict one,
-///   so the kernel walks each route's cached exceptions inside it, and
-///   where a reply ends among them the kernel passes over each later
-///   route of that leaf, in each run alike. A recorded route under
-///   the key of a route left out in one of those ways is replaced, and the replace
+///   two outputs are equal. Each listing of the read is a strict one,
+///   asked by an `ip` that runs that one command and no batch, so the
+///   kernel walks no route's cached exceptions inside it, and such an
+///   omission takes a write to the table. A recorded route under
+///   the key of a route left out in that way is replaced, and the replace
 ///   writes over that route, or is refused where the recorded route stands
 ///   behind it.
 /// - A route of the device under a recorded key in other words than the
@@ -3898,3 +4755,7 @@ pub fn is_eni_id(text: &str) -> bool {
     text.strip_prefix("eni-")
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+
+#[cfg(test)]
+#[path = "eni_route_census_tests.rs"]
+mod route_census_tests;

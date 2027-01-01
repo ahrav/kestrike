@@ -59,7 +59,7 @@ pub(crate) const RESTART_ROUNDS: u64 = 6;
 pub(crate) const REPAIR_SETTLE_ROUNDS: u64 = 600;
 /// The rounds a loop incarnation runs before the settle phase starts.
 pub(crate) const AGE_ROUNDS: u64 = 2 * 3 * REPORT_ROUNDS;
-/// The ticks of zone host hold after which the exhausted-attach case's operator retires the lost hosts.
+/// The consecutive ticks of zone host hold that a retirement on that hold waits for (`Fleet::retire_lost`).
 pub(crate) const RETIRE_TICKS: u32 = 20;
 /// The report periods of the loops' silence window.
 pub(crate) const SILENT_PERIODS: u32 = 3;
@@ -570,6 +570,10 @@ impl<S: Store> Store for Counted<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl<S: Armed> Armed for Counted<S> {
@@ -953,6 +957,10 @@ impl Store for Crashing {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 impl Armed for Crashing {
@@ -1246,6 +1254,10 @@ impl<S: Store + Armed> Store for Parking<S> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// The flip the operator made across loop 0's `RecordAttach` step in [`Scenario::StandbyAcrossFlip`]: the shard, the
@@ -1294,10 +1306,11 @@ pub(crate) const SETTLE_FLOOR_US: u64 = 20 * ROUND_US;
 
 pub(crate) fn zone_config(zone: Zone, shards: usize, cap: usize) -> ZoneConfig {
     let held = bounds();
+    let window = held.report_period().max(held.report_deadline()) + held.report_deadline() + 1;
     let owner = OwnerBounds {
         registrant_max: held.registrant_max(),
         retry_max: held.retry_max(),
-        window: held.window(),
+        window,
         report_deadline: held.report_deadline(),
         report_period: held.report_period(),
         clock_error: 0,
@@ -2360,17 +2373,18 @@ impl Fleet<'_> {
         self.drop_loop(r);
     }
 
-    /// The operator retires the crashed hosts to end the zone host hold in the exhausted-attach case.
+    /// The operator retires lost hosts once: the host of `retires_down` in a zone outage or to end the zone host hold,
+    /// and in the exhausted-attach case every crashed host to end that hold.
     fn retire_lost(&mut self) {
         if !self.recon.retired.is_empty() {
             return;
         }
-        if let Some(host) = self.retires_down.filter(|_| self.outage.is_some()) {
+        let held = self.recon.held_ticks() >= RETIRE_TICKS;
+        if let Some(host) = self.retires_down.filter(|_| held || self.outage.is_some()) {
             self.recon.retired = vec![host];
             return;
         }
-        let exhausted = self.config.scenario == Scenario::AttachClosed;
-        if !exhausted || self.recon.held_ticks() < RETIRE_TICKS {
+        if !held || self.config.scenario != Scenario::AttachClosed {
             return;
         }
         let crashed = (self.hosts.iter()).filter(|host| host.up == super::hosts::Up::Down);
@@ -2898,6 +2912,7 @@ impl Fleet<'_> {
         }
         self.recon.cap_below_by(r, status);
         self.recon.held_by(r, status, round);
+        super::topology::log_tick(round, r, status);
         let (ended, gone) = {
             let mut effects = self.reconcilers[r].effects.borrow_mut();
             (

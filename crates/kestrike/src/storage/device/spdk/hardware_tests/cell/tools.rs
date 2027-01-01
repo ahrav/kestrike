@@ -920,9 +920,13 @@ pub(crate) fn taped(
     (rows, budget): ([u64; 3], u64),
     (clock, limit_us): Clock<'_>,
 ) -> Result<Tape, String> {
+    let tool = match inputs.composed {
+        true => "measure-composed",
+        false => "measure-tape",
+    };
     let seed = inputs.seed.to_string();
     let words: [&OsStr; 6] = [
-        "measure-tape".as_ref(),
+        tool.as_ref(),
         "tape".as_ref(),
         "--workload".as_ref(),
         inputs.workload.as_os_str(),
@@ -932,7 +936,7 @@ pub(crate) fn taped(
     let capture: Clock<'_> = (&mut *clock, limit_us);
     let (code, stage) = captured((inputs, tools), &words, (TAPE, budget), capture)?;
     if code != 0 {
-        return Err(format!("measure-tape exited {code}"));
+        return Err(format!("{tool} exited {code}"));
     }
     let tape = parsed(&stage, (rows, budget), (clock, limit_us))?;
     let header = &tape.header();

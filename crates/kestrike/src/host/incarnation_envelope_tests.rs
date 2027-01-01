@@ -96,7 +96,14 @@ fn capturing_at_once() -> Serving {
         ..config
     };
     Serving {
-        capture: Some((config, headroom, (1, pass.1, pass.2))),
+        capture: Some((
+            config,
+            headroom,
+            PassShape {
+                run_units: 1,
+                ..pass
+            },
+        )),
         ..linked()
     }
 }

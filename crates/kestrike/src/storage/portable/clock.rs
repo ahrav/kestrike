@@ -70,7 +70,7 @@ pub enum Untrusted {
     Suspended,
     /// Every attempt failed and no consistent snapshot was ever read.
     NoSnapshot,
-    /// The snapshot was written before the provider's first bracket: no writer update was observed since construction.
+    /// The snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock.
     NoWriterUpdate,
     /// Every suspend bracket was wider than the provider's validated limit, or a clock read failed.
     UnboundedBracket,

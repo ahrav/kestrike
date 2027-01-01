@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-an-owner-whose-standby-takes-the-shard-over",
+  "kind": "contract-change",
+  "changed": "One clause joins deploy-gate-admission-grading-and-halts: a restart and a transfer are refused OwnerNotServing at the admission, at the retry and at each delivery while the attach of the action's own shard's owner has ended or the shard's named standby nominates that owner for the takeover fence, and a nomination at another tenure than the record's refuses none. The gate read neither: the survey's row stays Protected, the standby's entry still waits and the owner's report still states its service until the detach lands, so the gate admitted and delivered a restart of an owner whose attach the plan had ended on the same tick. Such an owner does not come back, its row runs into the progress bound, and the wave or the rollback halts for a fault that is not the build's. The view states ShardFact::fencing by the plan's own reading, takes_over. The check reads the action's own shard alone, so a rollback still takes a host off a build beside its other shards. Cases of failover::zone_loop::tests::deploy: an_admitted_action_sends_no_request_once_its_owner_s_standby_nominates_the_owner and a_handoff_of_an_owner_that_its_standby_nominates_is_refused_owner_not_serving.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record holds what the gate refuses at an admission and at a delivery, to which the change adds one refusal."
+  }
+}

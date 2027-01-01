@@ -12,8 +12,10 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
-    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, posture_refused,
+    private_state_dir, quiet,
 };
+pub(crate) use super::binding::{asked_of, queue_granted as granted, queue_noted as queued};
 use super::cap::Capped;
 use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
@@ -25,7 +27,7 @@ use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
 use crate::failover::evidence::Pair;
 use crate::native::{
-    ArenaRegistration, DmaObserved, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
+    ArenaRegistration, DmaPolicy, EnvConfig, Environment, RegistrationError, Watchdog,
 };
 #[cfg(test)]
 use crate::storage::ControllerEvent;
@@ -34,8 +36,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
-    AttachFacts, AttachShape, BufferArena, Disk, EngineBudget, PoolKind, QueueGrant, QuiesceStatus,
-    ReadEvent, ReservationLimits, ServingAuthority, Storage, TickConfig, Volume,
+    BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
+    ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -176,53 +178,15 @@ pub(crate) fn admitted_device_dir<'d>(
 }
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
-    ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
+    ReservationLimits::new(2, 2, 10, 10)
+        .map_err(|error| Refused::because("limits", format!("{error:?}")))
 }
 
 pub(crate) fn queue_depth(depth: u16) -> u32 {
     CONFIG.queue_depth.max(u32::from(depth))
 }
 
-pub(crate) fn asked_of(depth: u16, pairs: Option<u32>) -> SpdkConfig {
-    SpdkConfig {
-        queue_depth: queue_depth(depth),
-        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
-        ..CONFIG
-    }
-}
-
-pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
-    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
-    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
-    asked_of(depth, pairs)
-}
-
 pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
-
-pub(crate) fn granted(facts: Option<&AttachFacts>) -> Option<(u32, QueueGrant)> {
-    let facts = facts?;
-    Some((
-        AttachShape::queue_pairs(facts.kind),
-        facts.identify.queue()?,
-    ))
-}
-
-pub(crate) fn queued(
-    mut io: serde_json::Value,
-    granted: Option<(u32, QueueGrant)>,
-) -> (serde_json::Value, bool) {
-    let Some((requested, queue)) = granted else {
-        io["queue"] = serde_json::Value::Null;
-        return (io, true);
-    };
-    io["queue"] = serde_json::json!({
-        "pairs_requested": requested,
-        "pairs": queue.pairs,
-        "entries": queue.entries,
-        "commands": queue.commands,
-    });
-    (io, queue.pairs < requested)
-}
 
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
@@ -238,7 +202,7 @@ pub(crate) fn io_shape(
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        "buffer_bytes": arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
     })
 }
 
@@ -356,11 +320,18 @@ pub(crate) fn unmarked<E>(
     read: impl FnOnce(&Path, &str) -> Result<(), String>,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> Result<(OwnerLock, E), Untenured> {
-    let refused = |refused: Refused| Untenured::refused(refused.code);
-    let (lock, nvme) = attachable(host, state, binding).map_err(refused)?;
+    let (lock, nvme) = attachable(host, state, binding).map_err(untenured)?;
     read(&super::binding::held_state(&lock), boot).map_err(Untenured::marked)?;
-    let env = start(&nvme).map_err(refused)?;
+    let env = start(&nvme).map_err(untenured)?;
     Ok((lock, env))
+}
+
+/// An [`Untenured`] holds a refusal's code alone, so `untenured` notes the refusal's reason, the text of its cause, on the error stream.
+pub(crate) fn untenured(refused: Refused) -> Untenured {
+    if let Some(reason) = &refused.reason {
+        noted(&refused.code, reason);
+    }
+    Untenured::refused(refused.code)
 }
 
 pub(crate) fn started(
@@ -369,24 +340,26 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// `pooled` holds `start`, an environment's start, behind the host's hugepage counts where `early` is set, which is custody on a host with no IOMMU behind the volume: the environment starts only where [`hugepages_pooled`] holds, and a count it refuses is the start's refusal by its line, with no environment and no mark written. Where `early` is clear it reads nothing and is `start`.
+/// The closure holds the binding claim through `start`. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
     start: impl FnOnce(&Recorded) -> Result<E, Refused>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
     move |nvme| {
+        let _claim = super::binding::claimed(host, nvme)?;
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
-            if let Some(roads) = DmaObserved::read(&host.0).movable {
-                return Err(Refused::new(format!("registration: Frames: {roads}")));
-            }
+        }
+        if let Some(refused) = posture_refused(host, early) {
+            return Err(Refused::new(refused));
         }
         start(nvme)
     }
 }
 
-pub(crate) fn initialized<E, F>(
+/// The closure refuses a failed `initialize` under the code `environment`, with the error's `Debug` text, which names the cause, as the reason.
+pub(crate) fn initialized<E, F: std::fmt::Debug>(
     cpus: Option<Cpus>,
     initialize: impl FnOnce(&EnvConfig<'_>) -> Result<E, F>,
 ) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
@@ -398,7 +371,7 @@ pub(crate) fn initialized<E, F>(
             hugepage_dir: Path::new(HUGEPAGES),
             allowed: &allowed,
         })
-        .map_err(|_| Refused::new("environment"))
+        .map_err(|error| Refused::because("environment", format!("{error:?}")))
     }
 }
 
@@ -428,7 +401,7 @@ pub(crate) fn attachable(
     binding: &Recorded,
 ) -> Result<(OwnerLock, Recorded), Refused> {
     let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
-    super::binding::state_held(Some(&lock), state).map_err(|_| Refused::new("lock"))?;
+    super::binding::state_held(Some(&lock), state).map_err(|why| Refused::because("lock", why))?;
     let (instance, boot) = host
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
@@ -747,6 +720,17 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.stopped()?;
         self.sessions.draw(opens)
     }
+
+    super::binding::head_form! {
+        fn product(
+            &mut self,
+            plan: &super::phases::Plan,
+            tape: &super::tape::Tape,
+            step: Option<&mut super::phases::Step>,
+        ) -> Option<super::phases::Ran> {
+            super::counted::ran(self, (plan, tape, step), &|name| std::env::var_os(name))
+        }
+    }
 }
 
 /// Ends the environment, then releases the arena.
@@ -874,6 +858,27 @@ impl<'a, 'l> Spdk<'a, 'l> {
         )
     }
 
+    /// `start_gated_by` starts a driver as [`Spdk::start_gated`] does, under the rig's `pair` and `Medium::Gate`, through the caller's `register` and `bind` steps.
+    #[cfg(test)]
+    pub(crate) fn start_gated_by(
+        &mut self,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'_>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by((self.pair, Medium::Gate), register, bind)
+    }
+
     pub(super) fn start_under(
         &mut self,
         authority: &ServingAuthority,
@@ -923,7 +928,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
-            .map_err(|_| Refused::new("registration"))?;
+            .map_err(|error| Refused::because("registration", format!("{error:?}")))?;
         let attached = attach_or_hold(&mut registration, |registration| {
             bind(&self.host, self.lock, registration, config, pair, limits)
         });
@@ -1078,7 +1083,10 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
         let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
-        let (io, short) = queued(io, granted(disk.attach_facts()));
+        let granted = granted(disk.attach_facts());
+        let part = granted.map(|(_, queue)| queue.part);
+        let (mut io, short) = queued(io, granted);
+        io["part_bytes"] = serde_json::json!(part);
         self.io = Some(io);
         if short {
             let _ = self.stop_driver(disk);

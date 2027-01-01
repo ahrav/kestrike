@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-serving-duties-a-fenced-conflict-behind-the-successor-s-write-is-the-fence-s",
+  "kind": "contract-change",
+  "changed": "One clause joins fleet-serving-duties-retry-an-unknown-store-result-in-place-and-withdraw-on-a-regressed-read: a Rerun(Withdrawn) whose cause is a Reservation Conflict and whose turn's shard record names a later tenure of another owner is an exit of the fence where the shard's version stored directly ahead of the one the turn read names the exiting tenure and that version's active volume holds the fence's mark behind the ended entry. The judge has read so since the fence's mark lands ahead of the takeover's write and the tenure can meet the conflict behind that write; the record asked the turn's shard record to name the tenure itself. Case: a_withdrawal_on_a_conflict_behind_the_successor_s_write_is_an_exit_of_the_fence.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-serving-duties-retry-an-unknown-store-result-in-place-and-withdraw-on-a-regressed-read",
+    "reason": "That record states which exits of a tenure the takeover fence scripts, to which the clause adds one order of the fence's own writes."
+  }
+}

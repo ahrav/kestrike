@@ -5,8 +5,9 @@
 //! as `Field`.
 //!
 //! Layout, [`LEN`] bytes, big-endian at fixed offsets: the protocol version `u16` at 0, the kind `u8` at 2 (1
-//! request, 2 reply), the reading `u8` at 3 (0 in a request; in a reply 1 ALIVE, 2 DEAD silent, 3 DEAD gray, 4
-//! UNKNOWN, 5 DEAD declared), the sender host `u64` at 4, the requester's boot nonce at 12, 16 bytes, then the request fields: the
+//! request, 2 reply, 3 ask, 4 answer), the reading `u8` at 3 (0 in a request and in an ask; in a reply 1 ALIVE, 2
+//! DEAD silent, 3 DEAD gray, 4 UNKNOWN, 5 DEAD declared), the sender host
+//! `u64` at 4, the requester's boot nonce at 12, 16 bytes, then the request fields: the
 //! suspect host `u64` at 28, its partition `u32` at 36, the observation generation `u64` at 40, the probe cycle
 //! `u64` at 48, the round `u32` at 56 and the issuing window close `u64` at 60. A 32-byte tag follows at 68.
 //!
@@ -28,6 +29,9 @@
 //!   sent request is the receiver's check.
 //! - ONE-ENCODING: [`decode`] accepts exactly the encodings [`encode`] writes, so a decoded message re-encodes to the
 //!   bytes it came from. Encoding and decoding allocate nothing.
+//! - KIND-BEFORE-SENDER: [`decode`] checks the kind before it reads the sender, so a codec that holds kinds 1 and 2
+//!   alone refuses an ask as `Kind`. An ask and its answer take kinds 3 and 4 under [`VERSION`], with the layout
+//!   and the tag input of a request and a reply.
 
 use sha2::block_api::compress256;
 use subtle::ConstantTimeEq;
@@ -62,6 +66,8 @@ const TAG_AT: usize = 68;
 
 const REQUEST: u8 = 1;
 const REPLY: u8 = 2;
+const ASK: u8 = 3;
+const ANSWER: u8 = 4;
 /// The readings of a reply in code order; code `i + 1` names `READINGS[i]`. A declared hold has a code of its own,
 /// so the observer's arbiter tells it from silence and from an observed stall.
 const READINGS: [Reading; 5] = [
@@ -112,7 +118,6 @@ pub struct Keyed {
     outer: [u32; 8],
 }
 
-/// A probe message: an observer's request, or a prober's reading of the suspect a request names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {
     Request(ProbeRequest),
@@ -120,6 +125,8 @@ pub enum Message {
         request: ProbeRequest,
         reading: Reading,
     },
+    Ask(ProbeRequest),
+    Answer(ProbeRequest),
 }
 
 /// The first check that refused a probe message, or the receiving agent's refusal of a decoded one.
@@ -140,7 +147,7 @@ pub enum ProbeError {
 
 fn reading_code(message: &Message) -> u8 {
     match message {
-        Message::Request(_) => 0,
+        Message::Request(_) | Message::Ask(_) | Message::Answer(_) => 0,
         Message::Reply { reading, .. } => {
             let at = READINGS.iter().position(|r| r == reading);
             at.map_or(0, |at| at as u8 + 1)
@@ -202,6 +209,8 @@ pub fn seal(
     let (kind, request) = match message {
         Message::Request(request) => (REQUEST, request),
         Message::Reply { request, .. } => (REPLY, request),
+        Message::Ask(request) => (ASK, request),
+        Message::Answer(request) => (ANSWER, request),
     };
     let mut out = [0; LEN];
     put(&mut out, 0, &VERSION.to_be_bytes());
@@ -230,7 +239,8 @@ pub fn seal(
 /// # Errors
 ///
 /// [`decode`] returns the first error in check order: `Length` requires exactly [`LEN`] bytes, `Version` requires
-/// [`VERSION`], `Kind` a request or reply, `Sender` a nonzero sender with a key, then `Tag`, then `Field`.
+/// [`VERSION`], `Kind` a request, a reply, an ask or an answer, `Sender` a nonzero sender with a key, then `Tag`,
+/// then `Field`.
 pub fn decode(
     bytes: &[u8],
     receiver: Host,
@@ -256,7 +266,7 @@ pub fn open(
         return Err(ProbeError::Version);
     }
     let kind = bytes[KIND_AT];
-    if kind != REQUEST && kind != REPLY {
+    if !(REQUEST..=ANSWER).contains(&kind) {
         return Err(ProbeError::Kind);
     }
     let sender = Host::new(u64_at(bytes, SENDER_AT)).ok_or(ProbeError::Sender)?;
@@ -275,6 +285,8 @@ pub fn open(
     };
     let message = match (kind, body[READING_AT]) {
         (REQUEST, 0) => Message::Request(request),
+        (ASK, 0) => Message::Ask(request),
+        (ANSWER, 0) => Message::Answer(request),
         (REPLY, code) => Message::Reply {
             request,
             reading: *(code.checked_sub(1))

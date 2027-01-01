@@ -9,10 +9,7 @@
 //!
 //! Bounds: two peers, one wire slot each, a request table of two slots with a
 //! peer share of two, and [`STEPS`] steps, so the proof runs at an unwinding
-//! of `STEPS + 1`. Each step is a symbolic choice of admission, settlement,
-//! drain and unbind, release, row retention or a routed frame, by a symbolic
-//! peer, with a symbolic generation in `0..=GENERATION_LIMIT`, a symbolic
-//! operation and a symbolic choice among the handles admitted so far. A
+//! of `STEPS + 1`. A
 //! final symbolic frame is then looked up and routed. Session retirement and
 //! the client board are outside the proof.
 
@@ -128,6 +125,14 @@ mod verification {
                 }
                 4 => {
                     names.route(peer, wire, operation());
+                }
+                5 => {
+                    names.supersede(peer, wire);
+                }
+                6 => {
+                    if names.begin_drain(handle) {
+                        names.give_up(peer, 0, handle);
+                    }
                 }
                 _ => {
                     names.retain(peer, 0, handle, row(peer, wire));

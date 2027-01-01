@@ -114,6 +114,10 @@ impl PlaceLists {
         (start_unit / REGION_UNITS) as usize
     }
 
+    pub(super) fn regions(&self) -> usize {
+        self.regions
+    }
+
     pub(super) fn link(&self, slot: usize, start_unit: u64) {
         if slot < self.built.load(Ordering::Relaxed)
             && let Some(lists) = self.lists.get()

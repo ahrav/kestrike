@@ -204,6 +204,9 @@ pub fn host(uname: &str, cpu: &str) -> Host {
     }
 }
 
+/// `published` reads a recorded `artifact.json` as the tool writes it: with the host's members of the
+/// tool, with the last name of each path, and, where the record is a release run's, with the LTO setting
+/// beside the unit count.
 pub fn published(text: &str) -> String {
     static HOST: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?m)^( *)"cpu": (".*"),\n *"uname": "\S+ \S+ (\S+) .* (\S+) \S+"$"#)
@@ -216,9 +219,18 @@ pub fn published(text: &str) -> String {
     static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"("command": ?\[\s*")(?:[^"\n]*/)?([^"/\n]+")"#).expect("the pattern compiles")
     });
+    static UNITS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?m)^( *)("CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16")"#)
+            .expect("the pattern compiles")
+    });
+    let text = if text.contains("\n  \"release\": true,") {
+        UNITS.replace(text, "$1$2,\n$1\"CARGO_PROFILE_RELEASE_LTO\": \"false\"")
+    } else {
+        text.into()
+    };
     let host =
         "$1\"architecture\": \"$4\",\n$1\"cpu\": $2,\n$1\"kernel\": \"$3\",\n$1\"processors\": 4";
-    let text = HOST.replace_all(text, host);
+    let text = HOST.replace_all(&text, host);
     let text = NAMED.replace_all(&text, "$1$2");
     COMMAND.replace_all(&text, "$1$2").into_owned()
 }

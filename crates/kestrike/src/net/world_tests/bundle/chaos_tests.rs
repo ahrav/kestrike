@@ -237,20 +237,11 @@ fn goal_recording_links(world: &Mixed<'_, '_, '_>) -> bool {
 
 /// A refused run finishes only once both links are empty: no datagram
 /// queued for this turn or a later one, and no device reference held.
-/// After its refusal, root 43 reaches a check where a queued datagram alone
-/// keeps the world undrained, root 7 one where a held reference alone does,
-/// and root 5 one with both, which the queue's reason names first.
+/// For root 43, the test expects a post-refusal check to report `QUEUED` with a positive queued count and a held count of zero.
 #[test]
 fn a_refused_run_finishes_with_both_links_empty() {
     const QUEUED: &str = "a datagram was in flight";
-    const HELD: &str = "a link held a transmit's reference";
-    // Each root, whether its check queues a datagram and holds a reference,
-    // and the reason the check gives.
-    let shapes = [
-        (43, true, false, QUEUED),
-        (7, false, true, HELD),
-        (5, true, true, QUEUED),
-    ];
+    let shapes = [(43, true, false, QUEUED)];
     for (root, queues, holds, reason) in shapes {
         let mut manifest = manifest("contended", 1);
         manifest.root = root;

@@ -71,6 +71,10 @@ impl<S: Store> Store for Scripted<S> {
     fn instance(&self) -> Instance {
         self.0.instance()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 impl<L: WatermarkLog> WatermarkLog for Scripted<L> {

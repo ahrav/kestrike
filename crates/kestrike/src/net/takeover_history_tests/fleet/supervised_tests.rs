@@ -1346,6 +1346,171 @@ fn a_handed_over_final_status_reaches_the_agent_behind_a_start_that_publishes_no
     );
 }
 
+/// A final status that an incarnation published itself reaches the host's agent where the process's next child
+/// publishes nothing over it, on a seeded fleet. An incarnation of H0's process for s1 publishes its held final
+/// status to the volume's cell through its own link, as a bring-up that ends short of `Live` does at its
+/// settlement, and the process ends there ([`Fleet::note_waited`]). The host next runs the process with a start
+/// that announces nothing: a wait's child takes its start from the core through [`Fleet::run_or_start`] and runs
+/// no `begin`, so no publication of its own replaces the status in the volume's cell, and the start leaves it
+/// there as it leaves a handed-over one. The agent's turn builds no status of the volume and takes that status,
+/// the one status of the volume, under the ended run, and the cell is empty behind the take. A start that
+/// emptied the cell of a status no hand-over published would hand the agent none.
+#[test]
+fn a_final_status_a_run_published_itself_reaches_the_agent_behind_a_start_that_publishes_nothing() {
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let placement = fleet.cells[KILLED].placement;
+    let (_, first, _, wire) = fleet.start(0, KILLED);
+    let last = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(placement.shard, placement.volume, first, Phase::Held)
+    };
+    assert!(wire.link.status.publish(last), "the cell takes the status");
+    drop(wire);
+    let target = crate::failover::retire::Target::of(&fleet.record_now(KILLED));
+    fleet.note_waited(0, KILLED, &Exit::Held { recovery: target });
+    let next = fleet.run_or_start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert_eq!(
+        taken(&mut fleet, 0, placement.volume),
+        [(first, Phase::Held)],
+        "the run's own final status stands in the cell behind a start that publishes nothing"
+    );
+    assert!(
+        !fleet.wire(0, KILLED).link.status.waiting(),
+        "the take emptied the cell"
+    );
+}
+
+/// A final status that an incarnation published itself gives way to a status the agent's turn builds for the
+/// volume under the process's newer run, on a seeded fleet. An incarnation of H0's process for s1 publishes its
+/// held final status to the volume's cell through its own link and the process ends there
+/// ([`Fleet::note_waited`]), and the host holds the shard behind it. The agent's turn builds the hold's status:
+/// the process's next child takes its start for it and announces nothing, so the start leaves the final status
+/// in the cell, and the status the turn builds under that child's run stands for the run's first publication
+/// as the cell the host's agent reads accepted it: the fleet has one cell a volume and assumes so
+/// ([`Fleet::announced`]). The supervised product's relay of the child's publication to the supervisor's cell,
+/// behind which the agent can take the predecessor's status until that cell accepts the publication, is an
+/// interval the fleet does not model.
+/// The agent's turn reads that status and none of the ended run's, and the take
+/// emptied the cell. The status it reads is the hold's own: its entry reads the shape of a restart held at its
+/// bump under an unknown reply, where the ended run's status carries no entry. A turn that handed on each
+/// status a cell holds would read the ended run's status ahead of it, and one that handed on the ended run's
+/// status under the newer run would read no entry.
+#[test]
+fn a_final_status_a_run_published_itself_gives_way_to_a_status_built_under_a_newer_run() {
+    use crate::failover::report::HeldShape;
+    let legal = Config::supervised_kill(1);
+    let mut fleet = hosted(&legal);
+    let placement = fleet.cells[KILLED].placement;
+    let (_, first, _, wire) = fleet.start(0, KILLED);
+    let last = Status {
+        ended: Some(Ended::Held),
+        ..Status::idle(placement.shard, placement.volume, first, Phase::Held)
+    };
+    assert!(wire.link.status.publish(last), "the cell takes the status");
+    drop(wire);
+    let target = crate::failover::retire::Target::of(&fleet.record_now(KILLED));
+    fleet.note_waited(0, KILLED, &Exit::Held { recovery: target });
+    let held = held_at_an_unknown_bump(&fleet);
+    fleet.held(KILLED, 0, held);
+    let live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let now = fleet.detector_now();
+    let statuses = fleet.statuses(&live, 0, now);
+    let of: Vec<(Run, Phase, Option<HeldShape>)> = (statuses.iter())
+        .filter(|status| status.volume == placement.volume)
+        .map(|status| {
+            let shape = status.entry.and_then(|entry| entry.held_shape());
+            (status.run(), status.phase, shape)
+        })
+        .collect();
+    let next = fleet.run_or_start(0, KILLED);
+    assert!(next.1 > first.1, "{next:?} follows {first:?}");
+    assert_eq!(
+        of,
+        [(next, Phase::Held, Some(HeldShape::BumpUnknown))],
+        "the hold's own status, with its entry, under the newer run"
+    );
+    assert!(
+        !fleet.wire(0, KILLED).link.status.waiting(),
+        "the take emptied the cell"
+    );
+}
+
+/// A deposed tenure's sample is no later publication of its volume for the take of the incarnations' statuses,
+/// on the host-loss fleet. H3's boot tenure of report shard 4 (cell 3) is deposed and stays on the host. A second
+/// run of the volume's process publishes the held final status of a restart refused under `RecordedHolder` to
+/// the volume's cell through its own link, and the process ends there ([`Fleet::note_waited`]). The case reads
+/// the statuses that [`Fleet::statuses`] hands on for the host's turn, and no agent. That call samples the
+/// deposed tenure under the run its supervisor holds at the sampling ([`Fleet::serving_status`]), a run the
+/// sampling itself starts and so a greater incarnation than the second run's: the later run is the fleet's
+/// stamp, and the case's premise. The call hands on the second run's final status, whole, and behind it the
+/// sample, and the take emptied the cell. A take that read the sample as a newer run's publication would drop
+/// the final status and hand on the sample alone. An agent that receives the pair clears the latch of the final
+/// status at the sample, a later status of the volume (HELD-RESTART-LATCH of `host::agent`).
+#[test]
+fn a_deposed_tenure_s_sample_drops_no_final_status_that_waits_in_its_volume_s_cell() {
+    use crate::failover::restart::Check;
+    use crate::failover::takeover::tests::holder_on;
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::FAULTED;
+    let mut read = None;
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        let member = fleet.cells[at].holder;
+        let placement = fleet.cells[at].placement;
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let moved = live[at].take().expect("the boot tenure");
+        let deposed = moved.owner.authority_report().tenure;
+        live.push(Some(moved));
+        fleet.depose(at, member);
+        let (_, second, _, wire) = fleet.start(member, at);
+        let refusal = super::super::host_tests::restart_refusal(fleet, at, Check::RecordedHolder);
+        let held = volumes::Held::of_restart(Some(refusal));
+        let exit = Exit::Held {
+            recovery: crate::failover::retire::Target::of(&fleet.record_now(at)),
+        };
+        let of = fleet.topology.members[member];
+        let holder = holder_on(placement.volume, of.host, of.instance);
+        let key = (&holder, placement.shard, second);
+        let last = crate::host::held_status(key, &exit, &held.status(), held.started_us);
+        let last = last.expect("the held status of a restart's refusal");
+        assert!(wire.link.status.publish(last), "the cell takes the status");
+        drop(wire);
+        fleet.note_waited(member, at, &exit);
+        let now = fleet.detector_now();
+        let statuses = fleet.statuses(live, member, now);
+        let of: Vec<Status> = (statuses.iter())
+            .filter(|status| status.volume == placement.volume)
+            .copied()
+            .collect();
+        let waiting = fleet.wire(member, at).link.status.waiting();
+        read = Some((last, deposed, of, waiting));
+        Ok(())
+    });
+    let (last, deposed, of, waiting) = read.expect("the script ran");
+    let [first, sample] = of[..] else {
+        panic!("the second run's final status and the deposed tenure's sample: {of:?}");
+    };
+    assert_eq!(
+        first, last,
+        "the second run's final status, as it published it"
+    );
+    assert_eq!(sample.tenure, Some(deposed), "the deposed tenure's sample");
+    assert!(
+        sample.incarnation > last.incarnation,
+        "premise: the sample carries a later run than the final status: {sample:?}"
+    );
+    assert!(!waiting, "the take emptied the cell");
+}
+
 /// A handed-over final status whose take the cell refused stays the hand-over's, on a seeded fleet. H0's
 /// supervisor for s1 hands a final status over, and the agent's turn finds the volume's cell held, as the
 /// publishing side holds it for the instant of a publication: the turn's take returns nothing, and the turn
@@ -1373,7 +1538,7 @@ fn a_handed_over_final_status_whose_take_the_cell_refused_reaches_the_agent_as_t
         assert_eq!(*held, Some(last), "the refused take left the status");
     }
     assert!(
-        fleet.announced(0).is_empty(),
+        fleet.announced(0, &[]).is_empty(),
         "the status that stands in the cell is no incarnation's announcement"
     );
     assert_eq!(taken(&mut fleet, 0, volume), [(first, Phase::Serving)]);

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-gate-constructor-admits-only-verified-evidence-built-here",
+  "kind": "contract-change",
+  "changed": "The invariant of a-gate-constructor-admits-only-verified-evidence states a second parameter of LabQualification::new beside &AuthenticatedAssignment: BuiltHere, which BuiltHere::ask gives where the running host's instance is the one that the lab build's environment named, and BuiltHere::no_device to a holder that opens no device. No clause leaves the invariant.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-gate-constructor-admits-only-verified-evidence",
+    "reason": "A lab program carried to another host could open that host's device. The record's control plants LabQualification::new over an unverified assignment beside the new parameter, and a second planted text of the same case takes the new parameter out; each is refused by clause 2."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-shared-tail-unit-returns-behind-its-last-owner-a-move-and-the-room",
+  "kind": "contract-change",
+  "changed": "Clauses join the end of the invariant of the record shared-tail-unit-returns-behind-its-last-owner, and no clause that stood changes. They say how a load reads a MOVE, the journal record that gives a member of a shared tail page another unit: which members it moves, that every other MOVE leaves its block applied, that a unit past the payload is a content hole, that the fold keeps one node for each identity and charges it to the replay's bound, and that a load which leaves a moved member out marks the unit it moved to. The last clause is on the load's room. The load counted each page that it marks against the room beside the pages of the members it installs, so it refused Units for a volume whose members all fit. It counts the marked pages apart now, as it does the extents of the members it leaves out.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "shared-tail-unit-returns-behind-its-last-owner",
+    "reason": "Two members that moved to other pages leave their old pages marked until the first acknowledged Publish. On a full volume those pages passed the room, and a sound volume could not start."
+  }
+}

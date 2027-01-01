@@ -23,9 +23,11 @@ use super::hold::{self, Held};
 pub(super) const OWN: &str = "PEAK_RSS_OWN";
 pub(super) const RUNNER: &str = "PEAK_RSS_RUNNER";
 pub(super) const OUTCOMES: &str = "PEAK_RSS_OUTCOMES";
+/// `<target>=<count>` gives the test program of `<target>` that many test threads.
+pub(super) const THREADS: &str = "PEAK_RSS_THREADS";
 const LOG: &str = "log";
 
-struct Place {
+pub(super) struct Place {
     directory: PathBuf,
     path: PathBuf,
     file: File,
@@ -49,32 +51,27 @@ pub(super) fn scratch_parent(named: Option<OsString>) -> Result<PathBuf, String>
 fn place() -> Result<Place, String> {
     let base = scratch_parent(env::var_os("TMPDIR"))?;
     let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
+    placed(directory).map_err(|e| strerror(&e).to_string())
+}
+
+pub(super) fn placed(directory: PathBuf) -> io::Result<Place> {
     let path = directory.join("own");
-    let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))
-        .and_then(|()| {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-        })
-        .and_then(|file| {
-            file.set_permissions(Permissions::from_mode(0o600))?;
-            Ok(file)
-        });
-    match made {
-        Ok(file) => Ok(Place {
-            directory,
-            path,
-            file,
-        }),
-        Err(e) => {
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_dir(&directory);
-            Err(strerror(&e).to_string())
-        }
-    }
+    let made = fs::set_permissions(&directory, Permissions::from_mode(0o700)).and_then(|()| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+    });
+    let file = made.inspect_err(|_| drop(fs::remove_dir(&directory)))?;
+    let place = Place {
+        directory,
+        path,
+        file,
+    };
+    place.file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(place)
 }
 
 pub(super) fn own_peak(text: &[u8]) -> Result<Option<u64>, ()> {
@@ -122,6 +119,12 @@ pub(super) fn logged(name: &str, manifest: Option<&OsStr>) -> Result<bool, Strin
     Ok(!selector::runs_custom_harness(&own, &Text::from(target)))
 }
 
+fn threads<'a>(name: &str, setting: &'a OsStr) -> Option<&'a OsStr> {
+    let (named, _) = name.rsplit_once('-')?;
+    let count = setting.as_bytes().strip_prefix(named.as_bytes())?;
+    count.strip_prefix(b"=").map(OsStr::from_bytes)
+}
+
 /// `publish` returns `AlreadyExists` if `directory` already contains `<name>.<process ID>.outcomes`.
 pub(super) fn publish(log: &Path, directory: &OsStr, name: &str) -> io::Result<()> {
     let mut log = File::open(log)?;
@@ -143,19 +146,24 @@ fn start(
     args: &[OsString],
     held: Option<Held>,
     own: Option<&Path>,
-    log: Option<&Path>,
+    log: Option<(&Path, &str)>,
 ) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
-    if let Some(log) = log {
+    if let Some((log, name)) = log {
         command.arg("--logfile").arg(log);
+        let setting = env::var_os(THREADS).unwrap_or_default();
+        if let Some(count) = threads(name, &setting) {
+            command.arg("--test-threads").arg(count);
+        }
     }
     command
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
         .env_remove("PEAK_RSS_HOLD")
-        .env_remove(OUTCOMES);
+        .env_remove(OUTCOMES)
+        .env_remove(THREADS);
     match own {
         Some(path) => command
             .env(OWN, path)
@@ -372,7 +380,7 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         args,
         held,
         own,
-        log.as_ref().map(|(log, _)| log.as_path()),
+        log.as_ref().map(|(log, name)| (log.as_path(), *name)),
     );
     let refused = hold.is_some_and(hold::start_refused);
     let child = match started {

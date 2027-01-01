@@ -101,7 +101,7 @@ fn flip_tick_over(ahead: impl FnOnce(&mut Cell, &Lost)) -> (Cell, Lost) {
     ahead(&mut cell, &lost);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -278,7 +278,7 @@ fn a_parked_flip_commit_meets_the_relisting_s_barrier_and_the_shard_flips_behind
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= relisted + 10 * S + 2 * SETTLE_US,
+        flip.at >= relisted + 2 * TICK_US + 2 * SETTLE_US,
         "{}",
         flip.at.saturating_sub(relisted)
     );
@@ -302,6 +302,10 @@ impl Store for ParkShard {
 
     fn namespace(&self) -> Namespace {
         self.0.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
     }
 }
 
@@ -350,7 +354,7 @@ fn a_second_loop_s_parked_flip_commit_meets_the_relisting_s_barrier() {
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= relisted + 10 * S + 2 * SETTLE_US,
+        flip.at >= relisted + 2 * TICK_US + 2 * SETTLE_US,
         "{}",
         flip.at.saturating_sub(relisted)
     );
@@ -490,6 +494,10 @@ impl Store for Moved {
 
     fn namespace(&self) -> Namespace {
         self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
     }
 }
 
@@ -1177,7 +1185,7 @@ fn a_shard_or_receipt_version_moved_alone_between_the_two_listings_drops_the_fir
         let turns = turns_to_flip(&mut cell, &lost);
         let flip = turns.last().unwrap();
         assert!(
-            flip.at >= moved + SETTLE_US,
+            flip.at >= moved + TICK_US + SETTLE_US,
             "{key:?}: {}",
             flip.at.saturating_sub(moved)
         );
@@ -1405,8 +1413,9 @@ fn relisting_behind_a_shed_gone_row(stated: bool) {
             let unknown = Err(ReconcileError::Store(StoreError::Unknown));
             assert_eq!(flipped_by_peer, unknown, "peer {peer}");
         } else {
-            let kept = cell.zone.fence_kept(shard(1));
-            let kept = kept.expect("the fence keeps a first listing");
+            turn(&mut cell);
+            let kept = cell.zone.fence_kept(shard(1)).flatten();
+            let kept = kept.expect("the next survey dates the fence's first listing");
             while cell.now_us < kept + SETTLE_US {
                 turn(&mut cell);
             }
@@ -1489,7 +1498,7 @@ fn moved_each_settle_period(cell: &mut Cell, lost: &Lost, keys: &[Key]) -> (u64,
     assert!(staged < deadline);
     let mut moves = keys.iter().cycle();
     for _ in 0..FLIP_TICKS {
-        let kept = cell.zone.fence_kept(shard(1));
+        let kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some_and(|kept| cell.now_us >= kept + SETTLE_US) {
             let key = *moves.next().unwrap();
             written_back(cell.store().clone(), key)();
@@ -1545,7 +1554,11 @@ fn version_moves_in_each_settle_period_raise_fence_at_the_bound_and_the_flip_fol
             waited.at
         );
     }
-    assert!(flip.at >= alarmed + SETTLE_US, "{}", flip.at - alarmed);
+    assert!(
+        flip.at >= alarmed + 2 * TICK_US + SETTLE_US,
+        "{}",
+        flip.at - alarmed
+    );
     flipped_once(&cell, &lost);
 }
 
@@ -1888,7 +1901,7 @@ fn the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_d
     let turns = turns_to_flip(&mut cell, &lost);
     let flip = turns.last().unwrap();
     assert!(
-        flip.at >= returned + 2 * SETTLE_US,
+        flip.at >= returned + TICK_US + 2 * SETTLE_US,
         "the first listing behind the dropped binding's detach: {}",
         flip.at.saturating_sub(returned)
     );
@@ -1932,7 +1945,7 @@ fn a_second_loop_s_detach_of_the_relisted_owner_between_two_listings_holds_the_f
     assert_eq!(flips, [lost.generation.get()]);
     let flip_at = cell.now_us - TICK_US;
     assert!(
-        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
         "the flip {} behind the second loop's detach",
         flip_at.saturating_sub(detached)
     );
@@ -1978,7 +1991,7 @@ fn a_fence_made_in_the_tick_of_a_peer_s_barrier_behind_its_detach_holds_the_flip
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
         "the flip {} behind the second loop's detach",
         flip_at.saturating_sub(detached)
     );
@@ -2033,7 +2046,7 @@ fn a_fence_made_in_a_step_that_outlasts_its_tick_behind_a_peer_s_detach_holds_th
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= detached + TICK_US + 2 * SETTLE_US,
+        flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US,
         "the flip {} behind the peer's detach",
         flip_at.saturating_sub(detached)
     );
@@ -2283,7 +2296,7 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
             let world = &mut peer.fixture.world;
             stalled.actuate(&gate, &theirs, peer.now_us, world).unwrap();
             turn(&mut peer);
-            kept = peer.zone.fence_kept(shard(1));
+            kept = peer.zone.fence_kept(shard(1)).flatten();
         }
         assert!(!flipped(&peer, &lost));
         let owner = instance(lost.owner.get());
@@ -2315,9 +2328,15 @@ fn a_peer_s_flip_parked_at_the_version_that_refused_a_loop_s_barrier_is_refused_
         let cell = &mut *runs.borrow_mut();
         assert_eq!(turn(cell).detaches, [(displaced, owner)]);
         let mut kept = None;
+        let mut ticks = 0..2 * FLIP_TICKS;
         while kept.is_none_or(|kept| cell.now_us < kept + SETTLE_US) {
+            let listing = cell.zone.fence_kept(shard(1));
+            assert!(
+                ticks.next().is_some(),
+                "no settled first listing: {listing:?}"
+            );
             assert_eq!(turn(cell).detaches, []);
-            kept = cell.zone.fence_kept(shard(1));
+            kept = cell.zone.fence_kept(shard(1)).flatten();
         }
         park(cell, Key::Shard(shard(1)));
         turn(cell);
@@ -3201,7 +3220,7 @@ fn flip_tick_beside(third: Host) -> (Cell, Lost) {
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3229,7 +3248,7 @@ fn the_mark_binds_the_owner_s_looked_up_instance_and_the_retirement_ends_that_en
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3636,7 +3655,7 @@ fn relisting_by_a_stated_instance(bound: bool, silent: bool) {
     }
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3733,7 +3752,7 @@ fn a_relisting_that_a_displaced_host_first_states_beside_a_failed_records_read_b
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3853,7 +3872,7 @@ fn flip_tick_beside_enrolled(third: Host) -> (Cell, Lost) {
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -3925,7 +3944,7 @@ fn the_barrier_ends_the_standby_s_entry_with_its_looked_up_instance_and_the_flip
     named(&mut cell);
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -4121,7 +4140,7 @@ fn flip_behind_a_peer_s_detach_by(
 #[test]
 fn a_second_loop_that_waits_ahead_of_its_fence_behind_its_detach_holds_the_flip_a_tick_and_two_settle_periods_behind_it()
  {
-    let bound = |detached: u64| detached + TICK_US + 2 * SETTLE_US;
+    let bound = |detached: u64| detached + 2 * TICK_US + 2 * SETTLE_US;
     let (detached, flip_at, _) = flip_behind_a_peer_s_detach(None);
     assert!(
         flip_at >= bound(detached),
@@ -4214,12 +4233,20 @@ fn a_loop_with_no_fence_that_reads_no_record_of_the_spare_writes_the_shard_recor
     a_second_loop_with_no_fence_writes_the_barrier(Behind::Unread);
 }
 
+#[test]
+fn a_hold_beside_an_unread_record_whose_write_back_loses_to_a_parked_flip_is_lost_by_name() {
+    a_second_loop_with_no_fence_writes_the_barrier(Behind::Lost);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behind {
     Nothing,
     Spent,
     Hold,
     Unread,
+    /// The second loop reads no record of the spare, the receipt is held, and the parked flip commits ahead of the
+    /// hold's write-back.
+    Lost,
 }
 
 fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
@@ -4244,12 +4271,12 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
         if let Some((spare, _)) = stood {
             world.volume(spare, super::warning());
         }
-        if last.get() == Behind::Unread {
+        if matches!(last.get(), Behind::Unread | Behind::Lost) {
             quiet.borrow_mut().unread = spare.map(Key::Volume);
         }
         let directory = Ok(cell.fixture.directory());
         let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
-        if last.get() == Behind::Hold {
+        if matches!(last.get(), Behind::Hold | Behind::Lost) {
             latch_hold(cell.store().clone())();
         }
         let world = &mut cell.fixture.world;
@@ -4262,7 +4289,7 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     };
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -4282,6 +4309,19 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     cell.fixture.world.attach(lost.active, owner);
     let before = shard_commits(&cell);
     last.set(behind);
+    if behind == Behind::Lost {
+        let released = Rc::new(RefCell::new(Vec::new()));
+        let (seen, store) = (released.clone(), cell.store().clone());
+        let lands: Box<dyn FnOnce()> = Box::new(move || seen.borrow_mut().extend(store.release()));
+        *hook.borrow_mut() = Some((Key::Shard(shard(1)), lands));
+        let (waited, _) = second_turn(&mut cell);
+        assert!(matches!(released.borrow()[..], [Written::Committed(_)]));
+        assert!(flipped(&cell, &lost) && super::receipt(&cell, 1).unwrap().held);
+        let lost_hold = Some(Verdict::Alarm(Reason::Step(ReconcileError::HoldLost)));
+        assert_eq!(waited, lost_hold);
+        assert_ne!(second_turn(&mut cell).0, lost_hold, "stated once");
+        return;
+    }
     let (waited, fenced) = second_turn(&mut cell);
     let barred = shard_commits(&cell);
     assert_eq!(
@@ -4292,7 +4332,7 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     let expected = match behind {
         Behind::Spent => Some(Verdict::Wait(Reason::Budget)),
         Behind::Nothing | Behind::Hold => Some(Verdict::Alarm(Reason::Fence)),
-        Behind::Unread => None,
+        Behind::Unread | Behind::Lost => None,
     };
     assert_eq!(
         waited, expected,
@@ -4389,6 +4429,9 @@ enum Span {
     /// The second loop decides five seconds into the tick of its first barrier and one second into each later
     /// tick, and its last survey lies the span behind the survey of the first barrier.
     Offset,
+    /// The second loop holds `Dated`'s settle time and decides one second into the tick of its first barrier and nine
+    /// seconds into each later tick.
+    Slowed,
 }
 
 /// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
@@ -4399,7 +4442,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
     let bounds = match span {
-        Span::Dated => {
+        Span::Dated | Span::Slowed => {
             let mut config = cell.bounds.config().clone();
             config.detach_settle_us += 5 * S;
             config.validate().unwrap()
@@ -4429,7 +4472,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     };
     let mut kept = None;
     for _ in 0..FLIP_TICKS {
-        kept = cell.zone.fence_kept(shard(1));
+        kept = cell.zone.fence_kept(shard(1)).flatten();
         if kept.is_some() {
             break;
         }
@@ -4444,6 +4487,8 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         Span::Dated => Some(Some(cell.now_us + 6 * S)),
         Span::Offset if first => Some(Some(cell.now_us + 5 * S)),
         Span::Offset => Some(Some(cell.now_us + S)),
+        Span::Slowed if first => Some(Some(cell.now_us + S)),
+        Span::Slowed => Some(Some(cell.now_us + 9 * S)),
         _ => None,
     };
     let first = dated(&cell, true);
@@ -4464,7 +4509,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     cell.fixture.world.attach(lost.active, owner);
     cell.now_us += TICK_US;
     let last = match span {
-        Span::Ticks | Span::Dated => listed + SETTLE_US,
+        Span::Ticks | Span::Dated | Span::Slowed => listed + SETTLE_US,
         Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
         Span::Offset => listed + SETTLE_US - 2 * TICK_US,
     };
@@ -4473,7 +4518,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         let commits = shard_commits(&cell);
         let at = cell.now_us - barred_at;
         let later = match span {
-            Span::Dated | Span::Offset => dated(&cell, false),
+            Span::Dated | Span::Offset | Span::Slowed => dated(&cell, false),
             Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
                 Some(later.map(|us| barred_at + us))
             }
@@ -4631,7 +4676,7 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     let fence = Verdict::Alarm(Reason::Fence);
     assert!(behind.iter().any(|(past, _)| !past), "{behind:?}");
     assert!(!behind.contains(&(false, fence)), "{behind:?}");
-    assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
+    assert!(flip_at >= detached + 2 * TICK_US + 2 * SETTLE_US);
 }
 
 fn unbound_peer_in_another_zone(unconfirmed: bool) -> (Cell, Host) {
@@ -4740,6 +4785,17 @@ fn a_barrier_is_dated_by_the_reading_ahead_of_its_write() {
 fn a_barrier_dated_behind_its_survey_counts_its_span_from_that_survey_as_well() {
     assert_eq!(
         standing_barrier(Span::Offset),
+        (vec![SETTLE_US - 3 * TICK_US], false)
+    );
+}
+
+/// The survey at 270 s lies inside the span of 275 s behind the first barrier's survey, and the loop decides there
+/// 278 s behind the first write's reading, so it writes the barrier again. The wrong rule this rejects counts from
+/// the survey alone and writes it at 280 s.
+#[test]
+fn a_barrier_s_span_counts_the_time_that_the_loop_decides_behind_its_survey() {
+    assert_eq!(
+        standing_barrier(Span::Slowed),
         (vec![SETTLE_US - 3 * TICK_US], false)
     );
 }

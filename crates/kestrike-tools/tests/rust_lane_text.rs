@@ -1833,9 +1833,12 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// run's: the lane makes it with `mktemp -d` under the checkout's `target`, behind a trap on the shell's exit
 /// that removes it, and the two lines the lane prints ahead of the step name that directory. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
-/// functions of the binary's lab cases and, behind them, of the cases of its word `run` and of its words
-/// `supervise` and `status`, each file's in its
-/// order: a case of one of the three files that the list lacks fails here. The script's text holds the cfg's name once, in
+/// functions of three files of the owner binary, each file's in its order: its lab cases (`lab_tests.rs`);
+/// the cases of its word `run` (`run/tests.rs`); and, from `supervise_tests.rs`, the cases of its words
+/// `supervise`, `status` and `launch` and, behind them, of the exercise's four words, `start`, `kill`,
+/// `supervised-restart` and `stop`, and, behind those, of its word `page`. A case of one of the three files
+/// that the list lacks fails here.
+/// The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
 /// text and no value the shell could assemble. The lane case of the lab guard stands behind the step, and
 /// `the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds` holds it.
@@ -1921,6 +1924,7 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     let declared: Vec<String> = [
         ("lab_tests", "lab_tests.rs"),
         ("run::tests", "run/tests.rs"),
+        ("run::ranges::tests", "run/ranges/tests.rs"),
         ("supervise_tests", "supervise_tests.rs"),
     ]
     .into_iter()
@@ -1968,7 +1972,11 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
     );
 }
 
-/// The lane case of the lab guard stands behind the lab step and ends the lane's commands. It builds the owner
+/// The lane case of the lab guard stands behind the lab step and ends the lane's commands under the lab cfg.
+/// Behind its last probe the lane appends one line to `lab-test.txt`, which says that each of the lane's lab
+/// commands returned 0, where the log's name
+/// holds a regular file and no link, and fails where it cannot; `unheld_kept` alone stands behind that write.
+/// The lane case builds the owner
 /// binary under the step's environment, through `step` under `noclobber` behind a removal of the log's name, and
 /// has Cargo start it under that environment through a target runner
 /// that empties the program's environment, with no argument, and requires exit status 2 and the lab line as the
@@ -1992,15 +2000,16 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
 /// the kernel crate: under the negation of the lab cfg it sets the three signals a write can be answered with
 /// ignored through the C library and returns status 2 where one cannot be set, and it then writes the refusal
 /// and returns status 2. `answered`, which
-/// answers the six lab words (`init`, `reset`, `format-set`, `run`, `supervise` and `status`), opens with the
+/// answers the lab words, opens with the
 /// setting of the write signals and, behind it, the one write of the lab line whole, its words, the pair the
 /// lab module renders from the kernel crate's item and the line feed in one buffer, by its text: an `answered`
 /// that hands the line to standard error in pieces, as a formatting write does on that unbuffered stream,
 /// fails here, and so does one that writes the line ahead of the signals' setting. Behind that write the
 /// literal holds `answered` to its end: the return where a signal's action could not be set, and the match on
 /// the first word, whose arm on `format-set` calls the lab module's `format_set` with the words behind it and
-/// whose other arm calls the lab module's `invoked`, which answers `init` and `reset`, and behind it the
-/// `invoked` of the module `run` and then of the module `supervise`, and behind the match the lab build's own
+/// whose other arm calls the lab module's `invoked`, and behind it the
+/// `invoked` of the module `run`, then of the module `supervise` and then of the module `exercise`, and
+/// behind the match the lab build's own
 /// refusal line with the lab module's status for a refused command line, where no arm answers.
 #[test]
 fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three_refused_builds() {
@@ -2029,6 +2038,9 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "  rm -f -- \"$EVIDENCE/lab-refused-empty.txt\" 2> /dev/null || true\n",
         "  step lab-refused-empty deadline Nm bash scripts/tool.sh lane-probe 101 error \"error[E0080]: evaluation panicked: $lab_guard\" env -u CARGO_ENCODED_RUSTFLAGS \"${lab_marker%%=*}=\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\" build --locked -p kestrike-aws\n",
         "  set +o noclobber\n",
+        "  [ -f \"$EVIDENCE/lab-test.txt\" ] && [ ! -L \"$EVIDENCE/lab-test.txt\" ] \\\n",
+        "    && printf '%s\\n' 'lab commands ended: every command returned 0' >> \"$EVIDENCE/lab-test.txt\" \\\n",
+        "    || fail \"the lane could not write the end of its lab commands into lab-test.txt in the evidence\"\n",
         "  unheld_kept",
     );
     let unlimited = |text: &str| {
@@ -2037,6 +2049,10 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
             .into_owned()
     };
     assert_eq!(unlimited(case), commands);
+    // The line the lane writes is the one that the cases on the receipt's credit end a whole log with, and
+    // the lane's function holds it once.
+    let end = format!("printf '%s\\n' '{}' >> ", crate::mount_cases::END);
+    assert_eq!(lane.matches(&end).count(), 1, "{end}");
     let named = |text: &str| {
         text.replace("$lab_cfg", "kestrike_lab")
             .replace("${lab_marker%%=*}", "KESTRIKE_LAB_SETTER")
@@ -2066,7 +2082,8 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        }),\n",
         "        _ => lab::invoked(words)\n",
         "            .or_else(|| run::invoked(words))\n",
-        "            .or_else(|| supervise::invoked(words)),\n",
+        "            .or_else(|| supervise::invoked(words))\n",
+        "            .or_else(|| exercise::invoked(words)),\n",
         "    };\n",
         "    Some(answer.unwrap_or_else(|| {\n",
         "        let _ = writeln!(std::io::stderr().lock(), \"{UNANSWERED}\");\n",

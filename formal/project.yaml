@@ -1,5 +1,5 @@
 system: kestrike
-commit: dbee3ba01443cd20daa2788bdaa2d5b55b6e7398
+commit: a131ec793089df6a134441aae75a8d140e292ae5
 test_commands:
   - kestrike | CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike --test {stem}
 limits:
@@ -26,4 +26,4 @@ tools:
   - cbmc 6.11.0
   - formal 0.1.0
 judge_builds:
-  - formal 0.1.0 aarch64-unknown-linux-gnu sha256:ea3cdb370018874081a34fb253f5d53b737f13879028ed5cf17bc2415b83fe08
+  - formal 0.1.0 aarch64-unknown-linux-gnu sha256:b19b286f6e32af94e3b05195b25d0a0662371273954be10f546526b2be2af6d4

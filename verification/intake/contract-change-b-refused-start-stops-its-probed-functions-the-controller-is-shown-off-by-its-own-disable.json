@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-refused-start-stops-its-probed-functions-the-controller-is-shown-off-by-its-own-disable",
+  "kind": "contract-change",
+  "changed": "The invariant of b-refused-start-stops-its-probed-functions held that the stop of the functions a start was allowed took the volume's controller too: cleared where the caller's stage said that it held its device claim, and read where not, with a bus master bit that reads off counted as that controller's stop and one that reads on as a stop not shown. It now holds that this stop opens and writes no controller (stop_allowed in native/dataplane.rs), that the caller's stage is asked nothing of it (CallerStage::holds is gone), and that what shows the controller off is its own disable, read back ahead of the return of its lease: a lease that the registration still counts holds the release ahead of the undo. The clauses on the network function stand as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-refused-start-stops-its-probed-functions",
+    "reason": "The bit shows nothing of a controller. In two runs on a host with no IOMMU a killed owner's controller landed 498 and 441 pages of its open reads behind a clear that read back 0, up to 12.2 ms behind the kill, so a bit that reads off is no stop. And the disable leaves the bit on, so a start whose port's attach refused, with its controller disabled and its lease returned, held its release at the port's stop and kept the owner's process for good over a controller that was off. No memory rested on the bit: a start refused at its registration attached no controller, and a refused attach that kept one is counted by its lease. The second fault was read from the code and shown by the case over a scratch host; no device ran it."
+  }
+}

@@ -101,8 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "register",
-            "scratch", "sums"
+            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "reader",
+            "register", "scratch", "sums"
         ])
     );
     for module in declared {
@@ -155,6 +155,8 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         ],
         &["identity"],
         &["identity", "/a", "/b"],
+        &["header-digest"],
+        &["header-digest", "/a", "/b"],
         &["cleared"],
         &["cleared", "--"],
         &["cleared", "true"],
@@ -162,6 +164,7 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["scratch", "/a"],
         &["named-output"],
         &["named-output", "/a", "/b"],
+        &["target-line"],
         &["unnamed-outputs"],
         &["unnamed-outputs", "/a"],
         &["unnamed-outputs", "/a", "/b", "/c"],
@@ -282,7 +285,8 @@ fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
 /// its start.
 #[test]
 fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
-    const TABLE: &str = "of the table of an answer in crates/spdk-sys/native/answer.rs)";
+    const TABLE: &str =
+        "of the table of an answer in crates/kestrike-tools/src/tools/native_install/reader.rs)";
     let case = Case::new();
     let started = case.0.join("started");
     let stand_in = format!(
@@ -382,6 +386,448 @@ fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_ever
         said.starts_with(unstarted) && said.ends_with(&format!(" (row A1 {TABLE}\n")),
         "{said}"
     );
+}
+
+/// The word starts `pkg-config` in an emptied environment: the tool's `PATH`, by which the
+/// program is found, and the two search path variables set to METADATA. pkgconf drops a flag
+/// that names a directory of `CPATH`, of `C_INCLUDE_PATH` or of `LIBRARY_PATH`, moves each path
+/// under `PKG_CONFIG_SYSROOT_DIR` and takes a variable's value from `PKG_CONFIG_<MODULE>_<NAME>`,
+/// so a variable of the word's caller would change an answer that the caller's build, which
+/// names none of them to Cargo, took otherwise. The stand-in writes the environment it was
+/// started with, as `/proc` holds it for the stand-in's own process: of those variables and of
+/// `HOME` it holds none, and it holds the three the word gives it.
+#[test]
+fn answer_starts_pkg_config_under_the_tool_s_path_and_the_two_search_paths_alone() {
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        "#!/usr/bin/env bash\ntr '\\0' '\\n' < \"/proc/$$/environ\" > {}\necho /x\n",
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let path = crate::rust_lane::led_by(&case.0);
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top())
+        .args(["native-install", "answer", "/metadata"])
+        .args(["--variable=prefix", "libdpdk"])
+        .env("PATH", &path)
+        .env("HOME", &case.0)
+        .env("CPATH", "/x/include")
+        .env("C_INCLUDE_PATH", "/x/include")
+        .env("LIBRARY_PATH", "/x/lib")
+        .env("PKG_CONFIG_SYSROOT_DIR", "/sysroot")
+        .env("PKG_CONFIG_LIBDPDK_PREFIX", "/elsewhere");
+    let output = bounded(command, LIMIT);
+    let (answer, said) = (text(output.stdout), text(output.stderr));
+    assert_eq!(
+        (output.status.code(), answer.as_str()),
+        (Some(0), "/x\n"),
+        "{said}"
+    );
+    let held = fs::read_to_string(&started).unwrap();
+    let mut held: Vec<&str> = held.lines().collect();
+    held.sort_unstable();
+    let given = format!("PATH={}", path.to_str().unwrap());
+    assert_eq!(
+        held,
+        [
+            given.as_str(),
+            "PKG_CONFIG_LIBDIR=/metadata",
+            "PKG_CONFIG_PATH=/metadata"
+        ]
+    );
+}
+
+/// The word refuses a METADATA that is no UTF-8 ahead of any start of `pkg-config`, as the build
+/// of `spdk-sys` refuses such a value of `SPDK_PKG_CONFIG_PATH` by the variable's name:
+/// `regenerate.sh` and the lane ask through the word, and a word that started `pkg-config` over
+/// such a value gave them an install that the build does not read. The byte stands in a first
+/// entry, ahead of an entry that a stand-in would answer over; the stand-in leaves a mark where
+/// it starts, and none stands behind the refusal. The same value without the byte is answered,
+/// and so is a value that is UTF-8 outside ASCII, which the build takes as it takes the first: a
+/// word that held the value to ASCII refused an install the build reads.
+#[test]
+fn answer_refuses_a_metadata_path_that_is_no_utf8_ahead_of_any_start_of_pkg_config() {
+    use std::os::unix::ffi::OsStrExt;
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        "#!/usr/bin/env bash\n: > {}\necho /x\n",
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let path = crate::rust_lane::led_by(&case.0);
+    let asked = |metadata: &OsStr| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(top())
+            .args(["native-install", "answer"])
+            .arg(metadata)
+            .args(["--variable=prefix", "libdpdk"])
+            .env("PATH", &path)
+            .env("HOME", &case.0);
+        let output = bounded(command, LIMIT);
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let (code, answer, said) = asked(OsStr::from_bytes(b"/a\xff:/metadata"));
+    assert_eq!((code, answer.as_str()), (Some(1), ""), "{said}");
+    assert_eq!(
+        said,
+        "native-install: the metadata path `/a\\xff:/metadata` is no UTF-8, and the build of \
+         spdk-sys reads no install over such a value of SPDK_PKG_CONFIG_PATH\n"
+    );
+    assert!(!started.exists(), "the word started pkg-config");
+    let (code, answer, said) = asked(OsStr::new("/a:/metadata"));
+    assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
+    assert!(started.exists(), "the stand-in was not started");
+    fs::remove_file(&started).unwrap();
+    let (code, answer, said) = asked(OsStr::new("/caf\u{e9}:/metadata"));
+    assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
+    assert!(started.exists(), "the stand-in was not started");
+}
+
+/// The word refuses a METADATA with an entry that is no absolute path ahead of any start of
+/// `pkg-config`, by the build's own test of `SPDK_PKG_CONFIG_PATH`: the build of `spdk-sys`
+/// refuses such a value by the variable's name, and `crates/spdk-sys/native/install.sh record`
+/// over a prefix that holds a colon asks over such a list. A word that started `pkg-config`
+/// over it gave its caller an install that the build does not read. Refused, each by the value
+/// and the entry: a relative entry behind an absolute one, a relative value, and an empty
+/// entry at the value's end, at its start and as the whole value. The stand-in leaves a mark
+/// where it starts, and none stands behind a refusal. A value of two absolute entries is
+/// answered.
+#[test]
+fn answer_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        "#!/usr/bin/env bash\n: > {}\necho /x\n",
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let path = crate::rust_lane::led_by(&case.0);
+    let asked = |metadata: &str| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(top())
+            .args(["native-install", "answer", metadata])
+            .args(["--variable=prefix", "libdpdk"])
+            .env("PATH", &path)
+            .env("HOME", &case.0);
+        let output = bounded(command, LIMIT);
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    for (metadata, entry) in [
+        (
+            "/usr/local/lib/pkgconfig:relative/lib/pkgconfig",
+            "relative/lib/pkgconfig",
+        ),
+        ("relative", "relative"),
+        ("/metadata:", ""),
+        (":/metadata", ""),
+        ("", ""),
+    ] {
+        let reason = format!(
+            "native-install: the metadata path `{metadata}` holds the entry `{entry}`, which is \
+             no absolute path, and the build of spdk-sys reads no install over such a value of \
+             SPDK_PKG_CONFIG_PATH\n"
+        );
+        assert_eq!(
+            asked(metadata),
+            (Some(1), String::new(), reason),
+            "{metadata:?}"
+        );
+        assert!(
+            !started.exists(),
+            "{metadata:?}: the word started pkg-config"
+        );
+    }
+    let (code, answer, said) = asked("/a:/metadata");
+    assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
+    assert!(started.exists(), "the stand-in was not started");
+}
+
+/// `target-line RECORD...` prints the target line of each record, one a line in the records'
+/// order: the first line that opens with `Target: `, without the carriage return that ends it
+/// ahead of its line feed, also where the record ends short of a line feed, and an empty line
+/// for a record that holds none. The build of `spdk-sys` reads a record only where that line is
+/// words of the bytes 0x21 to 0x7E without the backslash, parted by single spaces, so the word
+/// refuses every other line by the record's path and the line's bytes, with nothing printed: a
+/// tab or two spaces between two flags, a space at the line's end, a byte above ASCII, a
+/// backslash, a NUL byte, 0x7F, and a carriage return inside the line or at the end of a record
+/// that ends short of a line feed. A refused record behind one that is read leaves no line of
+/// the first, and a link, a directory and an absent file are refused by their paths.
+#[test]
+fn target_line_prints_each_record_s_target_line_and_refuses_one_outside_the_build_s_form() {
+    const PLAIN: &str = "Target: x. Flags: -I/a/include -Inative";
+    let case = Case::new();
+    let record = |name: &str, bytes: &[u8]| {
+        let path = case.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let rest = "Header digest: 1\nOutput: 0123456789abcdef\n";
+    let read = [
+        ("plain", format!("{PLAIN}\n{rest}"), PLAIN),
+        ("returned", format!("{PLAIN}\r\n{rest}"), PLAIN),
+        (
+            "second",
+            format!("Note: n\n{PLAIN}\nTarget: y. Flags: -Inative\n"),
+            PLAIN,
+        ),
+        ("unended", format!("{rest}{PLAIN}"), PLAIN),
+        ("none", rest.to_owned(), ""),
+    ];
+    let mut every = vec![OsStr::new("target-line")];
+    let paths: Vec<PathBuf> = read
+        .iter()
+        .map(|(name, bytes, _)| record(name, bytes.as_bytes()))
+        .collect();
+    for ((name, _, line), path) in read.iter().zip(&paths) {
+        let words = [OsStr::new("target-line"), path.as_os_str()];
+        let printed = (Some(0), format!("{line}\n"), String::new());
+        assert_eq!(ran(&words), printed, "{name}");
+        every.push(path.as_os_str());
+    }
+    let lines: String = read
+        .iter()
+        .map(|(_, _, line)| format!("{line}\n"))
+        .collect();
+    assert_eq!(ran(&every), (Some(0), lines, String::new()));
+    let refused = |path: &Path, line: &str| {
+        let reason = format!(
+            "native-install: {} holds the target line `{line}`, which is other than words of \
+             the bytes 0x21 to 0x7e without the backslash, parted by single spaces\n",
+            path.display()
+        );
+        (Some(1), String::new(), reason)
+    };
+    let rows: [(&str, &[u8], &str); 9] = [
+        (
+            "tab",
+            b"Target: x. Flags: -I/a/include\t-Inative\n",
+            "Target: x. Flags: -I/a/include\\t-Inative",
+        ),
+        (
+            "spaces",
+            b"Target: x. Flags: -I/a/include  -Inative\n",
+            "Target: x. Flags: -I/a/include  -Inative",
+        ),
+        (
+            "ended",
+            b"Target: x. Flags: -Inative \n",
+            "Target: x. Flags: -Inative ",
+        ),
+        (
+            "accent",
+            b"Target: x. Flags: -I/caf\xc3\xa9 -Inative\n",
+            "Target: x. Flags: -I/caf\\xc3\\xa9 -Inative",
+        ),
+        (
+            "backslash",
+            b"Target: x. Flags: -I/a\\ b -Inative\n",
+            "Target: x. Flags: -I/a\\\\ b -Inative",
+        ),
+        (
+            "nul",
+            b"Target: x. Flags: -Ina\0tive\n",
+            "Target: x. Flags: -Ina\\x00tive",
+        ),
+        (
+            "delete",
+            b"Target: x. Flags: -Ina\x7ftive\n",
+            "Target: x. Flags: -Ina\\x7ftive",
+        ),
+        (
+            "inside",
+            b"Target: x.\rFlags: -Inative\n",
+            "Target: x.\\rFlags: -Inative",
+        ),
+        (
+            "short",
+            b"Target: x. Flags: -Inative\r",
+            "Target: x. Flags: -Inative\\r",
+        ),
+    ];
+    for (name, bytes, line) in rows {
+        let path = record(name, bytes);
+        let words = [OsStr::new("target-line"), path.as_os_str()];
+        assert_eq!(ran(&words), refused(&path, line), "{name}");
+        let behind = [
+            OsStr::new("target-line"),
+            paths[0].as_os_str(),
+            path.as_os_str(),
+        ];
+        assert_eq!(ran(&behind), refused(&path, line), "{name} behind a record");
+    }
+    let link = case.0.join("linked");
+    std::os::unix::fs::symlink("plain", &link).unwrap();
+    for irregular in [&link, &case.0] {
+        let words = [OsStr::new("target-line"), irregular.as_os_str()];
+        let reason = format!(
+            "native-install: {} is no regular file\n",
+            irregular.display()
+        );
+        assert_eq!(ran(&words), (Some(1), String::new(), reason));
+    }
+    let absent = case.0.join("absent");
+    let (code, printed, said) = ran(&[OsStr::new("target-line"), absent.as_os_str()]);
+    let unread = format!("native-install: reading {} failed: ", absent.display());
+    assert_eq!((code, printed.as_str()), (Some(1), ""), "{said}");
+    assert!(said.starts_with(&unread), "{said}");
+}
+
+/// `header-digest RECORD` prints the header digest of a record: the value of its first line
+/// that opens with `Header digest: `, as the build of `spdk-sys` takes it, without the carriage
+/// return that ends the line ahead of its line feed, also where the record ends short of a line
+/// feed. The build compares that value with a digest of 64 lowercase hexadecimal digits, so the
+/// word refuses every other value by the record's path and the value's bytes, with nothing
+/// printed: a NUL byte among the digits or in the place of one, which a shell's reading of the
+/// line would drop, a digit short, a digit more, a capital, and a carriage return at the end of
+/// a record that
+/// ends short of a line feed. A record with no such line, a link and an absent file are refused
+/// by their paths.
+#[test]
+fn header_digest_prints_a_record_s_header_digest_and_refuses_a_value_of_another_form() {
+    let case = Case::new();
+    let record = |name: &str, bytes: &[u8]| {
+        let path = case.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    };
+    let digest = "0123456789abcdef".repeat(4);
+    let head = "Target: x. Flags: -Inative";
+    let read = [
+        (
+            "plain",
+            format!("{head}\nHeader digest: {digest}\nOutput: 0123456789abcdef\n"),
+        ),
+        (
+            "returned",
+            format!("{head}\r\nHeader digest: {digest}\r\nOutput: 0123456789abcdef\r\n"),
+        ),
+        (
+            "second",
+            format!(
+                "Header digest: {digest}\nHeader digest: {}\n",
+                "1".repeat(64)
+            ),
+        ),
+        ("unended", format!("{head}\nHeader digest: {digest}")),
+    ];
+    for (name, bytes) in &read {
+        let path = record(name, bytes.as_bytes());
+        let words = [OsStr::new("header-digest"), path.as_os_str()];
+        let printed = (Some(0), format!("{digest}\n"), String::new());
+        assert_eq!(ran(&words), printed, "{name}");
+    }
+    let (ahead, behind) = digest.split_at(32);
+    let rows = [
+        (
+            "nul",
+            format!("{ahead}\0{behind}"),
+            format!("{ahead}\\x00{behind}"),
+        ),
+        (
+            "replaced",
+            format!("{ahead}\0{}", &behind[1..]),
+            format!("{ahead}\\x00{}", &behind[1..]),
+        ),
+        ("short", digest[1..].to_owned(), digest[1..].to_owned()),
+        ("long", format!("{digest}0"), format!("{digest}0")),
+        ("capital", digest.to_uppercase(), digest.to_uppercase()),
+        ("empty", String::new(), String::new()),
+    ];
+    let refused = |path: &Path, value: &str| {
+        let reason = format!(
+            "native-install: {} holds the header digest `{value}`, which is other than 64 \
+             lowercase hexadecimal digits\n",
+            path.display()
+        );
+        (Some(1), String::new(), reason)
+    };
+    for (name, value, shown) in &rows {
+        let path = record(name, format!("{head}\nHeader digest: {value}\n").as_bytes());
+        let words = [OsStr::new("header-digest"), path.as_os_str()];
+        assert_eq!(ran(&words), refused(&path, shown), "{name}");
+    }
+    let short = record("cut", format!("Header digest: {digest}\r").as_bytes());
+    let words = [OsStr::new("header-digest"), short.as_os_str()];
+    assert_eq!(ran(&words), refused(&short, &format!("{digest}\\r")));
+    let none = record(
+        "none",
+        format!("{head}\nOutput: 0123456789abcdef\n").as_bytes(),
+    );
+    let reason = format!(
+        "native-install: {} holds no `Header digest: ` line\n",
+        none.display()
+    );
+    let words = [OsStr::new("header-digest"), none.as_os_str()];
+    assert_eq!(ran(&words), (Some(1), String::new(), reason));
+    let link = case.0.join("linked");
+    std::os::unix::fs::symlink("plain", &link).unwrap();
+    let reason = format!("native-install: {} is no regular file\n", link.display());
+    let words = [OsStr::new("header-digest"), link.as_os_str()];
+    assert_eq!(ran(&words), (Some(1), String::new(), reason));
+    let absent = case.0.join("absent");
+    let (code, printed, said) = ran(&[OsStr::new("header-digest"), absent.as_os_str()]);
+    let unread = format!("native-install: reading {} failed: ", absent.display());
+    assert_eq!((code, printed.as_str()), (Some(1), ""), "{said}");
+    assert!(said.starts_with(&unread), "{said}");
+}
+
+/// The build of `spdk-sys` decodes a whole record as UTF-8 ahead of any of its lines and reads
+/// no record where one is none. `target-line` and `header-digest` judged the one line they
+/// print: over a record with a line `Note: ` and the byte 0xFF beside a target line and a
+/// header digest of the build's forms, each printed its value at exit 0, so
+/// `crates/spdk-sys/native/install.sh record` could write a lineage into a record that no build
+/// reads. Both words refuse such a record by its path and the offset of the byte, with nothing
+/// printed, under line feeds and under carriage returns and line feeds, and `target-line`
+/// refuses it behind a record it reads. `named-output` reads the record's bytes as they stand
+/// and prints its output's name.
+#[test]
+fn target_line_and_header_digest_refuse_a_record_that_is_no_utf8() {
+    let case = Case::new();
+    let digest = "0123456789abcdef".repeat(4);
+    let head = "Target: x. Flags: -I/a/include -Inative";
+    let plain = case.0.join("plain");
+    fs::write(&plain, format!("{head}\nHeader digest: {digest}\n")).unwrap();
+    for (name, end) in [("fed", "\n"), ("returned", "\r\n")] {
+        let mut bytes = format!("{head}{end}Note: ").into_bytes();
+        let at = bytes.len();
+        bytes.push(0xff);
+        let rest = format!("{end}Header digest: {digest}{end}Output: 0123456789abcdef{end}");
+        bytes.extend_from_slice(rest.as_bytes());
+        let path = case.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        let reason = format!(
+            "native-install: {} is no UTF-8 at byte {at}, and the build of spdk-sys reads no \
+             install record that is none\n",
+            path.display()
+        );
+        let refused = (Some(1), String::new(), reason);
+        for word in ["target-line", "header-digest"] {
+            let words = [OsStr::new(word), path.as_os_str()];
+            assert_eq!(ran(&words), refused, "{word} {name}");
+        }
+        let behind = [
+            OsStr::new("target-line"),
+            plain.as_os_str(),
+            path.as_os_str(),
+        ];
+        assert_eq!(ran(&behind), refused, "{name} behind a record");
+        let named = (Some(0), "0123456789abcdef\n".to_owned(), String::new());
+        let words = [OsStr::new("named-output"), path.as_os_str()];
+        assert_eq!(ran(&words), named, "{name}");
+    }
 }
 
 /// `build` of the install script refuses an answer of the word `prefix` that holds a byte outside

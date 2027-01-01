@@ -358,6 +358,50 @@ fn a_held_directory_whose_mode_changes_behind_the_stop_s_admission_takes_no_auth
 }
 
 #[test]
+fn a_clean_stop_whose_sync_of_the_standing_directory_s_parent_fails_publishes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    stopped_clean_in(&mut rig, dir);
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let parent = device.parent().unwrap().to_owned();
+    let mode = |bits| std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(bits));
+    mode(0o300).unwrap();
+    let unreadable = std::fs::File::open(&parent).is_err();
+    mode(0o700).unwrap();
+    if !unreadable {
+        eprintln!("skipped: this user opens a directory whose mode grants no read");
+        return;
+    }
+    let storages = Storages::default();
+    let (record, tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let scope = state::read(dir, state::SCOPE).unwrap();
+    let mut gates = 0;
+    let mut gate = || {
+        gates += 1;
+        if gates == 2 {
+            mode(0o300).unwrap();
+        }
+        Ok(())
+    };
+    let cut = owner::clean_stop(&mut rig, tenure, &mut gate).unwrap_err();
+    mode(0o700).unwrap();
+    assert!(gates >= 2, "premise: the gate of the unit writes ran");
+    assert_eq!(cut.what, "owner-authorization PermissionDenied");
+    assert_eq!(named(&device), [""; 0], "no authorization");
+    assert_eq!(state::read(&device, &name).unwrap(), None);
+    assert_eq!(
+        state::read(dir, state::OWNER).unwrap(),
+        None,
+        "no owner file"
+    );
+    assert_eq!(state::read(dir, state::SCOPE).unwrap(), scope, "the scope");
+}
+
+#[test]
 fn a_cold_open_removes_the_authorization_of_the_directory_it_admitted_and_leaves_the_impostor_s() {
     let scratch = Scratch::new();
     let dir = scratch.path();

@@ -109,7 +109,7 @@ fn load(
     let stops = stops.filter(|hole| hole.cause == BlockHole::Closed);
     let closed: Vec<u64> = stops.map(|hole| hole.lsn).collect();
     let installs = load.installable();
-    let withheld = (load.slot_withheld, load.suffix.withheld.len());
+    let withheld = (load.slot_withheld, load.suffix.withheld as usize);
     let load = load.load();
     let kept = loaded(load.clone());
     let entries = journal.entries.iter().enumerate();

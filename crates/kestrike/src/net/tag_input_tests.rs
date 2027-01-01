@@ -1,7 +1,7 @@
 use crate::storage::EngineBudget;
 
 use super::auth::{FRESH_FIRST_BLOCKS, KeyEntry, KeyRing};
-use super::datagram::{HEADER_LEN, PeerId};
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN, PeerId};
 use super::frame::tests::vectors;
 use super::frame::{Direction, Field, FrameError, Kind, MacInput, canonical, checked, parse};
 use super::frame_tests::{bitwise_crc32c, crc, goldens, reseal};
@@ -46,7 +46,7 @@ fn reference(input: &MacInput<'_>) -> [u8; 16] {
     )
 }
 
-fn drawn(kind: u8, seed: &mut u64) -> [u8; 176] {
+pub(super) fn drawn(kind: u8, seed: &mut u64) -> [u8; 176] {
     let mut header = [0u8; 176];
     for byte in &mut header {
         *seed ^= *seed << 13;
@@ -206,11 +206,20 @@ const FIELDS: [(&str, std::ops::Range<usize>); 28] = [
     ("epoch", 168..176),
 ];
 
-fn covered(bytes: &[u8]) -> Vec<u8> {
-    if digested(bytes) {
-        tag_reference::polyval([0x5A; 16], &bytes[HEADER_LEN..]).to_vec()
+fn body_at(bytes: &[u8]) -> usize {
+    if bytes[10] == Kind::PutData as u8 {
+        HEADER_LEN + HEADER_TAG_LEN
     } else {
-        bytes[HEADER_LEN..].to_vec()
+        HEADER_LEN
+    }
+}
+
+fn covered(bytes: &[u8]) -> Vec<u8> {
+    let body = &bytes[body_at(bytes)..];
+    if digested(bytes) {
+        tag_reference::polyval([0x5A; 16], body).to_vec()
+    } else {
+        body.to_vec()
     }
 }
 
@@ -304,12 +313,11 @@ fn the_fields_outside_the_hash_are_the_header_crc_and_a_data_frames_fixed_fields
     );
     assert_eq!(
         of(0),
-        [
-            5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 27, 28, 29
-        ],
+        [5, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 27, 28, 29],
         "the kinds whose input ends in the third block"
     );
-    for (kind, layouts) in kinds.iter().enumerate().skip(1) {
+    let listed = (1..30).filter(|kind| !matches!(kind, 6 | 9));
+    for (kind, layouts) in listed.map(|kind| (kind, kinds[kind])) {
         let layouts = layouts.iter().filter(|&&count| count > 0).count();
         assert_eq!(layouts, 1, "kind {kind} has one layout");
     }
@@ -354,7 +362,7 @@ fn a_planted_header_crc_is_refused_on_both_roads_at_every_other_value() {
 #[test]
 fn a_planted_fixed_field_of_data_is_refused_on_both_roads_under_a_recomputed_header_crc() {
     for (name, kind, bytes) in &digested_frames() {
-        let received = bytes.len() - HEADER_LEN;
+        let received = bytes.len() - body_at(bytes);
         for at in 112..128 {
             for value in (0..=255u8).filter(|&value| value != bytes[at]) {
                 let mut changed = bytes.clone();
@@ -381,7 +389,8 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
     let fragment = super::geometry::FRAGMENT_LEN as usize;
     let mut lengths = std::collections::BTreeSet::new();
     for (name, kind, bytes) in &digested_frames() {
-        let held = bytes.len() - HEADER_LEN;
+        let lead = body_at(bytes);
+        let held = bytes.len() - lead;
         let total = u64::from_be_bytes(bytes[80..88].try_into().expect("the total"));
         let offset = u64::from_be_bytes(bytes[104..112].try_into().expect("the offset"));
         assert_eq!(
@@ -400,7 +409,7 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
         for declared in (0..=fragment + 1).chain(far).filter(|&len| len != held) {
             let mut changed = bytes[..HEADER_LEN].to_vec();
             changed[112..116].copy_from_slice(&(declared as u32).to_be_bytes());
-            changed.resize(HEADER_LEN + declared, 0xB7);
+            changed.resize(lead + declared, 0xB7);
             reseal(&mut changed);
             let want = field(*kind, Field::DatagramLen);
             refused(
@@ -409,9 +418,10 @@ fn a_data_frames_length_is_held_by_the_fragment_rule_apart_from_the_received_len
                 &format!("{name} declaring and holding {declared}"),
             );
         }
-        for received in [0, held - 1, held + 1, held + fragment] {
+        let others = [0, held.saturating_sub(1), held + 1, held + fragment];
+        for received in others.into_iter().filter(|&received| received != held) {
             let mut changed = bytes[..HEADER_LEN].to_vec();
-            changed.resize(HEADER_LEN + received, 0xB7);
+            changed.resize(lead + received, 0xB7);
             let want = FrameError::DatagramLen {
                 declared: held as u32,
                 received,
@@ -466,7 +476,7 @@ fn the_data_keys_input_differs_from_every_version_4_frames_in_the_version_field(
         let input = tag_reference::mac_input(ENDPOINT, direction as u8, header, &covered(&bytes));
         assert_eq!(
             &input[24..26],
-            [0, 4],
+            [0, 5],
             "{name}: the version field in the first block"
         );
         assert_eq!(
@@ -600,16 +610,23 @@ fn the_committed_tags_hold_on_the_lone_paired_grouped_portable_and_wide_paths() 
             }
         }
     }
-    assert_eq!(kinds.len(), 29, "a vector of every kind");
+    assert_eq!(kinds.len(), 27, "a vector of every kind");
 }
 
 #[test]
 fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragment_rule() {
     let ring = ring();
     for (vector, kind, direction) in [
-        ("v4-data-final", Kind::Data, Direction::OwnerToClient),
-        ("v4-put-data", Kind::PutData, Direction::ClientToOwner),
+        ("v5-data-final", Kind::Data, Direction::OwnerToClient),
+        ("v5-put-data", Kind::PutData, Direction::ClientToOwner),
     ] {
+        let header_tagged = |bytes: &mut [u8]| {
+            if kind == Kind::PutData {
+                let header = &bytes[..HEADER_LEN];
+                let tag = tag_reference::header_tag(&KEY, ENDPOINT, direction as u8, header);
+                bytes[HEADER_LEN..HEADER_LEN + HEADER_TAG_LEN].copy_from_slice(&tag);
+            }
+        };
         let sealed = |bytes: &mut Vec<u8>| {
             reseal(bytes);
             let header: [u8; HEADER_LEN] = bytes[..HEADER_LEN].try_into().expect("a header");
@@ -618,13 +635,14 @@ fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragme
                 .mac_input(
                     PEER,
                     &header,
-                    [&bytes[HEADER_LEN..], &[]],
+                    [&bytes[body_at(bytes)..], &[]],
                     (ENDPOINT, direction),
                     &mut digest,
                 )
                 .expect("a sender's input");
             let tag = ring.tag(PEER, &input).expect("the ring's peer");
             bytes[176..192].copy_from_slice(&tag);
+            header_tagged(&mut bytes[..]);
             (digest, tag)
         };
         let authentic = |bytes: &[u8]| {
@@ -636,13 +654,14 @@ fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragme
             .find(|(name, _)| name == vector)
             .expect("the last fragment's vector");
         assert_eq!(sent[10], kind as u8, "{vector}");
-        let held = sent.len() - HEADER_LEN;
+        let lead = body_at(&sent);
+        let held = sent.len() - lead;
         assert!(
             (4..15).contains(&(held % 16)),
             "{vector}: one byte less and one more stay inside the body's last block"
         );
-        sent[HEADER_LEN + held - 3..].fill(0);
-        let body_crc = bitwise_crc32c(&sent[HEADER_LEN..]);
+        sent[lead + held - 3..].fill(0);
+        let body_crc = bitwise_crc32c(&sent[lead..]);
         sent[164..168].copy_from_slice(&body_crc.to_be_bytes());
         let (digest, tag) = sealed(&mut sent);
         assert_eq!(authentic(&sent), Ok(()), "{vector}");
@@ -656,7 +675,7 @@ fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragme
             let what = if grown { "grown by a zero" } else { "cut" };
             let mut changed = sent.clone();
             changed.resize(sent.len() + 1 - 2 * usize::from(!grown), 0);
-            let len = (changed.len() - HEADER_LEN) as u32;
+            let len = (changed.len() - lead) as u32;
             changed[112..116].copy_from_slice(&len.to_be_bytes());
             assert_eq!(
                 sealed(&mut changed),
@@ -677,6 +696,7 @@ fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragme
             let body = step(u64::from(be32(&changed, 92))) as u32;
             changed[92..96].copy_from_slice(&body.to_be_bytes());
             reseal(&mut changed);
+            header_tagged(&mut changed[..]);
             assert_eq!(
                 authentic(&changed),
                 Err(super::auth::AuthError::Tag),
@@ -736,5 +756,27 @@ fn the_reference_meets_the_published_sha_256_hmac_and_polyval_vectors() {
     assert_eq!(
         hex(&tag_reference::polyval(key, &blocks)),
         "f7a3b47b846119fae5b7866cf5e5b77e"
+    );
+}
+
+#[test]
+fn an_invalidate_and_the_invalidated_that_answers_it_compress_one_first_block_each() {
+    let fresh = || FRESH_FIRST_BLOCKS.with(std::cell::Cell::get);
+    let mut seed = 0x0E90_C4E9_0C4E_0002u64;
+    let ring = ring();
+    let asked = drawn(Kind::Invalidate as u8, &mut seed);
+    let answered = drawn(Kind::Invalidated as u8, &mut seed);
+    let asks = input(Direction::ClientToOwner, &asked, [&[], &[]]);
+    let answers = input(Direction::OwnerToClient, &answered, [&[], &[]]);
+    let before = fresh();
+    for _ in 0..3 {
+        assert_eq!(ring.tag(PEER, &asks), Some(reference(&asks)));
+        assert_eq!(ring.tag(PEER, &answers), Some(reference(&answers)));
+    }
+    assert_eq!(
+        fresh() - before,
+        2,
+        "three invalidations answered one behind another compress each kind's first block once; the wrong form \
+         keeps one memo place for both kinds and compresses six"
     );
 }

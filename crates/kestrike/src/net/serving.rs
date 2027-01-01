@@ -14,7 +14,6 @@ use std::io::Write;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
@@ -30,10 +29,6 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// SIGINT and SIGHUP, each with the name [`Serving::asked`] returns for it.
 const TERMINAL: [(libc::c_int, &str); 2] = [(libc::SIGINT, "SIGINT"), (libc::SIGHUP, "SIGHUP")];
-
-/// A guard holds this lock while it installs or restores the actions of [`TERMINAL`], and it preserves those
-/// actions while the value is `true`.
-static PARKED: Mutex<bool> = Mutex::new(false);
 
 /// `WORDS` limits concurrent registrations and fixes the number of stop-word stores per `request_close` call.
 const WORDS: usize = 16;
@@ -67,18 +62,6 @@ fn close_action() -> libc::sigaction {
         action.sa_flags = libc::SA_RESTART;
         libc::sigemptyset(&mut action.sa_mask);
         action
-    }
-}
-
-/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. A guard's drop and a later guard
-/// leave SIGINT and SIGHUP so.
-pub(crate) fn ignore_terminal_signals() {
-    let mut parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
-    *parked = true;
-    for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT] {
-        // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition
-        // of `signal` alone.
-        unsafe { libc::signal(signal, libc::SIG_IGN) };
     }
 }
 
@@ -121,16 +104,7 @@ const _: () = {
     let _ = <Serving as AmbiguousIfSync<_>>::item;
 };
 
-pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
-    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` empties and `sigaddset`
-    // extends by `signal`; an invalid `signal` leaves the set empty.
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, signal);
-        set
-    }
-}
+pub(crate) use crate::storage::device::connect::{ignore_terminal_signals, only, signals_ignored};
 
 /// `opened` unblocks `signal` on the calling thread and returns whether that thread had it blocked.
 ///
@@ -219,7 +193,7 @@ impl Serving {
     }
 
     fn take_terminal(&mut self) -> std::io::Result<()> {
-        let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let parked = signals_ignored();
         if *parked {
             return Ok(());
         }
@@ -344,7 +318,7 @@ impl Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        let parked = PARKED.lock().unwrap_or_else(PoisonError::into_inner);
+        let parked = signals_ignored();
         for (saved, (signal, _)) in self.terminal.iter().zip(TERMINAL).rev() {
             let Some((inherited, blocked)) = saved else {
                 continue;

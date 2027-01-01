@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-an-entry-beside-refused-statuses",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of host-report-schema-3-bounds-labels-and-readers in verification/obligations.json. It read that an agent one link version behind its owner \"seals no entry of the owned role\", and reads \"seals no entry from a status of it\". A status that is refused for its link version adds no entry to a report and takes none away at its receipt, so an entry of the owned volume can stand in such an agent's report: the last status of a process of the volume that ended ahead of the refused one, an ordinary one while it is fresh or a final held one, as the clause on other_version_statuses of crates/kestrike/src/failover/report/contract.json and the paragraph on a host report of docs/runbooks/failover/README.md state. The row statuses-other-version of docs/runbooks/failover/RB-route-deploy.md and the sentence on an agent left on the earlier build of docs/runbooks/failover/RB-wave.md are written the same way in the same change.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property the record states is as it was. The clause is narrowed to what its case shows and what the agent does: host::agent::tests::an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role_with_no_producer gives the agent no status of an earlier process of the role, and it holds as before that the agent takes no status of the owner one link version ahead, that its reports carry no entry of that owner and count the role with no producer, and that the host reads unhealthy past the restart grace. No case of the record changes."
+  }
+}

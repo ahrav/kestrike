@@ -1,8 +1,12 @@
 //! The four evidence columns of a receipt, filled from its judged cells, and the gaps a frame and a
-//! campaign header leave open. The module owns the reading of the frame's `comparison.row_classes`,
-//! [`admits_class`], which the columns ask for their rows and [`cited`](super::cited) for a target.
+//! campaign header leave open. The module owns two readings of a frame. [`frame_term`] is the term
+//! a name finds in the frame's stages and fields, which a report asks for a cell, the columns for
+//! a row and [`cited`](super::cited) for a target. [`admits_class`] reads the frame's
+//! `comparison.row_classes`, which the columns ask for their rows and `cited` for a target.
 
-use super::cell::{contains, key_of, keys_of, label, member, object, platform_problem};
+use super::cell::{
+    admits_kind, contains, key_of, keys_of, label, member, object, platform_problem,
+};
 use super::vocabulary::{CLASSES, COLD, EVIDENCE, IDENTITY, WARM_ONLY, string};
 use crate::hit_gate::{Refusal, worst};
 use crate::json::{self, Object, Value};
@@ -126,7 +130,14 @@ pub fn columns(
     Ok(out)
 }
 
-fn terms(frame: &Value) -> Result<(&Object, &Object), Refusal> {
+/// `terms` reads the two term tables of `frame`: its `fields` and its `stages`, in that order.
+/// [`columns`] reads them for its rows and [`cited`](super::cited) for a target.
+///
+/// # Errors
+///
+/// A [`Refusal::fault`] where `frame` is no object, or lacks `fields` or `stages`, or holds one of
+/// them as another value than an object.
+pub(super) fn terms(frame: &Value) -> Result<(&Object, &Object), Refusal> {
     let section = |name: &str| {
         object(
             member(frame, name, "the frame")?,
@@ -136,11 +147,27 @@ fn terms(frame: &Value) -> Result<(&Object, &Object), Refusal> {
     Ok((section("fields")?, section("stages")?))
 }
 
+/// `frame_term` is the term that `name` finds in a frame's two tables: the stage of that name,
+/// else the field, and `None` where the frame defines neither. For a name both tables hold the
+/// stage decides, as it does in the frame's own check, which lays the stages over the fields.
+///
+/// A report asks it for the term of a cell's field, the columns for the term of a row's name and
+/// [`cited`](super::cited) for the term of a target's field, each over the tables of the frame it
+/// judges under, so the three agree on what a frame defines.
+pub(super) fn frame_term<'f>(
+    stages: &'f Object,
+    fields: &'f Object,
+    name: &Text,
+) -> Option<&'f Value> {
+    stages.get_text(name).or_else(|| fields.get_text(name))
+}
+
 /// `admits_class` tells whether `only` admits `class` for the field or stage `name`. `only` is the
 /// frame's `comparison.row_classes`, which maps a name to the classes it has rows under: a name
 /// with no member there is admitted under every class, and a name with one under the classes its
 /// member holds alone. The answer states what the frame excludes. It does not show that the frame
-/// defines a field or a stage of that name, has a row for it or holds a bound on it.
+/// defines a field or a stage of that name, which [`frame_term`] answers, nor that the frame has a
+/// row for it or holds a bound on it.
 ///
 /// It has two uses, and `for_target` tells them apart. [`columns`] asks with `false` for the class
 /// restriction of a column's rows, which the list alone decides. [`cited`](super::cited) asks with
@@ -182,15 +209,9 @@ fn unrun(
         let class_text = Text::from(class);
         let mut keys = Object::new();
         for (name, strata) in required.iter() {
-            let term = stages
-                .get_text(name)
-                .or_else(|| fields.get_text(name))
+            let term = frame_term(stages, fields, name)
                 .ok_or_else(|| Refusal::fault(text!("the frame names no term ", name)))?;
-            if !contains(
-                member(term, "evidence", "a term")?,
-                &kind_text,
-                "a term's evidence",
-            )? {
+            if !admits_kind(term, &kind_text, ["a term", "a term's evidence"])? {
                 continue;
             }
             if !admits_class(only, name, &class_text, false)? {

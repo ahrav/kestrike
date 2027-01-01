@@ -521,7 +521,7 @@ pub(crate) fn conservation_failure(fault: Fault) -> Failure {
             Failure::Violation(Obligation::Resources, rule!(OVERLAP))
         }
         Fault::FreeRuns => Failure::Violation(Obligation::Resources, FREE_RUNS),
-        Fault::SlotCounts | Fault::FreeSlots { .. } | Fault::RawFree => {
+        Fault::SlotCounts | Fault::FreeSlots { .. } | Fault::RawFree | Fault::TailHolds { .. } => {
             Failure::Violation(Obligation::Resources, rule!(LEDGER))
         }
         Fault::DuplicateBinding { .. } => Failure::Violation(Obligation::History, rule!(DUPLICATE)),

@@ -6,8 +6,9 @@
 //! tail holds at most 256 header bytes.
 
 use super::HeaderMismatch;
+use super::compact_header_tests::laid_as;
 use super::fuzz_tests::{
-    Claim, FIXED, FORMAT, apply, claimed, claimed_payload, disagree, fixed_fields, header_len,
+    Claim, FIXED, FORMAT, IDENTITY, apply, claimed, claimed_header_len, disagree, fixed_fields,
     literal_claim,
 };
 use super::geometry_fuzz_tests::{CHUNK_LENS, Geometry};
@@ -47,10 +48,10 @@ pub(crate) fn claim_mode(header: &[u8]) -> Class {
 }
 
 fn judged_len(header: &[u8]) -> usize {
-    let payload = claimed_payload(&fixed_fields(header));
+    let fixed = fixed_fields(header);
     let derived = CHUNK_LENS
         .iter()
-        .map(|&chunk_len| header_len(payload, chunk_len))
+        .map(|&chunk_len| claimed_header_len(&fixed, chunk_len))
         .max()
         .unwrap_or(FIXED as u64);
     usize::try_from(derived).map_or(header.len(), |derived| derived.min(header.len()))
@@ -76,11 +77,23 @@ pub(crate) fn seeds() -> Vec<(String, Vec<u8>)> {
         ("header-crc", &[5, 0, 4, 1], false),
         ("context-crc", &[1, 8, 1, 0], true),
     ];
-    claims
-        .iter()
-        .map(|&(name, ops, reseal)| {
-            let mut input = vec![FORMAT, 2];
-            input.extend(header(ops, reseal));
+    let compact = |at: usize| {
+        let (mut bytes, header) = laid_as(&IDENTITY, 100, &[7; 9_000], 4096);
+        bytes[at] ^= 1;
+        let bytes = apply(bytes, true, &[], 4096).expect("ops within the bound");
+        bytes[..header].to_vec()
+    };
+    let claims = claims.map(|(name, ops, reseal)| (name, header(ops, reseal)));
+    // Byte 4095 lies behind the header, byte 80 in the context crc and byte 10 in the stated chunk length.
+    let compact = [
+        ("version-4", 4095),
+        ("version-4-context-crc", 80),
+        ("version-4-chunk-parameters", 10),
+    ]
+    .map(|(name, at)| (name, compact(at)));
+    (claims.into_iter().chain(compact))
+        .map(|(name, header)| {
+            let input = [&[FORMAT, 2], &header[..]].concat();
             (format!("ib-record-claims-{name}-2.input"), input)
         })
         .collect()
@@ -115,6 +128,12 @@ mod tests {
             ("chunk-parameters", Some("ChunkParameters")),
             ("header-crc", Some("HeaderCrc")),
             ("context-crc", Some("ContextCrc")),
+            ("version-4", None),
+            ("version-4-context-crc", Some("ContextCrc")),
+            (
+                "version-4-chunk-parameters",
+                Some("ChunkParameters { chunk_len: 0, chunk_count: 3 }"),
+            ),
         ];
         let seeds = seeds();
         for (name, rung) in wanted {

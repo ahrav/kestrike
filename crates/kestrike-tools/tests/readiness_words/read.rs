@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::verify_receipts::{SOURCE_BYTES, bounded_read};
+use kestrike_tools::verify_receipts::bounded_read;
 use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
 
 use super::cuts::{Cut, Step};
@@ -89,6 +89,11 @@ pub(super) fn read_table(root: &Path, path: &Path, shown: &str) -> Result<Table,
     read_text(shown, &text)
 }
 
+/// The largest file [`read_file`] takes, in bytes. Rows name the obligation catalog as their document,
+/// and the library's tests hold the committed catalog under the same figure: `padded` of
+/// `src/hit_gate/test_support.rs` panics where the catalog reaches `UNFIT_LIMIT`.
+const FILE_BYTES: u64 = 16 << 20;
+
 pub(super) fn read_file(root: &Path, path: &Path) -> Result<String, String> {
     let refused = |error| format!("no regular file: {}", io::Error::from(error));
     let root = open(
@@ -113,7 +118,7 @@ pub(super) fn read_file(root: &Path, path: &Path) -> Result<String, String> {
     if !status.is_file() {
         return Err("no regular file".to_owned());
     }
-    let bytes = bounded_read(file, SOURCE_BYTES).map_err(|unread| unread.to_string())?;
+    let bytes = bounded_read(file, FILE_BYTES).map_err(|unread| unread.to_string())?;
     String::from_utf8(bytes).map_err(|_| "no UTF-8".to_owned())
 }
 

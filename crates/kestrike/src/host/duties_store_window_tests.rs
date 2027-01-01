@@ -3,7 +3,9 @@ use std::rc::Rc;
 
 use super::super::capture_tests::{policy_every, shard_record};
 use super::super::cover_tests::{entry, hold, key_on, pages};
-use super::super::step_tests::{NEVER, STEP_US, fill, step_duties_on, tick_fills};
+use super::super::step_tests::{
+    NEVER, STEP_US, fill, plan_reserve_in_small, step_duties_on, tick_fills,
+};
 use super::super::tests::Filling;
 use super::{leaked, linked};
 use crate::failover::records::{Namespace, Reach};
@@ -19,7 +21,7 @@ use crate::storage::store::dynamo::{Dynamo, Fault};
 use crate::storage::store::sim::{Faulting, Shared};
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::warm_sim::object_key;
-use crate::storage::{FillPublishError, InvalidateError, WorkBudget};
+use crate::storage::{FillPublishError, InvalidateError, SuffixShort, WorkBudget};
 
 /// `Answers` selects the store behavior for a tenure's requests during the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,10 @@ impl Store for Switched {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -71,6 +77,7 @@ struct Stretch {
     gets_whole: u64,
     gets_other: u64,
     fills_acknowledged: u32,
+    fills_without_room: u32,
     fills_refused: Vec<FillPublishError>,
     invalidates_refused: Vec<InvalidateError>,
 }
@@ -180,7 +187,7 @@ fn through_holding(answers: Answers, window: usize, holds: bool) -> Through {
                 }
                 match fill(owner, storage, &mut filling, (key, &content(key, key))) {
                     None if filling.is_some() => return None,
-                    None => {}
+                    None => counts.fills_without_room += u32::from(storage.awaits_certified()),
                     Some(published) => {
                         due -= 1;
                         let removed = match published {
@@ -248,7 +255,8 @@ fn refuses_mutations(ran: &Through) -> usize {
     let inside = &ran.inside;
     assert!(
         !inside.fills_refused.is_empty()
-            && (inside.fills_refused.iter()).all(|refused| *refused == FillPublishError::History),
+            && (inside.fills_refused.iter())
+                .all(|refused| *refused == FillPublishError::History(SuffixShort::Room)),
         "{inside:?}"
     );
     assert!(
@@ -262,6 +270,7 @@ fn refuses_mutations(ran: &Through) -> usize {
 
 #[test]
 fn a_row_fires_while_an_owner_refuses_mutations_behind_refused_store_writes() {
+    let _reserve = plan_reserve_in_small();
     let ran = through(Answers::Denied, WINDOW);
     serves_through_the_window(&ran);
     let refused = refuses_mutations(&ran);
@@ -279,6 +288,7 @@ fn a_row_fires_while_an_owner_refuses_mutations_behind_refused_store_writes() {
 
 #[test]
 fn control_a_row_fires_while_an_owner_refuses_mutations_behind_unknown_store_writes() {
+    let _reserve = plan_reserve_in_small();
     let ran = through(Answers::Unknown, WINDOW);
     serves_through_the_window(&ran);
     let refused = refuses_mutations(&ran);
@@ -292,6 +302,45 @@ fn control_a_row_fires_while_an_owner_refuses_mutations_behind_unknown_store_wri
         [("store-unknown-rate".to_owned(), 1)],
         "{refused} mutations refused"
     );
+}
+
+fn first_row(ran: &Through) -> Option<usize> {
+    (1..=ran.entries.len() - ran.opened_at)
+        .find(|sealed| !rows_fired(&ran.entries[..ran.opened_at + sealed]).is_empty())
+}
+
+#[test]
+fn a_row_fires_while_an_owner_refuses_fills_for_room_behind_store_writes_that_do_not_commit() {
+    for (answers, row) in [
+        (Answers::Denied, "store-refused-rate"),
+        (Answers::Unknown, "store-unknown-rate"),
+    ] {
+        let ran = through(answers, WINDOW);
+        serves_through_the_window(&ran);
+        let inside = &ran.inside;
+        assert_eq!(
+            inside.fills_acknowledged, 4,
+            "the pool holds five removed units above the certified end: the one of the last FILL ahead of the \
+             window and one of each FILL inside it. A pool that takes a unit back behind the flush alone \
+             acknowledges FILLs up to the log's bound: {inside:?}"
+        );
+        assert!(inside.fills_without_room > 0, "{inside:?}");
+        assert!(
+            inside.fills_refused.is_empty() && inside.invalidates_refused.is_empty(),
+            "the pool refuses ahead of the log: {inside:?}"
+        );
+        assert_eq!(rows_fired(&ran.entries), [(row.to_owned(), 1)]);
+        let roomy = {
+            let _reserve = plan_reserve_in_small();
+            through(answers, WINDOW)
+        };
+        assert_eq!(
+            (first_row(&ran), first_row(&roomy)),
+            (Some(2), Some(2)),
+            "{row} counts three store writes: the first period's step, the one at once behind it and the second \
+             period's, whether the pool or the log refuses the FILLs"
+        );
+    }
 }
 
 #[test]
@@ -321,6 +370,47 @@ fn a_row_fires_while_an_owner_s_store_reads_fail_and_its_writes_commit() {
         rows_fired(&ran.entries),
         [("store-unavailable-rate".to_owned(), 1)],
         "{unavailable} failed reads"
+    );
+}
+
+#[test]
+fn an_owner_whose_store_reads_fail_past_its_journal_s_room_refuses_changes_and_serves_its_hits() {
+    const PAST_THE_JOURNAL: usize = 4 * WINDOW;
+    let serves = |answers| {
+        let ran = through(answers, PAST_THE_JOURNAL);
+        assert_eq!(ran.exit, Exit::Stopped, "the fixture stops the tenure");
+        assert!(
+            (ran.entries[ran.opened_at..].iter())
+                .all(|entry| entry.serving == Some(State::Serving) && !entry.withheld),
+            "the tenure serves, and no peer withholds its hits"
+        );
+        let gets = (ran.inside.gets_whole, ran.inside.gets_other);
+        assert!(gets.0 >= PAST_THE_JOURNAL as u64 && gets.1 == 0, "{gets:?}");
+        ran
+    };
+    let sound = serves(Answers::Sound).inside;
+    assert_eq!(
+        (
+            sound.fills_refused.as_slice(),
+            sound.invalidates_refused.as_slice()
+        ),
+        (&[][..], &[][..]),
+        "premise: over readable records the publications keep the journal's room"
+    );
+    let ran = serves(Answers::Unread);
+    refuses_mutations(&ran);
+    assert!(
+        ran.inside.fills_acknowledged < sound.fills_acknowledged,
+        "{:?}",
+        ran.inside
+    );
+    assert_eq!(
+        rows_fired(&ran.entries),
+        [
+            ("publication-stuck".to_owned(), 1),
+            ("store-unavailable-rate".to_owned(), 1)
+        ],
+        "no pass publishes over a record that no view read"
     );
 }
 

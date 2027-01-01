@@ -2,7 +2,7 @@
 //! `<case>/` with a `mod.rs`. The generated `cases.rs` declares each case module and the constant `CASES`,
 //! the entry names listed when the package was built.
 
-include!(concat!(env!("OUT_DIR"), "/cases.rs"));
+::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/cases.rs"));
 
 // The tools' entries reach `process::spawned`, which reads the library's `crt-static` flag, so the
 // Linux test executable must match that flag.
@@ -178,8 +178,20 @@ fn a_freed_block_leaves_the_mmap_threshold_and_a_fork_returns_freed_chunks() {
         use std::io::Read as _;
         let mut bytes = [0u8; 4096];
         let mut maps = std::fs::File::open("/proc/self/smaps_rollup").expect("the rollup opens");
-        let read = maps.read(&mut bytes).expect("the rollup reads");
-        let text = std::str::from_utf8(&bytes[..read]).expect("the rollup is UTF-8");
+        let mut held = 0;
+        loop {
+            let read = maps.read(&mut bytes[held..]).expect("the rollup reads");
+            if read == 0 {
+                break;
+            }
+            held += read;
+        }
+        assert!(
+            held < bytes.len(),
+            "the rollup fills the case's {} bytes, so its end is unread",
+            bytes.len()
+        );
+        let text = std::str::from_utf8(&bytes[..held]).expect("the rollup is UTF-8");
         let line = text.lines().find_map(|line| line.strip_prefix("Rss:"));
         let kilobytes = line.and_then(|line| line.trim().strip_suffix(" kB"));
         kilobytes

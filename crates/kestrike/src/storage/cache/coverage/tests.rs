@@ -10,7 +10,7 @@ use super::{
     Limits, Marks, Progress, SHRINKS, Withdraw, decode_entries, encode_entries, loaded_within,
     merge, merge_each, merged, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
+use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Key, Read, StoreError};
 use crate::storage::store_tests::{client, page, record};
@@ -23,14 +23,19 @@ fn key(rng: &mut SplitMix64, page: u16) -> [u8; 32] {
     key_among(rng, PAGES, page)
 }
 
+/// A key of `rng`'s bytes that lies on page `page` of `pages`: the first such draw of 4,096 for each page of the
+/// shard, which a page function that never gives `page` exhausts.
 pub(super) fn key_among(rng: &mut SplitMix64, pages: NonZeroU16, page: u16) -> [u8; 32] {
-    let mut key = [0; 32];
-    for byte in &mut key {
-        *byte = rng.next_u64() as u8;
+    for _ in 0..4096 * u32::from(pages.get()) {
+        let mut key = [0; 32];
+        for byte in &mut key {
+            *byte = rng.next_u64() as u8;
+        }
+        if page_of(&key, pages) == page {
+            return key;
+        }
     }
-    let head = rng.next_u64() / u64::from(pages.get()) * u64::from(pages.get()) + u64::from(page);
-    key[..8].copy_from_slice(&head.to_le_bytes());
-    key
+    panic!("no drawn key lies on page {page} of {pages}");
 }
 
 pub(super) fn interval(low: u64, high: u64) -> Interval {
@@ -38,7 +43,9 @@ pub(super) fn interval(low: u64, high: u64) -> Interval {
 }
 
 /// On an unsaturated page, coverage requires the full key and a version within one of that key's intervals or its
-/// hull; a key sharing the covered key's first 8 bytes is covered once the page saturates.
+/// hull; another key of the covered key's page is covered once the page saturates. The sibling is the covered
+/// key with its last bit flipped, so a membership that read less than the whole key would take it for the
+/// covered one.
 #[test]
 fn membership_over_intervals_hulls_and_saturation() {
     let mut rng = SplitMix64::new(0x1289);
@@ -48,10 +55,14 @@ fn membership_over_intervals_hulls_and_saturation() {
     };
     for case in 0..512 {
         let mut coverage = Coverage::new(PAGES, limits);
-        let covered = key(&mut rng, 0);
+        let drawn = (0..4096).find_map(|_| {
+            let covered = key(&mut rng, 0);
+            let mut sibling = covered;
+            sibling[31] ^= 1;
+            (page_of(&sibling, PAGES) == 0).then_some((covered, sibling))
+        });
+        let (covered, sibling) = drawn.expect("a drawn key of page 0 has its twin on the page");
         let other = key(&mut rng, 1);
-        let mut sibling = covered;
-        sibling[31] ^= 1;
         assert_eq!(
             (
                 page_of(&covered, PAGES),
@@ -177,6 +188,64 @@ fn absorb_refuses_a_page_past_b_or_a_key_of_another_page() {
     assert_eq!(coverage, Coverage::new(PAGES, limits));
     assert!(coverage.absorb(1, &misplaced));
     assert!(coverage.covers(&on_one.0, CacheVersion(2)));
+}
+
+/// The coverage places every key by format 2, so it absorbs a page of format 1 only where the table of the formats
+/// takes it. In a coverage of two pages a saturated format-1 page blocks the keys format 1 placed on it, which the
+/// coverage cannot state, so the page is refused and nothing is covered. A format-1 page that holds an entry is
+/// refused as well, by the table's rule alone: the table reads no key of a page. The entry's key here is one that
+/// format 2 places on the same page, so the coverage could state this entry's block, and the table still refuses
+/// the page. The same two pages under format 2 are absorbed, and so are the empty unsaturated page of format 1
+/// and, in a coverage of one page, both format-1 pages. A coverage that took the saturated page would block the
+/// keys that format 2 places on it and admit the ones it does not, and a table that asked a page's saturation
+/// alone would take the page with the entry.
+#[test]
+fn absorb_refuses_a_format_1_page_that_the_table_of_the_formats_refuses() {
+    const TWO: NonZeroU16 = NonZeroU16::new(2).unwrap();
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: 1 << 20,
+    };
+    let saturated = |format| CoveragePage {
+        saturated: true,
+        format,
+        ..CoveragePage::default()
+    };
+    let held = (
+        key_among(&mut SplitMix64::new(0x1386), TWO, 1),
+        interval(3, 4),
+    );
+    let holding = |format| CoveragePage {
+        entries: encode_entries(&[held]),
+        format,
+        ..CoveragePage::default()
+    };
+    let blank = CoveragePage {
+        format: PageFormat::Prefix,
+        ..CoveragePage::default()
+    };
+    assert_eq!(
+        page_of(&held.0, TWO),
+        1,
+        "format 2 places the entry's key on its page"
+    );
+    let mut coverage = Coverage::new(TWO, limits);
+    assert!(!coverage.absorb(0, &saturated(PageFormat::Prefix)));
+    assert_eq!(coverage, Coverage::new(TWO, limits));
+    assert!(!coverage.absorb(1, &holding(PageFormat::Prefix)));
+    assert_eq!(coverage, Coverage::new(TWO, limits));
+    assert!(coverage.absorb(1, &blank));
+    assert_eq!(coverage, Coverage::new(TWO, limits));
+    assert!(coverage.absorb(0, &saturated(PageFormat::Hashed)));
+    assert!(coverage.page_saturated(&key_among(&mut SplitMix64::new(0x1385), TWO, 0)));
+    assert!(coverage.absorb(1, &holding(PageFormat::Hashed)));
+    assert!(coverage.covers(&held.0, CacheVersion(4)));
+    let one = NonZeroU16::MIN;
+    let mut single = Coverage::new(one, limits);
+    assert!(single.absorb(0, &holding(PageFormat::Prefix)));
+    assert!(single.covers(&held.0, CacheVersion(4)));
+    assert!(single.absorb(0, &saturated(PageFormat::Prefix)));
+    assert!(single.page_saturated(&[0; 32]));
 }
 
 #[test]
@@ -547,6 +616,7 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
                     fence: 0,
                     saturated: rng.below(8) == 0,
                     entries: encode_entries(&entries),
+                    ..CoveragePage::default()
                 };
                 let value = if value.saturated {
                     CoveragePage {
@@ -898,7 +968,7 @@ fn a_move_releases_the_draining_slots_where_they_stand() {
         }
         if capacities.last() != Some(&coverage.old.slots.capacity()) {
             capacities.push(coverage.old.slots.capacity());
-            if cfg!(kestrike_asan) {
+            if cfg!(any(kestrike_asan, kestrike_tsan)) {
                 at = coverage.old.slots.as_ptr();
             }
         }
@@ -1028,12 +1098,14 @@ fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<Co
         fence: page.fence,
         saturated: false,
         entries: encode_entries(&entries),
+        ..CoveragePage::default()
     };
     Some(if next.encoded_len() > limits.page_bytes {
         CoveragePage {
             fence: page.fence,
             saturated: true,
             entries: Vec::new(),
+            ..CoveragePage::default()
         }
     } else {
         next
@@ -1064,6 +1136,7 @@ fn merged_writes_the_bytes_of_the_decoded_merge() {
             fence: rng.below(4),
             saturated: rng.below(10) == 0,
             entries: encode_entries(&entries),
+            ..CoveragePage::default()
         };
         if rng.below(10) == 0 && !page.entries.is_empty() {
             page.entries[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
@@ -1261,6 +1334,7 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
                 .map(|&(key, low, high)| (key, interval(low, high)))
                 .collect::<Vec<_>>(),
         ),
+        ..CoveragePage::default()
     };
     let saturates = ("saturates", true, page(2, true, &[]));
     let rows = rows.map(|(row, fence, admitted, entries)| {
@@ -1301,6 +1375,7 @@ fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_page
         fence,
         saturated: false,
         entries: encode_entries(&[(keys[at], interval(low, 6))]),
+        ..CoveragePage::default()
     };
     let shard = ShardRecord {
         pages: NonZeroU16::new(3).unwrap(),
@@ -1363,6 +1438,7 @@ fn a_batch_merges_as_its_entries_one_by_one() {
             fence: rng.below(4),
             saturated: rng.below(10) == 0,
             entries: encode_entries(&drawn(&mut rng, stored)),
+            ..CoveragePage::default()
         };
         let held = |page: &CoveragePage, key: &[u8; 32]| {
             let entries = decode_entries(&page.entries).unwrap();

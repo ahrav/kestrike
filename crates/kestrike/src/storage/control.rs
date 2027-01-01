@@ -163,6 +163,18 @@ impl<T> Field<T> {
         self.offset
     }
 
+    /// `gap` starts at this field's end and counts the whole `U` elements that fit before the exclusive mapping
+    /// byte offset `end`.
+    pub(crate) fn gap<U>(&self, end: usize) -> Field<U> {
+        let offset = self.offset + self.len * std::mem::size_of::<T>();
+        debug_assert!(offset.is_multiple_of(std::mem::align_of::<U>()));
+        Field {
+            offset,
+            len: end.saturating_sub(offset) / std::mem::size_of::<U>(),
+            marker: PhantomData,
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }

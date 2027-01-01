@@ -5,6 +5,12 @@
 //! [`finish()`] ends either with its code and verdict.
 //!
 //! Each child leads its own session and writes stdout and stderr to separate files in the run directory.
+//! The run opens those files, and its record, without a wait and as regular files under their own
+//! names (`output` of `supervise.rs`): a FIFO, a link and any other entry that is no regular file
+//! at such a name is refused. It reads the outputs it judges through the crate's opener, without
+//! a wait and as regular files alone, and within a bound (`read` of `run.rs`): `OUTPUT_BYTES` of
+//! a probe's output, the metadata step's, the build's and an attempt's, and [`LISTING_BYTES`] of a
+//! listing. A longer output is the step's fault, and no part of it is decoded.
 //! [`supervise()`] checks the caller's
 //! [`Interrupt`](crate::process::Interrupt) after it holds the child and on each wait iteration. If
 //! `Interrupt` holds a signal, including one recorded before the call, `supervise` stops the child's
@@ -36,10 +42,13 @@ pub use self::build::build;
 pub use self::command::{Process, TOOL, reproduce, run};
 pub use self::finish::{STREAM_FAILED, finish};
 pub use self::metadata::{Package, metadata};
-pub use self::run::{Host, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_units};
+pub use self::run::{
+    Host, LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_settings,
+};
+pub(crate) use self::select::LISTING_BYTES;
 pub use self::select::select;
 pub use self::supervise::{Supervised, supervise};
-pub(crate) use self::supervise::{start_leader, start_with_files, supervised};
+pub(crate) use self::supervise::{start_leader_on, start_with_files, supervised, truncated};
 pub use crate::red_green::runner::{
     BUILD_FAILURE, CRASH, INTERRUPTED, REJECTED, REPRODUCED, WATCHDOG,
 };

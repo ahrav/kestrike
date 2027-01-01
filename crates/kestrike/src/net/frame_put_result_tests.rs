@@ -42,6 +42,9 @@ fn fragment_count(total: u64) -> u32 {
 fn result(remaining_ms: u32) -> Header {
     let total = u64::from(METADATA_LEN) + u64::from(BODY_LEN);
     Header {
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
         kind: Kind::PutResult,
         principal: 7,
         key_epoch: 2,

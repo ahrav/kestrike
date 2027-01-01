@@ -34,6 +34,10 @@ mod marks;
 #[path = "bounds_tests.rs"]
 mod bounds;
 
+/// The command on the groups of page lines around a driver's saturation span.
+#[path = "page_tests.rs"]
+mod page;
+
 /// The command on the files of a driver whose client held one request of a closed loop.
 #[path = "held_slot_tests.rs"]
 mod held_slot;
@@ -260,7 +264,7 @@ fn a_driver_s_file_gives_its_lines_by_the_build_its_header_states() {
     let Value::Object(members) = &mut kept else {
         panic!("{kept:?} is no object");
     };
-    assert_eq!(members.len(), 22, "the record's members");
+    assert_eq!(members.len(), 24, "the record's members");
     *members.get_mut("debug_assertions").expect("the member") = Value::Bool(true);
     let digest = format!("\"{}\"", sha256(text(&debug)));
     *members.get_mut("samples_sha256").expect("the member") =
@@ -869,7 +873,9 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     }
     // The members stand in the order the record's module states: behind `in_flight` a driver's
     // file's stand, the most in flight, the mean, the share that other outcomes held, the
-    // header's word on the build, the port's counts at each phase's bounds, the sustained rate
+    // header's word on the build, the port's counts at each phase's bounds, the polling
+    // thread's CPU time, turns and longest turn of each phase, the two readings of
+    // the volume's page around the saturation span, the sustained rate
     // with each phase's cap and figure, and the sentence on the owner's port.
     let Value::Object(members) = &record else {
         panic!("{record:?} is no object");
@@ -895,6 +901,8 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         "held_share",
         "debug_assertions",
         "counters",
+        "poll",
+        "volume_page",
         "sustained_bits_per_second",
         "throughput",
         "owner_port",

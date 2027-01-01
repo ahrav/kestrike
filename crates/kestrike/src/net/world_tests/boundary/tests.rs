@@ -17,11 +17,14 @@ use super::super::super::owner_tests::{OWNER, client_config};
 use super::super::super::rules::Bound;
 use super::super::super::upload::UploadOutcome;
 use super::super::bundle::{
-    ACT, AUDIT, Collected, PUT, PutRecord, RULE, STOP, UPLOAD, UploadState, WITNESS, admit,
-    failure_code, named, traced,
+    ACT, AUDIT, Collected, PUT, PutRecord, RULE, STOP, Scenario, UPLOAD, UploadState, WITNESS,
+    admit, failure_code, named, traced,
 };
-use super::super::histories::STAY;
-use super::super::histories::warm_loads::stranger_behind_restart;
+use super::super::histories::warm_loads::{
+    STRANGER_BEHIND_CRASH_CUT, STRANGER_BEHIND_POWER_CUT, STRANGER_BEHIND_SEALED_CLOSE,
+    cut_was_torn, stranger_behind, stranger_behind_restart,
+};
+use super::super::histories::{History, STAY};
 use super::super::nic_return_link;
 use super::super::replay::{Edit, Replayed, Stop, premise, reduce, replay};
 use super::super::{
@@ -33,6 +36,8 @@ use super::{LARGE_LEN, collision_plan, mixed_size_plan};
 /// The root every sample manifest names, so a direct run and a bundle of
 /// one scenario make the same decisions.
 const ROOT: u64 = 3;
+
+const MIXED_SIZE_ROOT: u64 = 1;
 
 /// Source slots the scene gives the uploading client.
 const SOURCE_SLOTS: usize = 4;
@@ -313,7 +318,16 @@ fn restart_ran(
     collide: bool,
     plant: Plant,
 ) -> (Ran, Option<Failure>, [Option<usize>; 3]) {
-    let (profile, plan, goal) = stranger_behind_restart(root, collide);
+    stranger_ran(stranger_behind_restart(root, collide), plant)
+}
+
+/// Runs `scenario`, one of the plans that read the stranger key behind a
+/// relaunch, under `plant`. Returns the run, its first failure and its
+/// [`premise_turns`].
+fn stranger_ran(
+    (profile, plan, goal): Scenario,
+    plant: Plant,
+) -> (Ran, Option<Failure>, [Option<usize>; 3]) {
     let plan = super::super::Plan { plant, ..plan };
     let chooser = profile.recorder(&sites_for(&plan));
     let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
@@ -414,9 +428,14 @@ fn witnessed_behind(
 /// Each error begins with `root {root} behind a restart: `.
 fn restart_run(root: u64, collide: bool, plant: Plant) -> Result<(), String> {
     let label = format!("root {root} behind a restart");
-    let (ran, first, premises) = restart_ran(root, collide, plant);
-    let ran = tabled(ran, first.as_ref(), &label)?;
-    witnessed_behind(&ran, premises, &label)
+    stranger_run(stranger_behind_restart(root, collide), plant, &label)
+}
+
+/// [`restart_run`] of `scenario`, whose errors begin with `{label}: `.
+fn stranger_run(scenario: Scenario, plant: Plant, label: &str) -> Result<(), String> {
+    let (ran, first, premises) = stranger_ran(scenario, plant);
+    let ran = tabled(ran, first.as_ref(), label)?;
+    witnessed_behind(&ran, premises, label)
 }
 
 fn root_line(root: u64, plan: Option<super::super::Plan>) -> Result<String, String> {
@@ -589,6 +608,50 @@ fn a_shared_fingerprint_behind_a_restart_is_counted_once_and_answers_missing() {
             "boundary: collision: root {ROOT}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
         )])
     );
+}
+
+/// `history` under `root` holds the witness of the restart run
+/// ([`stranger_run`]). Its run with the keys hashed apart, which goes first,
+/// ends `Missing` as well and counts no false positive, so it fails that
+/// witness.
+fn holds_behind(history: &'static History, root: u64) {
+    let label = format!("{} on root {root}", history.name);
+    let run = |collide| stranger_run(stranger_behind(history, root, collide), Plant::None, &label);
+    assert_eq!(
+        run(false),
+        Err(format!(
+            "{label}: no collision formed: false positives Some(0) to Some(0), at most Some(0)"
+        ))
+    );
+    assert_eq!(run(true), Ok(()));
+}
+
+/// Behind a proven stop that left the removal's block of another key
+/// unwritten on the atomic layout, the successor restores the resident key
+/// and the stranger key's read ends `Missing` with no byte, counted once.
+#[test]
+fn a_shared_fingerprint_behind_a_crash_cut_is_counted_once_and_answers_missing() {
+    for root in [1, 2] {
+        holds_behind(&STRANGER_BEHIND_CRASH_CUT, root);
+    }
+}
+
+/// The same behind a power cut on the sealed layout that tore the caught
+/// unit of a second capture pass.
+#[test]
+fn a_shared_fingerprint_behind_a_power_cut_is_counted_once_and_answers_missing() {
+    for root in [1, 2] {
+        holds_behind(&STRANGER_BEHIND_POWER_CUT, root);
+        assert!(cut_was_torn(), "root {root}: the cut tore the unit");
+    }
+}
+
+/// The same behind an orderly close on the sealed layout.
+#[test]
+fn a_shared_fingerprint_behind_a_sealed_close_is_counted_once_and_answers_missing() {
+    for root in [1, ROOT] {
+        holds_behind(&STRANGER_BEHIND_SEALED_CLOSE, root);
+    }
 }
 
 /// The restart witness needs the relaunch, the look-up of the resident key,
@@ -927,6 +990,37 @@ fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublis
                 "root {root}: first failure {rule:?}\nroot {root} behind a restart: first failure {rule:?}"
             ))
         );
+    }
+}
+
+/// Under the harness plant that hands a `Missing` read the resident
+/// object's bytes as a complete read, each plan behind a crash cut, a power
+/// cut and a sealed close fails at the stranger key's read, issued behind
+/// the relaunch, the look-up and the restore judgment. The look-up collects
+/// its reads in its own step, a miss of the crash cut's key 2 among them,
+/// so the plant reaches the stranger's read alone, and `Ran::acted` tells
+/// the planted hit from one that the successor served.
+#[test]
+fn control_a_hit_of_the_stranger_key_behind_a_cut_or_a_sealed_close_fails_through_the_unpublished_hit_rule()
+ {
+    let rule = Failure::Violation(
+        Obligation::History,
+        rule!("a hit of a version no linearized fill published"),
+    );
+    for history in [
+        &STRANGER_BEHIND_CRASH_CUT,
+        &STRANGER_BEHIND_POWER_CUT,
+        &STRANGER_BEHIND_SEALED_CLOSE,
+    ] {
+        let name = history.name;
+        let (ran, first, [relaunched, served, judged]) =
+            stranger_ran(stranger_behind(history, 1, true), Plant::UnpublishedHit);
+        assert!(ran.acted, "{name}: the plant acted on the stranger's read");
+        assert_eq!(first.as_ref(), Some(&rule), "{name}");
+        let hit = stranger_read(&ran).expect("the run collected the stranger's read");
+        assert_eq!(hit.outcome, Outcome::Complete, "{name}");
+        let turns = [relaunched, served, judged, Some(hit.issued)];
+        assert!(in_order(&turns), "{name}: {turns:?}");
     }
 }
 
@@ -1272,7 +1366,9 @@ fn a_fill_before_the_expiry_lands_past_the_upload() {
 /// client's GET of the upload reads exactly.
 #[test]
 fn a_six_fragment_upload_crosses_its_source_slots_and_window() {
-    let ran = run("boundary-mixed-size");
+    let (profile, plan, goal) = named("boundary-mixed-size", MIXED_SIZE_ROOT).unwrap();
+    let ran = mixed(&profile, plan, goal);
+    assert_eq!((ran.report.end, ran.audit), (End::Done, Verdict::Pass));
     let fragments = LARGE_LEN.div_ceil(super::super::FRAGMENT_LEN);
     assert_eq!(fragments, 6);
     let window = OWNER.put.window;
@@ -1328,12 +1424,16 @@ fn a_one_command_turn_quota_holds_received_data_until_the_next_turn() {
             .collect()
     };
     let fragments = LARGE_LEN.div_ceil(super::super::FRAGMENT_LEN);
-    let at = run_as("boundary-mixed-size", mixed_size_plan(Some(2)));
+    let run_under = |commands| {
+        let (profile, _, goal) = named("boundary-mixed-size", MIXED_SIZE_ROOT).unwrap();
+        mixed(&profile, mixed_size_plan(Some(commands)), goal)
+    };
+    let at = run_under(2);
     assert_eq!((at.report.end, at.audit), (End::Done, Verdict::Pass));
     let at_rises = rises(&at);
     assert_eq!(at_rises.iter().map(|rise| rise.0).max(), Some(2));
     assert!(at.seen.iter().all(|seen| seen.writes.1 == 0));
-    let below = run_as("boundary-mixed-size", mixed_size_plan(Some(1)));
+    let below = run_under(1);
     assert_eq!((below.report.end, below.audit), (End::Done, Verdict::Pass));
     let below_rises = rises(&below);
     assert!(

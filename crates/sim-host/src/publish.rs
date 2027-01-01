@@ -1,8 +1,8 @@
-//! `sim-host publish`: the loop that builds each new head of `origin/main`
+//! `sim-host publish`: the loop that builds each new head of `origin/verified`
 //! once and stores it. A head's objects are written create-once in the
 //! order archive, binary, commit record, and `current.json` is replaced
 //! last, so every commit record names objects already stored. A head that
-//! is refused for its content is skipped while `origin/main` names it.
+//! is refused for its content is skipped while `origin/verified` names it.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -314,12 +314,20 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let reason = format!(
-        "{name} {} exited {}: {}",
-        args.join(" "),
-        output.code,
+    // Git can report a second failure during maintenance after the fetch.
+    let detail = if args.first() == Some(&"fetch") {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .map(str::trim)
+            .find(|line| {
+                line.starts_with("error:") || line.starts_with("fatal:") || line.starts_with('!')
+            })
+            .map(|line| line.chars().take(512).collect())
+            .unwrap_or_else(|| output.reason())
+    } else {
         output.reason()
-    );
+    };
+    let reason = format!("{name} {} exited {}: {detail}", args.join(" "), output.code);
     let archive = args.first() == Some(&"sim");
     if output.code > 128 || (archive && [HOST_FAULT, INTERRUPTED].contains(&output.code)) {
         Err(Failure::Retry(reason))
@@ -329,7 +337,12 @@ fn run(
 }
 
 fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
-    run(Path::new("git"), checkout, args, &[], GIT_WAIT).map_err(|failure| match failure {
+    let env: &[(&str, &str)] = if args.first() == Some(&"fetch") {
+        &[("LC_ALL", "C")]
+    } else {
+        &[]
+    };
+    run(Path::new("git"), checkout, args, env, GIT_WAIT).map_err(|failure| match failure {
         Failure::Refused(reason) | Failure::Retry(reason) => reason,
     })
 }
@@ -412,15 +425,33 @@ fn once(
         file::remove_entry(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         file::private_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
-    git(checkout, &["fetch", "--quiet", "origin", "main"])?;
-    let head = git(checkout, &["rev-parse", "origin/main"])?
-        .trim()
-        .to_owned();
+    // A single-branch clone can track only main. Name both ends so a
+    // successful fetch updates the same ref that this pass will read.
+    // Leave off the leading `+` so a rewind needs an operator's check.
+    git(
+        checkout,
+        &[
+            "fetch",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified",
+        ],
+    )?;
+    let head = git(
+        checkout,
+        &[
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}",
+        ],
+    )?
+    .trim()
+    .to_owned();
     if !build::is_commit(&head) {
-        return Err(format!("origin/main names {head:?}, which is no commit id").into());
+        return Err(format!("origin/verified names {head:?}, which is no commit id").into());
     }
     progress.update(|pass| pass.head = Some(head.clone()));
-    // A refused head is skipped only while `origin/main` still names it.
+    // A refused head is skipped only while `origin/verified` still names it.
     if skipped.as_ref().is_some_and(|(named, _)| *named != head) {
         *skipped = None;
     }

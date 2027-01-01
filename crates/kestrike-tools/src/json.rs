@@ -1645,8 +1645,8 @@ impl From<Unfit> for Unwritten {
 /// and `write_member` calls `write` for the member's value. The key, separator, closing-bracket
 /// and primitive writers finish before the next nested call, so nothing they hold stays live
 /// across it. A build at optimization level 0 keeps each of them as a call, so their temporaries
-/// stay out of the frames a nested value holds: `write` handles [`MAX_DEPTH`] nested objects on a
-/// 2 MiB thread stack in the default dev profile.
+/// stay out of the frames a nested value holds: in such a build `write` handles [`MAX_DEPTH`]
+/// nested objects on a 2 MiB thread stack.
 ///
 /// At optimization level 0, the explicit `match` on `in_key_order(object)` limits the recursive
 /// frame size, and `write_key` and `write_separator` borrow `inner` to reuse the caller's

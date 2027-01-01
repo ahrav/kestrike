@@ -26,9 +26,9 @@ pub const STEPS: usize = 24;
 const RECIPE_SEED: u64 = 0x5e77;
 pub const SEEDS: [u64; 4] = [0x5e771e, 0xa11ce, 0xddba11, 0x7e57];
 
-/// The model's check runs the four recipes as checked runs.
+/// The model's check runs the five recipes as checked runs.
 #[rustfmt::skip]
-pub const RECIPES: [(&str, &[&str]); 4] = [
+pub const RECIPES: [(&str, &[&str]); 5] = [
     ("refused_order", &[
         "admit(1, 1)", "settle(3, false)", "settle(2, false)", "refuse(3)", "end", "unbind", "refuse(3)", "refuse(2)",
     ]),
@@ -42,6 +42,10 @@ pub const RECIPES: [(&str, &[&str]); 4] = [
     ("replaced", &[
         "admit(2, 1)", "settle(3, true)", "replace", "settle(1, false)", "end", "release(1)", "refuse(1)",
         "admit(2, 1)", "settle(3, true)", "end", "unbind", "route(3)",
+    ]),
+    ("superseded", &[
+        "admit(1, 1)", "replace", "supersede(1)", "admit(1, 2)", "settle(3, false)", "supersede(2)", "refuse(2)",
+        "release(1)", "release(2)",
     ]),
 ];
 

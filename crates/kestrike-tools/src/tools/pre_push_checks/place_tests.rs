@@ -325,28 +325,11 @@ impl Layout {
     /// The judgment of a linked entry reads each directory of its route from `/`, so the
     /// layout's own lineage must pass [`shared_directories`] with an empty result.
     fn secluded(label: &str) -> Self {
-        let exe = std::env::current_exe().expect("the test executable has a path");
-        let beside = exe.parent().expect("the test executable has a directory");
-        Self::among([std::env::temp_dir(), beside.to_path_buf()], label)
+        Self::on(Scratch::secluded(&format!("{label}-secluded")))
     }
 
     fn among(candidates: impl IntoIterator<Item = PathBuf>, label: &str) -> Self {
-        for tried in candidates {
-            let Ok(parent) = tried.canonicalize() else {
-                continue;
-            };
-            if !shared_directories(&parent).is_ok_and(|shared| shared.is_empty()) {
-                continue;
-            }
-            if let Ok(scratch) = Scratch::made(&parent, &format!("{label}-secluded")) {
-                return Self::on(scratch);
-            }
-        }
-        panic!(
-            "premise: this user or root owns each directory on the route of the temporary \
-             directory or of the test executable's directory, only its owner writes it, and \
-             this user can make a directory in it"
-        );
+        Self::on(Scratch::among(candidates, &format!("{label}-secluded")))
     }
 
     fn on(scratch: Scratch) -> Self {

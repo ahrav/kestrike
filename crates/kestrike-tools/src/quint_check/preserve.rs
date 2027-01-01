@@ -1,6 +1,6 @@
 //! The preservation family's cases. The replay case comes last and binds the committed trace of each run that
 //! [`REPLAYED`] names, the run's recipe as the unchanged model takes it, which the replay against the takeover
-//! histories' first tenure drives.
+//! histories drives to its last state.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -10,12 +10,12 @@ use super::coverage::{framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::tenure::prefixed;
 use super::{
-    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Trace,
-    Traces, forms,
+    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Traces,
+    forms,
 };
 use crate::fixtures;
 use crate::fixtures::case::{bounded as case_text, grouped};
-use crate::json::{Integer, Object, Value};
+use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "preserve_tests.rs"]
@@ -26,7 +26,7 @@ const REPLAY_TEST: &str =
     "net::takeover_history_tests::preserve_replay::generated_preserve_traces_replay";
 /// The seed of every replay trace. A recipe's picks are all from singleton sets, so it selects nothing.
 const REPLAY_SEED: u64 = 0xbe00;
-/// The runs that have a committed trace.
+/// The runs that have a committed trace. The replay drives each step of each.
 const REPLAYED: [&str; 9] = [
     "slotsExhausted",
     "warmTakeover",
@@ -38,8 +38,6 @@ const REPLAYED: [&str; 9] = [
     "faultLocal",
     "faultRepaired",
 ];
-/// The actions the replay drives. It compares each trace up to its first step of another action.
-const DRIVEN: [&str; 6] = ["fill", "drop", "tombDone", "capture", "applyId", "ackId"];
 const BOUND: &str = "9";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 const DAMAGE_BOUND: &str = "8";
@@ -1123,25 +1121,9 @@ pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
     replayed().into_iter().map(trace).collect()
 }
 
-/// The leading actions of `recipe` that the replay drives.
-fn driven(recipe: &[String]) -> usize {
-    let action = |entry: &&String| DRIVEN.contains(&entry.split('(').next().unwrap_or_default());
-    recipe.iter().take_while(action).count()
-}
-
-/// Each committed trace binds by its recipe, its count of steps and the model's digest, and declares the steps the
-/// replay drives of it.
+/// Each committed trace binds by its recipe, its count of steps and the model's digest.
 fn declaration() -> Result<Declaration, Refusal> {
-    let traces = replayed().into_iter().map(|(name, recipe)| {
-        let actions = recipe
-            .iter()
-            .map(|action| Value::String(action.as_str().into()));
-        let mut metadata = Object::new();
-        metadata.insert("recipe", Value::Array(actions.collect()));
-        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
-        Trace::new(name, "preserve.qnt", metadata)?.driven(driven(&recipe))
-    });
-    Declaration::new(FIXTURES, "preserve", traces.collect::<Result<_, _>>()?)
+    forms::recipe_traces((FIXTURES, "preserve", "preserve.qnt"), replayed())
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {

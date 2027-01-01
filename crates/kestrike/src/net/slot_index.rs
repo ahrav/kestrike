@@ -434,6 +434,21 @@ impl Marks {
         self.any.set(false);
     }
 
+    /// `drain` calls `each` once per member in ascending order and leaves the set empty.
+    #[inline]
+    pub(super) fn drain(&self, mut each: impl FnMut(u32)) {
+        if !self.any.replace(false) {
+            return;
+        }
+        for (at, word) in self.words.iter().enumerate() {
+            let mut bits = word.replace(0);
+            while bits != 0 {
+                each(at as u32 * 64 + bits.trailing_zeros());
+                bits &= bits - 1;
+            }
+        }
+    }
+
     pub(super) fn any(&self, member: impl FnMut(u32) -> bool) -> bool {
         self.any.get() && Self::any_in(self.words.len(), |word| self.words[word].get(), member)
     }

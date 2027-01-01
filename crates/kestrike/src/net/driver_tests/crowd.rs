@@ -199,13 +199,13 @@ fn a_crowd_behind_one_power_cut(clients: usize, asks: bool) -> Crowded {
     let (mut drivers, mut nets) = (Vec::new(), Vec::new());
     let (mut owner_ends, mut addresses) = (Vec::new(), Vec::new());
     for at in 0..clients {
-        let (end, owner_end, net) = network(64, 8384, SEED + at as u64, [Faults::default(); 2]);
+        let (end, owner_end, net) = network(64, 8400, SEED + at as u64, [Faults::default(); 2]);
         addresses.push(owner_end.rejoin());
         owner_ends.push(owner_end);
         nets.push(net);
         let memory = DriverMemory {
             receive: &receives[at],
-            endpoint: shape.validate(packets[at].config()).unwrap(),
+            endpoint: shape.validate(packets[at].config(), 0).unwrap(),
             peers: vec![PeerMemory {
                 releases: &boards[at],
                 sources: sources(&sourcing[at], 4, &mut budget).unwrap(),

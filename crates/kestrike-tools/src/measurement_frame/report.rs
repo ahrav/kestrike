@@ -8,7 +8,7 @@ use super::bound::{index, object, texts};
 use super::campaign::{admit_hosts, campaign_id, check_shape, registration, unregistered};
 use super::cell::{Summarized, judge_cell};
 use super::check::check;
-use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
+use super::columns::{columns, frame_gaps, frame_term, hardware_gaps, identity_values};
 use super::controls::controls;
 use super::level::level;
 use super::measure::{Derived, list, measure, word};
@@ -79,9 +79,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// target resolves. For such a campaign [`cited`] resolves the target on further conditions, which
 /// give the id nothing: the cited receipt's entry for the cell holds one of the four evidence
 /// kinds, the key names the receipt's campaign as a nonempty text, and the frame of `records`
-/// does not exclude the key's class for the key's field: `comparison.row_classes` does not name
-/// the field without the class, and the field is no warm-only one under the cold class, as
-/// [`cited`] states. The pin decides the id's form,
+/// defines the key's field, as a field or as a stage, does not exclude the key's class for it
+/// (`comparison.row_classes` does not name the field without the class, and the field is no
+/// warm-only one under the cold class) and admits the entry's kind and the key's evidence word
+/// under it, as [`cited`] states. The pin decides the id's form,
 /// whatever policy
 /// `records` hold, so a later policy alone leaves a campaign's id as it was; a build that changes
 /// which strata are phases can change it. A pin whose version differs from the one the policy record
@@ -638,10 +639,8 @@ fn report_with(
     };
     let platforms = index(document, "manifest", "platforms")?;
     let envelope = index(frame, "frame", "envelope")?;
-    let terms = [
-        object(index(frame, "frame", "stages")?, "frame's stages")?,
-        object(index(frame, "frame", "fields")?, "frame's fields")?,
-    ];
+    let stages = object(index(frame, "frame", "stages")?, "frame's stages")?;
+    let frame_fields = object(index(frame, "frame", "fields")?, "frame's fields")?;
     let mut samples = Samples {
         cache: HashMap::new(),
         reader,
@@ -675,7 +674,7 @@ fn report_with(
             continue;
         }
         let term = match at("field")? {
-            Value::String(field) => terms.iter().find_map(|table| table.get_text(field)),
+            Value::String(field) => frame_term(stages, frame_fields, field),
             _ => None,
         };
         let judged = judge_cell(
@@ -743,9 +742,7 @@ fn report_with(
                 }
             };
             if revision_contrast {
-                let row_classes = index(definition, "comparison", "row_classes")?;
-                let (target, problem) = match cited(get("target"), targeted.then_some(row_classes))?
-                {
+                let (target, problem) = match cited(get("target"), targeted.then_some(frame))? {
                     Ok(target) => (Value::Object(target), None),
                     Err(problem) => (Value::Null, Some(problem)),
                 };

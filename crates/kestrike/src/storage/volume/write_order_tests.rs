@@ -468,9 +468,10 @@ fn a_joined_run_waits_sealed_while_a_read_command_stands() {
 }
 
 #[test]
-fn a_run_that_the_count_would_hold_is_sealed_where_a_read_command_stands_and_goes_out_when_the_read_ends()
+fn a_run_that_the_count_holds_stays_open_where_a_read_command_stands_and_goes_out_behind_a_terminal()
  {
-    use super::write::{HOLD_WRITES, RunState};
+    use super::pace::HOLD_WRITES;
+    use super::write::RunState;
     for reading in [false, true] {
         let storage = storage_changed(2, |config| {
             config.write_join = BUFFER;
@@ -510,41 +511,43 @@ fn a_run_that_the_count_would_hold_is_sealed_where_a_read_command_stands_and_goe
         );
         volume.flush_writes();
         let newest = volume.runs[*volume.open_runs.back().expect("a run waits") as usize].state;
-        let (state, kept) = if reading {
-            (RunState::Sealed, 1)
-        } else {
-            (RunState::Open, 0)
-        };
         assert_eq!(
             (
                 newest,
                 control.accepted(Operation::Write) - accepted,
                 volume.report().writes_kept_back
             ),
-            (state, HOLD_WRITES as usize, kept),
-            "reading {reading}: the round seals the run that the count alone would hold open"
+            (RunState::Open, HOLD_WRITES as usize, 0),
+            "reading {reading}: the count holds the run open, so the round is asked nothing"
         );
-        let Some(standing) = standing else {
-            continue;
-        };
         let mut out = Vec::with_capacity(16);
-        end_read(&mut volume, &control, standing, &mut out);
+        if let Some(standing) = standing {
+            end_read(&mut volume, &control, standing, &mut out);
+            assert_eq!(
+                volume.waiting_runs(),
+                1,
+                "the read's end leaves the count at the device"
+            );
+        }
+        let first = control.held()[0].token;
+        control.release(first);
+        step(&mut volume, &control, &mut out);
         step(&mut volume, &control, &mut out);
         assert_eq!(
             (
                 volume.waiting_runs(),
-                control.accepted(Operation::Write) - accepted,
-                control.outstanding()
+                control.accepted(Operation::Write) - accepted
             ),
-            (0, HOLD_WRITES as usize + 1, HOLD_WRITES as usize + 1),
-            "the sealed run goes out behind the read, with the count still at the device"
+            (0, HOLD_WRITES as usize + 1),
+            "reading {reading}: the run goes out behind the terminal that takes the device below the count"
         );
     }
 }
 
 #[test]
 fn a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open() {
-    use super::write::{HOLD_WRITES, RunState};
+    use super::pace::HOLD_WRITES;
+    use super::write::RunState;
     let storage = storage_changed(2, |config| {
         config.write_join = BUFFER;
         config.slot_count = 2 * HOLD_WRITES as usize + 6;
@@ -561,7 +564,8 @@ fn a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open(
         "premise: the writes' room holds the count and two runs"
     );
     let accepted = control.accepted(Operation::Write);
-    for at in 0..HOLD_WRITES as usize {
+    let below = HOLD_WRITES as usize - 1;
+    for at in 0..below {
         assert_eq!(attempt(&mut volume, &arena, sets[2 * at].1), SENT);
         volume.flush_writes();
         control.hold(last_submitted(&control));
@@ -587,7 +591,7 @@ fn a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open(
             states(&volume),
             control.accepted(Operation::Write) - accepted
         ),
-        (vec![RunState::Sealed, RunState::Open], HOLD_WRITES as usize),
+        (vec![RunState::Sealed, RunState::Open], below),
         "the flush stops at the older run and leaves the newest as it stood"
     );
     let mut out = Vec::with_capacity(16);
@@ -598,7 +602,7 @@ fn a_flush_that_a_read_command_stops_at_an_older_run_leaves_the_newest_run_open(
             states(&volume),
             control.accepted(Operation::Write) - accepted
         ),
-        (vec![RunState::Open], HOLD_WRITES as usize + 1),
+        (vec![RunState::Open], below + 1),
         "behind the read the older run goes out, and the count at the device holds the newest open"
     );
 }

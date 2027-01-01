@@ -11,6 +11,7 @@ use super::super::volume_fixture::{Device, TestVolume, arena_with, drive, identi
 use super::super::writable_tests::reserve_at;
 use super::ReadStatus;
 use super::journal_tests::storage_with;
+use super::tick::{UNREAD, Unread};
 
 const VERSION: u64 = 0x000B_1EC7;
 const METADATA: [u8; 4] = *b"meta";
@@ -68,8 +69,17 @@ fn stale(identity: RecordIdentity, rng: &mut SplitMix64) -> [(RecordIdentity, He
     ]
 }
 
-#[test]
-fn stale_attempt_over_named_unit_misses() {
+const ARMS: [&str; 7] = [
+    "key",
+    "allocation",
+    "earlier session",
+    "later session",
+    "odd session",
+    "session of another generation",
+    "cache version",
+];
+
+fn exposed_over_named_unit(plant: Option<Unread>) -> Vec<&'static str> {
     let storage = storage_with(|_| {});
     let buffers = arena_with(4, 5);
     let _ = crate::storage::next_session();
@@ -109,6 +119,8 @@ fn stale_attempt_over_named_unit_misses() {
     let op = dev.volume.read_raw(&read, u64::MAX).expect("a read");
     assert_eq!(drive(&mut dev.volume, &dev.control, op).bytes, payload);
     let mut rng = SplitMix64::new(0x5_7A1E);
+    let mut exposed = [false; ARMS.len()];
+    UNREAD.set(plant);
     for seed in 0..16 {
         for (arm, (attempt, refusal)) in stale(named, &mut rng).iter().enumerate() {
             let bytes = identity_bytes(&storage, attempt, &METADATA, &body);
@@ -119,14 +131,17 @@ fn stale_attempt_over_named_unit_misses() {
             place(&storage, &dev.control, read.locator, &bytes);
             let op = dev.volume.read_raw(&read, u64::MAX).expect("a read");
             let delivered = drive(&mut dev.volume, &dev.control, op);
-            assert_eq!(
-                delivered.status,
-                ReadStatus::HeaderMismatch(*refusal),
-                "seed {seed} arm {arm}"
-            );
-            assert!(delivered.bytes.is_empty(), "seed {seed} arm {arm}");
+            exposed[arm] |= !delivered.bytes.is_empty();
+            if plant.is_none() {
+                assert_eq!(
+                    (delivered.status, delivered.bytes.len()),
+                    (ReadStatus::HeaderMismatch(*refusal), 0),
+                    "seed {seed} arm {arm}"
+                );
+            }
         }
     }
+    UNREAD.set(None);
     let foreign = [
         reader ^ 1 << 40,
         reader + 2,
@@ -171,6 +186,40 @@ fn stale_attempt_over_named_unit_misses() {
     let op = dev.volume.read_raw(&read, u64::MAX).expect("a read");
     assert_eq!(drive(&mut dev.volume, &dev.control, op).bytes, payload);
     pool.generations()[slot].store(reader, Ordering::Relaxed);
+    (ARMS.into_iter().zip(exposed))
+        .filter_map(|(arm, exposed)| exposed.then_some(arm))
+        .collect()
+}
+
+#[test]
+fn stale_attempt_over_named_unit_misses() {
+    let exposed = exposed_over_named_unit(None);
+    assert_eq!(
+        exposed, [""; 0],
+        "the read exposed records that change this of the named identity alone"
+    );
+}
+
+#[test]
+fn negative_control_a_read_that_leaves_one_identity_field_unread_exposes_that_field_s_record() {
+    let plants: [(&[&str], Unread); 4] = [
+        (&["key"], (0, |expected, found| expected.key = found.key)),
+        (
+            &["allocation"],
+            (0, |expected, found| expected.allocation = found.allocation),
+        ),
+        (
+            &["earlier session"],
+            (0, |expected, found| expected.session = found.session),
+        ),
+        (
+            &["cache version"],
+            (0, |expected, found| expected.version = found.version),
+        ),
+    ];
+    for (exposed, plant) in plants {
+        assert_eq!(exposed_over_named_unit(Some(plant)), exposed);
+    }
 }
 
 #[test]

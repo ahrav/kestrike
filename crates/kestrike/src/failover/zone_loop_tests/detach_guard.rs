@@ -195,6 +195,7 @@ fn edited(path: &str, from: &str, to: &str) -> Vec<String> {
 /// implementors to include `VolumeActions`.
 #[test]
 fn only_the_gated_actuation_calls_attacher_detach() {
+    let _memory = crate::host::plan::tests::holding_mib(370);
     let files = workspace();
     let paths: BTreeSet<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
     assert!(paths.contains(RECLAIM));

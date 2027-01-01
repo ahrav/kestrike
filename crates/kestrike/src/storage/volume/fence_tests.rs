@@ -208,7 +208,7 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
 
 #[test]
 fn fenced_single_reach_is_declared_no_wider_than_the_crate() {
-    let tokens = crate::oracle::guard_tests::tokens(include_str!("fence.rs"));
+    let tokens = crate::oracle::guard_tests::tokens(include_str!("../device/fenced.rs"));
     let declarations = tokens
         .windows(2)
         .enumerate()
@@ -216,7 +216,7 @@ fn fenced_single_reach_is_declared_no_wider_than_the_crate() {
         .map(|(at, _)| at)
         .collect::<Vec<_>>();
     let [at] = declarations[..] else {
-        panic!("fence.rs declares Fenced::single_reach once: {declarations:?}");
+        panic!("fenced.rs declares Fenced::single_reach once: {declarations:?}");
     };
     assert_eq!(
         tokens[at - 4..at],

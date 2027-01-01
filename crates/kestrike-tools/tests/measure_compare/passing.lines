@@ -1,0 +1,2 @@
+MEASURE {"target": "io2-served.hit-latency-p50", "value": 0.435, "low": 0.431, "high": 0.440}
+MEASURE {"target": "io2-served.hit-throughput", "value": 447750000, "low": 447750000, "high": 447750000, "members": {"owner_unstated": 1}}

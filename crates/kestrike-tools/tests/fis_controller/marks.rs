@@ -775,7 +775,9 @@ fn a_frontier_compares_by_exact_value_or_by_code_point() {
 
 /// A lock another holder keeps past the observer's 5 s limit is the refused attempt's system error, worded as
 /// the wait, with the clock read until the limit passed; a log line that is no JSON is refused as
-/// unreadable by a mark's append and by an event's read alike; and a log that cannot seek is the
+/// unreadable by a mark's append and by an event's read alike; a log that ends within a line is
+/// refused as unreadable by a mark's append alone, since a read refuses no log for its last
+/// line's end; and a log that is no regular file, by the error of one that cannot seek, is the
 /// system error naming no file. Each leaves the section without a window.
 #[test]
 fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
@@ -880,6 +882,19 @@ fn an_observer_failure_reaches_a_mark_and_an_event_by_its_kind() {
     assert_eq!(
         refused.to_string(),
         scratch.filled("[Errno 13] Permission denied: '<d>/malformed/obs/e1.jsonl'")
+    );
+    let long = ObserverError::TooLong {
+        log: text("a/log"),
+        most: 8,
+    };
+    assert_eq!(
+        observer_failure(long, &log).to_string(),
+        "the observer log a/log is longer than 8 bytes"
+    );
+    let cut = ObserverError::Unterminated { log: text("a/log") };
+    assert_eq!(
+        observer_failure(cut, &log).to_string(),
+        "the observer log a/log ends in a line that no line feed ends"
     );
 }
 

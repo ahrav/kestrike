@@ -729,12 +729,39 @@ impl Drop for Pinned {
     }
 }
 
-/// A blocking read-only open of the FIFO would wait for a writer. The ten-second timeout lets the test
-/// fail if the FIFO open blocks. If that wait times out, the test opens the FIFO for writing without
+/// `answered` waits ten seconds for the answer of a worker that opens the FIFO `fifo` for
+/// reading, and returns that wait's result with whether the worker has answered or ended. A
+/// blocking read-only open of a FIFO waits for a writer, so where the wait times out,
+/// `answered` opens the FIFO for writing without
 /// blocking and closes it, again and again for up to twenty seconds, until the worker answers. That
 /// open succeeds only once the FIFO has a reader, so it releases a worker inside a blocking open, and
-/// the close ends a read that waits for the FIFO's last writer. The test joins the worker once the
-/// worker has answered or ended; a worker that has done neither at the bound stays detached.
+/// the close ends a read that waits for the FIFO's last writer. An answer that such a release
+/// brings is dropped: the first wait's result stands, so a caller fails by its timeout. A caller
+/// joins the worker only where the flag holds; a worker that has neither answered nor ended at
+/// the bound stays detached.
+pub(crate) fn answered<T>(
+    fifo: &Path,
+    answers: &std::sync::mpsc::Receiver<T>,
+) -> (Result<T, std::sync::mpsc::RecvTimeoutError>, bool) {
+    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
+    let first = answers.recv_timeout(Duration::from_secs(10));
+    let mut ended = first.as_ref().err() != Some(&timeout);
+    let begun = Instant::now();
+    while !ended && begun.elapsed() < Duration::from_secs(20) {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(fifo);
+        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
+        drop(writer);
+        ended = answers.recv_timeout(pause).err() != Some(timeout);
+    }
+    (first, ended)
+}
+
+/// The read of a FIFO through [`marker`] returns at once: the case fails by the ten seconds of
+/// [`answered`] where that open waits for a writer, and joins the worker once the worker has
+/// answered or ended.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
     let mut scratch = Scratch::made("marker");
@@ -760,19 +787,7 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
     let worker = std::thread::spawn(move || {
         refusal.send(marker(&probed).map_err(|error| error.to_string()))
     });
-    let blocked = refused.recv_timeout(Duration::from_secs(10));
-    let timeout = std::sync::mpsc::RecvTimeoutError::Timeout;
-    let mut ended = blocked.as_ref().err() != Some(&timeout);
-    let begun = Instant::now();
-    while !ended && begun.elapsed() < Duration::from_secs(20) {
-        let writer = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo);
-        let pause = Duration::from_millis(if writer.is_ok() { 100 } else { 1 });
-        drop(writer);
-        ended = refused.recv_timeout(pause).err() != Some(timeout);
-    }
+    let (blocked, ended) = answered(&fifo, &refused);
     if ended {
         let _ = worker.join();
     }
@@ -1573,12 +1588,22 @@ fn number_status_refused(kept: libc::c_int) {
     assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
 }
 
-/// `answering` installs on the calling thread a filter that reports each call of number `call`
-/// to a listener. A thread started ahead of the installation sends, for each reported call,
-/// the response `answer` gives for the call's index, and then one unit to the returned receiver.
+/// `answering` is [`hearing`] with a response that rests on the call's index alone.
 pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
+) -> std::sync::mpsc::Receiver<()> {
+    hearing(call, move |index, _, _| answer(index))
+}
+
+/// `hearing` installs on the calling thread a filter that reports each call of number `call`
+/// to a listener. A thread started ahead of the installation sends, for each reported call,
+/// the response `answer` gives, and then one unit to the returned receiver. `answer` takes the
+/// call's index and what the kernel's notice holds of that call: its first two arguments, each as the
+/// whole register, and the id of the thread that made it.
+pub(crate) fn hearing(
+    call: libc::c_long,
+    mut answer: impl FnMut(usize, [u64; 2], u32) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
@@ -1609,7 +1634,8 @@ pub(crate) fn answering(
             if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                 return;
             }
-            let mut response = answer(index);
+            let [first, second, ..] = notice.data.args;
+            let mut response = answer(index, [first, second], notice.pid);
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
             if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {

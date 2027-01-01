@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
+use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
@@ -45,13 +46,12 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
     })
 }
 
-/// `modified_files` returns the names from two `git` commands at `root`: each line of
-/// `git status --porcelain --untracked-files=no` after its first three bytes, and each entry of
-/// `git ls-files -v -z` after its first two bytes whose tag differs from `H`, which covers entries
-/// marked assume-unchanged or skip-worktree. [`Text::from_os`] decodes each name as UTF-8, with each
-/// byte outside a well-formed sequence as its escape surrogate, and the list holds each name once, in
-/// [`Text`]'s order.
-///
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Modified {
+    pub names: Vec<Text>,
+    pub left_out: usize,
+}
+
 /// [`git::spawned`] starts each child as `git --no-optional-locks -C <root> <args>`, with `root` spelled as
 /// [`checkout_commit`] spells `top`, the variables of `environ`, the caller's standard input and working
 /// directory, and a pipe for each output; the second starts once the first exits 0. A `GIT_DIR` in
@@ -79,12 +79,12 @@ pub fn checkout_commit(top: &Path, environ: &Environ) -> Result<String, Refusal>
 /// signal ` and the signal's number, and another status that is neither an exit nor a signal's end
 /// the fault `invalid wait status: ` and the raw status, each returned once `git::drained` has killed
 /// and reaped the child.
-pub fn modified_files(root: &Path, environ: &Environ) -> Result<Vec<Text>, Refusal> {
+pub fn modified_files(root: &Path, environ: &Environ) -> Result<Modified, Refusal> {
     listed(root, environ, &mut Child::try_wait)
 }
 
 /// `listed` is [`modified_files`] with `look` as the look [`drained`] calls for each child.
-fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, Refusal> {
+fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Modified, Refusal> {
     environ::check(environ).map_err(|error| Refusal::fault(text!(error.to_string())))?;
     let root = pure(root);
     let mut names = BTreeSet::new();
@@ -103,12 +103,25 @@ fn listed(root: &Path, environ: &Environ, look: Look<'_>) -> Result<Vec<Text>, R
         }
     }
     let entries = printed(&root, environ, look, &[], &["ls-files", "-v", "-z"])?;
+    let mut left_out = 0;
     for entry in entries.split(|&byte| byte == 0) {
-        if entry.first().is_some_and(|&tag| tag != b'H') {
-            names.insert(named(entry.get(2..).unwrap_or_default()));
+        let name = entry.get(2..).unwrap_or_default();
+        match entry.first() {
+            None | Some(b'H') => {}
+            Some(b'S' | b's') if absent(&root.join(OsStr::from_bytes(name))) => left_out += 1,
+            Some(_) => {
+                names.insert(named(name));
+            }
         }
     }
-    Ok(names.into_iter().collect())
+    Ok(Modified {
+        names: names.into_iter().collect(),
+        left_out,
+    })
+}
+
+fn absent(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 fn named(bytes: &[u8]) -> Text {

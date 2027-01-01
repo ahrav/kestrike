@@ -11,7 +11,7 @@ use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::fixtures::close;
 use crate::genmc::refusal::Error;
 use crate::json::{Object, Value};
-use crate::quint_check::forms::is_copy;
+use crate::quint_check::forms::{is_copy, quint_code};
 use crate::quint_check::{Command, DISPATCH, Expected, join};
 use crate::text::{is_space, strip_str};
 
@@ -142,9 +142,6 @@ fn unchanged<'a>(
     }
     Ok(true)
 }
-static QUINT_LEXEME: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r#"(?s)"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?(?:\*/|\z)"#));
-
 static QUINT_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"(?m)^ {{2}}(?:pure )?(?:val|temporal) ({WORD}+)(?:{SPACE}*:[^=\n]*)? = "
@@ -157,19 +154,6 @@ static QUINT_DEFINITION: LazyLock<Regex> =
 static CONNECTIVE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(r"\A(?:or|implies|iff|xor|if|else|match|val|def|nondet|pure|all|any)\z")
 });
-
-fn quint_code(source: &str) -> String {
-    QUINT_LEXEME
-        .replace_all(source, |token: &regex::Captures<'_>| {
-            let token = &token[0];
-            if token.starts_with('"') {
-                return token.to_owned();
-            }
-            let blank = |c: char| if c == '\n' { c } else { ' ' };
-            token.chars().map(blank).collect()
-        })
-        .into_owned()
-}
 
 /// `ends_body` holds where `rest`, the text from a line's start, opens with `}`, or with zero, one
 /// or two spaces before a character other than whitespace or `}`.

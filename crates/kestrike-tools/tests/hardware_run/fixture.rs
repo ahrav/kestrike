@@ -27,9 +27,12 @@ use crate::restart::{Start, bounded, executable, started_again};
 use crate::scratch_support::scratch_root;
 
 const ROLE: &str = "HARDWARE_RUN_LANE_START";
-const STATE: &str = "HARDWARE_RUN_LANE_STATE";
+/// The variable by which [`State::lane`] gives the role its state directory.
+pub const STATE: &str = "HARDWARE_RUN_LANE_STATE";
 const ROLE_TEST: &str = "hardware_run::fixture::lane_role";
 const LIMIT: Duration = Duration::from_secs(120);
+/// The file of a state whose presence makes [`lane_role`] refuse each unlock of a file's lock.
+const UNLOCKS: &str = "unlocks-refused";
 pub const ROW: &str = "x86_64-nitro-ebs";
 pub const FUNCTION: &str = "0000:00:1e.0";
 const BOOT: &str = "0123abcd-0000-4000-8000-00000000beef";
@@ -68,6 +71,10 @@ pub struct State {
     pub manifest: Object,
     pub revision: String,
     pub environment: Vec<(String, String)>,
+    /// Whether [`State::lane`] starts the role's process with SIGTERM blocked. The role's thread
+    /// unblocks the signal where the lane records it, and each other thread of the process
+    /// inherits the block, so a SIGTERM sent to the process reaches the role's thread alone.
+    pub term_blocked: bool,
 }
 
 impl Drop for State {
@@ -242,6 +249,7 @@ impl State {
         row.insert("envelope", Value::Object(envelope));
         let mut state = Self {
             environment: vec![("KESTRIKE_MAPPINGS".to_owned(), format!("{root}/mappings"))],
+            term_blocked: false,
             path,
             manifest,
             revision,
@@ -309,6 +317,12 @@ impl State {
         fs::write(self.at("plan.err"), lines).expect("the plan's errors are written");
     }
 
+    /// `refuse_unlocks` makes each role that [`State::lane`] starts from here on run with every
+    /// unlock of a file's lock failing, as [`unlocks_refused`] states.
+    pub fn refuse_unlocks(&self) {
+        fs::write(self.at(UNLOCKS), "").expect("the setting is written");
+    }
+
     /// `manifest_path` writes the state's manifest and a `rows.json` entry for each distinct
     /// string-valued case `id`, and returns the manifest's path.
     pub fn manifest_path(&mut self) -> PathBuf {
@@ -328,7 +342,8 @@ impl State {
     /// `lane` runs the role `owner` of `profile` in the checkout with `more` behind the fixture's
     /// own arguments. `lane` clears the inherited environment, prepends the fixture's `bin` to
     /// `/usr/bin:/bin`, sets `HOME` and `STATE` to `self.path`, disables system and global Git
-    /// configuration, and applies `self.environment` last.
+    /// configuration, and applies `self.environment` last. With `self.term_blocked` it starts the
+    /// role through `env --block-signal=TERM`.
     pub fn lane(&mut self, profile: &str, more: &[&str]) -> Lane {
         let manifest = self.manifest_path();
         let root = self
@@ -363,7 +378,15 @@ impl State {
         for name in ["code", "out", "err"] {
             let _ = fs::remove_file(self.at(name));
         }
-        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        let executable = std::env::current_exe().expect("the test executable");
+        let mut command = match self.term_blocked {
+            true => {
+                let mut command = Command::new("/usr/bin/env");
+                command.arg("--block-signal=TERM").arg(executable);
+                command
+            }
+            false => Command::new(executable),
+        };
         command
             .args(["--exact", ROLE_TEST, "--test-threads", "1"])
             .current_dir(self.at("checkout"))
@@ -432,6 +455,23 @@ impl State {
     }
 }
 
+/// `unlocks_refused` makes each `flock` of this thread and of its children that unlocks fail
+/// with `ENOLCK`, and leaves each `flock` that locks to the kernel: [`fs::File::unlock`] is
+/// that call with `LOCK_UN` as its operation, the call's second argument. A lock whose unlock
+/// failed ends with the last close of its open file description, which a copy of the
+/// descriptor, as a child holds one, keeps open. The function then takes a lock on a file of its
+/// own under `state` and panics where the unlock of it does not fail so: a filter that
+/// refuses nothing would leave a role under it showing nothing of a failed unlock.
+fn unlocks_refused(state: &Path) {
+    let unlock = u32::try_from(libc::LOCK_UN).expect("the operation is positive");
+    let operation = Some((1, (u32::MAX, unlock)));
+    crate::bounded_start::support::refused_at(libc::SYS_flock, operation, libc::ENOLCK);
+    let probe = fs::File::create(state.join("unlock-probe")).expect("the probe is made");
+    probe.try_lock().expect("the probe's lock is free");
+    let refused = probe.unlock().expect_err("the filter refuses the unlock");
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOLCK), "{refused}");
+}
+
 /// `lane_role` runs the role only in the child that claims the start token from [`State::lane`].
 #[test]
 fn lane_role() {
@@ -453,6 +493,9 @@ fn lane_role() {
         })
         .collect();
     let rows = parsed(&read("rows.json"));
+    if state.join(UNLOCKS).exists() {
+        unlocks_refused(&state);
+    }
     let kernel = kernel();
     let host = RoleHost {
         proc_root: &state.join("proc"),

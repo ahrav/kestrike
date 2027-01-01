@@ -7,32 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::coverage::Coverage;
 use crate::mapping::{self, Measured, State};
 use crate::register::{Live, Reason, Register, Row, Run, Totals};
-use crate::source::{Site, Source};
-
-fn triples(sites: &[&Site]) -> Vec<(String, String, String)> {
-    sites
-        .iter()
-        .map(|site| {
-            (
-                site.file.clone(),
-                site.function.clone(),
-                site.form.name().to_owned(),
-            )
-        })
-        .collect()
-}
-
-fn variants<'a>(source: &'a Source, family: &str) -> Vec<(String, String, Vec<&'a Site>)> {
-    let mut found = Vec::new();
-    for owner in source.listed(family) {
-        let declared = &source.enums[owner];
-        for variant in &declared.variants {
-            let sites = source.sites_of(owner, &variant.name).collect();
-            found.push((declared.path.clone(), variant.name.clone(), sites));
-        }
-    }
-    found
-}
+use crate::source::{Site, Source, moved, triples};
 
 /// `group` builds each reason id from the measured name and a grouping key:
 /// the set of read-site files for `FileNotRun` and `FunctionNotEntered`, or
@@ -87,7 +62,7 @@ pub fn measure(
     let mut added: BTreeMap<String, Reason> = BTreeMap::new();
     let mut refreshed: BTreeSet<String> = BTreeSet::new();
     let mut rows = Vec::new();
-    for (enum_path, variant, sites) in variants(source, family) {
+    for (enum_path, variant, sites) in source.rows(family) {
         let placement = mapping::place(&sites, coverage)?;
         let reason = placement
             .measured
@@ -180,6 +155,9 @@ pub struct Synced {
     pub register: Register,
     pub added: Vec<String>,
     pub removed: Vec<String>,
+    /// Each entry names a variant whose sites changed and its row's reason,
+    /// if any, and gives the lines from [`moved`] after a newline.
+    pub moved: Vec<String>,
 }
 
 pub fn sync(source: &Source, family: &str, register: &Register) -> Synced {
@@ -190,9 +168,18 @@ pub fn sync(source: &Source, family: &str, register: &Register) -> Synced {
         .collect();
     let mut rows = Vec::new();
     let mut added = Vec::new();
-    for (enum_path, variant, sites) in variants(source, family) {
+    let mut changed = Vec::new();
+    for (enum_path, variant, sites) in source.rows(family) {
         if let Some(mut row) = earlier.remove(&(enum_path.clone(), variant.clone())) {
-            row.sites = triples(&sites);
+            let sites = triples(&sites);
+            if let Some(lines) = moved(&row.sites, &sites) {
+                let reason = match &row.reason {
+                    Some(id) => format!(", reason {id}"),
+                    None => String::new(),
+                };
+                changed.push(format!("{enum_path}::{variant}{reason}\n{lines}"));
+            }
+            row.sites = sites;
             rows.push(row);
             continue;
         }
@@ -223,6 +210,7 @@ pub fn sync(source: &Source, family: &str, register: &Register) -> Synced {
         register,
         added,
         removed,
+        moved: changed,
     }
 }
 

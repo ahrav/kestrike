@@ -1,0 +1,13 @@
+diff --git a/crates/kestrike/src/storage/device/arena.rs b/crates/kestrike/src/storage/device/arena.rs
+index 5c818e046e..ede64de4ec 100644
+--- a/crates/kestrike/src/storage/device/arena.rs
++++ b/crates/kestrike/src/storage/device/arena.rs
+@@ -413,7 +413,7 @@ impl<P: Platform> BufferArena<P> {
+             held: false,
+         };
+         if let Err(error) = arena.bring_up(page_size) {
+-            let retained = arena.release_mapping();
++            let retained: Option<RetainedMapping> = None;
+             if retained.is_some() {
+                 *budget = backing_charged;
+             }

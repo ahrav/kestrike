@@ -368,14 +368,18 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
 
 fn tools_package(top: &Path, files: &[(&str, &str)]) {
     let package = top.join("crates/kestrike-tools");
-    let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
+    let list = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n";
+    let cases = "::core::include!(::core::concat!(::core::env!(\"OUT_DIR\"), \"/cases.rs\"));\n";
     written(
         &package,
         &[
-            ("Cargo.toml", "[package]\nname = \"kestrike-tools\"\n"),
+            (
+                "Cargo.toml",
+                "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
+            ),
             ("src/lib.rs", "pub mod tools;\n"),
-            ("src/tools/mod.rs", &include("tools.rs")),
-            ("tests/tools.rs", &include("cases.rs")),
+            ("src/tools/mod.rs", list),
+            ("tests/tools.rs", cases),
         ],
     );
     written(&package, files);

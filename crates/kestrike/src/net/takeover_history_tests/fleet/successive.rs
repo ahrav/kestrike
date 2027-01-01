@@ -497,10 +497,12 @@ impl Fleet<'_> {
     /// Whether the `DoubleWinner` plant of a successive cell has yet to commit its competing write. The host loop's
     /// settle waits for it, so a run whose last GET ends with the winner's sweep still takes the round the plant
     /// needs. In a stopped-successor cell the plant commits nothing ([`Fleet::successive_round`]), so the settle
-    /// stays open until the host loop's horizon stops the run as stalled.
-    pub(super) fn double_win_due(&self) -> bool {
+    /// stays open until the host loop's horizon stops the run as stalled. The returning cell's settle also waits for
+    /// the wait exit that the write causes and for the end of the tenure that it deposes.
+    pub(super) fn double_win_due(&self, live: &super::Live<'_>) -> bool {
+        let serves = live.iter().skip(self.cells.len()).any(Option::is_some);
         let waits = self.successive() == Some(Cell::Returning)
-            && self.cells[super::hosts::TAKEN].wait_exits.is_empty();
+            && (serves || self.cells[super::hosts::TAKEN].wait_exits.is_empty());
         self.successive().is_some()
             && self.config.planted(Plant::DoubleWinner)
             && (!self.planted || waits)

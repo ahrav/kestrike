@@ -2,16 +2,20 @@
 //!
 //! Every case turns one driver beside one owner, as the scenes of the parent module do, and asserts its premise ahead of its claim: that the transport took no frame, that a device reference holds every source slot, that no datagram stands toward the driver. The interval is the lesser of the client's fetch and upload retry intervals, which the fixtures set to 3,000 microseconds each and three cases set apart.
 
+use crate::net::OwnerConfig;
 use crate::net::driver::{OperationId, Outcome, Request, SessionPolicy, Taken};
-use crate::net::frame::{Header, Kind};
+use crate::net::frame::{Header, Kind, Status};
 use crate::net::geometry::FRAGMENT_LEN;
 use crate::net::link::{Faults, TxRelease};
-use crate::net::owner_tests::{key, payload};
+use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
+use crate::net::put::PutConfig;
 use crate::net::requests::RequestId;
 use crate::net::rules::Message;
+use crate::net::session::Caps;
+use crate::storage::owner_fixture::Shape;
 
 use super::sessions::put_of;
-use super::{POLICY, SIZES, Scene, Sizes, failed_polls, scene, scene_sized, slot_zero};
+use super::{POLICY, ROUND_US, SIZES, Scene, Sizes, failed_polls, scene, scene_sized, slot_zero};
 
 /// The interval of the fixtures' client: its fetch and its upload retry interval, 3,000 microseconds each.
 const INTERVAL_US: u64 = 3_000;
@@ -381,4 +385,189 @@ fn an_offer_taken_behind_a_poll_whose_send_took_nothing_waits_within_the_engines
         }
         scene.drain();
     });
+}
+
+fn with_a_put_of_twenty_fragments(
+    window: u32,
+    body: impl FnOnce(&mut Scene<'_, '_>, OperationId, &[u8]),
+) {
+    with_twenty_fragments_under(taking_one(window), body);
+}
+
+/// An owner's PUTs, one at once under `window`.
+fn taking_one(window: u32) -> PutConfig {
+    PutConfig {
+        puts: 1,
+        run_waiters: 1,
+        window,
+        ..FOUR_SLOTS.put
+    }
+}
+
+/// The owner takes its PUTs as `put` states.
+fn with_twenty_fragments_under(
+    put: PutConfig,
+    body: impl FnOnce(&mut Scene<'_, '_>, OperationId, &[u8]),
+) {
+    let owner = OwnerConfig {
+        caps: Caps {
+            window: put.window,
+            ..FOUR_SLOTS.caps
+        },
+        put,
+        ..FOUR_SLOTS
+    };
+    let sizes = Sizes {
+        batch: 32,
+        sources: Some(32),
+        owner,
+        shape: Some(Shape {
+            units: 512,
+            slots: 16,
+        }),
+        ..SIZES
+    };
+    let (asked, bytes) = put_of(20 * FRAGMENT_LEN as usize - 200, 7);
+    scene_sized(0x1D9, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let id = scene.submit(key(2), asked, &bytes, 1_000_000);
+        body(&mut scene, id, &bytes);
+    });
+}
+
+fn copied(scene: &Scene<'_, '_>) -> usize {
+    let slots = scene.driver.client().sources().iter();
+    slots.filter(|slot| slot.piece().is_some()).count()
+}
+
+fn standing_data(scene: &Scene<'_, '_>) -> Vec<u32> {
+    let mut sent = Vec::new();
+    scene.net.borrow_mut().retain(1, |bytes| {
+        let header = Message::decode(0, 1, 0, bytes).header;
+        let data = header.filter(|header| header.kind == Kind::PutData);
+        sent.extend(data.map(|header| header.index));
+        true
+    });
+    sent
+}
+
+/// The scene stands behind the turn that read the owner's READY and copied the first piece, and the owner takes no turn.
+fn behind_the_first_piece(scene: &mut Scene<'_, '_>) -> Option<u64> {
+    for _ in 0..1_000 {
+        let next = scene.round();
+        if copied(scene) > 0 {
+            scene.silent = true;
+            assert!(
+                standing_data(scene).is_empty(),
+                "premise: no fragment has left"
+            );
+            return next;
+        }
+    }
+    panic!("the owner grants the put");
+}
+
+#[test]
+fn a_put_of_twenty_fragments_copies_and_sends_eight_a_turn() {
+    let rows = [
+        (
+            32,
+            [(8, 0, true), (16, 8, true), (20, 16, true), (20, 20, false)],
+        ),
+        (
+            4,
+            [(8, 0, true), (16, 4, true), (20, 4, false), (20, 4, false)],
+        ),
+    ];
+    for (window, expected) in rows {
+        with_a_put_of_twenty_fragments(window, |scene, id, bytes| {
+            let mut next = behind_the_first_piece(scene);
+            let mut turns = Vec::new();
+            for turn in 0..4 {
+                if turn > 0 {
+                    next = scene.round();
+                }
+                let now = scene.now() - ROUND_US;
+                let sent = standing_data(scene);
+                assert_eq!(sent, (0..sent.len() as u32).collect::<Vec<_>>());
+                let at_once = next.is_some_and(|at| at <= now);
+                turns.push((copied(scene), sent.len(), at_once));
+            }
+            assert_eq!(turns, expected, "a window of {window}");
+            scene.silent = false;
+            assert_eq!(scene.end(id, 4_000).outcome, Outcome::Published);
+            let get = scene.submit(key(2), Request::Get, &[], 400_000);
+            assert_eq!(scene.end(get, 4_000).bytes(), bytes);
+            scene.drain();
+        });
+    }
+}
+
+#[test]
+fn a_put_cancelled_between_two_pieces_copies_no_more_and_publishes_nothing() {
+    with_a_put_of_twenty_fragments(32, |scene, id, _| {
+        behind_the_first_piece(scene);
+        assert!(scene.cancel(id));
+        for _ in 0..4 {
+            scene.round();
+        }
+        let sent = standing_data(scene);
+        assert!(sent.len() <= 8, "{sent:?}");
+        scene.silent = false;
+        assert_ne!(scene.end(id, 4_000).outcome, Outcome::Published);
+        let get = scene.submit(key(2), Request::Get, &[], 400_000);
+        assert_eq!(scene.end(get, 4_000).outcome, Outcome::Missing);
+        scene.drain();
+    });
+}
+
+#[test]
+fn a_byte_changed_in_the_first_piece_ahead_of_the_second_ends_the_put_and_publishes_nothing() {
+    with_a_put_of_twenty_fragments(32, |scene, id, _| {
+        behind_the_first_piece(scene);
+        let mut slots = scene.driver.client().sources().iter();
+        let slot = slots.position(|slot| slot.piece().is_some());
+        let slot = slot.expect("the first piece's slot");
+        scene.driver.client_mut().change_source(slot, 4_000);
+        scene.round();
+        assert_eq!(copied(scene), 16, "premise: the second piece came behind");
+        scene.silent = false;
+        let ended = scene.end(id, 8_000);
+        assert_eq!(
+            (ended.outcome, ended.status),
+            (Outcome::Failed, Some(Status::IntegrityError))
+        );
+        let get = scene.submit(key(2), Request::Get, &[], 400_000);
+        assert_eq!(scene.end(get, 4_000).outcome, Outcome::Missing);
+        scene.drain();
+    });
+}
+
+/// The owner is gone and the put copies ahead of a READY, so it has heard nothing since its admission. A turn that copies a piece of it asks WHO HOLDS where that turn comes three retry intervals behind the admission, and one that comes a round sooner does not.
+#[test]
+fn a_put_that_copies_ahead_of_its_ready_asks_for_the_holder_of_a_silent_owner() {
+    let put = PutConfig {
+        ahead: 1,
+        ahead_large: 32,
+        ..taking_one(32)
+    };
+    for (sooner_us, asks) in [(ROUND_US, 0), (0, 1)] {
+        with_twenty_fragments_under(put, |scene, id, _| {
+            scene.silent = true;
+            while copied(scene) == 0 {
+                scene.round();
+            }
+            let admitted_us = scene.driver.admitted_us(id).expect("the put is admitted");
+            assert_eq!(copied(scene), 8, "premise: a second piece is owed");
+            scene.turn_at(admitted_us + 3 * INTERVAL_US - sooner_us);
+            scene.round();
+            let mut asked = 0;
+            scene.net.borrow_mut().retain(1, |bytes| {
+                let header = Message::decode(0, 1, 0, bytes).header;
+                asked += usize::from(header.is_some_and(|header| header.kind == Kind::WhoHolds));
+                true
+            });
+            assert_eq!((copied(scene), asked), (16, asks));
+        });
+    }
 }

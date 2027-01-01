@@ -142,9 +142,9 @@ fn judge_busy(held: Held, busy: &FromHeadroom, open: &FromHeadroom) -> Result<()
         .map(|step| after(MaintainStage::Headroom, step))
         .map(|stage| (stage, stage))
         .collect();
-    if busy.boundaries != cycle || busy.after != MaintainStage::Headroom {
+    if busy.boundaries != cycle || busy.after != MaintainStage::Expiry {
         return Err(format!(
-            "the cursor must move past the stage whose {held:?} gate was busy, so each boundary of the              call finds the cursor on the stage about to run, in cycle order from Headroom, and the call ends              with the cursor back on Headroom; boundaries {:?}, cursor after the call {:?}",
+            "the cursor must move past the stage whose {held:?} gate was busy, so each boundary of the              call finds the cursor on the stage about to run, in cycle order from Headroom, and the call ends              with the cursor on Expiry; boundaries {:?}, cursor after the call {:?}",
             busy.boundaries, busy.after
         ));
     }
@@ -179,7 +179,8 @@ fn a_busy_shard_gate_is_counted_and_the_cursor_moves_past_headroom() {
 /// are funded at the minimum: a call funded for the whole cycle, from every starting stage, stops for nothing,
 /// runs all five stages and leaves the cursor where it started.
 #[test]
-fn a_funded_call_runs_every_stage_and_returns_the_cursor_to_its_start() {
+fn a_funded_call_runs_every_stage_and_returns_the_cursor_to_its_start_and_from_headroom_to_expiry()
+{
     let verdicts: Vec<Result<(), String>> = MaintainStage::ALL
         .into_iter()
         .map(|start| {
@@ -187,11 +188,15 @@ fn a_funded_call_runs_every_stage_and_returns_the_cursor_to_its_start() {
             set_cursor(&storage, start);
             let report = call(&storage, 1 << 16)?;
             let after = persisted(&storage);
+            let expected = match start {
+                MaintainStage::Headroom => MaintainStage::Expiry,
+                start => start,
+            };
             if report.started_in != start
                 || stages_ran(&report) != [true; STAGES]
                 || report.budget_exhausted
                 || report.stopped_by.is_some()
-                || after != start
+                || after != expected
             {
                 return Err(format!(
                     "start {start:?}: a funded call stopped short or moved the cursor to {after:?}: {report:?}"

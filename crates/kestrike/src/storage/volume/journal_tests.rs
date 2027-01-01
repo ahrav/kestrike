@@ -98,7 +98,10 @@ fn every_retirement_returns_its_slot() {
             invalidate(&storage, &key(round * 8 + n + 1)).unwrap();
         }
         for _ in 0..32 {
-            dev.tick_journal(4);
+            assert!(
+                dev.tick_journal(4),
+                "premise: round {round}: the volume's commands settle within four ticks"
+            );
             drain(&storage);
         }
         for id in &ids {

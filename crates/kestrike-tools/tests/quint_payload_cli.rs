@@ -11,22 +11,25 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
     let tracked = fs::read_to_string(tree().join("quint/payload.qnt")).expect("the model reads");
     let violation = "expected 'Error: Invariant q_inv is violated.' (exit 0)";
     let completed = "expected a completed check without violation (exit 0)";
-    let small = "TENURES = 2, FILLS = 1, BESIDE = false, LAYOUT = \"partial\"";
-    let beside = "TENURES = 2, FILLS = 1, BESIDE = true, LAYOUT = \"partial\"";
-    let broad = "TENURES = 3, FILLS = 2, BESIDE = false, LAYOUT = \"whole\"";
-    let reused = "TENURES = 2, FILLS = 2, BESIDE = false, LAYOUT = \"whole\"";
-    let inherited = "TENURES = 3, FILLS = 1, BESIDE = false, LAYOUT = \"whole\"";
+    let small = "TENURES = 2, FILLS = 1, BESIDE = false, LAYOUT = \"partial\", NAMED = \"row\", KEYED = false";
+    let beside = "TENURES = 2, FILLS = 1, BESIDE = true, LAYOUT = \"partial\", NAMED = \"row\", KEYED = false";
+    let broad = "TENURES = 3, FILLS = 2, BESIDE = false, LAYOUT = \"whole\", NAMED = \"row\", KEYED = false";
+    let inherited = "TENURES = 3, FILLS = 1, BESIDE = false, LAYOUT = \"whole\", NAMED = \"row\", KEYED = false";
+    let misread = "TENURES = 3, FILLS = 1, BESIDE = false, LAYOUT = \"whole\", NAMED = \"block\", KEYED = false";
+    let keyed = "TENURES = 3, FILLS = 1, BESIDE = false, LAYOUT = \"whole\", NAMED = \"block\", KEYED = true";
     let own = "HitReturnsItsOwnBytes";
     let word = "payload-control-beside-word-uncompared-behind-its-check";
     #[rustfmt::skip]
-    let rows: [(&str, &str, &str, usize, &str, usize); 9] = [
+    let rows: [(&str, &str, &str, usize, &str, usize); 11] = [
         ("payload-small-safety", completed, "safety", 0, small, 0),
         ("payload-small-beside-safety", completed, "safety", 0, beside, 0),
         ("payload-safety", completed, "safety", 0, broad, 0),
-        ("payload-exclusion-alone", completed, own, 0, reused, 5),
-        ("payload-identity-and-checksum-alone", completed, own, 0, reused, 4),
+        ("payload-misread-block-safety", completed, "safety", 0, misread, 0),
+        ("payload-keyed-read-alone", completed, own, 0, keyed, 3),
         ("payload-reach-witnessHeadedInherited", violation, "unreached", 0, inherited, 0),
-        ("payload-run-omitted-entry-read", completed, "runSafety", 11, inherited, 0),
+        ("payload-run-misread-block-behind-the-closed-end", completed, "runSafety", 17, misread, 0),
+        ("payload-control-fill-ahead-of-the-closed-end", violation, own, 15, misread, 1),
+        ("payload-control-misread-row-behind-the-own-suffix-alone", violation, own, 17, inherited, 1),
         ("payload-control-places-back-at-a-deadline", violation, "PlaceWaitsForTerminals", 11, small, 1),
         (word, violation, "ListedIsProven", 19, beside, 1),
     ];
@@ -60,23 +63,21 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
 
 #[test]
 fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
-    listed_as_registered("payload", &CASES, "reopen-", Some("displaced-typecheck"));
+    listed_as_registered("payload", &CASES, "reopen-", Some("rewrite-typecheck"));
 }
 
-const CASES: [(&str, &str); 100] = [
+const CASES: [(&str, &str); 121] = [
     ("payload-typecheck", "ok"),
     ("payload-small-safety", "ok safety"),
     ("payload-small-beside-safety", "ok safety"),
     ("payload-inherited-safety", "ok safety"),
     ("payload-inherited-beside-safety", "ok safety"),
+    ("payload-misread-block-safety", "ok safety"),
+    ("payload-misread-block-beside-safety", "ok safety"),
     ("payload-replace-safety", "ok safety"),
     ("payload-safety", "ok safety"),
     ("payload-beside-safety", "ok safety"),
-    ("payload-exclusion-alone", "ok HitReturnsItsOwnBytes"),
-    (
-        "payload-identity-and-checksum-alone",
-        "ok HitReturnsItsOwnBytes",
-    ),
+    ("payload-keyed-read-alone", "ok HitReturnsItsOwnBytes"),
     ("payload-reach-witnessPublished", "violation unreached"),
     ("payload-reach-witnessRecovered", "violation unreached"),
     (
@@ -108,9 +109,14 @@ const CASES: [(&str, &str); 100] = [
         "violation unreached",
     ),
     (
-        "payload-reach-witnessHeadedUncertified",
+        "payload-reach-witnessHeldForItsSuffix",
         "violation unreached",
     ),
+    (
+        "payload-reach-witnessHeldForItsPublish",
+        "violation unreached",
+    ),
+    ("payload-reach-witnessHeldForTheEnd", "violation unreached"),
     (
         "payload-reach-witnessBesideUnchecked",
         "violation unreached",
@@ -125,11 +131,11 @@ const CASES: [(&str, &str); 100] = [
         "violation unreached",
     ),
     (
-        "payload-reach-witnessOmittedInstalled",
+        "payload-reach-witnessPublishKeepsASuffix",
         "violation unreached",
     ),
     (
-        "payload-reach-witnessPieceAheadOfRefusal",
+        "payload-reach-witnessOpenedBehindARaise",
         "violation unreached",
     ),
     ("payload-run-fill-ends-well", "ok runSafety"),
@@ -144,6 +150,30 @@ const CASES: [(&str, &str); 100] = [
         "payload-run-first-page-lands-behind-a-cancel-reached",
         "violation runWitness",
     ),
+    (
+        "payload-run-place-freed-by-a-false-tag-taken-again",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-place-freed-by-a-false-tag-taken-again-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-second-copy-passes-ahead-of-the-first",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-second-copy-passes-ahead-of-the-first-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-piece-passes-behind-a-revocation",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-piece-passes-behind-a-revocation-reached",
+        "violation runWitness",
+    ),
     ("payload-run-altered-body-landed", "ok runSafety"),
     (
         "payload-run-altered-body-landed-reached",
@@ -155,11 +185,6 @@ const CASES: [(&str, &str); 100] = [
     ),
     (
         "payload-run-places-of-a-refused-upload-filled-reached",
-        "violation runWitness",
-    ),
-    ("payload-run-failed-fill-keeps-the-debt", "ok runSafety"),
-    (
-        "payload-run-failed-fill-keeps-the-debt-reached",
         "violation runWitness",
     ),
     ("payload-run-altered-body-landed-at-a-crash", "ok runSafety"),
@@ -178,6 +203,14 @@ const CASES: [(&str, &str); 100] = [
         "violation runWitness",
     ),
     (
+        "payload-run-removal-with-no-record-behind-the-Publish",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-removal-with-no-record-behind-the-Publish-reached",
+        "violation runWitness",
+    ),
+    (
         "payload-run-certified-end-taken-without-an-answer",
         "ok runSafety",
     ),
@@ -185,9 +218,35 @@ const CASES: [(&str, &str); 100] = [
         "payload-run-certified-end-taken-without-an-answer-reached",
         "violation runWitness",
     ),
-    ("payload-run-omitted-entry-read", "ok runSafety"),
+    ("payload-run-misread-block-holds-every-unit", "ok runSafety"),
     (
-        "payload-run-omitted-entry-read-reached",
+        "payload-run-misread-block-holds-every-unit-reached",
+        "violation runWitness",
+    ),
+    ("payload-run-misread-block-read-whole-again", "ok runSafety"),
+    (
+        "payload-run-misread-block-read-whole-again-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-misread-block-behind-the-closed-end",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-misread-block-behind-the-closed-end-reached",
+        "violation runWitness",
+    ),
+    ("payload-run-misread-row-behind-the-Publish", "ok runSafety"),
+    (
+        "payload-run-misread-row-behind-the-Publish-reached",
+        "violation runWitness",
+    ),
+    (
+        "payload-run-clean-start-behind-the-Publish-alone",
+        "ok runSafety",
+    ),
+    (
+        "payload-run-clean-start-behind-the-Publish-alone-reached",
         "violation runWitness",
     ),
     (
@@ -239,6 +298,18 @@ const CASES: [(&str, &str); 100] = [
         "violation FailedCheckEndsUpload",
     ),
     (
+        "payload-control-place-of-a-taken-piece-freed",
+        "violation FailedCheckEndsUpload",
+    ),
+    (
+        "payload-control-second-copy-taken-unchecked",
+        "violation AckBehindBodyTag",
+    ),
+    (
+        "payload-control-second-copy-over-a-taken-piece",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
         "payload-control-header-s-tag-unread",
         "violation OneCommandAClaim",
     ),
@@ -275,15 +346,15 @@ const CASES: [(&str, &str); 100] = [
         "violation AuthorityAtListing",
     ),
     (
+        "payload-control-listing-asks-no-revocation",
+        "violation AuthorityAtListing",
+    ),
+    (
+        "payload-control-listing-asks-no-ownership",
+        "violation AuthorityAtListing",
+    ),
+    (
         "payload-control-second-read-asks-no-session",
-        "violation MovedSessionEndsUpload",
-    ),
-    (
-        "payload-control-second-read-asks-no-revocation",
-        "violation MovedSessionEndsUpload",
-    ),
-    (
-        "payload-control-second-read-asks-no-ownership",
         "violation MovedSessionEndsUpload",
     ),
     (
@@ -299,59 +370,63 @@ const CASES: [(&str, &str); 100] = [
         "violation EntryHoldsCheckedBytes",
     ),
     (
-        "payload-control-eviction-queued-and-checksum-unasked",
+        "payload-control-fill-ahead-of-the-closed-end",
         "violation HitReturnsItsOwnBytes",
     ),
     (
-        "payload-control-eviction-in-the-drive-s-cache-and-checksum-unasked",
+        "payload-control-own-suffix-asked-and-not-answered",
         "violation HitReturnsItsOwnBytes",
     ),
     (
-        "payload-control-eviction-queued-under-a-body-made-to-match",
+        "payload-control-own-suffix-ahead-of-the-raised-end",
         "violation HitReturnsItsOwnBytes",
     ),
     (
-        "payload-control-piece-ahead-over-an-uncertified-eviction",
-        "violation UncheckedOverNoNamed",
+        "payload-control-closed-suffix-read-past-its-end",
+        "violation HitReturnsItsOwnBytes",
     ),
     (
-        "payload-control-uncertified-eviction-s-object-served",
+        "payload-control-empty-index-taken-for-a-closed-log",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "payload-control-misread-row-behind-the-own-suffix-alone",
         "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-Publish-asked-and-not-answered",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-Publish-that-still-names-the-object",
+        "violation HandedOutIsUnnamed",
+    ),
+    (
+        "payload-control-eviction-freed-at-its-flush",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-REPLACE-s-old-half-freed-at-its-flush",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-removal-with-no-record-freed-at-once",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-entry-that-a-load-omits-freed-at-once",
+        "violation HitReturnsItsOwnBytes",
+    ),
+    (
+        "payload-control-removal-that-the-start-misread-counted",
+        "violation HandedOutIsUnnamed",
     ),
     (
         "payload-control-end-raised-by-an-unanswered-write",
-        "violation UncheckedOverNoNamed",
+        "violation HandedOutIsUnnamed",
     ),
     (
         "payload-control-damage-below-the-end-read-as-the-tail",
-        "violation HitReturnsItsOwnBytes",
-    ),
-    (
-        "payload-control-debt-cleared-by-a-failed-fill",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-control-REPLACE-s-old-half-uncertified",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-control-piece-ahead-under-another-tenure-s-record",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-control-omitted-entry-served-over-a-piece-ahead",
-        "violation HitReturnsItsOwnBytes",
-    ),
-    (
-        "payload-control-empty-index-taken-for-a-cleared-record",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-control-reach-ended-by-the-first-Publish-alone",
-        "violation UncheckedOverNoNamed",
-    ),
-    (
-        "payload-control-omitted-entry-read-with-checksum-unasked",
         "violation HitReturnsItsOwnBytes",
     ),
     (

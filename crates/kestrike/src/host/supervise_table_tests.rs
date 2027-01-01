@@ -1150,34 +1150,38 @@ fn every_pair_of_state_and_event_steps_as_the_table_states() {
 
 /// Rule 3 over a thousand ends in a row: each restart answers the tick at its backoff's end and no earlier
 /// one, the backoff runs 1, 2, 4, 8 s and stays at 8 s however many incarnations end without `Serving`, and an
-/// incarnation that served returns it to 1 s. The judge passes every step.
+/// incarnation that served returns it to 1 s. The judge passes every step. The ends are a thousand faults and
+/// then a thousand holds, the label of a start that its device step refused: a hold is followed by the next
+/// start as a fault is, and no count of holds ends the starts.
 #[test]
 fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_retries() {
-    let mut run = Run::new(None, None);
-    let mut now_us = 3 * S;
-    assert_eq!(run.step(tick(now_us)), Ok(start(now_us, None)));
-    let mut streak = 0u32;
-    let mut settled = false;
-    for round in 1..=1_000u64 {
-        let serves = round % 100 == 0;
-        if serves {
-            assert_eq!(run.step(serving(now_us)), Ok(None));
+    for label in [Ended::Fault, Ended::Held] {
+        let mut run = Run::new(None, None);
+        let mut now_us = 3 * S;
+        assert_eq!(run.step(tick(now_us)), Ok(start(now_us, None)));
+        let mut streak = 0u32;
+        let mut settled = false;
+        for round in 1..=1_000u64 {
+            let serves = round % 100 == 0;
+            if serves {
+                assert_eq!(run.step(serving(now_us)), Ok(None));
+            }
+            streak = if serves { 0 } else { streak + 1 };
+            let wait_us = [S, S, 2 * S, 4 * S, 8 * S][streak.min(4) as usize];
+            let (child, ended_us, ended) = (now_us, now_us + 7, Some(label));
+            now_us = ended_us + wait_us;
+            assert_eq!(
+                run.step(end(child, ended_us, ended, None)),
+                Ok(wake(now_us))
+            );
+            assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
+            settled |= serves;
+            assert_eq!(
+                run.step(tick(now_us)),
+                Ok(started(now_us, ended, !settled)),
+                "{label:?}, round {round}"
+            );
         }
-        streak = if serves { 0 } else { streak + 1 };
-        let wait_us = [S, S, 2 * S, 4 * S, 8 * S][streak.min(4) as usize];
-        let (child, ended_us, fault) = (now_us, now_us + 7, Some(Ended::Fault));
-        now_us = ended_us + wait_us;
-        assert_eq!(
-            run.step(end(child, ended_us, fault, None)),
-            Ok(wake(now_us))
-        );
-        assert_eq!(run.step(tick(now_us - 1)), Ok(wake(now_us)));
-        settled |= serves;
-        assert_eq!(
-            run.step(tick(now_us)),
-            Ok(started(now_us, fault, !settled)),
-            "round {round}"
-        );
     }
 }
 
@@ -1255,7 +1259,7 @@ fn control_a_core_that_drops_a_stop_request_in_a_backoff_fails_no_start_after_a_
     assert_eq!(judged(None, None, &script), Ok(()));
 }
 
-/// Rule 6: a child's end under each of the eight exit labels, the label of a stop and of a held end among
+/// Rule 6: a child's end under each of the exit labels, the label of a stop and of a held end among
 /// them, and by a signal is answered with a wake one first backoff past the end, leaves the core in a backoff,
 /// and the tick at the wake restarts the volume under that label. No end exits.
 #[test]

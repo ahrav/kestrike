@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once-first-listing-dated-by-the-next-survey",
+  "kind": "contract-change",
+  "changed": "The lone loss's flip lands two settle periods and four ticks behind the fence's detaches, where the invariant said two settle periods and three ticks: the next survey gives the fence's first clean listing its time, and the fence settles a settle time behind that survey. The invariant names both ticks, the one of the origin that stands pending to the next survey and the one of the listing's time, holds the figure to runs whose surveys stand one tick apart, and states the flip's delay of two ticks against an origin and a first listing each taken at its own survey. It states no round at which the lost shard is served again.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-volume-faults-retain-an-impaired-volume-and-replace-a-lone-loss-once",
+    "reason": "The invariant states the change in \"two settle periods and four ticks behind the fence's detaches\". net::takeover_history_tests::fleet::host_tests::a_lone_loss_with_its_standby_s_host_up_flips_two_settle_times_behind_the_loss_fence_s_detaches and its twin with the standby's host down read 50 rounds, where the invariant's earlier figure gave 48."
+  }
+}

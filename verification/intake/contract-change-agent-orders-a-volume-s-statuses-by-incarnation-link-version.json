@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-agent-orders-a-volume-s-statuses-by-incarnation-link-version",
+  "kind": "contract-change",
+  "changed": "The transition of agent-orders-a-volume-s-statuses-by-incarnation named the status codec at link VERSION 12 with the Incarnation field at offset 14. The codec stands at link VERSION 14 on this tree and keeps the field's offset, so the transition now names the field's offset from version 12 on. No clause of the invariant and no case changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's invariant is the same: the change is of the words that name the codec's version, which would fall behind again at each new version of the link. The offset holds by the codec's own layout in host/link.rs, whose cases over the status frame stand."
+  }
+}

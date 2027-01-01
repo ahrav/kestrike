@@ -308,12 +308,12 @@ fn flip_ledger_counts_a_double_won_flip() {
 /// comparison holds. It fails on the log's shard mark where the mark it is given differs from the log's in its
 /// version, its generation or its attempts alone, and where it is given none. Three plants at the log then fail it,
 /// each by one comparison's text, and each is made through the log's own `record`. The writer reads a page and then
-/// the flipped record; each read raises its watermark and its log's, and behind each the log is set back to the
-/// watermark it held ahead of both: the writer's watermark stands above its log's, first in a page's mark alone and
-/// then in the shard's mark as well, as a writer that adopted in memory alone would hold it, and the comparison
-/// fails on the writer's watermark both times. The log is then made to hold the writer's watermark, and with it
-/// the mark of the flip, as a writer that adopted from the flip and recorded would leave it, and the comparison
-/// fails on the log's shard mark.
+/// the flipped record, and each read raises its watermark and its log's. Behind the page's read the log is set back
+/// to the watermark it held ahead of that read, and behind the record's read to the one the page's read left: the
+/// writer's watermark stands above its log's, first in the page's mark alone and then in the shard's mark alone, as a
+/// writer that adopted in memory alone would hold it, and the comparison fails on the writer's watermark both times.
+/// The log is then made to hold the writer's watermark, and with it the mark of the flip, as a writer that adopted
+/// from the flip and recorded would leave it, and the comparison fails on the log's shard mark.
 #[test]
 fn an_adoption_in_memory_or_in_the_log_fails_nothing_adopted() {
     let key = Key::Shard(shard());
@@ -351,6 +351,7 @@ fn an_adoption_in_memory_or_in_the_log_fails_nothing_adopted() {
 
     let saved = log.held();
     writer.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+    let page_marked = log.held();
     log.clone().record(&saved).unwrap();
     assert_eq!(log.held(), saved);
     assert_eq!(
@@ -364,8 +365,8 @@ fn an_adoption_in_memory_or_in_the_log_fails_nothing_adopted() {
 
     writer.read::<ShardRecord>(key).unwrap();
     assert!(!writer.withdrawn());
-    log.clone().record(&saved).unwrap();
-    assert_eq!(log.held(), saved);
+    log.clone().record(&page_marked).unwrap();
+    assert_eq!(log.held(), page_marked);
     let ahead = AssertUnwindSafe(|| nothing_adopted("ahead", &writer, &log, behind));
     let message = marklog_replay::failure(ahead);
     let expected = "ahead: nothing adopted: the writer's watermark and its log's";

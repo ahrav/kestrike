@@ -73,8 +73,9 @@ use super::binder_tests::{
 use super::eni::{EniError, HostRoutes, IP_SHOW};
 use super::fixture::{
     ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, lock_requests, neighbor_entry,
+    one_answer,
 };
-use super::host::{Host, Kernel, Started, run_once_finished};
+use super::host::{Census, Host, Kernel, Started, run_once_finished};
 use super::lock::ROUTE_STEP_LOCK;
 use super::mappings::Mappings;
 
@@ -198,11 +199,11 @@ impl Held {
 
     /// What `ip` prints for the route read of `interface`: its own routes
     /// with the local-table entry of its address, then every route of the
-    /// host under its device's name, then `links`.
-    fn listed(&self, interface: Interface, links: &str) -> String {
+    /// host under its device's name.
+    fn listed(&self, interface: Interface) -> String {
         let address = interface.address;
         format!(
-            "{}local {address} table local proto kernel scope host src {address} \n{}{links}",
+            "{}local {address} table local proto kernel scope host src {address} \n{}",
             self.own(interface),
             self.complete()
         )
@@ -287,9 +288,9 @@ impl Routes {
     /// waits on the route-step lock of the device locks' directory: a
     /// release or a bind that waits there goes no further until the lock's
     /// holder lets go. It counts a read that it answers to such a request.
-    fn read(&self, interface: Interface, links: &str) -> String {
+    fn read(&self, interface: Interface) -> String {
         let mut held = self.held();
-        let listed = held.listed(interface, links);
+        let listed = held.listed(interface);
         held.reads += 1;
         self.changed.notify_all();
         let until = Instant::now() + HELD;
@@ -434,17 +435,18 @@ impl Kernel for Hosted<'_> {
     /// route read from the scripted host's one route table, listed whole
     /// under that table's lock, and every other listing from the fake
     /// kernel's scripted table. One answer is whole there, so a settled
-    /// listing run is its plain listing run.
+    /// listing run is its plain listing run, held to `census`.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.start_listing(program, args, None)
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
     }
 
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
-        // The route read of a restore: its three listings and no other line, the first by the
+        // The route read of a restore: its two listings and no other line, the first by the
         // interface index of the release's device.
         let read = HostRoutes::shows(&format!("if{}", self.interface.index));
         // The listing by the interface's name, which a bind's capture alone asks for.
@@ -452,8 +454,7 @@ impl Kernel for Hosted<'_> {
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
             ("ip", shows) if shows == IP_SHOW && read.as_deref() == Some(input) => {
-                let links = self.inner.run("ip", &["-4", "-o", "link", "show"], "")?;
-                Ok(self.routes.read(self.interface, &links))
+                Ok(self.routes.read(self.interface))
             }
             ("ip", shows)
                 if shows == IP_SHOW && input.lines().any(|line| line.trim_end() == own) =>

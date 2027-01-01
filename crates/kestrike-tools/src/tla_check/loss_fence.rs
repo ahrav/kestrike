@@ -75,7 +75,8 @@ pub(super) fn cases() -> Vec<Case> {
     let mut all = vec![
         symmetric("loss-fence", &none, None),
         symmetric("loss-fence-turning", &turning, Some(LOSS_FENCE_TURNING_ACTIONS)),
-        symmetric("loss-fence-stalled", &stalled, Some(LOSS_FENCE_STALLED_ACTIONS)),
+        Case { extra: "PROPERTY BatchEndsEntries\n".to_owned(),
+               ..symmetric("loss-fence-stalled", &stalled, Some(LOSS_FENCE_STALLED_ACTIONS)) },
         Case { extra: "PROPERTY LfNoFlipBehindLateWitness\n".to_owned(),
                ..loss_fence("loss-fence-late", &late, Some(LOSS_FENCE_LATE_ACTIONS)) },
         Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
@@ -152,6 +153,11 @@ pub(super) fn cases() -> Vec<Case> {
                                        "    /\\ ~cur[l]\n    /\\ Over(l) /\\ Shown(l) /\\ Unbarred\n"),
                     expected: violation("FlipUnreachable"), ends: owned(&["Land"]),
                     ..symmetric("refusal-without-second-write", &stalled, Some(&[])) });
+    all.push(Case { invariant: Some("TypeOK".to_owned()), extra: "PROPERTY BatchEndsEntries\n".to_owned(),
+                    mutation: mutation("/\\ late' = [late EXCEPT ![l] = 0] /\\ bdcur' = FALSE\n",
+                                       "/\\ late' = [late EXCEPT ![l] = 0] /\\ UNCHANGED bdcur\n"),
+                    expected: "Error: Action property BatchEndsEntries is violated.".to_owned(), ends: owned(&["Detach"]),
+                    ..symmetric("batch-without-its-end", &stalled, Some(&[])) });
     all.push(Case { spec: "FairSpec".to_owned(), liveness: true, invariant: Some("TypeOK".to_owned()),
                     extra: "PROPERTY AlarmAtBound\n".to_owned(),
                     mutation: mutation("    /\\ held' = [m \\in Loops |-> held[m] \\/ m = l]\n", "    /\\ held' = held\n"),

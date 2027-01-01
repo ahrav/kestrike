@@ -12,12 +12,19 @@
 /// - One other end in this area stops every later grant of room over a block of the tenure and every second use of a
 ///   slot (`turns`). The room that was granted ahead of that end stays usable for journal blocks. Each slot is used
 ///   once, and a slot in its second use is not published.
+/// - A publication can lack its answer. The store took it, or can still take it while the record has the version that
+///   the publication was sent on (`commits`). The next own write of the record commits on an exact version as well
+///   (`confirms`). Its answer tells which slot the record names, and no earlier publication commits behind it: the
+///   other slot is free and the named cut is settled. A write with no answer settles nothing, and neither does a read
+///   or a deadline.
 /// - A block whose own write ended in a posted error goes out again with the same bytes (`resends`). Behind an end that
 ///   the driver made up the device can still take bytes from the command's buffer, so an attempt can land torn, and
 ///   nothing is sent again.
 /// - A payload unit is taken again once its object's REMOVE is durable and no command on it is open. A unit whose write
-///   ended badly stays out of the pool for the rest of the tenure, unless a full pool refuses to hold it back
-///   (HOLDS_GRANTED). Such an end leaves the second uses of every other place as they are.
+///   ended badly stays out of the pool for the rest of the tenure. HOLDS_GRANTED is the model's switch on that rule:
+///   where it is false, a full pool that refuses to hold such a unit back takes it again. In the code a refused hold
+///   keeps the unit taken and stops the fills: FAILED-PLACE-KEPT, at `try_hold` of
+///   `crates/kestrike/src/storage/reserve.rs`. Such an end leaves the second uses of every other place as they are.
 /// - A tenure ends with its open writes (`ends`): its host is lost, or a successor takes over. The next one starts on
 ///   one of three roads (`starts`). It ends some of the attempts that can still land (`endedBy`) and reads the record's
 ///   slot and journal blocks. Damage that the load cannot leave out ends the start held. A held start sends one write
@@ -102,8 +109,10 @@ module displaced {
   type Log =
     { top: int, durable: int, cut: int, given: int, turns: bool, queue: List[Record], sent: int, again: bool }
   /// The shard record: the checkpoint, the earlier suffixes, whether the tenure's own suffix stands behind them, and
-  /// its certified end. Beside it the coverage pages.
-  type Store = { named: Named, chain: List[Suffix], recorded: bool, certified: int, pages: Set[(int, int)] }
+  /// its certified end. Beside it the publications with no answer that the store can still take (`late`) and the
+  /// coverage pages.
+  type Store = { named: Named, late: Set[Named], chain: List[Suffix], recorded: bool, certified: int,
+    pages: Set[(int, int)] }
   /// What an owner holds in memory: its entries, the fill and the pass under way, the payload units held out of the
   /// pool, the slots that the record may name, the slots of the tenure's passes that are over, the count of stages, and
   /// the end that its load gave the last earlier suffix.
@@ -163,7 +172,8 @@ module displaced {
     owner' = { session: 1, host: 1, phase: "open", start: 0 },
     disk' = { medium: PUBLISHED, out: Set(), flying: Set(), badEnds: 0, hidden: 0 },
     log' = { top: 0, durable: 0, cut: 0, given: J, turns: true, queue: [], sent: 0, again: false },
-    store' = { named: { slot: 1, n: 1, session: 1, cut: 0 }, chain: [], recorded: true, certified: 0, pages: Set() },
+    store' = { named: { slot: 1, n: 1, session: 1, cut: 0 }, late: Set(), chain: [], recorded: true, certified: 0,
+      pages: Set() },
     work' = { live: Set(), filling: NOTHING, withheld: Set(), pass: NO_CHECKPOINT, possible: Set(1), wrote: Set(1),
       stages: 1, loadedEnd: 0 },
     book' = { puts: Set(), inserted: Set(), acked: Set(), written: Set(), captured: Set((1, Set())),
@@ -289,13 +299,18 @@ module displaced {
       book' = { ...entered(book, Set(b), book.gated), same: before.forall(a => a.of.data == b.data) },
     }
   }
+  /// Certifies the own suffix up to its durable end. Behind a publication with no answer, one write of the code that
+  /// raises an end or records the suffix is `confirms` and then this step, `raises` or `opens`.
   action certify = all {
-    takesRecords, store.certified < log.durable, tick, store' = { ...store, certified: log.durable }, owner' = owner,
-    disk' = disk, log' = log, work' = work, book' = book,
+    takesRecords, settled, store.certified < log.durable, tick, store' = { ...store, certified: log.durable },
+    owner' = owner, disk' = disk, log' = log, work' = work, book' = book,
   }
 
   /// Whether the tenure can write or publish slot `s`: behind a bad end in its first use alone.
   def reuses(s: int): bool = log.turns or not(work.wrote.contains(s))
+  def namedSlots: Set[int] = if (store.named == NO_CHECKPOINT) Set() else Set(store.named.slot)
+  /// Whether the owner knows which slot the record names.
+  def settled: bool = work.possible == namedSlots
   /// A slot is free where the record cannot name it and the tenure can write it.
   def freeSlot(s: int): bool = not(work.possible.contains(s)) and reuses(s)
   /// A pass takes its cut at the journal's next LSN and writes the two units of its slot with one joined write of two
@@ -306,8 +321,8 @@ module displaced {
     all {
       running, work.pass == NO_CHECKPOINT, work.stages < STAGES, freeSlot(s), tick, disk' = submitted(writes),
       work' = { ...work, pass: { slot: s, n: n, session: owner.session, cut: cut }, stages: n },
-      book' = { ...entered(book, writes, s != store.named.slot and writes.forall(w => book.doubt.get(w.place) == 0)
-        and not(book.bad and book.used.contains(s))),
+      book' = { ...entered(book, writes, s != store.named.slot and store.late.forall(p => p.slot != s)
+        and writes.forall(w => book.doubt.get(w.place) == 0) and not(book.bad and book.used.contains(s))),
         captured: book.captured.union(Set((n, work.live))), used: book.used.union(Set(s)),
         again: book.used.contains(s) },
       owner' = owner, log' = log, store' = store,
@@ -323,30 +338,68 @@ module displaced {
   /// posted success, and behind a bad end the tenure's first region alone. The room never falls.
   def granted(l: Log): Log =
     { ...l, given: greater(l.given, lesser(l.cut, if (l.turns) l.durable else owner.start) + J) }
-  /// The store takes the publication, or it never does. One that it took drops each suffix that ends at or below the
-  /// cut. An owner with no answer gains no room, and each slot stays possible.
+  /// The record that names the publication `p`. It drops each suffix that ends at or below the cut. The write takes the
+  /// record's version, so no publication that was sent ahead of it commits any more.
+  def took(p: Named): Store = {
+    ...store, named: p, late: Set(), certified: greater(store.certified, p.cut),
+    chain: store.chain.foldl([], (kept, x) => if (x.end <= p.cut) kept else kept.append(x)),
+  }
+  /// The entry sets of the checkpoints that the record of `s` names or can still name, and of `pass`.
+  def capturedFor(s: Store, pass: Named): Set[(int, Set[Entry])] =
+    book.captured.filter(c => Set(s.named.n, pass.n).union(s.late.map(p => p.n)).contains(c._1))
+  def tookInBook(b: Book, p: Named): Book = {
+    val rows = book.captured.filter(c => c._1 == p.n).map(c => c._2).flatten()
+    { ...b, written: b.written.filter(r => r.n >= p.cut), omitted: Set(), lostRows: Set(),
+      barred: b.barred.union(b.omitted).union(numbers(b.lostRows)),
+      line: p.cut.to(log.top).mapBy(l => if (l == p.cut) rows else b.line.get(l)) }
+  }
+  /// The store takes the publication and answers ("answered"), or takes it and the answer is lost ("taken"), or can
+  /// still take it ("open"). An owner with no answer gains no room, and each slot stays possible.
   action publish(end: str): bool = {
-    val taken = end != "never taken"
+    val taken = end != "open"
     val answered = end == "answered"
     val cut = work.pass.cut
     val after = if (answered) granted({ ...log, cut: cut }) else log
-    val rows = book.captured.filter(c => c._1 == work.pass.n).map(c => c._2).flatten()
+    val behind = if (taken) took(work.pass) else { ...store, late: store.late.union(Set(work.pass)) }
     all {
       running, written, admits(cut), reuses(work.pass.slot), tick,
-      store' = if (taken) { ...store, named: work.pass, certified: greater(store.certified, cut),
-        chain: store.chain.foldl([], (kept, x) => if (x.end <= cut) kept else kept.append(x)) } else store,
+      store' = behind,
       work' = { ...work, pass: NO_CHECKPOINT, wrote: work.wrote.union(Set(work.pass.slot)),
         possible: if (answered) Set(work.pass.slot) else work.possible.union(Set(work.pass.slot)) },
       log' = after,
       book' = {
         val seen = { ...book, seenCut: if (answered) cut else book.seenCut,
-          captured: book.captured.filter(c => c._1 == if (taken) work.pass.n else store.named.n) }
+          captured: capturedFor(behind, NO_CHECKPOINT) }
         val b = { ...seen, gated: not(book.bad and book.again) and grantGated(seen, after.given),
           room: greater(seen.room, after.given) }
-        if (taken) { ...b, written: b.written.filter(r => r.n >= cut), omitted: Set(), lostRows: Set(),
-          barred: b.barred.union(b.omitted).union(numbers(b.lostRows)),
-          line: cut.to(log.top).mapBy(l => if (l == cut) rows else b.line.get(l)) }
-        else b
+        if (taken) tookInBook(b, work.pass) else b
+      },
+      owner' = owner, disk' = disk,
+    }
+  }
+  /// The store takes a publication with no answer, on the version that the publication was sent on.
+  action commits = {
+    nondet p = store.late.oneOf()
+    all {
+      tick, store' = took(p), book' = { ...tookInBook(book, p), captured: capturedFor(took(p), work.pass) },
+      owner' = owner, disk' = disk, log' = log, work' = work,
+    }
+  }
+  pure def settles(end: str): bool = end == "answered"
+  /// The owner's next own write of the record behind a publication with no answer. It keeps the checkpoint that it read
+  /// and commits on the version of that read alone. With its answer ("answered") the set holds the slot that the record
+  /// names alone, and the journal gets the room over the named cut. With no answer the set stays as it was. The store
+  /// took such a write ("taken"), or can still take it ("open"), which changes the record at that later step alone.
+  action confirms(end: str): bool = {
+    val after = if (settles(end)) granted({ ...log, cut: store.named.cut }) else log
+    val behind = if (end == "open") store else { ...store, late: Set() }
+    all {
+      running, not(settled), tick, store' = behind, log' = after,
+      work' = { ...work, possible: if (settles(end)) namedSlots else work.possible },
+      book' = {
+        val seen = { ...book, seenCut: if (end == "answered") store.named.cut else book.seenCut,
+          captured: capturedFor(behind, work.pass) }
+        { ...seen, gated: grantGated(seen, after.given), room: greater(seen.room, after.given) }
       },
       owner' = owner, disk' = disk,
     }
@@ -357,8 +410,7 @@ module displaced {
     running, work.pass != NO_CHECKPOINT, tick,
     work' = { ...work, pass: NO_CHECKPOINT, wrote: work.wrote.union(Set(work.pass.slot)) },
     log' = { ...log, turns: log.turns and not(outOn("slot", work.pass.slot)) },
-    book' = { ...book, captured: book.captured.filter(c => c._1 == store.named.n),
-      bad: book.bad or outOn("slot", work.pass.slot) },
+    book' = { ...book, captured: capturedFor(store, NO_CHECKPOINT), bad: book.bad or outOn("slot", work.pass.slot) },
     owner' = owner, disk' = disk, store' = store,
   }
 
@@ -453,7 +505,8 @@ module displaced {
   /// certified end, and the record's last suffix over its whole range. The first block that fails its check ends what
   /// the load takes of a suffix. It is damage below the certified end or ahead of a block that passes; else it is the
   /// tail. A slot unit that fails its check is damage as well. The load leaves its rows out where the other unit holds
-  /// an entry, and reports it. Other damage ends the start held, over the record as it was.
+  /// an entry, and reports it. Other damage ends the start held, over the record as it was. The start's own write of
+  /// the record takes the version ahead of the load, so no publication of an earlier tenure commits behind it.
   action starts(kind: str): bool = {
     val host = if (kind == "restart") owner.host else 3 - owner.host
     val own =
@@ -495,7 +548,7 @@ module displaced {
       disk' = { ...disk, flying: disk.flying.filter(a => not(endedBy(kind, host, a.of))) },
       log' = { top: log.top, durable: log.top, cut: store.named.cut, given: store.named.cut + J, turns: true,
         queue: [], sent: 0, again: false },
-      store' = { ...store, chain: suffixes, recorded: false, certified: log.top },
+      store' = { ...store, late: Set(), chain: suffixes, recorded: false, certified: log.top },
       work' = { live: live, filling: NOTHING, withheld: Set(), pass: NO_CHECKPOINT,
         possible: if (named) Set(store.named.slot) else Set(), wrote: Set(), stages: work.stages,
         loadedEnd: if (held or count == 0) 0 else firstHole(count) },
@@ -530,7 +583,7 @@ module displaced {
   def endStands: bool = if (store.chain.length() == 0) true else store.chain[last].certified >= work.loadedEnd
   /// The store certifies the end that the load gave the last earlier suffix.
   action raises = all {
-    owner.phase == "closed", not(endStands), tick,
+    owner.phase == "closed", settled, not(endStands), tick,
     store' = { ...store,
       chain: store.chain.slice(0, last).append({ ...store.chain[last], certified: work.loadedEnd }) },
     owner' = owner, disk' = disk, log' = log, work' = work, book' = book,
@@ -538,7 +591,7 @@ module displaced {
   /// The store records the tenure's own suffix behind that end, once the record names a checkpoint and the region has
   /// room for a block. From here on no load reads an earlier suffix past its certified end.
   action opens = all {
-    owner.phase == "closed", store.named != NO_CHECKPOINT, endStands, log.top < log.given, tick,
+    owner.phase == "closed", settled, store.named != NO_CHECKPOINT, endStands, log.top < log.given, tick,
     owner' = { ...owner, phase: "open" }, store' = { ...store, recorded: true }, disk' = disk, log' = log, work' = work,
     book' = { ...book, barred: book.barred.union(book.omitted), omitted: Set(), line: Map(log.top -> work.live),
       firm: log.top },
@@ -557,8 +610,9 @@ module displaced {
     nondet s = SLOTS.oneOf()
     nondet cut = (if (EARLY_CUTS and owner.phase == "closed") Set(store.named.cut, log.top) else Set(log.top)).oneOf()
     startPass(s, cut),
-    nondet end = Set("answered", "taken", "never taken").oneOf()
-    publish(end),
+    nondet end = Set("answered", "taken", "open").oneOf()
+    any { publish(end), confirms(end) },
+    commits,
     nondet area = Set("block", "slot", "payload").oneOf()
     nondet part = PARTS.oneOf()
     any { succeeds(area, part), all { disk.hidden < HIDDEN, hides(area, part) } },
@@ -607,6 +661,9 @@ module displaced {
   /// place ended in a posted success or is still out, and each record lies in the room that was granted. A payload unit
   /// is taken where no entry set of the tenure from its last durable block on has an entry on it.
   val SecondUseIsGated = book.gated and disk.out.forall(w => disk.out.forall(x => x == w or x.place != w.place))
+  /// No command is out on a slot that the record names or that the store can still make it name.
+  val NamedSlotIsNotWritten = disk.out.forall(w => w.place.area == "slot" implies
+    (w.place.at != store.named.slot and store.late.forall(p => p.slot != w.place.at)))
   /// A block that goes out again holds the bytes of each attempt of it that can still land.
   val ResendHoldsTheSameBytes = book.same
   /// The four fields of a payload's header that a GET compares with the entry ahead of any byte.
@@ -633,7 +690,7 @@ module displaced {
   val PublicationDropsEarlier =
     (running and store.named.session == owner.session) implies store.chain.length() == 0
   /// The rules that hold whatever becomes of the earlier tenures' writes.
-  val checksHold = SecondUseIsGated and ResendHoldsTheSameBytes and HitIsOwn and LoadTakesItsOwn and LossIsTold
-    and InvalidationHolds and BarredStaysOut and PublicationDropsEarlier
+  val checksHold = SecondUseIsGated and NamedSlotIsNotWritten and ResendHoldsTheSameBytes and HitIsOwn
+    and LoadTakesItsOwn and LossIsTold and InvalidationHolds and BarredStaysOut and PublicationDropsEarlier
   val safety = writesEnd and checksHold
 }

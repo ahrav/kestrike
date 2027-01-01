@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call-a-pass-that-lost-a-page-to-another-writer",
+  "kind": "contract-change",
+  "changed": "Two clauses of a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call. The budget clause read: a pass whose pages left unfenced were all throttled, or at a store class with a clock throttled or unread, is charged none. It reads: at a store class with a clock throttled, unread or refused on their version condition. The other read: at a store class with a clock a read that returned no value counts in each other clause of the rule as a throttled write does. It reads: such a read and a write that failed its version condition count so. A fence beside an earlier tenure that is still alive and commits coverage pages therefore goes on behind a wait of FENCE_PACE_US within FENCE_SPAN_US and FENCE_LIMIT_US, where four passes that lost a page ended the takeover Unresolved. The page sizes of a pass, the span, the limit, the request budget, the two waits, the rule of a class with no clock and every page write's exact-version condition are as before. Cases, of failover::fencing_tests: a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none, a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_behind_its_start, a_page_a_later_tenure_fenced_behind_the_read_ends_the_fence_at_its_next_read_behind_one_pause and a_fence_beside_no_other_writer_takes_one_pass_and_no_pause.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call",
+    "reason": "That record holds the fence's budget and its waits, which the change gives a pass that lost a page to another writer at a store class with a clock."
+  }
+}

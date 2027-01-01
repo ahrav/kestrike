@@ -1,5 +1,5 @@
 //! One child of the supervisor's shell: its launch, the hook that runs in the forked child ahead of its
-//! exec, and what the shell holds of the child until it has read its end.
+//! exec, the read of the image it runs, and what the shell holds of the child until it has read its end.
 //!
 //! Invariants owned by this module:
 //!
@@ -33,15 +33,21 @@
 //!   the child and every process it gave the end to have ended.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
+use sha2::{Digest, Sha256};
+
+use super::super::held_directory::HeldDirectory;
+use super::super::host::Host;
 use super::super::tool::nonblocking;
 use super::frames::{self, Next};
-use crate::failover::report::{Ended, Phase, Withdrawal};
+use crate::failover::report::Ended;
 use crate::host::link::{Incarnation, LinkError, Status};
 use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
 
@@ -52,6 +58,24 @@ const ORPHANED: libc::c_int = 127;
 /// of the handoff in front of an owner's standard output.
 pub(super) const LINE_BYTES: usize = 4096;
 
+/// A case's hold of the next read of a child's image.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) struct Hold {
+    /// The read end of a pipe that the case puts here. The next read of a child's image takes it and waits
+    /// for the stream's end, which comes when the case closes its own end.
+    pub(super) end: Option<PipeReader>,
+    /// The process ID that the read which took the end was given.
+    pub(super) taker: Option<u32>,
+}
+
+/// The hold of the calling process's cases.
+#[cfg(test)]
+pub(super) static HELD: std::sync::Mutex<Hold> = std::sync::Mutex::new(Hold {
+    end: None,
+    taker: None,
+});
+
 /// A child the shell started and supervises.
 #[derive(Debug)]
 pub(super) struct Child {
@@ -59,8 +83,11 @@ pub(super) struct Child {
     pub(super) incarnation: Incarnation,
     /// The exit label the core's start carried, which an exit code that names none of its own keeps.
     pub(super) carried: Option<Ended>,
-    /// The process ID the spawn returned, for the record's `start` line alone.
+    /// The process ID the spawn returned, for the record's `start` line and the read of the child's image.
     pub(super) pid: u32,
+    /// The monotonic clock's reading right behind the spawn's return, from which the shell counts its wait
+    /// for the digest of this child's image.
+    pub(super) spawned: Instant,
     /// The process descriptor every wait and signal of the shell goes through.
     pub(super) descriptor: OwnedFd,
     /// The read end of the child's standard output, until its end of file or a failed read.
@@ -69,13 +96,8 @@ pub(super) struct Child {
     statuses: Option<PipeReader>,
     /// The words of the child's command line, behind the program's name.
     pub(super) words: Vec<OsString>,
-    /// The phase of the newest status the shell took from the child.
-    pub(super) phase: Option<Phase>,
-    /// The withdrawal label of the child's last `status` line of the record, and `None` for a line that
-    /// carried none.
-    pub(super) withdrawal: Option<Withdrawal>,
-    /// That newest status, where the volume's cell refused it when it came: a status the cell took is in
-    /// the cell, and an earlier one is not kept behind a later one.
+    /// The newest status the shell took from the child, where the volume's cell refused it when it came: a
+    /// status the cell took is in the cell, and an earlier one is not kept behind a later one.
     pub(super) unpublished: Option<Box<Status>>,
     pub(super) versioned: bool,
     /// The part of a line of standard output read so far.
@@ -139,6 +161,7 @@ pub(super) fn launch(
             .pre_exec(move || orphan_ends(starter, &term, asks).and_then(|()| kept_open(number)));
     }
     let spawned = command.spawn();
+    let at = Instant::now();
     drop(status);
     let pid = match spawned {
         Ok(child) => child.id(),
@@ -149,12 +172,11 @@ pub(super) fn launch(
             incarnation,
             carried,
             pid,
+            spawned: at,
             descriptor,
             out: Some(out),
             statuses: Some(statuses),
             words,
-            phase: None,
-            withdrawal: None,
             unpublished: None,
             versioned: false,
             line: Lines::default(),
@@ -219,6 +241,65 @@ fn orphan_ends(starter: u32, term: &libc::sigset_t, asks: bool) -> io::Result<()
         unsafe { libc::_exit(ORPHANED) }
     }
     Ok(())
+}
+
+/// The SHA-256 of the bytes that `file` holds from its offset to its end, read in one pass: the digest of a
+/// file's bytes, with no era of a build beside it. `None` where a read fails.
+fn sha256(file: File) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    Host::drain(file, |chunk| hash.update(chunk)).ok()?;
+    Some(hash.finalize().into())
+}
+
+/// The SHA-256 of the regular file at `path`, for a reader that names a file by its path, as the lab word
+/// `launch` names the file at the path the kernel gives for its executable. The entry is pinned with no
+/// open for data and with no final link followed, the file's type is read on the pin, and only that same
+/// regular file is opened for the one pass, as the record's reader opens the record
+/// (`HeldDirectory::regular_at`): a device, a FIFO, a socket, a directory or a link at the path is opened
+/// for no data, so no driver's open runs for it. `None` where no entry stands at the path, where the entry
+/// is no regular file, where the caller may not read it, and where a read of it fails.
+pub fn file_sha256(path: &Path) -> Option<[u8; 32]> {
+    HeldDirectory::regular_at(path, false).ok().and_then(sha256)
+}
+
+/// The SHA-256 of the bytes read from the file that the process `pid` executes when this call opens it:
+/// the kernel's link of the process, `/proc/<pid>/exe`, opened once and read in one pass. The link names
+/// the file the process executes at that open, an interpreter for a script, whatever the path of a
+/// program names by then. For a child whose spawn has returned that is the file the kernel executed for
+/// the spawn only where the started program has not replaced itself by a further exec ahead of the open:
+/// the digest is of the image the process ran at the open, and no witness of the spawn's own exec. Where
+/// the program has replaced itself by then, once or more than once, the digest is of the image the
+/// process ran at the open. An exec or an end of the process behind the open changes nothing of the
+/// pass, which reads the file that open reached: a child that ends behind the open gives its digest all
+/// the same. The digest is of the bytes the pass read: bytes of that file that another hand changes
+/// behind the open are not excluded. The kernel executes regular files alone, so the open of the link for
+/// data reaches no device, and the file's type is read through the descriptor all the same
+/// (`Host::regular`). `None` where the link does not open as a regular file or a read of it fails: for a
+/// process that has ended ahead of the open, and for an executable the caller's user may not read.
+///
+/// The open, the read of the file's type and the pass can each wait on the file's storage with no bound,
+/// so the shell calls this on its reader's thread and never on the thread of its loop (IMAGE-OFF-LOOP of
+/// `shell`). The process ID names the shell's child while the shell holds that child unreaped, which it
+/// does for as long as it waits for this call's answer.
+pub(super) fn image(pid: u32) -> Option<[u8; 32]> {
+    #[cfg(test)]
+    {
+        let held = {
+            let mut hold = HELD.lock().expect("the cases' hold");
+            let end = hold.end.take();
+            if end.is_some() {
+                hold.taker = Some(pid);
+            }
+            end
+        };
+        // `read_to_end` returns at the stream's end, and reads again behind a read that a signal
+        // interrupted.
+        if let Some(mut held) = held {
+            let _ = held.read_to_end(&mut Vec::new());
+        }
+    }
+    let link = format!("/proc/{pid}/exe");
+    Host::regular(Path::new(&link)).ok().and_then(sha256)
 }
 
 impl Child {

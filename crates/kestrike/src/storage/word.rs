@@ -92,12 +92,9 @@ pub(crate) const LINKED: u64 = 1 << 39;
 /// Policy bit: the slot left its list because its retirement was observed,
 /// and its extent has not returned; counted in the domain's `detached`.
 pub(crate) const DETACHED: u64 = 1 << 40;
-/// Policy bit: eviction committed this incarnation's removal and its extent
-/// is in flight: neither returned nor yet held by rights alone, past grace
-/// and past its journal block; counted in the domain's `in_flight` and its
-/// units in `in_flight_units`. Cleared once, by the extent's return or by
-/// service finding the anchor released and the journal block durable while
-/// rights remain.
+/// `EVICTED` marks an incarnation whose removal committed. The policy counts
+/// its extent in flight until the extent returns or rights alone hold it
+/// after grace.
 pub(crate) const EVICTED: u64 = 1 << 41;
 /// The three policy bits, zero on a slot that is not a member and whose
 /// retirement is not outstanding.

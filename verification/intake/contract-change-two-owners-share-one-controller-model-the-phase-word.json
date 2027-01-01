@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-two-owners-share-one-controller-model-the-phase-word",
+  "kind": "contract-change",
+  "changed": "The invariant of two-owners-share-one-controller-model and the model quint/siblings.qnt behind it. The model gains a field and two actions. The field word is the phase that the holder reads for a range, beside the owner's own state; the holder's start, disable and keep read it, where they read the owner before. The action overdue is the end of the holder's bound for one range: the word reads overdue while the owner may still serve and call the driver, the disable waits for it, and the process can be kept beside it with a sibling that still serves. The action outlived is a store of the phase by the driver of an earlier tenure, which moves nothing. Two mutants join the eight: siblings-mutant-disable-ahead-of-an-overdue-owner ends violation disableWaitsForEvery, and siblings-mutant-older-tenure-moves-the-word ends violation resetEndsEveryTenure. The recipes of three directed runs take the two actions, and the step of the model picks its actions in the form that the runner's reader takes. The six properties keep their text. The free search at BOUND 16 completes with 2,947,301 distinct states, 1,287,869 before. The new record siblings-trace-correspondence replays the five directed runs on the drive that lends its ranges. The model links check takes a model of quint/ beside those of tla/, and sixteen rows of verification/models/links.json name the function of each action of this model, or state that it has none. No line that a build of the cache compiles changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "siblings-trace-correspondence",
+    "reason": "Before this change no history of the model ran on the code, and two rules of the code had no form in the model: the phase that the holder stores once its bound for a range passed, and the tenure number that a phase word names. The new record can fail: a holder that lends a range ahead of its drain, a holder that disables the controller beside a lent range, and a store of an earlier tenure's driver that is taken each fail the replay at the step they change."
+  }
+}

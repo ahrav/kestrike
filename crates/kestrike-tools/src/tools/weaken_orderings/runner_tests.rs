@@ -10,7 +10,7 @@ use crate::genmc::case::tests::{POSITIVE, POSITIVE_GRAPH, declaration, root as t
 use crate::json::{self, Text, Value};
 use crate::orderings::check::{GENMC, Models};
 use crate::orderings::sources::kernel_texts;
-use crate::orderings::sources::tests::{LIB, SPLICE};
+use crate::orderings::sources::tests::{LIB, SPLICE, WRAPPER, fifo};
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -1403,6 +1403,67 @@ fn a_source_holds_the_text_the_digest_and_the_exactness_of_one_read() {
     let source = runner.source(spelled).expect("reads");
     assert_eq!(source.text, "spelled\n");
     assert_eq!(source.text, runner.read(spelled).expect("reads"));
+}
+
+/// The runner's own lookup, for a test that the run's check gave no model. Its copy brings in a sibling ahead
+/// of `storage` under `#[macro_use]`. Where the sibling defines the wrapping macro with other tokens, the lookup
+/// gives no source through a wrap, though the model file is present. Beside a valid call the wrap and a plain
+/// Loom declaration both give their file.
+#[test]
+fn a_model_behind_a_wrap_is_found_only_where_the_macro_has_its_one_definition() {
+    const SOURCES: &str = "crates/kestrike/src";
+    let calls = "#[cfg(test)]\ntest_module! { mod held; }\n#[cfg(all(test, loom))]\nmod plain;\n";
+    let other = "macro_rules! test_module { ($($all:tt)*) => {}; }\n";
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    for shadow in ["", other] {
+        let scratch = Scratch::new("weaken-model-behind-a-wrap");
+        let root = format!("{WRAPPER}#[macro_use]\nmod shadow;\npub mod storage;\n");
+        let runner = modeled(&scratch, &launch, &root);
+        let source = runner.copy.join(SOURCES);
+        std::fs::create_dir(source.join("storage")).expect("made");
+        for (file, text) in [
+            ("shadow.rs", shadow),
+            ("storage/mod.rs", calls),
+            ("storage/held.rs", ""),
+            ("storage/plain.rs", ""),
+        ] {
+            std::fs::write(source.join(file), text).expect("written");
+        }
+        for name in ["held", "plain"] {
+            let found = match runner.model(&Text::from(format!("storage::{name}::t"))) {
+                Ok(found) => found.map(|(file, _)| file),
+                Err(halt) => panic!("{name}: the lookup ends: {halt:?}"),
+            };
+            let file = format!("{SOURCES}/storage/{name}.rs");
+            assert_eq!(found, shadow.is_empty().then_some(file), "{shadow}");
+        }
+    }
+}
+
+/// The run's classification reads each source of the copy through [`Runner::source`]. In the place of the
+/// crate's `mod.rs` a FIFO with no writer gives it the error that [`Runner::read`] gives, inside 30 seconds,
+/// under a kind that does not say the file is absent.
+#[test]
+fn a_special_file_at_a_source_of_the_copy_gives_both_readers_one_error_with_no_wait() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let interrupt = Interrupt::new();
+        let launch = Launch::new(&interrupt);
+        let scratch = Scratch::new("weaken-special-source");
+        let runner = modeled(&scratch, &launch, "");
+        std::fs::remove_file(runner.copy.join(MODEL)).expect("removed");
+        fifo(&runner.copy.join(MODEL));
+        let failed = |error: std::io::Error| (error.kind(), error.to_string());
+        let source = runner.source(MODEL).map(|source| source.text);
+        let read = runner.read(MODEL).map_err(failed);
+        drop(sender.send((source.map_err(failed), read)));
+    });
+    let answers = receiver.recv_timeout(Duration::from_secs(30));
+    let (source, read) = answers.expect("both reads answer with no writer");
+    assert_eq!(source, read);
+    let (kind, _) = source.expect_err("no text");
+    assert_ne!(kind, std::io::ErrorKind::NotFound);
 }
 
 /// The reader of the check's recorded reads gives a failed read again as the failure it was, with its

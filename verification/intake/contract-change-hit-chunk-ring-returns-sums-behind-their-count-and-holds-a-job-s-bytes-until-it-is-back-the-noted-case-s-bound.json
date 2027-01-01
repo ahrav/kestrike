@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back-the-noted-case-s-bound",
+  "kind": "contract-change",
+  "changed": "The invariant of hit-chunk-ring-returns-sums-behind-their-count-and-holds-a-job-s-bytes-until-it-is-back in verification/obligations.json states the preemptions that the cases of hit_checks_model run: two where the job carries a note, and four in every other case, where it stated four for all of them. It now also states that the job comes back with its own note, which the case asks for ahead of the result. The control of the result moves the store of the result alone behind the job's count and must fail on the words \"a result was read ahead of its write\". Before, it moved the sum's store as well, and the words it asked for stand in the sum's failure too. The rules of the ring (Rules in crates/kestrike/src/storage/volume/hit_checks.rs) gain one constant for the result's store beside the sum's, and the volume's ring keeps both stores ahead of the count.",
+  "property_action": {
+    "action": "none",
+    "reason": "The property and the orders are unchanged. The bound of the noted case is what the case ran since it was written: its result holds 82 words, each a store and a load that the search orders."
+  }
+}

@@ -18,8 +18,9 @@ use super::client::Client;
 use super::fetch::{Outcome, Releases};
 use super::geometry::BUFFERS_PER_READ;
 use super::link::{Faults, LinkEnd, Net, network};
+use super::owner::{Bundle, Keys, Owner, OwnerError};
 use super::owner_tests::{
-    Mux, OWNER, TestOwner, client, collect, drive, key, open, pool, start_on,
+    Mux, OWNER, PRINCIPALS, TestOwner, client, collect, drive, entries, key, open, pool, start_on,
 };
 use super::packet::PacketPool;
 
@@ -56,7 +57,7 @@ fn commands_for_a_silent_client(answering: bool) -> Vec<u64> {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let (mut owner, control, _object) = deep_owner(&storage, &buffers, &receive, owner_end);
     let mut client = client(0, &client_pool, &releases, client_end);
     let turn = open(
@@ -143,7 +144,7 @@ fn acknowledged_get(faults: Faults, seed: u64) -> (Vec<u8>, Option<Outcome>, u64
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
+    let (client_end, owner_end, net) = network(64, 8400, seed, [faults; 2]);
     let (mut owner, control, object) = deep_owner(&storage, &buffers, &receive, owner_end);
     let mut client: Client<'_, LinkEnd<'_>> = client(0, &client_pool, &releases, client_end);
     let nets = [net];
@@ -195,4 +196,48 @@ fn a_get_seven_ahead_delivers_ten_extents_exactly_over_a_lossy_reordering_link()
         ..Faults::default()
     };
     delivers_the_exact_object(faults, 42);
+}
+
+/// An owner of objects of several extents counts nine buffers a GET, two and one for each of the seven commands ahead,
+/// also over buffers a quarter as long as a command of the device: its two GETs start over 18 and are refused over 17.
+/// A rule that took one extent's eight commands of half a buffer for the whole object starts over 16.
+#[test]
+fn an_owner_of_ten_extent_objects_counts_nine_response_buffers_for_each_of_its_gets() {
+    let refused = |count: u32| {
+        let storage = sequence_storage_reading(EXTENTS as usize, MAX_READ_AHEAD);
+        let buffers = arena_sized(count, SPAN / 4);
+        let receive = pool();
+        let device = device_shaped(&storage, &buffers, DEPTH, SPAN, MEDIA);
+        let cache = storage.issue_cache().unwrap();
+        let registration = cache.register().unwrap();
+        let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
+        let keys = Keys {
+            principals: &PRINCIPALS[..1],
+            entries: &entries()[..1],
+            epoch: 1,
+            put: &PRINCIPALS[..1],
+        };
+        let bundle = Bundle {
+            cache,
+            registration,
+            volume: device.volume,
+        };
+        let mut budget = EngineBudget::new(1 << 26);
+        let started = Owner::start(
+            OWNER,
+            bundle,
+            keys,
+            Mux::new(vec![end]),
+            &receive,
+            &mut budget,
+        );
+        started.err().map(|refused| refused.error)
+    };
+    let gets = OWNER.request_slots - OWNER.put.puts;
+    assert_eq!(gets, 2, "premise");
+    assert_eq!(refused(18), None);
+    assert!(matches!(
+        refused(17),
+        Some(OwnerError::Capacity { buffers: 17, .. })
+    ));
 }

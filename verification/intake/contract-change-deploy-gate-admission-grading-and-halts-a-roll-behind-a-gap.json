@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-roll-behind-a-gap",
+  "kind": "contract-change",
+  "changed": "The passage of deploy-gate-admission-grading-and-halts on a roll past its time says when a Rollback's restart may ask its owner: once the reports show the roll for the whole time with no gap, the last of them first read past that time. The gate had asked behind a gap at once, by the time of the roll it read ahead of the gap, and once more on a report it had read ahead of the bound. The record gains three tests: that case; a waiting entry that shows a roll itself, which charges its host; and a standby's row at the tenure of another host's roll, which charges none.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "An owner that resumed inside a gap and began another roll reads Busy as any other roll does. The charge under the cap still stands over the gap."
+  }
+}

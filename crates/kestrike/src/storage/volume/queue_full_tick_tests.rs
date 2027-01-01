@@ -76,7 +76,7 @@ impl Poll {
                     volume
                         .reads
                         .get(op.slot, op.generation)
-                        .map(|record| record.granted)
+                        .map(|record| record.granted())
                 })
                 .collect(),
         }

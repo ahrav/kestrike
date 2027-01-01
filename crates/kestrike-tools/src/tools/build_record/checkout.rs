@@ -1,0 +1,100 @@
+//! The two reads of the checkout that give a build its revision, as the binder's help states
+//! them for a build command: the commit, and whether a tracked file differs from it. Git runs
+//! in the checkout's top with `GIT_DIR=.git` and no other variable whose name opens with
+//! `GIT_`, so the reads are of the checkout's own repository and index, and the status read
+//! compares the index with the commit as the repository stores it, whatever a replacement ref
+//! names in that commit's place. The status read passes over an entry that the index marks
+//! assume-unchanged or skip-worktree, as Git's status does.
+
+use std::path::Path;
+use std::process::{Output, Stdio};
+
+use crate::environ::Environ;
+use crate::git::spawned;
+
+/// What the two reads found of a checkout.
+pub(super) enum Source {
+    /// The commit's full name, where no tracked file differs from it.
+    Commit(String),
+    /// The checked-out branch has no commit.
+    Uncommitted,
+    /// A tracked file differs from the commit of this name.
+    Differing(String),
+}
+
+/// Whether `text` is a commit's full name: 40 or 64 lowercase hexadecimal digits.
+fn names_commit(text: &str) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    matches!(text.len(), 40 | 64) && text.bytes().all(digit)
+}
+
+/// What Git left of a run with `words` in `top`, under `environ` without each variable whose
+/// name opens with `GIT_` and with `GIT_DIR=.git`, with no standard input and its standard
+/// error on the null device.
+///
+/// # Errors
+///
+/// A sentence for a Git that does not start and for an end that is not read.
+fn git(environ: &Environ, top: &Path, words: &[&str]) -> Result<Output, String> {
+    let named_for_git = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(b"GIT_");
+    let mut reading: Environ = environ.clone();
+    reading.retain(|(name, _)| !named_for_git(name));
+    reading.push(("GIT_DIR".into(), ".git".into()));
+    let started = spawned(&reading, "git", |git| {
+        git.args(words).current_dir(top);
+        git.stdin(Stdio::null());
+        git.stdout(Stdio::piped()).stderr(Stdio::null());
+        Ok(())
+    });
+    let child = started.map_err(|error| format!("git did not start: {error}"))?;
+    let ended = child.wait_with_output();
+    ended.map_err(|error| format!("git's end is not read: {error}"))
+}
+
+/// The commit of the checkout at `top` and whether its tracked files are that commit's, by
+/// `git rev-parse --verify --quiet HEAD` and by `git status --porcelain --untracked-files=no`
+/// with replacement refs and optional locks off. Under `--quiet` Git ends the first read at
+/// status 1 with no output for a branch that has no commit, and that one end is
+/// [`Source::Uncommitted`]: a `.git` that is no repository ends it at status 128, and that
+/// end, a signal's and every other are Git's failure.
+///
+/// # Errors
+///
+/// The sentences of [`git`]; one with Git's status for a first read that ends otherwise than
+/// at status 0 or at status 1 with no output; one for a first read that ends at status 0 with
+/// no commit's name; and one for a status read that ends otherwise than at status 0.
+pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
+    let named = git(environ, top, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    match named.status.code() {
+        Some(0) => {}
+        Some(1) if named.stdout.is_empty() => return Ok(Source::Uncommitted),
+        _ => {
+            return Err(format!(
+                "git rev-parse --verify --quiet HEAD ended with {}",
+                named.status
+            ));
+        }
+    }
+    let commit = String::from_utf8_lossy(&named.stdout);
+    let commit = commit.strip_suffix('\n').unwrap_or(&commit);
+    if !names_commit(commit) {
+        return Err("git rev-parse --verify --quiet HEAD printed no commit's full name".to_owned());
+    }
+    let words = [
+        "--no-replace-objects",
+        "-c",
+        "core.useReplaceRefs=false",
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+    ];
+    let changed = git(environ, top, &words)?;
+    if !changed.status.success() {
+        return Err(format!("git status ended with {}", changed.status));
+    }
+    Ok(match changed.stdout.is_empty() {
+        true => Source::Commit(commit.to_owned()),
+        false => Source::Differing(commit.to_owned()),
+    })
+}

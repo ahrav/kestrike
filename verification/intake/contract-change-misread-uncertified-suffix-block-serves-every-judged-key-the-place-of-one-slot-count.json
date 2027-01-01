@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-misread-uncertified-suffix-block-serves-every-judged-key-the-place-of-one-slot-count",
+  "kind": "contract-change",
+  "changed": "The invariant of misread-uncertified-suffix-block-serves-every-judged-key names docs/storage-assumptions.md as the place of ONE-SLOT-COUNT, where it named storage::recovery::suffix. The item left that module's documentation; the row of the same name in the assumptions record states both halves and what checks them. The record's histories, its control and what they claim are unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "The premise keeps its two halves and its name, and only the place that states it moved: the row ONE-SLOT-COUNT of docs/storage-assumptions.md says that every tenure of a volume runs one slot count, at most the layout's entry cap."
+  }
+}

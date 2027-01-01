@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation-a-withdrawn-or-closed-volume-answers-first",
+  "kind": "contract-change",
+  "changed": "The invariant and the transition of a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation state the order of a withdrawn or closed volume and the journal's room anew. Storage::admits_prepare answers the storage's own cause, Closed for a storage that withdrew or closed admission and Withdrawn under a withdrawn authority, ahead of the log's bound and of the journal's room, where it left that cause to the claim behind the room. The claim of a PUT that waits asks Storage::closed_to_fills ahead of the room and claims where it names a cause, so the claim's own refusal ends the PUT. On a withdrawn volume at the bound of an ended ring, where the journal is short of room, the PREPARE ends Closed in the poll that takes it, where it waited for the room and ended ObjectPressure at the end of its run wait, and a PUT that waits for the room on a volume that then withdraws ends Closed at the claim of the next poll, where it ended ObjectPressure at the end of its run wait. A coming-up volume stays behind the journal's room, and the other states of the record stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-put-the-suffix-log-cannot-record-is-refused-at-its-reservation"
+  }
+}

@@ -16,8 +16,8 @@ use super::super::cell::commands::{Var, own_euid};
 use super::super::cell::device::{Bound, Spdk};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{
-    Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, SHIPPED_INSTALL_RUN, Tenures,
-    admitted_alone, approved, begun, bind, clock_us, concluded, device, ebs, inside, kind_gate,
+    Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, Reads, SHIPPED_INSTALL_RUN, Tenures,
+    admitted_alone, approved, begun, bind, clock_us, concluded, device_of, ebs, inside, kind_gate,
     mark_written, parted, queued, release, resealed, settled, stopped_in, tenures, timely, unwound,
 };
 use super::super::cell::owner::{Cut, OpenRecord, cpus, startable};
@@ -155,6 +155,14 @@ pub(super) fn recorded(dir: Option<&Path>, name: &str, sealed: Result<String, Ve
     i32::from(written.is_err())
 }
 
+/// The probe of the run's device: the cell's [`device_of`] over `binder` with the serial the caller admitted. It refuses, in the cell's words, a node whose serial reads otherwise than that serial and a bound volume of this boot whose mappings record holds another, so the admission that takes it ends ahead of the identity record, and the command ahead of the retirement of an earlier run's record and of the bind.
+pub(super) fn probed<'g>(
+    given: &'g Given,
+    binder: &'g dyn Reads,
+) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'g {
+    move |lock| device_of(&given.base, Some(&given.admitted_serial), binder, lock)
+}
+
 /// `admitted` makes the command's admission as `owner`, under the state directory's lifecycle lock, by the cell's [`admitted_alone`]. Its probe holds the inputs, by [`held_inputs`], to the directory that the admission's owner lock holds, ahead of `device`, the device's read: behind its probe the admission removes an abandoned claim mark of one link, so an input whose one name by then is that mark's, as in a directory that took the state path behind the first check, is refused here with its entry as it stood and with the device unread. The check stands behind the owner lock's own sweep of its staging names, which the lock's acquisition runs, and it does not see a file that moves to the mark's name behind it.
 ///
 /// # Errors
@@ -178,7 +186,7 @@ pub(super) fn admitted(
     }
 }
 
-/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It makes its admission under the state directory's lifecycle lock, as the cell's measure command does, by [`admitted`], and keeps that lock until its tenure's run holds the owner lock, or until it has handed the device back where no tenure runs. It reads the inputs again, by [`held_inputs`], against the directory the admission lock holds twice: inside the admission's probe, ahead of the device's read and of the admission's removal of an abandoned claim mark, and behind the admission, ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples. Neither check stands ahead of the sweep of staging names that the owner lock's acquisition runs. Between the admission and the claim the admission lock's own descriptor holds that directory: the second check, the retirement and the cell's `begun`, which removes the cell's record and samples, each act through it. Behind `begun`, and still under the admission lock, the command takes the cell's [`Claim`] of the directory, as the cell's measure command does, bound to a name that lives to the run's end: while the claim lives that directory stays open, so its device and inode pass to no other directory, and the claim holds the entry, or the absence of one, at each of its four names as `begun` left it. A claim that cannot be made, where that directory does not open, its device and inode cannot be read, or the entry at one of the claim's four names does not open for another cause than the entry's absence, is the command's refusal under the state directory's variable, with no run made and behind the retirement and the removals of `begun`; an entry that is absent at one of the four names is no refusal. The frame holds the directory of the tenure's lock to the claim's device and inode. The record is published under the lock that the cell's [`resealed`] gives: the tenure's lock where it is in custody, and else a lock taken through the claim's own descriptor where the state path still names the claimed directory, and either one only where it holds the claimed directory and each of the claim's four names holds what the claim captured. Where `resealed` gives no lock, no record is published. A custody lock that `resealed` leaves with the command names the directory for the mark of an unproven stop, by the cell's `stopped_in`. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads ahead of the inputs' check, which sets them into it: the environment's start refuses a shape that holds none.
+/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It makes its admission under the state directory's lifecycle lock, as the cell's measure command does, by [`admitted`] over the probe [`probed`], which holds the volume's serial to the one the caller admitted, and keeps that lock until its tenure's run holds the owner lock, or until it has handed the device back where no tenure runs. It reads the inputs again, by [`held_inputs`], against the directory the admission lock holds twice: inside the admission's probe, ahead of the device's read and of the admission's removal of an abandoned claim mark, and behind the admission, ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples. Neither check stands ahead of the sweep of staging names that the owner lock's acquisition runs. Between the admission and the claim the admission lock's own descriptor holds that directory: the second check, the retirement and the cell's `begun`, which removes the cell's record and samples, each act through it. Behind `begun`, and still under the admission lock, the command takes the cell's [`Claim`] of the directory, as the cell's measure command does, bound to a name that lives to the run's end: while the claim lives that directory stays open, so its device and inode pass to no other directory, and the claim holds the entry, or the absence of one, at each of its four names as `begun` left it. A claim that cannot be made, where that directory does not open, its device and inode cannot be read, or the entry at one of the claim's four names does not open for another cause than the entry's absence, is the command's refusal under the state directory's variable, with no run made and behind the retirement and the removals of `begun`; an entry that is absent at one of the four names is no refusal. The frame holds the directory of the tenure's lock to the claim's device and inode. The record is published under the lock that the cell's [`resealed`] gives: the tenure's lock where it is in custody, and else a lock taken through the claim's own descriptor where the state path still names the claimed directory, and either one only where it holds the claimed directory and each of the claim's four names holds what the claim captured. Where `resealed` gives no lock, no record is published. A custody lock that `resealed` leaves with the command names the directory for the mark of an unproven stop, by the cell's `stopped_in`. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads ahead of the inputs' check, which sets them into it: the environment's start refuses a shape that holds none.
 pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> i32 {
     let binder = match kind_gate(var, host, &given.base.state, &given.kind, kind) {
         Ok(binder) => binder,
@@ -188,8 +196,8 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
     if let Err(reason) = settled(&given.base.state, 0) {
         return usage(&reason);
     }
-    let probe = |lock: &OwnerLock| device(&given.base, &*binder, lock);
-    let (cycle, Admitted { device, lock, left }) = match admitted(given, 0, probe) {
+    let (cycle, Admitted { device, lock, left }) = match admitted(given, 0, probed(given, &*binder))
+    {
         Ok(admitted) => admitted,
         Err(status) => return status,
     };
@@ -258,10 +266,13 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
                     peaks: Vec::new(),
                     drained: Vec::new(),
                     written: Vec::new(),
+                    drive_seconds: Vec::new(),
                     restart_wait_us: None,
                     busy: Vec::new(),
                     concurrency: batch.shape.concurrency,
                     fills: batch.shape.concurrency,
+                    journal: Default::default(),
+                    lives: Vec::new(),
                     cut: ran.cut,
                 }
             };

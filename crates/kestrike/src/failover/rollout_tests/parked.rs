@@ -119,7 +119,7 @@ fn a_target_that_served_at_the_tenure_the_transfer_wrote_and_then_parked_halts_a
         (entry.recovery, entry.phase) = (Recovery::UNAVAILABLE, phase);
         assert_eq!(
             (entry.serving, entry.served),
-            (Some(Serving::Serving), Some(10))
+            (Some(Serving::Serving), Some(1_000))
         );
         let graded = grade(&action, &world.observation(), &bounds());
         let ticked = tick(&mut gate, &mut world, Vec::new());

@@ -1,8 +1,9 @@
 //! The run of `kestrike-reconciler verdict`: one read of the zone's volume listing, judged by the zone loop's own
 //! volume memory at one observation, with its lines written to the writer [`report`] is handed.
 //!
-//! The first line reads `kestrike-reconciler: verdict zone=<zone> volumes=<complete|incomplete> observations=1
-//! loss_run=<k>`, with ` listed=<n>` behind it for a complete read. `<zone>` is the zone's number, `<k>` is
+//! The first line reads `kestrike-reconciler: verdict zone=<zone> name=<name> volumes=<complete|incomplete>
+//! observations=1 loss_run=<k>`. A complete read appends ` listed=<n>`. `<zone>` is the zone's number, `<name>` is
+//! `ZoneConfig::name`, `<k>` is
 //! `evidence::loss_run` of the zone's `loss_ticks`, and `<n>` counts the volume lines. A complete read then prints
 //! one line for each listed volume, in the order of `VolumeId`, which puts a shorter ID first and orders IDs of
 //! one length by their bytes:
@@ -15,11 +16,7 @@
 //!   one form and the volume memory took it. The verdict of a volume is `VolumeMemory::health` for it. This
 //!   module holds no listing code, no one-form test and no verdict rule.
 //! - ONE-OBSERVATION: a run makes one observation, on a volume memory it makes for that observation (`observe`),
-//!   and keeps no count for the next run. The loop reads `Lost` only behind `loss_run` consecutive complete
-//!   observations of state `error` with a status value, two at the least, so a volume in state `error` prints
-//!   `Impaired`, or `none` under `InsufficientData`, and no run prints `Lost`.
-//! - `InsufficientData` covers two cases: the provider reported that status, or its status listing left the volume
-//!   out. The volume source returns one row for both, and the verdict is `none` for both.
+//!   and keeps no count for the next run.
 //! - SURVEY-WRITES-NOTHING, for a command that makes source reads only: [`report`] reaches the provider through
 //!   `VolumeSource::volumes` alone, one call, and its one sink is the writer it is handed. Of the configuration it
 //!   takes the zone's bounds alone, which hold neither the state directory's path nor the store table's name, so
@@ -134,8 +131,9 @@ pub fn report(
         None => ("incomplete", "\n".to_owned(), Exit::Incomplete),
     };
     let text = format!(
-        "kestrike-reconciler: verdict zone={} volumes={word} observations=1 loss_run={}{tail}",
+        "kestrike-reconciler: verdict zone={} name={} volumes={word} observations=1 loss_run={}{tail}",
         config.zone.0,
+        config.name,
         loss_run(config.loss_ticks),
     );
     let _ = out.write_all(text.as_bytes());

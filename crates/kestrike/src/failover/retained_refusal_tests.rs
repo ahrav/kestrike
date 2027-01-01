@@ -55,7 +55,7 @@ impl LocalRecords for Recording {
         self.retained
             .push((record.clone(), self.log.borrow().len()));
         if self.retention_fails {
-            return Err(AdmissionError::DurableWrite);
+            return Err(AdmissionError::UNWRITTEN);
         }
         self.inner.retain_refusal(record)
     }
@@ -205,7 +205,7 @@ fn a_failed_retention_behind_a_first_bump_still_unknown_is_reported_over_the_bum
             .unwrap_or_else(|| panic!("commit {commit}: an unknown bump refuses"));
         let retention = Check::Retention {
             original: Box::new(Check::Bump(StoreError::Unknown)),
-            error: AdmissionError::DurableWrite,
+            error: AdmissionError::UNWRITTEN,
         };
         assert_eq!(
             (refused.check.clone(), refused.flip),

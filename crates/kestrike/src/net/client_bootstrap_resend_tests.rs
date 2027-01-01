@@ -356,7 +356,7 @@ fn run(answers: Answers) -> Outcome {
             return outcome;
         }
     };
-    let (client_end, mut owner_end, net) = network(64, 8384, 2122, [Faults::default(); 2]);
+    let (client_end, mut owner_end, net) = network(64, 8400, 2122, [Faults::default(); 2]);
     let mut client = configured_client(
         0,
         client_config(0),

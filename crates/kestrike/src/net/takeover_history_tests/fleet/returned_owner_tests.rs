@@ -73,17 +73,17 @@ struct Ran {
 }
 
 fn ran(script: Vec<Episode>, arm: impl FnOnce(&Fleet<'_>, Key)) -> Ran {
-    ran_under(None, script, arm)
+    ran_under((None, false), script, arm)
 }
 
 fn ran_under(
-    grace_us: Option<u64>,
+    (grace_us, hands_last_read): (Option<u64>, bool),
     script: Vec<Episode>,
     arm: impl FnOnce(&Fleet<'_>, Key),
 ) -> Ran {
     let config = Config::impaired_reread(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
-    fleet.grace_us = grace_us;
+    (fleet.grace_us, fleet.hands_last_read) = (grace_us, hands_last_read);
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
     let _guards = super::guards(&config);
@@ -369,7 +369,7 @@ fn an_owner_back_from_a_store_outage_keeps_its_shard_beside_a_nomination_older_t
             episode(at(LOST), Vec::new(), Action::Outage, Some(rounds)),
             episode(at(healed - 4), Vec::new(), Action::ReconcilerCrash(0), None),
         ];
-        let ran = ran_under(Some(60 * ROUND_US), script, |_, _| {});
+        let ran = ran_under((Some(60 * ROUND_US), true), script, |_, _| {});
         let row = format!("an outage of {rounds} rounds");
         let aged = |of: &&(u64, u32, Option<u64>)| of.1 == RAISED && of.2.is_some();
         let refusals = ran.refusals();

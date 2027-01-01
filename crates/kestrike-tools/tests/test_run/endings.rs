@@ -23,7 +23,7 @@ use std::thread;
 use kestrike_tools::environ::Environ;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::process::Interrupt;
-use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_units};
+use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_settings};
 use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
@@ -92,7 +92,7 @@ fn reproduction(request: &Object) -> Reproduction {
 fn environ_of(state: &State, recorded_run: &Object) -> Environ {
     let environ = state.environ(recorded_run.get("environment"));
     if reproduction(object(recorded_run.get("request"))).release {
-        release_units(&environ)
+        release_settings(&environ)
     } else {
         environ
     }
@@ -225,6 +225,9 @@ fn directory_holds(run: &Run<'_>, state: &State, recorded_run: &Object, name: &s
     }
 }
 
+/// `units_hold` checks that each child of a run that built started once, with the units that the
+/// recording gives the build and with the LTO setting `false` in a release run and none in any other.
+/// The recording holds no LTO setting, and no run of it names one in its environment.
 fn units_hold(state: &State, recorded_run: &Object, name: &str) {
     let replay = object(recorded_run.get("replay"));
     let Some(Value::Object(build)) = replay.get("build") else {
@@ -235,13 +238,18 @@ fn units_hold(state: &State, recorded_run: &Object, name: &str) {
         Some(Value::Null) => "unset".to_owned(),
         other => panic!("the units are a text or null, not {other:?}"),
     };
+    let release = reproduction(object(recorded_run.get("request"))).release;
+    let lto = if release { "set:false" } else { "unset" };
     let log = fs::read_to_string(state.path.join("units.log")).expect("units.log reads");
     let calls: Vec<&str> = log.lines().collect();
     let wanted: Vec<String> = ["git", "git", "metadata", "rustc", "version", "build"]
         .iter()
-        .map(|call| format!("{call} {units}"))
+        .map(|call| format!("{call} {units} {lto}"))
         .collect();
-    assert_eq!(calls, wanted, "{name}: each child once, with its units");
+    assert_eq!(
+        calls, wanted,
+        "{name}: each child once, with its units and its LTO setting"
+    );
 }
 
 /// `Stream` holds the bytes written to an open stream, or `None` for a stream whose every write fails

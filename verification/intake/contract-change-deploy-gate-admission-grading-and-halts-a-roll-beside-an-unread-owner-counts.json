@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-roll-beside-an-unread-owner-counts",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json narrows one clause, and the record gains two tests. The clause names the hosts that the host cap leaves out for a roll of their own. It asked the rolling entry alone. A host with one owner in its roll and a second whose entry states no roll was left out, where the count before that clause took it in. The clause now asks each entry of the report but a standby's to state the flag. a_rolling_host_counts_beside_an_owner_entry_that_states_no_roll fails on the earlier code at an admission beside such a host. an_ended_exit_neither_counts_a_rolling_host_nor_leaves_it_out passes on both and refuses a reading of the entry's ended exit in either direction.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which hosts take a place under the cap. An entry that states nothing is no evidence that its owner serves, so it leaves no host out."
+  }
+}

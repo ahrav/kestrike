@@ -18,12 +18,11 @@ use crate::sim::round::Actor;
 use crate::storage::owner_fixture::{Fault, SimControl};
 use crate::storage::{CacheVersion, DeviceStatus, Operation};
 
-use super::{NAME, drive, fragment, scene, scene_with};
+use super::{NAME, capped_us, drive, fragment, ladder_us, scene, scene_with};
 
 const TURN_US: u64 = 100;
 const WAIT_US: u64 = 30_000_000;
 const SPAN_US: u64 = 100_000;
-const CAPPED_US: u64 = 24_000;
 const LIMIT: u64 = 400_000;
 
 struct Disk {
@@ -279,10 +278,12 @@ fn drained(scene: &mut Scene<'_, '_>) {
     panic!("the owner's requests drained");
 }
 
-fn answers_fit(read: &Read, stall_us: u64) -> bool {
+/// Whether the answers a stalled read drew fit the rule of a waiting read over a stall of `stall_us`: of the answers the owner queued, those the reader counted and those the ring dropped, the owner queued one at most for each 100 ms of the stall and at least one for each 100 ms and one capped wait, less one, the reader counted as many within the same bounds and none that was not queued, and the ring dropped none.
+fn answers_fit((answers, counted, dropped): (u64, u64, u64), stall_us: u64) -> bool {
+    let capped = capped_us(&client_config(1).fetch);
     let fits =
-        |count: u64| count <= stall_us / SPAN_US && count + 1 >= stall_us / (SPAN_US + CAPPED_US);
-    fits(read.answers) && fits(read.counted) && read.counted <= read.answers && read.dropped == 0
+        |count: u64| count <= stall_us / SPAN_US && count + 1 >= stall_us / (SPAN_US + capped);
+    fits(answers) && fits(counted) && counted <= answers && dropped == 0
 }
 
 const ROWS: [(&str, u8, usize, u64); 3] = [
@@ -308,8 +309,9 @@ fn the_stalled_reads(rows: &[(&str, u8, usize, u64)]) {
                 read.bytes[0].len(),
                 object.len()
             );
+            let drawn = (read.answers, read.counted, read.dropped);
             assert!(
-                read.after_stall_us() >= stall_us && answers_fit(&read, stall_us),
+                read.after_stall_us() >= stall_us && answers_fit(drawn, stall_us),
                 "a read stalled {row} draws at most one answer for each 100 ms of its stall and at least one for each 124 ms less one, with none dropped and none counted that was not queued: ended {} us after the stall with {} answers queued, {} dropped and {} counted",
                 read.after_stall_us(),
                 read.answers,
@@ -347,6 +349,91 @@ fn negative_control_a_reader_that_keeps_a_started_requests_count_fails_the_stall
 fn a_reader_that_keeps_a_started_requests_count_still_waits_before_start() {
     PLANT.with(|plant| plant.set(Plant::StartedUncounted));
     the_stalled_reads(&ROWS[..2]);
+}
+
+/// A GET that parked and woke waits on the read its wake bound. The GET parks behind an open upload; the upload publishes, the wake binds the GET to a read of the published version, and the device then holds a command of that read for a ladder and a tenth of one, far short of the GET's deadline: in one row the read's first command, ahead of any chunk, and in the other the command behind its first chunk, with a strict prefix of the object handed out. Through the stall the GET stands undecided and draws answers by the rule of a waiting read, one at most for each 100 ms of the stall, which its reader counts; when the device returns the read the GET completes with the published bytes. The standing rows of a stalled read hold the same for a GET that found its object at its lookup.
+#[test]
+fn a_woken_get_completes_after_its_bound_read_stalled_past_a_ladder() {
+    let ladder = ladder_us(&client_config(1).fetch);
+    let stall_us = ladder + ladder / 10;
+    for (row, after) in [
+        ("ahead of its first chunk", 0),
+        ("behind its first chunk", 1),
+    ] {
+        scene(&PRINCIPALS, |mut scene| {
+            let (put, object) = super::open_upload(&mut scene);
+            drive(&mut scene, 40);
+            let id = super::get(&mut scene, 1, WAIT_US);
+            drive(&mut scene, 10);
+            assert_eq!(
+                super::parked(&scene),
+                1,
+                "premise: the GET parked behind the open upload"
+            );
+            let mut disk = Disk::stopping(&scene, after);
+            super::finish_upload(&mut scene, put, &object);
+            let mut bytes = Vec::new();
+            let turn_taking = |scene: &mut Scene<'_, '_>, disk: &mut Disk, bytes: &mut Vec<u8>| {
+                turn(scene, disk);
+                while let Some(fragment) = scene.clients[1].take(id) {
+                    bytes.extend_from_slice(fragment.bytes());
+                }
+            };
+            let mut held = None;
+            for _ in 0..400 {
+                turn_taking(&mut scene, &mut disk, &mut bytes);
+                let woke = scene.owner.report().parked.woke;
+                // The script stops the device once the row's count of read commands was delivered, and in that step holds each read that is pending; behind the first chunk the reader has also handed out a byte of it.
+                let stopped = disk.stopped_us.is_some() && (after == 0 || !bytes.is_empty());
+                if woke == 1 && stopped && !pending_reads(&scene.control).is_empty() {
+                    held = Some(scene.turn * TURN_US);
+                    break;
+                }
+            }
+            let held = held.expect(
+                "premise: the fill published, the wake bound the GET to a read, and the device holds a command of that read, behind the row's count of delivered commands",
+            );
+            let before = (
+                scene.owner.report().parked,
+                scene.clients[1].fetch_report().parked_answers,
+            );
+            while scene.turn * TURN_US < held + stall_us {
+                turn_taking(&mut scene, &mut disk, &mut bytes);
+            }
+            let report = scene.owner.report().parked;
+            let drawn = (
+                report.answers - before.0.answers,
+                scene.clients[1].fetch_report().parked_answers - before.1,
+                report.answers_dropped - before.0.answers_dropped,
+            );
+            let waiting = (scene.clients[1].outcome(id), bytes.len());
+            let handed = match after {
+                0 => waiting.1 == 0,
+                _ => waiting.1 > 0 && waiting.1 < object.len() && object.starts_with(&bytes),
+            };
+            disk.resume(&scene);
+            for _ in 0..2_000 {
+                if scene.clients[1].outcome(id).is_some() {
+                    break;
+                }
+                turn_taking(&mut scene, &mut disk, &mut bytes);
+            }
+            assert!(
+                waiting.0.is_none() && handed && answers_fit(drawn, stall_us),
+                "a woken GET whose read the device holds {row} for a ladder and a tenth of one waits on, with no byte handed out ahead of the first chunk and a strict prefix behind it, and draws at most one answer for each 100 ms of the stall and at least one for each 124 ms less one, with none dropped and none counted that was not queued: {waiting:?} with {} answers queued, {} counted and {} dropped",
+                drawn.0,
+                drawn.1,
+                drawn.2
+            );
+            assert!(
+                scene.clients[1].outcome(id) == Some(Outcome::Complete) && bytes == object,
+                "a woken GET whose read stalled {row} completes with the published bytes once the device returns the read: {:?} with {} of {} bytes",
+                scene.clients[1].outcome(id),
+                bytes.len(),
+                object.len()
+            );
+        });
+    }
 }
 
 fn one_read(after: usize, then: Then, wait_us: u64) -> Read {
@@ -396,7 +483,7 @@ fn an_owner_that_takes_no_turn_ends_the_get_at_its_ladder() {
         let read = one_read(after, Then::OwnerStops(STOPS_US), WAIT_US);
         (read.one(), read.after_stall_us() - STOPS_US, read.counted)
     });
-    let late = 31 * CAPPED_US + TURN_US;
+    let late = 31 * capped_us(&client_config(1).fetch) + TURN_US;
     assert!(
         ends[0].0 == (Some(Outcome::Failed(unavailable)), Some(Decider::Wait))
             && ends[1].0 == (Some(Outcome::Incomplete(unavailable)), Some(Decider::Wait))
@@ -416,7 +503,7 @@ fn an_owner_that_closed_ends_the_get_at_its_ladder() {
                 Some(Outcome::Failed(Status::OwnerUnavailable)),
                 Some(Decider::Wait)
             )
-            && after_close <= 31 * CAPPED_US + TURN_US
+            && after_close <= 31 * capped_us(&client_config(1).fetch) + TURN_US
             && (1..=3).contains(&read.counted),
         "a GET whose owner answers for 300 ms and then closes ends by its own wait within 31 capped waits of the close, with no answer behind it: {:?} {after_close} us after the close with {} answers counted",
         read.one(),
@@ -542,7 +629,7 @@ fn started_over(
 ) -> Result<(), OwnerError> {
     let buffers = crate::storage::volume_fixture::arena_with(2 * reads, receive);
     let receive = crate::net::owner_tests::pool();
-    let net = |seed| crate::net::link::network(4, 8384, seed, Default::default()).1;
+    let net = |seed| crate::net::link::network(4, 8400, seed, Default::default()).1;
     crate::net::put_tests::start_owner(
         storage,
         &buffers,
@@ -556,7 +643,8 @@ fn started_over(
     .map_err(|(error, _)| error)
 }
 
-fn eight_gets_over_the_narrowest_ring() {
+#[test]
+fn eight_gets_behind_one_stalled_disk_complete_over_the_narrowest_ring_start_admits() {
     let (complete, read) = ring_gets(8, 2, 1);
     assert!(
         complete == 8 && read.after_stall_us() >= 5_000_000 && read.dropped > 0,
@@ -568,15 +656,10 @@ fn eight_gets_over_the_narrowest_ring() {
 }
 
 #[test]
-fn eight_gets_behind_one_stalled_disk_complete_over_the_narrowest_ring_start_admits() {
-    eight_gets_over_the_narrowest_ring();
-}
-
-#[test]
 #[should_panic(expected = "complete over a reply ring of two: 2 of 8")]
 fn negative_control_an_owner_that_answers_every_frame_of_a_waiting_read_fails_the_narrowest_ring() {
     PLANT.with(|plant| plant.set(Plant::AnswerUnspaced));
-    eight_gets_over_the_narrowest_ring();
+    eight_gets_behind_one_stalled_disk_complete_over_the_narrowest_ring_start_admits();
 }
 
 #[test]
@@ -646,7 +729,7 @@ fn start_refuses_a_ring_narrower_than_one_peers_waiting_reads_need() {
     );
     assert_eq!(
         narrow.unwrap_err().to_string(),
-        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
+        "serve.replies is 1, below 2: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each 4 further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests with common_gets and caps.slots less those PUTs",
         "the refusal's message names both counts and the rule"
     );
     assert_eq!(
@@ -835,7 +918,7 @@ fn mixed_cohort(replies: u32, parked_first: bool) -> (usize, Vec<Option<Outcome>
                     .get(key(name), 0, 1 << 20, now, WAIT_US)
                     .expect("the reader admits the GET")
             });
-            for _ in 0..3 * 693_000 / 2 / TURN_US {
+            for _ in 0..3 * ladder_us(&client_config(1).fetch) / 2 / TURN_US {
                 turn(&mut scene, &mut disk);
             }
             assert_eq!(
@@ -926,16 +1009,21 @@ fn a_ready_get_and_a_stalled_reads_answers_take_a_peers_pacing_tokens_in_turn() 
                 break;
             }
         }
-        let answered = scene.clients[1].fetch_report().parked_answers - before;
+        let beside = scene.clients[1].fetch_report().parked_answers - before;
+        for _ in 0..8_000 {
+            turn(&mut scene, &mut disk);
+        }
+        let behind = scene.clients[1].fetch_report().parked_answers - before - beside;
         assert_eq!(
             (
                 scene.clients[1].outcome(ready),
                 bytes,
                 scene.clients[1].outcome(stalled),
-                answered >= 2
+                beside <= 1,
+                behind >= 2
             ),
-            (Some(Outcome::Complete), 1000, None, true),
-            "under one pacing token in 200 ms the peer's ready GET completes while its stalled GET goes on drawing answers: {answered} counted beside the transfer"
+            (Some(Outcome::Complete), 1000, None, true, true),
+            "under one pacing token in 200 ms the peer's ready GET completes with at most one answer of its stalled GET ahead of its DATA, and the stalled GET goes on drawing answers: {beside} counted beside the transfer and {behind} in the four token times behind it"
         );
     });
 }
@@ -1014,9 +1102,9 @@ fn asked(
     )
 }
 
-/// A lost CANCEL leaves the owner serving a wire slot the reader has released. The reader's next GET reuses that slot and ends with `Pressure(RequestPressure)`; the next seven complete on other slots while the owner still serves the original GET.
+/// A lost CANCEL leaves the owner serving a wire slot the reader has released. The reader's next GET supersedes the given-up GET, and all eight GETs complete on that slot while the device holds the original read.
 #[test]
-fn a_lost_cancel_costs_the_reader_one_refused_get() {
+fn a_get_on_the_slot_of_a_lost_cancel_supersedes_the_given_up_get_and_completes() {
     scene(&PRINCIPALS, |mut scene| {
         publish(&mut scene);
         drive(&mut scene, 40);
@@ -1025,33 +1113,37 @@ fn a_lost_cancel_costs_the_reader_one_refused_get() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
+        let before = scene.owner.serve_report();
         let bound = lost_cancel(&mut scene, &mut disk, 1);
         let ends: Vec<_> = (0..8)
-            .map(|_| asked(&mut scene, &mut disk, (1, 0)))
+            .map(|_| asked(&mut scene, &mut disk, (0, 1)))
             .map(|(slot, end, exact)| (slot == bound, end, exact))
             .collect();
         assert_eq!(
             serving(&scene, 1),
+            (0, 1),
+            "premise: the device held the given-up GET's read through every later GET"
+        );
+        let after = scene.owner.serve_report();
+        assert_eq!(
+            (
+                after.superseded - before.superseded,
+                after.refused_of(Status::RequestPressure)
+                    - before.refused_of(Status::RequestPressure)
+            ),
             (1, 0),
-            "premise: the owner served the given-up GET through every later one"
+            "the first GET on the bound slot ends the given-up GET, and the owner refuses none"
         );
-        let refused = (
-            true,
-            Some(Outcome::Pressure(Status::RequestPressure)),
-            false,
-        );
-        let complete = (false, Some(Outcome::Complete), true);
         assert_eq!(
             ends,
-            [&[refused][..], &[complete; 7][..]].concat(),
-            "one GET meets the bound slot, and each later one completes on another slot"
+            [(true, Some(Outcome::Complete), true); 8],
+            "every GET completes on the slot the lost CANCEL left bound"
         );
     });
 }
 
-/// With refusal marks on both of a reader's wire slots, the next GET takes slot 0, which clears both marks. The owner refuses it on the binding a lost CANCEL left and the reader marks slot 0 again, so each later GET completes on slot 1.
 #[test]
-fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
+fn refusal_marks_on_every_wire_slot_clear_at_the_next_get_which_completes() {
     let two = OwnerConfig {
         caps: Caps {
             slots: 2,
@@ -1072,9 +1164,9 @@ fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
-        let before = scene.owner.serve_report().refused_pressure;
+        let before = scene.owner.serve_report();
         let bound = lost_cancel(&mut scene, &mut disk, 1);
-        let on_bound = asked(&mut scene, &mut disk, (1, 0));
+        let on_bound = asked(&mut scene, &mut disk, (0, 1));
         let first = pending_reads(&scene.control);
         disk = Disk::stopping(&scene, 0);
         let now = scene.turn * TURN_US;
@@ -1097,55 +1189,58 @@ fn refusal_marks_on_every_wire_slot_cost_the_reader_one_refused_get() {
         assert!(scene.clients[1].retire(cancelled));
         assert_eq!(
             serving(&scene, 1),
-            (1, 1),
-            "premise: the owner serves the GET whose CANCEL was lost, and the cancelled GET's record drains in the peer's share"
+            (0, 2),
+            "premise: the superseded GET and the cancelled GET drain in the peer's share behind their held reads"
         );
-        let on_share = asked(&mut scene, &mut disk, (1, 1));
-        let causes = scene.owner.serve_report().refused_pressure;
+        let on_share = [(); 2].map(|()| asked(&mut scene, &mut disk, (0, 2)));
+        let after = scene.owner.serve_report();
         let refused = Some(Outcome::Pressure(Status::RequestPressure));
         assert_eq!(
             (
                 bound,
-                [on_bound, on_share],
-                causes.busy - before.busy,
-                causes.peer - before.peer
+                on_bound,
+                on_share,
+                after.superseded - before.superseded,
+                after.refused_pressure.busy - before.refused_pressure.busy,
+                after.refused_pressure.peer - before.refused_pressure.peer
             ),
-            (0, [(0, refused, false), (1, refused, false)], 1, 1),
-            "premise: the owner refuses one GET on the bound slot 0 and one on slot 1 for the peer's share"
+            (
+                0,
+                (0, Some(Outcome::Complete), true),
+                [(0, refused, false), (1, refused, false)],
+                1,
+                0,
+                2
+            ),
+            "premise: the GET on the bound slot 0 supersedes and completes, and the owner refuses one GET on each slot for the peer's share"
         );
         for token in share {
             scene.control.release(token);
         }
         for _ in 0..4_000 {
-            if serving(&scene, 1) == (1, 0) {
+            if serving(&scene, 1) == (0, 1) {
                 break;
             }
             turn(&mut scene, &mut disk);
         }
         assert_eq!(
             serving(&scene, 1),
-            (1, 0),
+            (0, 1),
             "premise: the cancelled GET's read returned and its record left the peer's share"
         );
         let ends: Vec<_> = (0..6)
-            .map(|_| asked(&mut scene, &mut disk, (1, 0)))
+            .map(|_| asked(&mut scene, &mut disk, (0, 1)))
             .collect();
         assert_eq!(
-            serving(&scene, 1),
-            (1, 0),
-            "premise: the owner served the abandoned GET through every later one"
-        );
-        let complete = (1, Some(Outcome::Complete), true);
-        assert_eq!(
             ends,
-            [&[(0, refused, false)][..], &[complete; 5][..]].concat(),
-            "behind the share's release one GET meets the bound slot 0, and each later one completes on slot 1"
+            [(0, Some(Outcome::Complete), true); 6],
+            "behind the share's release each GET completes on slot 0"
         );
     });
 }
 
 #[test]
-fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
+fn a_put_on_the_slot_of_a_lost_get_cancel_supersedes_the_given_up_get_and_publishes() {
     scene(&PRINCIPALS, |mut scene| {
         publish(&mut scene);
         drive(&mut scene, 40);
@@ -1154,6 +1249,7 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
             once: true,
             ..Disk::stopping(&scene, 1)
         };
+        let before = scene.owner.serve_report().superseded;
         let bound = lost_cancel(&mut scene, &mut disk, 0);
         let mut ends = Vec::new();
         for name in 20..23u8 {
@@ -1169,7 +1265,7 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
                     let _ = scene.clients[0].supply(id, 0, &object);
                 }
                 end = end.or(scene.clients[0].put_outcome(id));
-                if end.is_some() && serving(&scene, 0) == (1, 0) && scene.clients[0].retire(id) {
+                if end.is_some() && serving(&scene, 0) == (0, 1) && scene.clients[0].retire(id) {
                     break;
                 }
             }
@@ -1177,18 +1273,18 @@ fn a_lost_get_cancel_costs_the_writer_one_refused_put() {
         }
         assert_eq!(
             serving(&scene, 0),
-            (1, 0),
-            "premise: the owner served the given-up GET through every PUT"
+            (0, 1),
+            "premise: the device held the given-up GET's read through every PUT"
         );
-        let refused = UploadOutcome::Failed(Status::RequestPressure);
+        assert_eq!(
+            scene.owner.serve_report().superseded - before,
+            1,
+            "the first PUT BEGIN on the bound slot ends the given-up GET"
+        );
         assert_eq!(
             ends,
-            [
-                (true, Some(refused)),
-                (false, Some(UploadOutcome::Published)),
-                (false, Some(UploadOutcome::Published))
-            ],
-            "one PUT meets the bound slot, and each later one publishes on another slot"
+            [(true, Some(UploadOutcome::Published)); 3],
+            "every PUT publishes on the slot the lost CANCEL left bound"
         );
     });
 }

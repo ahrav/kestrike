@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position-dropped-inserts-are-counted",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of the obligation record suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position in verification/obligations.json. It said that the report names the dropped inserts. The replay's report counts them, and the batch replay of the tests, from which the table reads them, lists each by its identity. It also said that production reaches the table's loop through patch alone. patch is compiled for tests and the fuzzer, and production hands its read windows to Fold through ReplayJob. No code and no test changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position",
+    "reason": "In crates/kestrike/src/storage/recovery/delta_replay.rs, SuffixReport::dropped is a number: Fold::apply adds one for each insert behind the first hole, and Fold::leave sets the number back to what it was at the hole where that hole is the tail. alike of crates/kestrike/src/storage/recovery/delta_replay_oracle.rs holds the fold's report to the batch replay's with a count in the place of each list, in every arm of the table."
+  }
+}

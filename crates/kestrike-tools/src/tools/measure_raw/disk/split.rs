@@ -65,17 +65,26 @@ impl Split {
         self.largest().saturating_mul(parts)
     }
 
+    fn mixed(&self) -> (f64, f64) {
+        let shares = self.shares.iter().zip(&self.payloads);
+        shares.fold((0.0, 0.0), |(payload, whole), (share, each)| {
+            let (size, percent) = (share.0 as f64, share.1 as f64);
+            (payload + percent * each, whole + percent * size)
+        })
+    }
+
+    pub(super) fn moved(&self, payload: u64) -> u64 {
+        let (held, whole) = self.mixed();
+        (payload as f64 * whole / held).ceil() as u64
+    }
+
     /// `moved` holds one rate in bytes a second for each entry of `shares`, in that order, or the one
     /// rate of a job that drew its sizes by `shares`.
     pub(super) fn payload(&self, moved: &[u64]) -> u64 {
         let shares = self.shares.iter().zip(&self.payloads);
         let payload: f64 = match moved {
             &[drawn] if self.shares.len() > 1 => {
-                let (payload, whole) =
-                    shares.fold((0.0, 0.0), |(payload, whole), (share, each)| {
-                        let (size, percent) = (share.0 as f64, share.1 as f64);
-                        (payload + percent * each, whole + percent * size)
-                    });
+                let (payload, whole) = self.mixed();
                 drawn as f64 * payload / whole
             }
             each => each

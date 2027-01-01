@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-sets-the-owner-pause-fires-serving-window-closed",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-alarm-sets-match-on-root-1-of-every-scenario no longer names the owner pause among the scenarios that fire nothing: it fires the ticket serving-window-closed. The alarm row is new since 29 December. The scenario pauses the owner for 240 rounds of 100 us beside a Report deadline of one round, so the Report in hand is past its deadline when the pause ends, and the owner, which goes on serving, refuses reads until its next Report in time. The scenario's stated set names the row, and the list of rows that no stated set holds lost it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+    "reason": "Its invariant names the owner pause in a clause of its own. every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root of fleet::alarm_tests runs the scenario on root 1 and holds its set to that row and owner-stalled. With the set empty the case failed with the row serving-window-closed as extra. the_catalog_rows_no_judged_scenario_expects_are_the_written_list holds the list that lost the row."
+  }
+}
