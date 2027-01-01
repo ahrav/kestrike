@@ -3801,8 +3801,8 @@ fn a_core_refuses_another_boards_namespace() {
     ours.core.tick(&mut theirs.requests, 0);
 }
 
+/// `take` of a kept core refuses a successor on its own board. The successor's own fetch runs ahead of the crossed call and raises nothing, and the pairing's panic is held to the kept core's call alone.
 #[test]
-#[should_panic(expected = "a fetch core runs over the namespace it was built from")]
 fn a_kept_core_hands_out_nothing_from_a_successor() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let Fetcher { mut core, requests } = client(&releases, 2, 2, 4);
@@ -3811,18 +3811,26 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let id = successor
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
-    let _ = core.take(&mut successor.requests, id);
+    let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        core.take(&mut successor.requests, id).is_some()
+    }));
+    assert_eq!(
+        crossed
+            .err()
+            .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+        Some("a fetch core runs over the namespace it was built from"),
+        "the kept core's take accepted a successor"
+    );
 }
 
-/// `destined` refuses a successor on the kept core's own board. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. The header names the successor's live GET by its session's epoch, its wire ID and its key, and the successor's own core names a destination for it: a `destined` with no check, or with a check of the board alone, returns here and raises nothing.
+/// `destined` refuses a successor on the kept core's own board, for a header that names the successor's live GET and for one whose wire ID the successor routes to no request. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. Each header carries the session's epoch, the GET's key and a wire ID of the GET's wire slot. The premises run ahead of the rows and raise nothing: the successor's own core names fragment 0 of its GET for the first header and no destination for the second, which its namespace routes nowhere. Each row then holds the pairing's panic to the kept core's own call: a `destined` with no check, or with a check of the board alone, returns from both, one whose check stands behind its route lookup returns from the second, and a panic of the successor's own calls fails the case where it is raised.
 #[test]
-#[should_panic(expected = "a fetch core runs over the namespace it was built from")]
 fn a_kept_core_names_no_destination_in_a_successor() {
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let Fetcher { core, requests } = client(&releases, 2, 2, 4);
     drop(requests);
     let mut successor = client(&releases, 2, 2, 4);
-    successor
+    let id = successor
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let mut ask = None;
@@ -3830,18 +3838,48 @@ fn a_kept_core_names_no_destination_in_a_successor() {
         ask = Some(sent);
         true
     });
+    let hit = hit_for(&ask.expect("the GET").header, 4 * 8192);
     let named = Header {
         epoch: SESSION.epoch,
-        ..hit_for(&ask.expect("the GET").header, 4 * 8192)
+        ..hit
     };
-    assert!(
-        successor
-            .core
-            .destined(&successor.requests, SESSION.peer, &named)
-            .is_some(),
-        "premise: the successor's own core names a destination for the header"
+    // The wire ID of the GET with its generation's lowest bit turned: the same wire slot, and no request of the successor's.
+    let unrouted = Header {
+        request: hit.request ^ 1,
+        ..named
+    };
+    assert_eq!(
+        (
+            successor
+                .core
+                .destined(&successor.requests, SESSION.peer, &named),
+            successor.requests.route(
+                SESSION.peer,
+                unrouted.request,
+                super::namespace::Operation::Get
+            ),
+            successor
+                .core
+                .destined(&successor.requests, SESSION.peer, &unrouted)
+        ),
+        (Some((id, 0)), None, None),
+        "premise: the successor's own core names fragment 0 of its GET for the first header, and its namespace routes the second header's wire ID to no request"
     );
-    let _ = core.destined(&successor.requests, SESSION.peer, &named);
+    for (name, header) in [
+        ("the successor's live GET", named),
+        ("a wire ID that routes to no request", unrouted),
+    ] {
+        let crossed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            core.destined(&successor.requests, SESSION.peer, &header)
+        }));
+        assert_eq!(
+            crossed
+                .err()
+                .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+            Some("a fetch core runs over the namespace it was built from"),
+            "the kept core's destined of {name} accepted a successor"
+        );
+    }
 }
 
 #[test]
