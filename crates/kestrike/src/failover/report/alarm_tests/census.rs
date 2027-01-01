@@ -291,9 +291,6 @@ impl<'r> Shape<'r> {
         let (fired, expected) = (fired.len(), self.expected(over));
         let what = match over {
             Over::Standing => "one standing hold",
-            Over::Returning if fired < expected => {
-                "a hold that returns, and the first firing stands behind its condition's end"
-            }
             Over::Returning => "a hold that returns",
             Over::Across => "a hold that returns in a later tenure",
             Over::Flipping => "its flips",
@@ -389,13 +386,9 @@ fn a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused() {
         ..Shape::of(&row)
     };
     let returning = shape.shows(Over::Returning);
-    let refusal = shape
-        .judge(Over::Returning, &shape.fired(&returning))
-        .unwrap();
-    assert!(
-        refusal.contains("stands behind its condition's end"),
-        "{refusal}"
-    );
+    let refusal = shape.judge(Over::Returning, &shape.fired(&returning));
+    let counts = "fires 1 times over a hold that returns; its shape gives 2";
+    assert_eq!(refusal.as_deref(), Some(counts));
 }
 
 /// The judge refuses a firing that names a sibling row, and one at another severity than the row's, where the count
