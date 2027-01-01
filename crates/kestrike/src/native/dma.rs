@@ -18,6 +18,7 @@ use std::path::Path;
 
 use spdk_sys as sys;
 
+use super::pin::PinError;
 use crate::bind::{Host, STATUS_BYTES};
 use crate::storage::{LinuxPlatform, Platform};
 
@@ -328,8 +329,9 @@ pub(crate) trait DmaPort: PosturePort {
     fn memlock_limit(&self) -> u64;
     /// Pins every page of `va..va + len` at its frame in the process's
     /// table, where the table does not hold the range already, and tells
-    /// whether this call pinned it. An error holds the error number.
-    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32>;
+    /// whether this call pinned it. On a held start the range first passes the
+    /// start's check that it lies in a named file of its directory.
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, PinError>;
     /// Ends the pin of `va..va + len`, for the caller whose own
     /// [`pin`](Self::pin) made it.
     fn unpin(&mut self, va: usize, len: usize);
@@ -591,7 +593,7 @@ impl DmaPort for NativeDma {
         lock_limit(soft, &status, initial_user_ns)
     }
 
-    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, PinError> {
         super::pin::arena(va, len)
     }
 
