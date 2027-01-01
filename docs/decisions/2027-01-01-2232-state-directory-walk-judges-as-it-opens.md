@@ -34,9 +34,6 @@ behind the walk acts on that descriptor:
   directory its walk of the parent ended at, and still makes no level
   above it.
 - `admit_state_dir` reads the kind of the entry its walk ended at.
-- The inspector's word (`record_reads` in
-  `crates/kestrike/src/bind/record_reads.rs`) reads the record below
-  the directory its walk judged.
 
 The kernel resolves the spelling once beside the walk (`followed` in
 `binder.rs`). The walk reads each link's text itself and opens each
@@ -48,11 +45,9 @@ kernel's answer was theirs. The loader asks `followed` of the whole
 path with no link followed at its end and refuses a declined path as
 `Open`; the preparation asks it of the nearest existing ancestor ahead
 of anything it makes; the hosted start asks it of its directory, as it
-did through a copy of its own, and the inspector's word of its
-directory, which it once opened by its path. The kernel's answer only
-turns away more. What a caller reads or makes comes from the judged
-descriptor, and a path the walk refuses stays refused where the kernel
-resolves it.
+did through a copy of its own. The kernel's answer only turns away
+more. What a caller reads or makes comes from the judged descriptor,
+and a path the walk refuses stays refused where the kernel resolves it.
 
 A preparation, a making and an admission close the same way (`stands`):
 the walk of the whole path, the kernel's resolution of it, and a
@@ -74,8 +69,7 @@ Reason: a walk that judged behind the whole resolution opened entries
 below one the rule refuses and named the deepest failing spelling, so a
 path through `/proc/self/root` was refused under the link's name, and
 two entries of one rule differed in what they refused. The loaders, the
-preparation, `make_state_dir`, `admit_state_dir` and the inspector's
-word judged by the walk
+preparation, `make_state_dir` and `admit_state_dir` judged by the walk
 and then opened, made or read by the path, so a directory that took an
 ancestor's name between the two received the act. Acting below the
 walk's directory alone let in what the kernel's resolution of the
@@ -93,11 +87,11 @@ What changes for a caller:
   the creation's own error: `EEXIST` for a link that stands at the end,
   and the `mkdir`'s lookup error for a missing level below a link.
 - A directory renamed away behind the walk keeps the act. A loader
-  reads the judged directory's file and the inspector's word its
-  record, where each read what the directory that took the name held,
-  and a preparation or a making puts its levels in the judged
-  directory. Where the path leads elsewhere by then, the levels stand
-  in the judged directory and the call is refused at its close.
+  reads the judged directory's file, where it read what the directory
+  that took the name held, and a preparation or a making puts its
+  levels in the judged directory. Where the path leads elsewhere by
+  then, the levels stand in the judged directory and the call is
+  refused at its close.
 - `admit_state_dir` refuses where the entry its walk ended at is no
   directory, also where the path names a directory by then.
 
@@ -112,7 +106,10 @@ directory", the sentence on what `make_state_dir` and `admit_state_dir`
 do: the one `mkdir` by path is a `mkdirat` below the held parent, and
 the admission reads a kind beside the path rule. The soak's
 `owner_lock_on` keeps its read of the mount table ahead of the walk and
-its two wordings of a refusal.
+its two wordings of a refusal. The inspector's word (`record_reads` in
+`crates/kestrike/src/bind/record_reads.rs`) and the lab provision
+(`Places::admitted` in `crates/kestrike/src/host/provision.rs`) still
+open the state directory by its path behind the walk.
 
 Not shown: no case runs on a mount with `nosymfollow`; a stand-in of the
 test build answers for the kernel as such a mount does. The cases on a

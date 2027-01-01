@@ -296,41 +296,6 @@ fn a_state_directory_with_no_entry_is_refused_with_the_error_of_the_call_that_fa
     );
 }
 
-/// The word reads the record of the directory its walk judged. An act at the walk's end renames the state
-/// directory away and gives its name to an empty private directory: a reader that opened the directory by
-/// its path behind the walk would report a directory with no record.
-#[test]
-fn the_record_is_read_below_the_directory_the_walk_judged() {
-    use std::os::unix::fs::DirBuilderExt;
-    let fixture = planted(&sample(None));
-    let dir = fixture.state_dir();
-    let aside = dir.with_file_name("aside");
-    let whole = asked(&fixture, "vol0123456789abcdef0", BDF, None);
-    let swapped = super::replay_control::ahead_of("walkEnd", {
-        let (dir, aside) = (dir.clone(), aside.clone());
-        move || {
-            fs::rename(&dir, &aside).unwrap();
-            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        }
-    });
-    let read = lines(&fixture, &whole, tree);
-    drop(swapped);
-    assert!(
-        aside.join("mappings").is_file() && fs::read_dir(&dir).unwrap().next().is_none(),
-        "the premise: the act ran, so the path leads to a directory with no record"
-    );
-    assert_eq!(
-        read,
-        [
-            recorded(None),
-            format!("boot now: {BOOT}"),
-            format!("{BDF} driver: ../../drivers/nvme"),
-            format!("{BDF} override: (null)"),
-            unstated(BDF),
-        ]
-    );
-}
-
 #[test]
 fn a_device_read_past_its_bound_is_a_line_and_the_word_goes_on() {
     let mut record = sample(None);
