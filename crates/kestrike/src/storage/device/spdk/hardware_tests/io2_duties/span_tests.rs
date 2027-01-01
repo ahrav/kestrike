@@ -47,6 +47,12 @@ fn the_hit_span_plays_the_steady_rows_of_loaded_keys_at_their_intended_times() {
     assert!(steady(&open, (u64::MAX, 2)).is_none());
 }
 
+/// The owner's report as this tree's form gives it at an end of a span, by the three members that a row rests on: it
+/// lends its fills, and four fills were refused for their class since the tenure's start.
+fn reported() -> serde_json::Value {
+    json!({"lends": true, "refused_class": 4, "reserve_refused_bootstrapping": 0})
+}
+
 /// A span of 8 s with two adoptions, whose bound is 95 percent, and with 9 hits.
 pub(super) fn spanned() -> Spanned {
     Spanned {
@@ -73,7 +79,7 @@ pub(super) fn spanned() -> Spanned {
             ..Counted::default()
         },
         cut: None,
-        reported: [json!({"refused_class": 4}), json!({"refused_class": 4})],
+        reported: [reported(), reported()],
         load: Some(Load {
             policy_turn: Some(900),
             passes_ahead: 0,
@@ -281,7 +287,7 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
             None,
         ),
         (
-            ended(|span| span.reported[1] = json!({"refused_class": 5})),
+            ended(|span| span.reported[1]["refused_class"] = json!(5)),
             &one,
             "requests",
             None,
@@ -379,7 +385,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "fills_refused": 0,
             "fills_failed": 0,
             "load": {"policy_turn": 900, "passes_ahead": 0, "fills_refused": 0, "load_us": 171_000_000},
-            "reported": {"opening": {"refused_class": 4}, "end": {"refused_class": 4}},
+            "reported": {"opening": reported(), "end": reported()},
         }],
         "working": {
             "in_flight_share_percent": 95,
@@ -426,5 +432,59 @@ fn the_record_s_constants_of_the_test_build_are_the_warm_load_s_own() {
             source.contains(&format!("#[cfg(test)]\nconst {name}: {kind} = {value};\n"))
         });
         assert!(stands, "{name} is not {value} in the test build");
+    }
+}
+
+/// The owner's two reports keep a row back where a reading that the gate rests on is missing or contradicts: a report
+/// that is no object, a gate member that a report lacks, a member of another type than its reading has, and two ends
+/// that differ in what they state. The start form's report states each member as null at both ends, which voids
+/// nothing. A gate that takes two absent members for two equal counts, or a `lends` that is no boolean for a true one,
+/// prints the row of each such pair.
+#[test]
+fn a_span_whose_reports_lack_or_contradict_a_reading_prints_no_line() {
+    let judged = [JUDGED.to_owned()];
+    let full = json!({"lends": true, "refused_class": 4, "reserve_refused_bootstrapping": 0});
+    let unstated =
+        json!({"lends": null, "refused_class": null, "reserve_refused_bootstrapping": null});
+    let lacking = |member: &str| {
+        let mut report = full.clone();
+        report.as_object_mut().unwrap().remove(member);
+        report
+    };
+    let with = |member: &str, value: serde_json::Value| {
+        let mut report = full.clone();
+        report[member] = value;
+        report
+    };
+    let both = |report: serde_json::Value| [report.clone(), report];
+    for (reported, word) in [
+        (both(full.clone()), None),
+        (both(unstated.clone()), None),
+        (both(json!({})), Some("report")),
+        ([json!(null), full.clone()], Some("report")),
+        ([full.clone(), json!(null)], Some("report")),
+        (both(lacking("lends")), Some("report")),
+        (both(lacking("refused_class")), Some("report")),
+        (
+            both(lacking("reserve_refused_bootstrapping")),
+            Some("report"),
+        ),
+        ([full.clone(), unstated.clone()], Some("report")),
+        (both(with("lends", json!("true"))), Some("report")),
+        (both(with("refused_class", json!("4"))), Some("report")),
+        (both(with("refused_class", json!(-4))), Some("report")),
+        (both(with("lends", json!(null))), Some("report")),
+        ([full.clone(), with("lends", json!(false))], Some("lends")),
+        (
+            [full.clone(), with("refused_class", json!(5))],
+            Some("requests"),
+        ),
+    ] {
+        let span = Spanned {
+            reported,
+            ..spanned()
+        };
+        assert_eq!(span.withheld(), word, "{:?}", span.reported);
+        assert_eq!(span.lines("io2", &judged).err(), word);
     }
 }

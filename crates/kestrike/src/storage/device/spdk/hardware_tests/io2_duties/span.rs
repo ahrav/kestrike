@@ -23,6 +23,9 @@ use super::rows::{SUFFIX, id};
 /// The phase of a span's samples file that holds the span, from which the judge reads its percentiles.
 pub(super) const PHASE: &str = "steady";
 
+/// The members of the owner's report that a span's row rests on.
+const GATED: [&str; 3] = ["lends", "refused_class", "reserve_refused_bootstrapping"];
+
 /// The steady rows of a tape: the first of its open section, `open`, that a rate of `rate` requests a second takes over
 /// `steady_s` seconds. `None` where the section holds fewer.
 pub(super) fn steady(open: &[Row], (rate, steady_s): (u64, u64)) -> Option<&[Row]> {
@@ -81,7 +84,8 @@ pub(super) struct Spanned {
 
 impl Spanned {
     /// The word of why the span prints no line whatever the judge says: it was cut, a pass started inside the load ahead of
-    /// it, the owner's report reads `lends` false at one of its ends, one of its requests was refused or failed, that report
+    /// it, the owner's two reports lack or contradict a reading that the row rests on, that report reads `lends` false at
+    /// one of its ends, one of its requests was refused or failed, that report
     /// counts a fill refused for its class between the ends, its reads bound no share, or the time that the storage showed
     /// in flight falls under the share. The bound keeps no line of a hit span back. A span of fills, for which no time is
     /// shown and no premise is proven, prints no line.
@@ -93,17 +97,11 @@ impl Spanned {
             counts.fills_refused,
             counts.fills_failed,
         ];
+        let reported = self.reported_word();
         match &self.flight {
             _ if self.cut.is_some() => Some("cut"),
             _ if self.load.is_none_or(|load| load.passes_ahead > 0) => Some("load"),
-            _ if self
-                .reported
-                .iter()
-                .any(|figures| figures["lends"] == false) =>
-            {
-                Some("lends")
-            }
-            _ if self.reported_void() => Some("requests"),
+            _ if reported.is_some() => reported,
             _ if ends.iter().any(|&ended| ended > 0) => Some("requests"),
             Err(_) => Some("passes"),
             Ok(flight) => match flight.gaps_kept() {
@@ -114,12 +112,40 @@ impl Spanned {
         }
     }
 
-    /// Whether the owner's two reports void the span: one more fill was refused at the span's end than ahead of its opening,
-    /// for its class or since the owner still started. A tree whose report lacks a count voids nothing by it.
-    fn reported_void(&self) -> bool {
+    /// The word by which the owner's two reports keep the row back, and none where they void nothing. The row rests on three
+    /// of the report's members, [`GATED`]: `lends` must read true at both ends, and each of the two counts of refused fills
+    /// must read the same at both, since one more fill refused at the span's end than ahead of its opening, for its class
+    /// or since the owner still started, voids the span. A tree whose form of the report states none of the three gives
+    /// each as null at both ends, and voids nothing by them. Every other reading is missing or contradicts, and keeps the
+    /// row back under `report`: a report that is no object, a member that a report lacks, a member of another type than
+    /// its reading has, two ends of which one states a member and the other does not, and a report that states some of
+    /// the three and not the others.
+    fn reported_word(&self) -> Option<&'static str> {
         let [opening, end] = &self.reported;
-        let voids = ["refused_class", "reserve_refused_bootstrapping"];
-        voids.iter().any(|name| opening[name] != end[name])
+        let mut stated = 0;
+        for name in GATED {
+            let (Some(opening), Some(end)) = (opening.get(name), end.get(name)) else {
+                return Some("report");
+            };
+            match (opening, end) {
+                (Value::Null, Value::Null) => continue,
+                (Value::Bool(opening), Value::Bool(end)) if name == "lends" => {
+                    if !(*opening && *end) {
+                        return Some("lends");
+                    }
+                }
+                (Value::Number(opening), Value::Number(end))
+                    if name != "lends" && opening.is_u64() && end.is_u64() =>
+                {
+                    if opening != end {
+                        return Some("requests");
+                    }
+                }
+                _ => return Some("report"),
+            }
+            stated += 1;
+        }
+        (stated != 0 && stated != GATED.len()).then_some("report")
     }
 
     /// The lines that the span prints of `judged`, the lines of the judge's run over its samples file in a run of `kind`:
