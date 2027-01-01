@@ -54,7 +54,9 @@ pub(crate) enum End {
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
     /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
-    /// that stood in no store call): the cycle ended, and the next start follows a reset.
+    /// that stood in no store call): the cycle ended, and the next start follows a reset. A run that no
+    /// supervisor started ends so as well, with nothing started, where the supervisor's record of its
+    /// state directory shows such an end as its last and no reset has emptied the record since.
     Cycle = 9,
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
@@ -121,7 +123,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Cycle,
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the next start follows a reset",
+         behind any panic the process contained; the next start follows a reset, and until one has \
+         emptied the supervisor's record of the state directory a start behind such an end starts \
+         nothing and ends with this status",
     ),
     (
         End::Marked,

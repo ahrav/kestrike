@@ -19,7 +19,8 @@
 //! to the reset stands with the owner's starters, outside this module: the lab owner ends such a run with
 //! the status of a cycle's end, its supervisor writes that exit into the record of the state directory,
 //! and a supervisor that finds it as its record's newest end starts no child until a reset has emptied
-//! the record (RESET-AHEAD of `bind::supervise`'s shell).
+//! the record (RESET-AHEAD of `bind::supervise`'s shell). A lab owner that no supervisor started reads
+//! the same record for itself, ahead of its start.
 //!
 //! Invariant owned by this module:
 //!

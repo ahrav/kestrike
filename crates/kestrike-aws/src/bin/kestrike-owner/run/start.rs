@@ -98,7 +98,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use kestrike::bind::supervise::frames;
+use kestrike::bind::supervise::{Waited, frames, newest};
 use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, KEPT_ACT,
     Mappings, Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded,
@@ -128,7 +128,7 @@ use kestrike::storage::store::Store;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
-use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
+use super::exits::{End, LABELS, TAKEOVERS, exited, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
@@ -374,6 +374,35 @@ pub(crate) fn on<S: Store + Send>(
         gate: &several::gated,
     };
     start.run(words)
+}
+
+/// Holds a start over `state` that no supervisor made to the rule a supervisor's start keeps (RESET-AHEAD
+/// of the supervisor's shell): the end and the line of a run that starts nothing, where the supervisor's
+/// record of the state directory shows a child's exit with the status of a cycle's end as its newest
+/// end, which a `reset` empties. A state directory with no record, a record with no whole end and one
+/// whose newest end is any other exit or a signal's hold no start. The read takes no lock and opens the
+/// record for reading alone (`newest`). A record that does not read ends the start short: nothing then
+/// shows that the cycle it would serve in is open.
+fn unreset(state: &Path) -> Result<(), (End, String)> {
+    let ended = match newest(state) {
+        Ok(reading) => reading.end,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            let line = format!("the supervisor's record: {error}");
+            return Err((End::Failed, line));
+        }
+    };
+    match ended.map(|ended| ended.waited) {
+        Some(Waited::Exit(code)) if exited(code, None).reset => {
+            let line = format!(
+                "refused: the supervisor's record shows a child's exit with status {code} as its last \
+                 end, the end of its store cycle, and no reset has emptied the record since: nothing is \
+                 started, and the next start follows a reset of the state directory"
+            );
+            Err((End::Cycle, line))
+        }
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
@@ -887,6 +916,13 @@ impl<S: Store + Send> Start<'_, S> {
                 return self.ended(End::Refused, line);
             }
         };
+        // A run that names no status descriptor was started by no supervisor, so nothing read the record
+        // for it: it holds its own start to a reset.
+        if status.is_none()
+            && let Err((end, line)) = unreset(&config.state)
+        {
+            return self.ended(end, line);
+        }
         let keys = match PrincipalKeys::of(&config) {
             Ok(keys) => keys,
             Err(refused) => {

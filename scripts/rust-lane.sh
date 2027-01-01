@@ -259,6 +259,7 @@ LAB_CASES=(
   run::tests::a_run_on_a_host_that_did_not_build_it_ends_with_status_2_ahead_of_the_owner_lock
   run::tests::the_environment_of_the_running_host_names_no_builder
   run::tests::a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owner_lock
+  run::tests::a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_and_ends_with_status_9
   run::tests::a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead_of_the_owner_lock
   run::tests::the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted

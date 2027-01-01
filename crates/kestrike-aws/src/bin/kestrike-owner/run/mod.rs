@@ -100,6 +100,14 @@
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//! - A start behind a cycle's end is held to the reset by the supervisor's record of the state directory,
+//!   which holds each child's end and which a `reset` empties. A supervisor reads it ahead of its first
+//!   child (RESET-AHEAD of its shell), so a run that a supervisor started reads no record. A run whose
+//!   command line names no status descriptor was started by none, and reads the record by itself, right
+//!   behind its configuration and ahead of its key file: where the record's last end is a child's exit
+//!   with the cycle's status, the run starts nothing and ends with that status and one line that names
+//!   the reset. A state directory with no record holds no start, so an owner that no supervisor ever ran
+//!   over it is outside the rule; and a record that stands and does not read ends the run with status 1.
 //! - A run that was given a status descriptor publishes through the incarnation function's link with the
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:

@@ -37,8 +37,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
-use kestrike::bind::supervise::frames;
 use kestrike::bind::supervise::page::{Edge, Request};
+use kestrike::bind::supervise::{RECORD_NAME, frames};
 use kestrike::bind::{
     Custody, DeviceKind, HeldStart, Host, Metadata, NvmeBinding, OwnerBudgets, OwnerLock, Seating,
 };
@@ -113,7 +113,9 @@ const USAGE: &str = concat!(
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
-    "behind any panic the process contained; the next start follows a reset\n",
+    "behind any panic the process contained; the next start follows a reset, and until one has ",
+    "emptied the supervisor's record of the state directory a start behind such an end starts ",
+    "nothing and ends with this status\n",
     "  10  the mark of the boot in the state directory ended the start, with no memory of the dataplane ",
     "taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set ",
     "it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed ",
@@ -731,6 +733,70 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
         assert_eq!(accepted, (1, format!("{PLACED}{locked}")));
     }
     drop(held);
+    removed([files, state]);
+}
+
+/// A run that no supervisor started holds its own start to a reset (RESET-AHEAD of the supervisor's
+/// shell). Over a state directory whose supervisor's record ends with a child's exit of status 9, the run
+/// ends with status 9 and the one line that names the reset and the record, right behind its
+/// configuration: it takes no lock and leaves every entry of the two directories as it stood. Every other
+/// record holds no start: the run goes on to where the same run ends over a state directory with no
+/// record, under the owner lock at the assignment. The rows are no record, a record that a reset emptied,
+/// an end of another exit, a refusal's exit, an end by the signal whose number is the cycle's status, a
+/// cycle's end behind which a later end stands, and a cycle's end that a write left in part. A run that
+/// names a status descriptor was started by a supervisor, which read the record under its lock: it reads
+/// none, and goes on over the cycle's record as well. A record that stands and does not read, as a
+/// directory at its name, ends the run with status 1 and the record's line, with no lock taken. A run that
+/// read no record would take the lock over the cycle's end; one that refused behind
+/// every end its supervisor starts no child behind would end the refusal's row with status 9; and one
+/// that read a wait's number whatever its kind would end the signal's row so.
+#[test]
+fn a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_and_ends_with_status_9()
+ {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-unreset");
+    let dirs = [files.as_path(), state.as_path()];
+    let record = state.join(RECORD_NAME);
+    let alone = line(&config, "1", "none");
+    let head = "volume=vol-0123456789abcdef0 incarnation=4 at_us=7";
+    let cycle = format!("end {head} exit=9 label=fault\n");
+    private(&record, &cycle);
+    let held = "kestrike-owner: run: refused: the supervisor's record shows a child's exit with status 9 as \
+                its last end, the end of its store cycle, and no reset has emptied the record since: \
+                nothing is started, and the next start follows a reset of the state directory\n";
+    assert_eq!(kept(dirs, &alone), (9, held.to_owned()));
+    std::fs::remove_file(&record).expect("the case's own record");
+    std::fs::create_dir(&record).expect("a directory at the record's name");
+    let (status, lines) = kept(dirs, &alone);
+    let unread = "kestrike-owner: run: the supervisor's record: ";
+    assert!(
+        status == 1 && lines.starts_with(unread),
+        "{status}: {lines}"
+    );
+    assert_eq!(lines.matches('\n').count(), 1, "{lines}");
+    std::fs::remove_dir(&record).expect("the case's own directory");
+    let today = ran(&alone);
+    assert!(today.0 == 1 && placed_unstarted(&today.1), "{today:?}");
+    let rows = [
+        ("a reset's empty record", String::new()),
+        ("a hold", format!("end {head} exit=4 label=held\n")),
+        ("a refusal", format!("end {head} exit=2 label=none\n")),
+        ("a kill", format!("end {head} signal=9 label=none\n")),
+        (
+            "a later end",
+            format!("{cycle}end {head} exit=3 label=rerun\n"),
+        ),
+        ("a part of a line", cycle.trim_end().to_owned()),
+    ];
+    for (row, bytes) in rows {
+        private(&record, &bytes);
+        assert_eq!(ran(&alone), today, "{row}");
+    }
+    private(&record, &cycle);
+    let (_read, theirs) = frames::pipe().expect("a status pipe");
+    let number = theirs.as_raw_fd().to_string();
+    let supervised = [&alone[..], &["--status-fd", number.as_str()][..]].concat();
+    assert_eq!(ran(&supervised), today, "a supervised run reads no record");
     removed([files, state]);
 }
 
