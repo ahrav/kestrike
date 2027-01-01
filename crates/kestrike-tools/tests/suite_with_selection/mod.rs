@@ -2503,6 +2503,123 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
     assert_eq!(sorted_steps(&case.checked()), whole());
 }
 
+/// One line feed stands between the texts of two calls of one stream where the first ends at no line
+/// end. The judge reads `Terminated` as a cancel or timeout marker only where it is a line by itself.
+/// This run passes otherwise: every call ends 0, both listings are whole and every listed test is
+/// reported. The first call of the row `library` writes `Terminated` with no line end behind its last
+/// summary, and its second call opens with a line of Cargo's that is no header and no outcome, which
+/// the judge passes over. The judge refuses the run for the marker. Standard output and the file
+/// that the tool hands the judge, which the first listing call copies for the case, hold one line
+/// feed at that join, and the texts of the other calls, each of which ends at a line feed, follow
+/// each other with no byte between them. A tool that joins the two calls' texts as they stand ends 0
+/// with the run credited.
+#[test]
+fn a_call_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_its_stream_s_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    planned
+        .step("library")
+        .chunks
+        .push(out("Terminated".to_owned()));
+    let finished = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n";
+    planned
+        .step("library-doc")
+        .chunks
+        .insert(0, err(finished.to_owned()));
+    let ended = case.judged(&planned, &[]);
+    let (printed, reported) = ended
+        .out
+        .strip_suffix('\n')
+        .and_then(|out| out.rsplit_once('\n'))
+        .expect("the report is the last line of standard output");
+    let judged = parse(reported).expect("the judge's report is JSON");
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(false),
+        "the judge credited a run whose text holds the marker"
+    );
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    let reason = word(field(&judged, &["reason"]));
+    assert!(
+        reason.starts_with("cancel or timeout marker: ") && reason.contains("Terminated"),
+        "{reason}"
+    );
+    let closed = closing(4, [0, 0, 0, 4]);
+    assert!(ended.err.ends_with(&closed), "{}", ended.err);
+    let streams = format!(
+        "{}\n{}",
+        planned.text(&["tools", "library"]),
+        planned.text(&["library-doc", "others", "others-doc"])
+    );
+    assert!(
+        format!("{printed}\n") == planned.text(&BUILD) + &streams,
+        "standard output holds one line feed between the two calls' texts and no other byte"
+    );
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert!(
+        judged_text == streams,
+        "the judged text holds one line feed between the two calls' texts and no other byte"
+    );
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
+/// The second call of a listing starts at a line's start where the first ends at no line end. The
+/// judge reads a listing's file as lines, each a test, a footer or a header. This run passes: every
+/// call ends 0 and every listed test is reported. The first call of each listing ends its last
+/// footer with no line end, and the second call opens with a target's header. The judge credits the
+/// run. A tool that joins the two calls' texts as they stand gives the judge a footer and a header on
+/// one line, and the judge refuses a sound run.
+#[test]
+fn a_listing_s_call_that_ends_at_no_line_end_is_ended_ahead_of_the_listing_s_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    for (first, second) in [LIST, IGNORED].map(|[first, second]| (first, second)) {
+        let footer = planned.step(first).chunks.last_mut().expect("a footer");
+        footer.text = footer.text.trim_end().to_owned();
+        assert!(footer.text.ends_with(" tests, 0 benchmarks"), "{first}");
+        let header = &planned.of(second).chunks[0].text;
+        assert!(header.starts_with("     Running "), "{header}");
+    }
+    let ended = case.judged(&planned, &[]);
+    let judged = report(&planned, &ended.out);
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(true),
+        "the judge refused a sound run: {}",
+        ended.err
+    );
+    assert_eq!(ended.code, 0, "{}", ended.err);
+}
+
+/// A line feed between two calls that cannot be written is a fault, and the tool starts no further
+/// call. The tool runs under a file size limit, and the first call of the row `library` writes as many
+/// bytes as the limit with no line feed at their end, beside calls that write nothing: no text and
+/// not the judge's passes the limit, and the line feed behind that call alone would. The tool ends
+/// 1 behind one line that names the file. A tool that drops the error runs the second call and the
+/// listings.
+#[test]
+fn a_line_feed_between_two_calls_that_cannot_be_written_ends_the_tool_1_and_starts_no_call() {
+    let case = Case::new();
+    let mut planned = plan(&[], &[], 0);
+    let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
+    planned.step("library").chunks = vec![out("z".repeat(limit))];
+    let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+    assert_eq!(ended.code, 1, "{}", ended.err);
+    assert_eq!(
+        ended.err,
+        format!(
+            "suite-with-selection: cannot write {}/library.txt: File too large (os error 27)\n",
+            ended.work()
+        )
+    );
+    let steps = steps(&ended.records);
+    for behind in ["library-doc", "list-tools", "ignored-tools"] {
+        assert!(!steps.iter().any(|step| step == behind), "{steps:?}");
+    }
+}
+
 /// The guard of a case that writes to the file a runner word names and starts the word's binary:
 /// `guarded` appends `line` to the file `expected` only where the words `runner` of the runner word
 /// are the case's own and `expected` stands where a run of the case's tool keeps the first stream's

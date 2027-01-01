@@ -193,10 +193,13 @@
 //! judged, and each copy stops at the file's end as it stood when the copy began. Where a stream
 //! that is not the last has ended, and its text holds a byte and ends at no line feed, the tool
 //! writes one line feed behind it, on standard output and in the judge's text alike and ahead of the
-//! stream's standard-error section, so the next stream's first line starts at a line's start; the
-//! joins between the calls of one stream and the joins inside each listing's file stay as the calls
-//! wrote them, and a call's open last line there stands on one line with the next call's first
-//! bytes. Where a
+//! stream's standard-error section, so the next stream's first line starts at a line's start. Where a
+//! call of a stream or of a listing has ended, the file it shares with the next call of the same
+//! stream or listing holds a byte and its last byte is no line feed, the tool writes one line feed
+//! into that file ahead of the next call's start, so each call's first line starts at a line's start
+//! in standard output, in the judge's text and in the listing's file. The join of the build step's
+//! two calls, which the judge does not read, stays as they wrote it. A process that an ended call
+//! left running and that holds the file can still write behind the tool's look at the last byte. Where a
 //! stream's
 //! standard-error file holds a byte, the tool writes ahead of it one line of its own,
 //! `suite-with-selection: what the test programs of the stream NAME wrote to standard error, apart from
@@ -380,7 +383,7 @@ mod linux {
     use std::io::{self, Read, Seek, Write};
     use std::ops::Range;
     use std::os::fd::AsFd;
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{FileExt, MetadataExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
@@ -475,20 +478,62 @@ mod linux {
         }
     }
 
-    /// One chain of calls while [`ended`] runs it: the calls still to start, the program of the call
+    /// The file that the calls of one stream or of one listing share, where the tool ends an open last
+    /// line of it between two of them.
+    pub(super) struct Shared {
+        /// The open file that the calls hold duplicates of, so a write lands at their common position.
+        sink: File,
+        /// A reader of the file, whose own position [`Shared::fed`] does not move.
+        written: File,
+        path: PathBuf,
+    }
+
+    impl Shared {
+        /// Writes one line feed behind what the file holds where it holds a byte and the last is no line
+        /// feed.
+        fn fed(&self) -> Result<(), End> {
+            let open = || -> io::Result<bool> {
+                let Some(last) = self.written.metadata()?.len().checked_sub(1) else {
+                    return Ok(false);
+                };
+                let mut byte = [0];
+                self.written.read_exact_at(&mut byte, last)?;
+                Ok(byte != *b"\n")
+            };
+            let shown = self.path.display();
+            let open =
+                open().map_err(|error| End::Fault(format!("cannot read {shown}: {error}")))?;
+            if open {
+                (&self.sink)
+                    .write_all(b"\n")
+                    .map_err(|error| End::Fault(format!("cannot write {shown}: {error}")))?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The calls of one chain in their order, with the file they share where a line that one of them
+    /// leaves open is ended ahead of the next.
+    pub(super) type Chain = (Vec<Command>, Option<Shared>);
+
+    /// One chain of calls while [`ended`] runs it: the calls still to start, the file in which an open
+    /// last line is ended ahead of each start, the program of the call
     /// started last, the call that runs with whether a stop signal has gone to it, and the first status
     /// above 0 of the calls that have ended.
     struct Running<'c> {
         left: IterMut<'c, Command>,
+        shared: Option<&'c Shared>,
         program: String,
         child: Option<(Child, bool)>,
         status: i32,
     }
 
     impl Running<'_> {
-        /// Starts the chain's next call, where one is left.
+        /// Starts the chain's next call, where one is left, behind the line feed of [`Shared::fed`]. The
+        /// file of a first call holds no byte and gets none.
         fn start(&mut self) -> Result<(), End> {
             if let Some(call) = self.left.next() {
+                self.shared.map_or(Ok(()), Shared::fed)?;
                 self.program = call.get_program().to_string_lossy().into_owned();
                 let child = call.spawn().map_err(|error| {
                     End::Fault(format!("cannot start {}: {error}", self.program))
@@ -580,11 +625,14 @@ mod linux {
     /// `ended` runs the chains of `chains` side by side, the calls of one chain one after the other,
     /// calling `waiting` every [`TICK`] while a call runs with which chains are over, and returns each
     /// chain's status: the first status above 0 of its calls in their order, and 0 where each ended 0. A
-    /// call starts whatever the call ahead of it in its chain ended with. The first stop signal to arrive
+    /// call starts whatever the call ahead of it in its chain ended with, and where the chain comes with
+    /// the file its calls share, a line that the ended call left open there is ended first, by one line
+    /// feed. The first stop signal to arrive
     /// is sent once to each call that runs, no chain starts a further call once the stop is read, and
     /// [`End::Stop`] is returned when each of those calls has ended. Where `waiting` returns a fault, a
-    /// call does not start or a look at a call fails, each call that runs is sent SIGTERM and waited for
-    /// ahead of the fault. In that wait the first stop signal that stands recorded, where its number
+    /// call does not start, that line feed cannot be written or a look at a call fails, each call that
+    /// runs is sent SIGTERM and waited for ahead of the fault. In that wait the first stop signal that
+    /// stands recorded, where its number
     /// is not SIGTERM's, goes once to each call that the wait has not yet read the end of and that
     /// has not been sent it. The record keeps the first stop signal alone, so a stop signal that
     /// arrives behind another goes to no call. The fault stays what `ended` returns.
@@ -607,13 +655,14 @@ mod linux {
     /// waited for as before. The fault's SIGTERM goes to each call that runs, whatever stop signal
     /// went to it or was refused.
     pub(super) fn ended(
-        chains: &mut [Vec<Command>],
+        chains: &mut [Chain],
         mut waiting: impl FnMut(&[bool]) -> Result<(), End>,
     ) -> Result<Vec<i32>, End> {
         let mut running: Vec<Running<'_>> = chains
             .iter_mut()
-            .map(|chain| Running {
-                left: chain.iter_mut(),
+            .map(|(calls, shared)| Running {
+                left: calls.iter_mut(),
+                shared: shared.as_ref(),
                 program: String::new(),
                 child: None,
                 status: 0,
@@ -1094,8 +1143,8 @@ mod linux {
     /// `shown` writes one line feed behind that text, to standard output and to `judged` alike and
     /// ahead of the chain's standard-error section, so the next chain's first line starts at a line's
     /// start. A text that holds no byte, a text that ends at a line feed, the last chain's text and a
-    /// copy of a chain that still runs get none. The joins between the calls of one chain stay as
-    /// the calls wrote them.
+    /// copy of a chain that still runs get none. Between two calls of one chain [`ended`] writes the
+    /// line feed into the chain's file, where the copy finds it as a byte of the chain's text.
     ///
     /// Each piece of a chain's file that goes to standard output is appended to `judged`, where one is
     /// given, behind the write that printed it. No other byte of a standard-error file is, but each of
@@ -1104,10 +1153,7 @@ mod linux {
     /// own, in the sections' order. The bytes of `judged` are then the chains' texts as standard output
     /// holds them, in the chains' order, each with the line feed that `shown` wrote behind it, and
     /// behind them those lines.
-    fn shown(
-        chains: Vec<(Vec<Command>, Text)>,
-        mut judged: Option<&mut File>,
-    ) -> Result<Vec<i32>, End> {
+    fn shown(chains: Vec<(Chain, Text)>, mut judged: Option<&mut File>) -> Result<Vec<i32>, End> {
         let unjudged =
             |error: io::Error| End::Fault(format!("cannot write the judge's text: {error}"));
         let (mut chains, mut texts): (Vec<_>, Vec<_>) = chains.into_iter().unzip();
@@ -1189,27 +1235,34 @@ mod linux {
             .map_err(|error| End::Fault(format!("cannot read {}: {error}", path.display())))
     }
 
+    /// A duplicate of the work file `file`'s descriptor.
+    fn copied(file: &File) -> Result<File, End> {
+        file.try_clone()
+            .map_err(|error| End::Fault(format!("cannot share a work file: {error}")))
+    }
+
     /// `command` with `sink` as both of its streams.
     fn into(command: &mut Command, sink: &File) -> Result<(), End> {
-        let cloned = |file: &File| {
-            file.try_clone()
-                .map(Stdio::from)
-                .map_err(|error| End::Fault(format!("cannot share a work file: {error}")))
-        };
-        command.stdout(cloned(sink)?).stderr(cloned(sink)?);
+        command.stdout(copied(sink)?).stderr(copied(sink)?);
         Ok(())
     }
 
     /// Makes the file `path`, gives each call of `calls` that file as both of its streams, and returns
-    /// the calls with the file opened for reading. The calls share one open file, so each writes behind
+    /// the calls with what [`ended`] takes to end an open last line between two of them, and the file
+    /// opened for reading. The calls share one open file, so each writes behind
     /// what the call ahead of it wrote.
-    fn chain(path: &Path, mut calls: Vec<Command>) -> Result<(Vec<Command>, File), End> {
+    fn chain(path: &Path, mut calls: Vec<Command>) -> Result<(Chain, File), End> {
         let sink = made(path)?;
         for call in &mut calls {
             into(call, &sink)?;
         }
         let written = read_of(&sink, path)?;
-        Ok((calls, written))
+        let shared = Shared {
+            written: copied(&written)?,
+            sink,
+            path: path.to_owned(),
+        };
+        Ok(((calls, Some(shared)), written))
     }
 
     /// The most bytes of `uname -m`'s output that the tool takes: an architecture's name is a few. The
@@ -1235,7 +1288,7 @@ mod linux {
         let long = || End::Fault(format!("uname printed more than {ARCH_BYTES} bytes"));
         let mut call = Command::new("uname");
         call.arg("-m").stdin(Stdio::null()).stdout(sink);
-        ended(&mut [vec![call]], |_| {
+        ended(&mut [(vec![call], None)], |_| {
             if printed.metadata().map_err(unread)?.len() > ARCH_BYTES {
                 return Err(long());
             }
@@ -1276,9 +1329,11 @@ mod linux {
         judged: &mut File,
     ) -> Result<i32, End> {
         let under = |name: &str| Path::new(work).join(name);
-        let (build, written) = chain(&under("build.txt"), words.build())?;
+        // The judge does not read the build step's text, so the join of its two calls stays as they
+        // wrote it.
+        let ((build, _), written) = chain(&under("build.txt"), words.build())?;
         let apart = None;
-        let built = shown(vec![(build, Text { written, apart })], None)?[0];
+        let built = shown(vec![((build, None), Text { written, apart })], None)?[0];
         if built != 0 {
             return Ok(built);
         }

@@ -744,7 +744,7 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     };
     // The command inherits SIGTRAP blocked from this thread, and its hook is to unblock it.
     let stood = trap(libc::SIG_BLOCK);
-    let waited = ended(&mut [vec![call]], |_| Ok(())).map(drop);
+    let waited = ended(&mut [(vec![call], None)], |_| Ok(())).map(drop);
     if !stood {
         trap(libc::SIG_UNBLOCK);
     }
