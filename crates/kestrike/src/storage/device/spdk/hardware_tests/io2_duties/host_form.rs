@@ -1287,7 +1287,9 @@ mod lent_tests {
     /// the owner does where it writes the fill from its packets and where its receive pool holds the packets for each PUT
     /// that it admits. The frame states by how much the fragment is short. It is the answer to the fill that the case started,
     /// by the request of the BEGIN that the client sent for that key, and the client takes it: the first fragment that
-    /// it then sends has the length that the READY leaves, and the second one a full fragment's.
+    /// it then sends has the length that the READY leaves, and the second one a full fragment's. Each fragment that the case
+    /// reads is one of that request, and the case gathers them by their index over as many turns as the two take, so two
+    /// fragments of those lengths for another request fail it, and one fragment alone in a turn is no failure.
     #[test]
     fn a_large_fill_s_ready_names_a_short_first_fragment_where_the_pool_meets_the_lending() {
         let sized = mixed(4);
@@ -1296,6 +1298,7 @@ mod lent_tests {
             classes: &sized.0.classes,
         };
         let (mut asked, mut first) = (None, None);
+        let mut lengths = BTreeMap::new();
         watched(&sized, &mut |turn| {
             let mut client = turn.client.borrow_mut();
             let mut arrived = frames(&client.net, 0).into_iter();
@@ -1317,14 +1320,15 @@ mod lent_tests {
                 assert_eq!(begin.key, key_bytes(2), "the BEGIN of another key");
                 asked.get_or_insert(begin.request);
             }
-            let data = sent.iter().filter(|frame| frame.kind == Kind::PutData);
-            let lengths: Vec<_> = data
-                .map(|frame| (frame.index, frame.datagram_len))
-                .collect();
-            let Some(first) = first.filter(|_| !lengths.is_empty()) else {
+            for frame in sent.iter().filter(|frame| frame.kind == Kind::PutData) {
+                assert_eq!(Some(frame.request), asked, "another fill's: {frame:?}");
+                lengths.insert(frame.index, frame.datagram_len);
+            }
+            let (Some(first), Some(&head), Some(&next)) = (first, lengths.get(&0), lengths.get(&1))
+            else {
                 return false;
             };
-            assert_eq!(lengths[..2], [(0, first), (1, FRAGMENT_LEN)]);
+            assert_eq!((head, next), (first, FRAGMENT_LEN));
             true
         });
     }
