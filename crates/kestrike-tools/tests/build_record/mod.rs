@@ -556,7 +556,10 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     differing.write("top/source", "another source\n");
     let differs =
         format!("refused: a tracked file of the checkout differs from the commit {COMMIT}");
-    assert_eq!(differing.written(), refused(&[&differs]));
+    assert_eq!(
+        differing.written(),
+        refused(&[&format!("{differs}: source")])
+    );
     let emptied = Case::new("emptied");
     fs::remove_dir_all(emptied.path("top/.git")).expect("the repository is removed");
     fs::create_dir(emptied.path("top/.git")).expect("an empty .git is made");
@@ -570,7 +573,7 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     }
     let changing = Case::new("changing");
     changing.write("state/during", "printf 'another source\\n' > source\n");
-    let behind = format!("{differs} behind the build");
+    let behind = format!("{differs} behind the build: source");
     assert_eq!(changing.written(), refused(&[&behind]));
     let moving = Case::new("moving");
     let commit = "printf 'a later source\\n' > source\ngit add source\ngit -c \
@@ -592,6 +595,33 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         );
         assert_eq!(case.record(), None);
     }
+}
+
+/// A checkout that differs from its commit in two tracked files is refused with the path of the
+/// first and the count of the others. The first is an install record of the native layer, to
+/// which the install's own last step adds two lines: a line that named no file would leave the
+/// person to guess at a change that he did not make. Its name holds a letter outside ASCII and a
+/// line feed, and Git's quoted spelling of both keeps the refusal on one line.
+#[test]
+fn a_checkout_refused_for_tracked_files_that_differ_names_the_first_and_counts_the_others() {
+    let case = Case::new("install");
+    let record = "installs/a r\u{e9}cord\nof a host.txt";
+    fs::create_dir(case.path("top/installs")).expect("the directory is made");
+    case.write(&format!("top/{record}"), "Target: a host\n");
+    case.git(&["add", "installs"]);
+    case.git(&["commit", "-q", "-m", "an install record"]);
+    let commit = case.git(&["rev-parse", "--verify", "HEAD"]);
+    let lines = "Target: a host\nSource: a commit\nPatches: a digest\n";
+    case.write(&format!("top/{record}"), lines);
+    case.write("top/source", "another source\n");
+    let line = format!(
+        "refused: a tracked file of the checkout differs from the commit {}: \
+         \"installs/a r\\303\\251cord\\nof a host.txt\" and 1 more",
+        commit.trim_end()
+    );
+    assert_eq!(case.written(), refused(&[&line]));
+    assert_eq!(case.words(), configuration_read());
+    assert!(!case.path("built").exists(), "no directory is made");
 }
 
 /// An output that is not the one file this build compiled for its program, at the build's

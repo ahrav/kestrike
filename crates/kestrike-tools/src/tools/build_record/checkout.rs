@@ -18,8 +18,9 @@ pub(super) enum Source {
     Commit(String),
     /// The checked-out branch has no commit.
     Uncommitted,
-    /// A tracked file differs from the commit of this name.
-    Differing(String),
+    /// A tracked file differs from `commit`. `files` names the first one that Git's status read
+    /// gives, in Git's own spelling, and the count of the others where there are any.
+    Differing { commit: String, files: String },
 }
 
 /// Whether `text` is a commit's full name: 40 or 64 lowercase hexadecimal digits.
@@ -93,8 +94,17 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
     if !changed.status.success() {
         return Err(format!("git status ended with {}", changed.status));
     }
-    Ok(match changed.stdout.is_empty() {
-        true => Source::Commit(commit.to_owned()),
-        false => Source::Differing(commit.to_owned()),
-    })
+    // A line of the read is two letters of state, a blank and a path, which Git quotes where it
+    // holds a control character or a byte outside ASCII.
+    let changed = String::from_utf8_lossy(&changed.stdout);
+    let mut paths = changed.lines().map(|line| line.get(3..).unwrap_or(line));
+    let commit = commit.to_owned();
+    let Some(first) = paths.next() else {
+        return Ok(Source::Commit(commit));
+    };
+    let files = match paths.count() {
+        0 => first.to_owned(),
+        more => format!("{first} and {more} more"),
+    };
+    Ok(Source::Differing { commit, files })
 }

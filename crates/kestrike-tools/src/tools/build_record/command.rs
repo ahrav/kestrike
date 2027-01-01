@@ -79,7 +79,8 @@ its own, and the record states none as the owner's.
 
 Exit 0: the record is written. Exit 1, with one line that opens with refused: on standard
 output for each cause, and no record: the checkout has no commit, a tracked file differs from
-the commit ahead of the builds or behind them, or the commit moved; Cargo's messages name no
+the commit ahead of the builds or behind them, where the line names the first such file and
+counts the others, or the commit moved; Cargo's messages name no
 executable, or several, that this build compiled for a program, or one outside DIRECTORY; an
 output is not read whole, or two have one digest; an output does not answer --version with
 the commit, or prints no set under its own digest, or other rows than the first; or the
@@ -210,9 +211,9 @@ fn write(
         Source::Uncommitted => {
             return Ok(Err(vec!["refused: the checkout has no commit".to_owned()]));
         }
-        Source::Differing(commit) => {
+        Source::Differing { commit, files } => {
             return Ok(Err(vec![format!(
-                "refused: a tracked file of the checkout differs from the commit {commit}"
+                "refused: a tracked file of the checkout differs from the commit {commit}: {files}"
             )]));
         }
     };
@@ -221,11 +222,14 @@ fn write(
     let built = outputs::built(environ, &top, directory, &commit)?;
     let behind = match checkout::read(environ, &top)? {
         Source::Commit(behind) if behind == commit => None,
-        Source::Differing(behind) if behind == commit => Some(format!(
+        Source::Differing {
+            commit: behind,
+            files,
+        } if behind == commit => Some(format!(
             "refused: a tracked file of the checkout differs from the commit {commit} behind the \
-             build"
+             build: {files}"
         )),
-        Source::Commit(behind) | Source::Differing(behind) => Some(format!(
+        Source::Commit(behind) | Source::Differing { commit: behind, .. } => Some(format!(
             "refused: the checkout's commit moved from {commit} to {behind} during the build"
         )),
         Source::Uncommitted => Some(format!(

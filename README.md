@@ -78,7 +78,10 @@ under `crates/spdk-sys/src/generated/installs/` holds the install's target and
 compile flags, which name its core, and the digest of its headers. Where such
 a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
-install already under `PREFIX`.
+install already under `PREFIX`. Put that file back ahead of a release build by
+`build-record write`, which refuses a checkout with a changed tracked file, and
+do not commit the change for a release: a build warns of a record without the
+two lines and takes it.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
