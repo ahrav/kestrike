@@ -2577,6 +2577,368 @@ fn a_check_behind_a_standing_exit_above_0_publishes_no_report_and_leaves_an_earl
     );
 }
 
+/// A connection to an owner whose recovery lost `key`: each read of the key misses until the owner
+/// acknowledges a fill of it. `at_fill` runs ahead of each fill that the connection hands on, and `behind`
+/// behind each reply, whose error ends the call as a channel that ended.
+struct Lost<'l, C> {
+    call: C,
+    key: u64,
+    refilled: bool,
+    at_fill: &'l dyn Fn(),
+    behind: &'l dyn Fn(Request, bool) -> Result<(), String>,
+}
+
+impl<C: Call> Call for Lost<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op == Op::Fill {
+            (self.at_fill)();
+        }
+        let mut reply = self.call.call(request)?;
+        if request.op == Op::Get && request.key == self.key && !self.refilled {
+            reply.replied = Replied::Miss;
+        }
+        self.refilled |= request.op == Op::Fill && reply.replied == Replied::Acked;
+        (self.behind)(request, self.refilled)?;
+        Ok(reply)
+    }
+}
+
+/// `check_of_a_loss` runs `check` over `exercise` through a [`Lost`] of `key`, and returns its exit and lines.
+fn check_of_a_loss(
+    exercise: &Exercise,
+    key: u64,
+    at_fill: &dyn Fn(),
+    behind: &dyn Fn(Request, bool) -> Result<(), String>,
+) -> (i32, String) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(Lost {
+            call,
+            key,
+            refilled: false,
+            at_fill,
+            behind,
+        })
+    };
+    let (held, seams) = (exercise.clone(), (commands::answering, connect));
+    let (caller, mut out) = ((own_euid(), None), Vec::new());
+    let exit = checking(held, caller, &seen, seams, &mut clock_us, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+/// `recorded_cold` puts the open of the serving start 2 on record as a cold one whose store named no checkpoint,
+/// the open behind which the standing check refills each filled key that missed. It returns the first filled key,
+/// a fill that start 1 owes.
+fn recorded_cold(exercise: &Exercise) -> u64 {
+    use super::super::cell::rules::OPENED_COLD;
+    let dir = exercise.base.state.as_path();
+    // The owner listens behind its check of the entry at the open record's name.
+    let begun = Reading::now();
+    while !dir.join(SOCKET).exists() && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let rewritten = |kind: &str, members: &[(&str, Value)]| {
+        let name = record_name(kind, 2);
+        let text = state::read(dir, &name).unwrap();
+        let text = text.expect("a record of start 2");
+        let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
+        for (member, value) in members {
+            record[*member] = value.clone();
+        }
+        state::publish(dir, &name, format!("{record}\n").as_bytes()).unwrap();
+    };
+    let cold = [
+        ("open", "cold".into()),
+        ("reason_code", OPENED_COLD.into()),
+        ("warm_reads_peak", Value::Null),
+    ];
+    rewritten("open", &cold);
+    rewritten("gated", &[("checkpoint_named", false.into())]);
+    let held = Book::open(dir, &exercise.header()).unwrap();
+    filled(&held.expect("the cycle's ledger").0)[0].0
+}
+
+/// `behind_a_cold_recovery` is [`behind_a_kill`] behind [`recorded_cold`], whose key it hands `commands`.
+fn behind_a_cold_recovery<T: Send>(cycle: &Cycle, commands: impl FnOnce(u64) -> T + Send) -> T {
+    let exercise = &cycle.exercise;
+    behind_a_kill(cycle, || commands(recorded_cold(exercise)))
+}
+
+/// The rule on a second check, behind a check that a kill ends ahead of its report. Start 2 lost a fill that
+/// start 1 owes. Its first check misses the key, refills it and ends between the standing check's return and
+/// the report; the record of the missed key, tied to start 2 and its session, stands as that refill is sent.
+/// The second check finds the key served: it exits 1, prints no line, publishes no report and tells the
+/// record's path. The case refuses a check that keeps the keys it missed in memory until it publishes its
+/// report.
+#[test]
+fn a_check_behind_one_that_ended_between_its_refill_of_an_owed_key_and_its_report_gives_no_result()
+{
+    use super::super::cell::said::{Deferred, waiting};
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (key, session, stood, first, (again, told)) = behind_a_cold_recovery(&cycle, |key| {
+        let stood = RefCell::new(Vec::new());
+        let at_fill = || {
+            let record = state::read(dir, &record_name("missed", 2)).unwrap();
+            stood.borrow_mut().push(record);
+        };
+        let end = || std::panic::resume_unwind(Box::new("the check ends ahead of its report"));
+        STOOD.set(Some(Box::new(end)));
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_of_a_loss(exercise, key, &at_fill, &|_, _| Ok(()))
+        }));
+        let first = (first.is_err(), standing_under(dir, 2));
+        let said = Deferred::begin();
+        let again = (check(exercise), standing_under(dir, 2));
+        let told = waiting();
+        drop(said);
+        let again = (again, told);
+        (key, second_session(dir), stood.take(), first, again)
+    });
+    assert_eq!(first, (true, None), "the first check ended with no report");
+    let row = cycle.ledger().lines.pop().expect("the row of the refill");
+    assert_eq!(
+        (row.op, row.key, row.session),
+        (Op::Fill, key, session),
+        "premise: the owner acknowledged the first check's refill of the key"
+    );
+    let record = json!({
+        "form": super::super::cell::owner::FORM,
+        "run": base.run,
+        "cycle": base.cycle,
+        "ordinal": 2,
+        "session": session,
+        "keys": [key],
+    });
+    assert_eq!(
+        again,
+        ((1, String::new()), None),
+        "the second check prints no RESULT over the repaired key and publishes no report"
+    );
+    let path = dir.canonicalize().unwrap().join(record_name("missed", 2));
+    let named = format!("{} stands: ", path.display());
+    assert!(told.iter().any(|line| line.contains(&named)), "{told:?}");
+    assert_eq!(
+        stood,
+        [Some(format!("{record}\n"))],
+        "the record of the missed key stands as the one refill is sent"
+    );
+}
+
+/// The rule on a second check, behind a check that fails behind the owner's acknowledgment of its refill: at
+/// the append of the refill's row, which leaves the ledger as it stood, and at its second read of the key. The
+/// case refuses a rule that finds an earlier refill by its row in the ledger, and a record that a check lodges
+/// behind its refills.
+#[test]
+fn a_check_behind_one_that_failed_behind_its_acknowledged_refill_of_an_owed_key_gives_no_result() {
+    use super::super::cell::ledger::FAILED_SYNCS;
+    for appended in [false, true] {
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let rows = || {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            held.expect("the cycle's ledger").0.lines.len()
+        };
+        let (acked, first, grown, again) = behind_a_cold_recovery(&cycle, |key| {
+            let (before, acked) = (rows(), Cell::new(false));
+            let behind = |request: Request, refilled: bool| {
+                acked.set(refilled);
+                match request.op {
+                    Op::Fill if !appended => FAILED_SYNCS.set(1),
+                    Op::Get if refilled => return Err("the channel ended".to_owned()),
+                    _ => {}
+                }
+                Ok(())
+            };
+            let first = check_of_a_loss(exercise, key, &|| {}, &behind);
+            let grown = rows() - before;
+            let again = (check(exercise), standing_under(dir, 2));
+            (acked.get(), first, grown, again)
+        });
+        assert_eq!(
+            (acked, first, grown),
+            (true, (1, String::new()), usize::from(appended)),
+            "appended {appended}: premise: the first check failed behind the acknowledged refill"
+        );
+        assert_eq!(
+            again,
+            ((1, String::new()), None),
+            "appended {appended}: the second check prints no RESULT over the repaired key and publishes no \
+             report"
+        );
+    }
+}
+
+/// The control: one uninterrupted check of the same cycle fails it on the owed fill that it missed, and leaves
+/// the cache filled. A second check gives no result there either, and the first one's report stays. The case
+/// refuses a record that is cleared at the report's publication.
+#[test]
+fn an_uninterrupted_check_fails_on_the_owed_fill_it_missed_and_a_second_one_leaves_its_report() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (first, report, again, left) = behind_a_cold_recovery(&cycle, |key| {
+        let first = check_of_a_loss(exercise, key, &|| {}, &|_, _| Ok(()));
+        let report = standing_under(dir, 2);
+        (first, report, check(exercise), standing_under(dir, 2))
+    });
+    let result = tagged(&first.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (first.0, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!("check:missed-fill")),
+        "{}",
+        first.1
+    );
+    let report = report.expect("the report of the first check");
+    let stated: Value = serde_json::from_str(report.trim_end()).unwrap();
+    assert_eq!(
+        (result_of(&stated), &stated["missed_fills"]),
+        (&result, &json!(1)),
+        "{stated}"
+    );
+    assert_eq!(again, (1, String::new()), "the second check");
+    assert_eq!(left, Some(report), "the first check's report stays");
+}
+
+/// A check that missed no filled key sends no refill and leaves no record, so a second check of its start
+/// judges the cycle as the first did. The case refuses a record that each check leaves, whatever it missed.
+#[test]
+fn a_second_check_of_a_start_whose_first_check_missed_no_key_passes_behind_a_cold_open() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (first, again, record) = behind_a_cold_recovery(&cycle, |_| {
+        let (first, again) = (check(exercise), check(exercise));
+        let record = state::read(dir, &record_name("missed", 2)).unwrap();
+        (first, again, record)
+    });
+    let result = tagged(&first.1, "RESULT").expect("a RESULT line");
+    assert_eq!((first.0, &result["ok"]), (0, &json!(true)), "{}", first.1);
+    assert_eq!((&again, record), (&first, None), "the second check passes");
+}
+
+/// A record of missed keys binds the start that its name states and no other. Start 2's check fails on the
+/// owed fill that it missed, refills it and leaves its record, and start 2 stops clean. Start 3 misses nothing,
+/// and its first check passes beside that record. The case refuses a rule that takes the record of any start of
+/// the cycle for the judged one's.
+#[test]
+fn the_record_of_one_start_s_missed_keys_withholds_no_pass_from_the_next_start_of_its_cycle() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the fill ahead of the kill");
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    let (second, lost, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        let key = recorded_cold(exercise);
+        check_of_a_loss(exercise, key, &|| {}, &|_, _| Ok(()))
+    });
+    assert_eq!(second.stopped, Stopped::Clean, "{second:?}");
+    cycle.ended(2);
+    let result = tagged(&lost.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (lost.0, &result["reason_code"]),
+        (0, &json!("check:missed-fill")),
+        "{}",
+        lost.1
+    );
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, (served, records), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+            let served = check(exercise);
+            let stands = |ordinal| dir.join(record_name("missed", ordinal)).exists();
+            (served, [2, 3].map(stands))
+        });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    assert_eq!(records, [true, false], "the record of start 2 alone stands");
+    let passed = tagged(&served.1, "RESULT").map(|result| result["ok"].clone());
+    assert_eq!(
+        (served.0, passed),
+        (0, Some(json!(true))),
+        "start 3 passes at its first check: {}",
+        served.1
+    );
+}
+
+/// An entry under the name of the record of missed keys withholds a pass whatever it holds: bytes that are no
+/// record, another start's record, one of another session, and a link to no file. The case refuses a reader
+/// that takes an entry it cannot read or place for the record of no missed key.
+#[test]
+fn a_record_of_missed_keys_that_does_not_read_or_names_another_start_or_session_is_no_result() {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let checks = behind_a_cold_recovery(&cycle, |key| {
+        let session = second_session(dir);
+        let record = |ordinal: u64, session: u64| {
+            let form = super::super::cell::owner::FORM;
+            let record = json!({"form": form, "run": base.run, "cycle": base.cycle, "ordinal": ordinal,
+                                "session": session, "keys": [key]});
+            format!("{record}\n")
+        };
+        let whole = record(2, session);
+        let planted = [
+            ("a cut record", whole[..whole.len() / 2].to_owned()),
+            ("another start", record(1, session)),
+            ("another session", record(2, session + 2)),
+        ];
+        let path = dir.join(record_name("missed", 2));
+        let mut checks: Vec<_> = (planted.into_iter())
+            .map(|(row, text)| {
+                std::fs::write(&path, text).unwrap();
+                (row, check(exercise), standing_under(dir, 2))
+            })
+            .collect();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("absent", &path).unwrap();
+        checks.push(("a link to no file", check(exercise), standing_under(dir, 2)));
+        std::fs::remove_file(&path).unwrap();
+        checks
+    });
+    let withheld = |(row, ..): &(&'static str, (i32, String), Option<String>)| {
+        (*row, (1, String::new()), None)
+    };
+    let withheld: Vec<_> = checks.iter().map(withheld).collect();
+    assert_eq!(checks, withheld, "each row's check and the report it left");
+}
+
+/// A check that cannot lodge the record of the keys it missed sends no refill: it exits 1, and the loss stays
+/// for the next check to read. The case refuses a check that goes on to its refills behind that failure.
+#[test]
+fn a_check_that_cannot_record_its_missed_keys_refills_none_and_the_next_one_reads_the_loss() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (first, fills, again) = behind_a_cold_recovery(&cycle, |key| {
+        let fills = Cell::new(0);
+        let at_fill = || fills.set(fills.get() + 1);
+        let held = dir.join(format!("{}.tmp", record_name("missed", 2)));
+        std::fs::write(&held, b"another writer's").unwrap();
+        let first = check_of_a_loss(exercise, key, &at_fill, &|_, _| Ok(()));
+        std::fs::remove_file(&held).unwrap();
+        let sent = fills.get();
+        let again = check_of_a_loss(exercise, key, &at_fill, &|_, _| Ok(()));
+        (first, sent, again)
+    });
+    assert_eq!((first, fills), ((1, String::new()), 0), "the first check");
+    let result = tagged(&again.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (again.0, &result["reason_code"]),
+        (0, &json!("check:missed-fill")),
+        "{}",
+        again.1
+    );
+}
+
 /// A check that passes the standing lines through publishes the standing report once, behind its own judgment:
 /// no entry stands under the report's name between the two judgments, and behind the command the name holds
 /// the bytes that the cell's check builds for the start and the printed `RESULT`. That publication replaces a

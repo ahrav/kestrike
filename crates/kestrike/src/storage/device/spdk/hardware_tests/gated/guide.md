@@ -2094,6 +2094,16 @@ What a verdict of `check` rests on, beside the rules above:
   words of a refusal state what the check read and no history that it only suggests: a settle record that
   does not read is named by its own refusal and not as a settle record that was never stated, and a
   reservation beside no reuse record as a missing record and not as a cut.
+- **A check that refilled a key leaves no later pass of its start.** Behind some opens the cell's check
+  refills a filled key that missed, and a later read of the key then hits. So ahead of its first refill, under
+  the ledger's lock, it writes `cell-missed.<ordinal>`: the run, the cycle, the judged start's ordinal, the
+  session of its open and the filled keys that missed. No command of a cycle removes that entry, and every
+  case that runs the cell's check follows it. Where it stands as a later `check` of the start begins its
+  requests, whatever it holds, that check refills no key, and where the cell's rules hold it exits 1 with no
+  `RESULT` and no report of its own and tells the entry's path; the report that an earlier check left stays.
+  A rule of the cell that fails there is judged as at a first check. The entry binds the start of its name
+  alone: a later start of the cycle gets its own verdict. A check that cannot write the record refills no
+  key and exits 1, so the next one reads the same misses.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant
   of the capture pass, rows that cannot be placed against a record's acknowledged acts, a clean start that

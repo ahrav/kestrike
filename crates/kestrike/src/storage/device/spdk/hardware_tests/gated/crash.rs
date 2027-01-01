@@ -64,6 +64,11 @@
 //!   reuse record's name reads as no record: a lookup of that name that fails otherwise is the refusal of
 //!   its start. A pass at an earlier start
 //!   can have read the one answer that showed a loss, which the next owner then serves right.
+//! - REPAIR-RECORDED: ahead of its first refill, under the ledger's lock, the standing check lodges
+//!   `cell-missed.<ordinal>` with the filled keys that it missed, and no command of a cycle removes it. Where
+//!   that entry stands as the requests of a later `check` of the start begin, whatever it holds, the standing
+//!   check refills no key and exits 1 in the place of a verdict that holds. So no `check` passes a start over a
+//!   miss that an earlier one repaired, whichever end the earlier one took.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
 //!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
 //!   of those records and
