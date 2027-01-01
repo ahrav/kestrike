@@ -28,9 +28,12 @@ that the device takes, but for the one that the first bullet names last:
   One input is not modeled: where a case posted a completion of no command
   under the name that a later part takes, the submit of that part fails the
   device's assertion, the parts ahead of it stay queued, and no record of the
-  double names them. A rule that acts behind a caught failure of that kind
-  misses them, and such a part can still move its bytes. No standing case does
-  this.
+  double names them. Behind a caught failure of that kind the exclusion misses
+  them. An abort reaches them only by the table's note of the device, which an
+  accepted medium command of a host double makes: where that note stands for a
+  pair that the abort removes, the abort ends each such part that waits
+  without a fault. A part that no rule ended can still move its bytes. No
+  standing case does this.
 - A write that a rule ended lands no byte at a power cut ahead of its
   completion. The device keeps the end on the command
   (`SimControl::try_end`), where a scripted `Fault::Status` alone leaves a
