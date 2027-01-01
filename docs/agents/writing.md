@@ -76,6 +76,9 @@ that the edits and the `git add` before its `git commit` never run. Staged
 content that no commit holds stays in the object store after a later reset
 until `git gc` prunes it. `git fsck --lost-found` writes each dangling blob as
 a file, and the ID of each dangling tree, under `lost-found/other/` in
-`git rev-parse --git-common-dir`. A refused commit leaves such a tree, which
-holds the staged blobs: `git ls-tree -r <ID>` lists them by path and
-`git cat-file -p <blob ID>` prints one.
+`git rev-parse --git-common-dir`. Ahead of any change of the index,
+`git cat-file -p :PATH` prints an ordinary staged file. Where Git wrote a tree
+for the attempted commit, `git ls-tree -r <ID>` lists its paths. For
+`git commit -a` that tree can name a tracked file's working version in the place
+of its staged one. Where a later reset leaves the staged blob dangling, find it
+by its content among the files that `git fsck --lost-found` writes.
