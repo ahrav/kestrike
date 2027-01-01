@@ -469,6 +469,15 @@ fn settled<'a>(context: &'a Context) -> impl Iterator<Item = &'a (&'a Job, Outco
         .filter(|(job, _)| job.state == JobState::Settled)
 }
 
+/// A job of class `control`, which fails on purpose. Only a calibration
+/// admits one, and its verdict judges each of its runs.
+fn is_control(job: &Job) -> bool {
+    job.class.as_deref() == Some("control")
+}
+
+/// Emits a signal for each workload whose settled runs end in more than one
+/// outcome. A control is no such workload: under a seed where its plant takes
+/// no effect it ends otherwise, and the operator is told to calibrate again.
 fn seed_sensitive(context: &Context) -> Vec<Signal> {
     type Workload<'a> = (&'a str, &'a str, &'a str, &'a str);
     let mut by_workload: BTreeMap<Workload, BTreeMap<&Outcome, BTreeSet<u64>>> = BTreeMap::new();
@@ -476,7 +485,8 @@ fn seed_sensitive(context: &Context) -> Vec<Signal> {
         let Some(run) = job.run else {
             continue;
         };
-        if outcome.admitted_stop().is_some()
+        if is_control(job)
+            || outcome.admitted_stop().is_some()
             || outcome.is_held()
             || outcome.domain == Some(Domain::Chaos)
         {
@@ -555,9 +565,8 @@ fn undersized_counts(context: &Context) -> Vec<Signal> {
 
 /// Dedicated detectors report findings minted on `job.outcome_attempt()`,
 /// violations, held outcomes, and admitted stops. A finding covers the
-/// attempt it names. A profile of class `control` fails on purpose: only a
-/// calibration admits one, and its verdict judges a control that ended
-/// `unsuccessful`, so such a job raises nothing here.
+/// attempt it names. A control ([`is_control`]) that ended `unsuccessful`
+/// raises nothing here.
 fn outcomes(context: &Context) -> Vec<Signal> {
     let mut groups: BTreeMap<(Domain, &Outcome), Vec<&Job>> = BTreeMap::new();
     for (job, outcome) in settled_or_waiting(context) {
@@ -567,7 +576,7 @@ fn outcomes(context: &Context) -> Vec<Signal> {
         let found = job
             .outcome_attempt()
             .is_some_and(|row| row.finding.is_some() && row.finding == row.attempt);
-        let planted = job.class.as_deref() == Some("control") && outcome.is_unsuccessful();
+        let planted = is_control(job) && outcome.is_unsuccessful();
         let covered = found
             || planted
             || outcome.is_violation()

@@ -924,6 +924,35 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     assert_eq!(signals[0].title, "oom in 1 job(s)");
 }
 
+/// A control's plant takes no effect under the first seed, so the control
+/// ends `unsuccessful` and the operator calibrates again with another run,
+/// where it ends in its declared violation. Rejects a warning that reads the
+/// two ends of one control as a seed change of the service, and one that
+/// misses the seed change of the profile beside it.
+#[test]
+fn a_control_that_fails_otherwise_under_another_seed_is_no_seed_change() {
+    let ended = |id: &str, profile: &str, class: &str, run: u64, end: &str| {
+        let mut row = job(id, profile, run, end, None);
+        row["class"] = json!(class);
+        row
+    };
+    let shown = |jobs: &[Value]| detect(&snapshot(json!({"jobs": jobs})), &[]);
+    let control = [
+        ended("a", "cluster-late-leak", "control", 1, "unsuccessful"),
+        ended("b", "cluster-late-leak", "control", 2, "violation"),
+    ];
+    assert_eq!(shown(&control), []);
+    let [first, second] = control;
+    let signals = shown(&[
+        first,
+        second,
+        ended("c", "cluster-long", "live", 1, "pass"),
+        ended("d", "cluster-long", "live", 2, "violation"),
+    ]);
+    let titles: Vec<&str> = signals.iter().map(|signal| signal.title.as_str()).collect();
+    assert_eq!(titles, ["cluster-long changes outcome with the seed"]);
+}
+
 /// The ten names are the kinds that the supervisor's finding record writes.
 /// Rejects a list that lacks a kind, whose sound records then read as failing
 /// the read rule, and a signal that outlives the `resolved` disposition.

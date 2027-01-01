@@ -95,9 +95,11 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `chaos` (controller interruptions).
 
 `campaign calibrate` runs faulty controls that have to fail, so that one
-ended `unsuccessful` is no warning here. That holds as well for a control
-that failed in another way than it declares: the verdict of `calibrate`
-names it, and the monitor does not.
+ended `unsuccessful` is no warning here. Nor is it a seed change that a
+control ends otherwise at the next run, as it does where a seed gives its
+plant no effect. That holds as well for a control that failed in another
+way than it declares: the verdict of `calibrate` names it, and the monitor
+does not.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
