@@ -376,7 +376,7 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             "expected `--uncompared` at most once",
         ),
     ];
-    let installs: [(Vec<&str>, &str); 12] = [
+    let installs: [(Vec<&str>, &str); 13] = [
         (
             vec![],
             "expected `--config` as the first word after install, where the command line ends",
@@ -451,6 +451,16 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             .concat(),
             THIRD,
         ),
+        (
+            [
+                &head[..],
+                &["--sha256", &digest],
+                &tail[..],
+                &["--uncompared", "--lost", "4099", "--dry-run"],
+            ]
+            .concat(),
+            FOURTH,
+        ),
     ];
     let rows = (checks.iter().map(|row| ("check", row)))
         .chain(installs.iter().map(|row| ("install", row)));
@@ -493,7 +503,7 @@ fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() 
         "/dir",
     ];
     let pair = ["--prior", "/kept", "--prior-sha256", &digest];
-    let tails: [(Vec<&str>, &str); 12] = [
+    let tails: [(Vec<&str>, &str); 14] = [
         (
             [&pair[..], &["--prior"]].concat(),
             "expected `--prior` at most once",
@@ -516,6 +526,8 @@ fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() 
         (vec!["--uncompared", "--prior-sha256"], DIGEST_APART),
         ([&pair[..], &["--uncompared"]].concat(), APART),
         (vec!["--uncompared", "--prior", "/kept", "--dry-run"], APART),
+        (vec!["--prior", "/kept", "--uncompared", "--dry-run"], APART),
+        (vec!["--uncompared", "--prior-sha256", "bad"], DIGEST_APART),
         (
             vec!["--prior", "/kept"],
             "expected `--prior-sha256 <digest>` beside `--prior <file>`",
