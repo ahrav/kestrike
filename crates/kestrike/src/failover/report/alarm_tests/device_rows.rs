@@ -275,6 +275,8 @@ enum Told {
     /// A report like `Entry` whose entry states the wide count of failed reads and of failed writes alone, and each
     /// byte count as null.
     Wide(u16, u32, u32),
+    /// A report like `Entry` whose entry names the tenure and states neither count of either command.
+    Silent(u16, u32),
     /// A report sealed at this schema that omits the shard's entry.
     Omitted(u16),
     /// A report of schema 12 that the agent seals and the monitor never receives: it takes a sequence of its boot
@@ -321,6 +323,7 @@ fn told(history: &[Told]) -> Vec<Input> {
             Told::Boot(boot) => Step::Boot { host: 1, boot },
             Told::Omitted(schema) => sealed_at(schema, Vec::new()),
             Told::Lost => sealed_at(12, Vec::new()),
+            Told::Silent(schema, tenure) => sealed_at(schema, vec![entry(tenure, None, None)]),
             Told::Entry(schema, tenure, byte, wide) => {
                 sealed_at(schema, vec![entry(tenure, Some(byte), wide)])
             }
@@ -369,7 +372,7 @@ type History<'a> = (
     &'a [usize],
 );
 
-/// Fourteen histories of one command's mark. A command of a tenure has one mark, which both rows of the command
+/// Fifteen histories of one command's mark. A command of a tenure has one mark, which both rows of the command
 /// read and advance: a report's reading of the command is the wide count where the entry states one and the byte
 /// count otherwise, a reading above the mark raises one ticket, from the row of that reading, and moves the mark
 /// there, and a byte count that is the report's reading and stands at 254 raises the byte row's ticket on each
@@ -391,7 +394,7 @@ type History<'a> = (
 /// the other count left (R2 and R4). A count that one row has raised is no rise for the other row on a later
 /// report (R5): two rows that each kept a memory of their own lost R2's failure and ticketed R5's twice.
 ///
-/// S1 to S6 mix reports that state the byte count alone, both counts and the wide count alone in one tenure.
+/// S1 to S7 mix reports that state the byte count alone, both counts and the wide count alone in one tenure.
 ///
 /// - S1, one failure that a later agent's wide count shows first, and an earlier agent behind it: the wide row
 ///   fires on report 1. Two rows that each keep a memory of their own fire nothing, since the wide row takes the
@@ -411,10 +414,15 @@ type History<'a> = (
 ///   reading of 0.
 /// - S6, one failure, and behind it a report of another boot that reads 0: the byte row fires on report 1 alone.
 ///   A mark that takes the last reading for the highest falls to 0 and raises the failure again on report 3.
+/// - S7, one failure that the wide count shows as a rise to 254, and behind it an agent of schema 12 whose byte
+///   count reads 254: the wide row fires on report 1, for the rise, and the byte row on report 2, where the byte
+///   is the report's reading and stands at the value over which it can show no rise. It is the one history here
+///   in which both rows fire for one command of one entry and one failure is told: the second ticket is the
+///   standing count's, and the mark does not move for it.
 #[test]
 fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading() {
     use Told::{Boot, Entry, Lost, Omitted, Wide};
-    let histories: [History<'_>; 14] = [
+    let histories: [History<'_>; 15] = [
         (
             "C1, an omitted entry behind the wide row's ticket",
             &[
@@ -609,16 +617,37 @@ fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading
             &[1],
             &[],
         ),
+        (
+            "S7, a rise of the wide count to 254 and a byte count that stands there",
+            &[
+                Entry(13, 1, 253, Some(253)),
+                Entry(13, 1, 254, Some(254)),
+                Boot(2),
+                Entry(12, 1, 254, None),
+            ],
+            &[(1, 1), (1, 2), (2, 1)],
+            &[2],
+            &[1],
+        ),
     ];
+    fire_as_listed(&histories);
+}
+
+/// Holds each history's accepted reports to the boots and sequences that it names, and then each of the four rows
+/// to the reports on which the history lists it. Each row is asked by itself, the byte row ahead of the wide row
+/// and then the wide row ahead of the byte row: the two rows' firings are views of one fold of the reports, so
+/// the order in which the rows are asked changes neither, which an evaluator that kept a pair's mark from one
+/// call to the next would not give.
+fn fire_as_listed(histories: &[History<'_>]) {
     let mut wrong = Vec::new();
-    for (name, history, sealed, byte_on, wide_on) in histories {
+    for &(name, history, sealed, byte_on, wide_on) in histories {
         let inputs = told(history);
         assert_eq!(sealed_by(&inputs), nonces(sealed), "{name}");
         for (byte, wide) in [
             ("read-failed-byte", "read-failed"),
             ("write-failed-byte", "write-failed"),
         ] {
-            for (id, on) in [(byte, byte_on), (wide, wide_on)] {
+            for (id, on) in [(byte, byte_on), (wide, wide_on), (byte, byte_on)] {
                 let fired = places(id, "ticket", &inputs);
                 if fired != on {
                     wrong.push(format!("{name}: {id} fires on {fired:?}, not on {on:?}"));
@@ -630,6 +659,110 @@ fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading
         wrong, [""; 0],
         "each history fires on the reports that it lists"
     );
+}
+
+/// Where the first reading of a command's mark counts from zero. It does behind a report of the same boot, one
+/// sequence below, that holds no entry of the tenure: the tenure began behind that report, so the whole reading
+/// is failures that the monitor has not raised, in the wide count as in the byte count. It does not behind a
+/// report whose entry names the tenure and states neither count, which tells nothing of where the count stood,
+/// nor behind a report that the monitor never received: the reading is then the baseline. A mark that stands is
+/// the origin whatever the report ahead held. A fold that counted every first reading from zero fires on
+/// report 1 of the third history and of the fourth, and one that counted from zero behind every report with no
+/// entry fires on report 2 of the last.
+#[test]
+fn a_command_s_first_reading_counts_from_zero_only_behind_a_report_with_no_entry_of_its_tenure() {
+    use Told::{Entry, Lost, Omitted, Silent};
+    let histories: [History<'_>; 5] = [
+        (
+            "a byte count behind a report with no entry of the tenure",
+            &[Omitted(12), Entry(12, 1, 1, None), Entry(12, 1, 1, None)],
+            &[(1, 1), (1, 2), (1, 3)],
+            &[1],
+            &[],
+        ),
+        (
+            "a wide count behind a report with no entry of the tenure",
+            &[Omitted(13), Entry(13, 1, 1, Some(1))],
+            &[(1, 1), (1, 2)],
+            &[],
+            &[1],
+        ),
+        (
+            "a report ahead whose entry of the tenure states neither count",
+            &[Silent(12, 1), Entry(12, 1, 1, None), Entry(12, 1, 2, None)],
+            &[(1, 1), (1, 2), (1, 3)],
+            &[2],
+            &[],
+        ),
+        (
+            "a report ahead that the monitor never received",
+            &[
+                Omitted(12),
+                Lost,
+                Entry(12, 1, 1, None),
+                Entry(12, 1, 2, None),
+            ],
+            &[(1, 1), (1, 3), (1, 4)],
+            &[2],
+            &[],
+        ),
+        (
+            "a mark that stands, behind a report with no entry of the tenure",
+            &[
+                Entry(12, 1, 1, None),
+                Omitted(12),
+                Entry(12, 1, 1, None),
+                Entry(12, 1, 2, None),
+            ],
+            &[(1, 1), (1, 2), (1, 3), (1, 4)],
+            &[3],
+            &[],
+        ),
+    ];
+    fire_as_listed(&histories);
+}
+
+/// An entry with no activated tenure, one that names no tenure or one at epoch 0, has no mark: its counts show no
+/// rise, whatever they read on later reports, as a `delta` row forms no series from such an entry. The count is
+/// still the report's reading, so its row fires on each report that reads the count's largest value, as on the
+/// base branch. A fold that dropped such an entry loses those tickets, and one that kept a mark for it fires on
+/// the rise from 3 to 4.
+#[test]
+fn an_entry_with_no_activated_tenure_has_no_mark_and_fires_at_its_count_s_largest_value_alone() {
+    const MOST: u32 = 4_294_967_294;
+    let zero = (
+        ShardGeneration::new(1).unwrap(),
+        ActivatedEpoch::new(0).unwrap(),
+    );
+    for tenure in [None, Some(zero)] {
+        let bytes = [3, 4, 254, 254].map(|count| {
+            report(VolumeEntry {
+                tenure,
+                read_errors: Some(count),
+                write_errors: Some(count),
+                ..controls::owner()
+            })
+        });
+        let wides = [3, 4, MOST, MOST].map(|count| {
+            report(VolumeEntry {
+                tenure,
+                read_failed: Some(count),
+                write_failed: Some(count),
+                ..controls::owner()
+            })
+        });
+        let bytes = accepted("byte counts of no tenure", &bytes);
+        let wides = accepted("wide counts of no tenure", &wides);
+        for (byte, wide) in [
+            ("read-failed-byte", "read-failed"),
+            ("write-failed-byte", "write-failed"),
+        ] {
+            assert_eq!(places(byte, "ticket", &bytes), [2, 3], "{byte}: {tenure:?}");
+            assert_eq!(places(wide, "ticket", &bytes), NEVER, "{wide}: {tenure:?}");
+            assert_eq!(places(wide, "ticket", &wides), [2, 3], "{wide}: {tenure:?}");
+            assert_eq!(places(byte, "ticket", &wides), NEVER, "{byte}: {tenure:?}");
+        }
+    }
 }
 
 /// The three states of one command's mark, by what each reading shows: nothing for a first reading, which is the
