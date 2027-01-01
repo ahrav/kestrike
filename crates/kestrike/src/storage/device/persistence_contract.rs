@@ -11,32 +11,40 @@
 //! unit at half the capacity and the last whole unit below the capacity)
 //! and, at each, a pair of adjacent units the profile qualifies. The first
 //! unit of each pair takes one write of its new pattern and the second its
-//! old pattern, and every completion is picked. The contract then submits
-//! the new pattern over each second unit, calls `progress` once, picks once
-//! and proves the stop. A write whose completion that pick delivered with
-//! success joins the completed set; every other is outstanding.
+//! old pattern, and both completions are picked and matched to the two
+//! writes: each write's token comes back once, with success. The contract
+//! then submits the new pattern over each second unit, the three rewrites,
+//! calls `progress` once, picks once and proves the stop. That pick may
+//! return each rewrite's token once and no other token, and [`Picked`] is
+//! what it returned of a rewrite: its completion with success, its
+//! completion with a failure, or nothing. A rewrite returned with success
+//! joins the completed set. Every other is outstanding, a failed one
+//! included: the word says that no success vouches for its bytes, not that
+//! the device still held it. [`Expectation::leaves_one_unreturned`] is the
+//! check against an empty run, and a failure does not meet it.
 //!
 //! [`after_reattach`] checks before any read that the successor's identity
 //! and profile equal the predecessor's. It then reads every unit: a
 //! completed unit reads back exactly, and an outstanding unit reads all old
 //! or all new. A second read after the caller's window equals the first.
-//! Every pattern mixes in the caller's run nonce, so bytes a previous run
-//! under another nonce left on the media match no pattern of this run.
+//! Every pattern mixes in the caller's run nonce, so the bytes that a run
+//! under another nonce left of a unit in one version differ from this run's
+//! pattern of the same unit in the same version.
 //!
 //! The contract makes two assumptions. The backend persists what the device
 //! reported complete. No write lands after `Stopped`: NVMe leaves undefined
 //! whether a fetched write without a completion lands after the controller
 //! stops, so a landing between the two reads fails the contract as a late
 //! landing, and a landing between the stop and the first read is invisible
-//! to it. Outstanding results are the contract's bookkeeping of completions
-//! it did not observe, not a claim the device made. A failed status on a
-//! qualified write leaves all old or all new bytes. The simulated device
-//! pairs a failure status with the all-old image by `Fault::Status` and with
-//! the all-new image by `Fault::LandedStatus`, and no leg of the contract
-//! scripts either. On the simulated device, admission refuses
-//! every fault that would tear a qualified write, so its leg checks the
-//! contract's bookkeeping and the labeled controls check that the contract
-//! tells the outcomes apart.
+//! to it. A rewrite not returned is the contract's bookkeeping of one pick,
+//! not a claim the device made: whether the write was in flight at the stop
+//! is known to the device alone. A failed status on a qualified write leaves
+//! all old or all new bytes. The simulated device pairs a failure status
+//! with the all-old image by `Fault::Status` and with the all-new image by
+//! `Fault::LandedStatus`, and its leg scripts each on a rewrite. On the
+//! simulated device, admission refuses every fault that would tear a
+//! qualified write, so its leg checks the contract's bookkeeping and the
+//! labeled controls check that the contract tells the outcomes apart.
 //!
 //! On the EBS volume the stop is a host-side controller disable, which NVMe
 //! defines as a controller reset, followed by a detach, which may send a
@@ -45,20 +53,21 @@
 //! not a power loss, a process crash or an EBS detach, and a run that
 //! observes no torn or late write observed nothing of either.
 //!
-//! A failed wait unwinds while the device may still hold commands over the
-//! contract's buffers, so both entry points are `unsafe`, as the disk
-//! contract's is. [`read_units`] reads ranges for a caller that takes a failed
-//! read as a value, and [`first_difference`] names the first unit two reads
-//! disagree on, for the second half's rereads and for that caller.
+//! A failed wait or an unmatched token unwinds while the device may still
+//! hold commands over the contract's buffers, so both entry points are
+//! `unsafe`, as the disk contract's is. [`read_units`] reads ranges for a
+//! caller that takes a failed read as a value, and [`first_difference`]
+//! names the first unit two reads disagree on, for the second half's rereads
+//! and for that caller.
 
 use std::time::{Duration, Instant};
 
 use super::super::os::Platform;
 use super::disk_contract::{PICKS, drain};
 use super::{
-    AttachedIdentity, Buffer, BufferArena, Classification, CommandToken, CompletionSink,
-    DeriveRefusal, DeviceRange, DeviceStatus, Disk, PersistenceProfile, PoolKind, QuiesceStatus,
-    SubmitRefusal,
+    AttachedIdentity, Buffer, BufferArena, Classification, CommandToken, Completion,
+    CompletionSink, DeriveRefusal, DeviceRange, DeviceStatus, Disk, PersistenceProfile, PoolKind,
+    QuiesceStatus, SubmitRefusal,
 };
 
 /// Units an anchor's scan tries before the contract refuses it.
@@ -121,25 +130,44 @@ impl Violation {
     }
 }
 
+/// What the picks ahead of the stop returned of a unit's last write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Picked {
+    /// Its completion, with success.
+    Success,
+    /// Its completion, with this status, which classifies as other than success for the write's length.
+    Failure(DeviceStatus),
+    /// No completion of its token.
+    NotReturned,
+}
+
 /// One unit the contract wrote: its range, its index in the contract's
-/// order, which selects its patterns, the token of its last write, and
-/// whether that write's completion was observed with success.
+/// order, which selects its patterns, the token of its last write, and what
+/// was picked of that write ahead of the stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unit {
     pub(crate) range: DeviceRange,
     pub(crate) index: usize,
     pub(crate) token: CommandToken,
-    pub(crate) completed: bool,
+    pub(crate) picked: Picked,
+}
+
+impl Unit {
+    /// Whether the unit's last write came back with success, so the unit reads all new.
+    pub(crate) fn completed(&self) -> bool {
+        self.picked == Picked::Success
+    }
 }
 
 /// What the first half leaves for the second: the predecessor's identity
-/// and profile, and the six units, each marked by whether its last write's
-/// completion was observed.
+/// and profile, and the six units, each marked by what was picked of its
+/// last write. One exists only where both writes of each initial pair were
+/// matched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Expectation {
     pub(crate) identity: AttachedIdentity,
     pub(crate) profile: PersistenceProfile,
-    /// Each anchor's pair: the unit written once with its new pattern, then the unit whose new pattern was outstanding over its old one.
+    /// Each anchor's pair: the unit written once with its new pattern, then the unit whose rewrite put its new pattern over its old one.
     pub(crate) units: Vec<(Unit, Unit)>,
     /// The run nonce every pattern mixes in.
     pub(crate) nonce: u64,
@@ -151,12 +179,56 @@ impl Expectation {
         unit_bytes(unit, version, self.nonce, &self.profile)
     }
 
-    /// Outstanding writes without an observed completion at the stop.
+    /// Rewrites that the pick did not return with success: the failed ones and the ones not returned.
     pub(crate) fn outstanding(&self) -> usize {
         self.units
             .iter()
-            .filter(|(_, unit)| !unit.completed)
+            .filter(|(_, rewritten)| !rewritten.completed())
             .count()
+    }
+
+    /// Rewrites that the pick did not return at all.
+    pub(crate) fn not_returned(&self) -> usize {
+        self.units
+            .iter()
+            .filter(|(_, rewritten)| rewritten.picked == Picked::NotReturned)
+            .count()
+    }
+
+    /// The check against an empty run: whether the pick left one rewrite at
+    /// least not returned. A run that leaves none stopped the device with no
+    /// write of unknown end and shows nothing of one. A failed rewrite has
+    /// ended, so it does not count.
+    pub(crate) fn leaves_one_unreturned(&self) -> bool {
+        self.not_returned() > 0
+    }
+
+    /// The record of what the driver reported of each write ahead of the
+    /// stop, one line for each initial pair and then one for each rewrite, in
+    /// anchor order. A failure's status prints as [`DeviceStatus`] holds it.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let pairs = self.units.iter().enumerate().map(|(k, pair)| {
+            let [first, second] = initial_tokens(pair);
+            format!(
+                "observe: initial pair {} tokens {} {} matched",
+                k + 1,
+                first.raw(),
+                second.raw()
+            )
+        });
+        let rewrites = self.units.iter().enumerate().map(|(k, (_, rewritten))| {
+            let end = match rewritten.picked {
+                Picked::Success => "success".to_owned(),
+                Picked::Failure(status) => format!("failure {status:?}"),
+                Picked::NotReturned => "not returned".to_owned(),
+            };
+            format!(
+                "observe: rewrite {} token {} {end}",
+                k + 1,
+                rewritten.token.raw()
+            )
+        });
+        pairs.chain(rewrites).collect()
     }
 }
 
@@ -198,15 +270,38 @@ const REREAD: u64 = 4;
 /// The token phase of [`read_units`].
 const UNITS: u64 = 5;
 
-/// The tokens of the outstanding writes, in anchor order.
+/// The tokens of the rewrites, in anchor order.
 pub(crate) fn outstanding_tokens() -> [CommandToken; 3] {
     [0, 1, 2].map(|k| token(OUTSTANDING, k))
 }
 
-/// Whether some run left a write without an observed completion at the
-/// stop; a schedule that never does leaves the outstanding checks vacuous.
-pub(crate) fn sometimes_outstanding(counts: &[usize]) -> bool {
-    counts.iter().any(|&count| count > 0)
+/// The tokens of the two initial writes of `pair`, in the order of their submit.
+fn initial_tokens((first, second): &(Unit, Unit)) -> [CommandToken; 2] {
+    [first, second].map(|unit| token(FIRST, unit.index as u64))
+}
+
+/// Matches the completions `what` picked to `tokens`, the writes they can
+/// end: each names one of them, and no two the same. As many completions as
+/// tokens then end every write once.
+///
+/// # Panics
+///
+/// When a completion names no token of `tokens`, or one that an earlier
+/// completion named.
+fn match_tokens(done: &[Completion], tokens: &[CommandToken], what: &str) {
+    for (at, completion) in done.iter().enumerate() {
+        let token = completion.token;
+        assert!(
+            tokens.contains(&token),
+            "{what}: token {} came back and names none of its writes",
+            token.raw()
+        );
+        assert!(
+            done[..at].iter().all(|earlier| earlier.token != token),
+            "{what}: token {} came back twice",
+            token.raw()
+        );
+    }
 }
 
 fn token(phase: u64, index: u64) -> CommandToken {
@@ -465,15 +560,25 @@ pub(crate) unsafe fn read_units<P: Platform, D: Disk>(
 ///
 /// # Safety
 ///
-/// When `disk` can access `arena`'s memory outside the program, the caller
-/// aborts the process on an unwind out of this call, since a failed wait may
-/// leave commands over the contract's buffers.
+/// A device may use an accepted command's memory until the command ends or a
+/// stop is proven, whatever driver `disk` is: a simulated device keeps the
+/// memory's address as a driver over hardware does, and a control of it runs
+/// a pending command. A failed wait or an unmatched token unwinds out of this
+/// call with such commands over the contract's buffers, and the unwind drops
+/// their handles, which gives them back to the pool and unmaps nothing. So
+/// the caller aborts the process on an unwind out of this call, ahead of any
+/// reuse of a buffer of `arena`. For a simulated device alone, a caller that
+/// catches the unwind may instead never again let a call of the driver or of
+/// a control of that device run a pending command of it, neither before the
+/// arena is dropped nor behind it.
 ///
 /// # Panics
 ///
-/// When a wait exhausts its bound, a write fails, the device refuses a
-/// command, a unit exceeds the maximum transfer or a buffer, or the queue
-/// holds fewer than three commands.
+/// When a wait exhausts its bound, an initial write fails, a completion
+/// picked for an initial pair or for the rewrites names none of those writes
+/// or one that came back before, the device is lost at the pick of the
+/// rewrites or refuses a command, a unit exceeds the maximum transfer or a
+/// buffer, or the queue holds fewer than three commands.
 pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
     disk: &mut D,
     arena: &BufferArena<P>,
@@ -504,30 +609,32 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
                 range: first,
                 index: 2 * k,
                 token: token(FIRST, 2 * k as u64),
-                completed: true,
+                picked: Picked::NotReturned,
             },
             Unit {
                 range: second,
                 index: 2 * k + 1,
                 token: outstanding,
-                completed: false,
+                picked: Picked::NotReturned,
             },
         ));
     }
-    for (completed, outstanding) in &pairs {
+    for (k, pair) in pairs.iter_mut().enumerate() {
+        let tokens = initial_tokens(pair);
+        let (completed, outstanding) = pair;
         let writes = [
             (
-                completed.token,
+                tokens[0],
                 completed.range,
                 unit_bytes(completed, Version::New, nonce, &profile),
             ),
             (
-                token(FIRST, outstanding.index as u64),
+                tokens[1],
                 outstanding.range,
                 unit_bytes(outstanding, Version::Old, nonce, &profile),
             ),
         ];
-        // SAFETY: the buffers stay held until both completions are picked; the caller's abort covers a failed wait.
+        // SAFETY: the buffers stay held until both completions are picked and matched to the two writes; the caller's abort covers a failed wait and an unmatched token.
         let buffers = unsafe { submit_writes(disk, arena, &writes) };
         let done = drain(
             disk,
@@ -536,6 +643,8 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
             "the contract's completed writes",
             |_| {},
         );
+        // A buffer is reused only once every write over it has ended. A write whose completion is not among the two can still own its buffer, so a mismatch unwinds and returns no error: the unwind drops the two handles, which gives them back to the pool and unmaps nothing, and the caller's abort comes ahead of any reuse.
+        match_tokens(&done, &tokens, &format!("initial pair {}", k + 1));
         for completion in &done {
             assert_eq!(
                 completion.status.classify(unit as u32),
@@ -543,6 +652,7 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
                 "{completion:?}"
             );
         }
+        completed.picked = Picked::Success;
         drop(buffers);
     }
     let writes: Vec<_> = pairs
@@ -555,7 +665,7 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
             )
         })
         .collect();
-    // SAFETY: the buffers stay held until the stop proof below; the caller's abort covers a failed wait.
+    // SAFETY: the buffers stay held until the stop proof below; the caller's abort covers a failed wait and an unmatched token.
     let buffers = unsafe { submit_writes(disk, arena, &writes) };
     progress();
     let mut observed = Vec::with_capacity(3);
@@ -564,11 +674,19 @@ pub(crate) unsafe fn before_stop<P: Platform, D: Disk>(
         !disk.lost(),
         "the device was lost at the pick that issues the outstanding writes"
     );
-    for (_, outstanding) in &mut pairs {
-        outstanding.completed = observed.iter().any(|done| {
-            done.token == outstanding.token
-                && done.status.classify(outstanding.range.byte_len()) == Classification::Success
-        });
+    // As for the initial pairs: the stop is not proven yet, so each rewrite can still own its buffer.
+    match_tokens(&observed, &outstanding_tokens(), "the pick of the rewrites");
+    for (_, rewritten) in &mut pairs {
+        let end = observed.iter().find(|done| done.token == rewritten.token);
+        rewritten.picked = match end.map(|done| done.status) {
+            None => Picked::NotReturned,
+            Some(status)
+                if status.classify(rewritten.range.byte_len()) == Classification::Success =>
+            {
+                Picked::Success
+            }
+            Some(status) => Picked::Failure(status),
+        };
     }
     let stopped = (0..PICKS).any(|_| {
         progress();
@@ -629,14 +747,14 @@ pub(crate) unsafe fn after_reattach<P: Platform, D: Disk>(
     let sector = expectation.profile.sector_size() as usize;
     let mut landings = Vec::with_capacity(3);
     for (unit, read) in units.iter().zip(&first) {
-        if unit.completed && *read != expectation.bytes(unit, Version::New) {
+        if unit.completed() && *read != expectation.bytes(unit, Version::New) {
             return Err(Violation::CompletedWriteLost {
                 start: unit.range.start(),
             });
         }
     }
     for (unit, read) in units.iter().zip(&first) {
-        if unit.completed {
+        if unit.completed() {
             continue;
         }
         let (old, new) = (
@@ -689,6 +807,6 @@ pub(crate) unsafe fn after_reattach<P: Platform, D: Disk>(
     }
     Ok(Report {
         landings,
-        completed: units.iter().filter(|unit| unit.completed).count(),
+        completed: units.iter().filter(|unit| unit.completed()).count(),
     })
 }

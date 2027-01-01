@@ -14,7 +14,7 @@ use std::os::unix::fs::{
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::{staged, write_receipt};
+use super::{sibling, staged, write_at_mode, write_receipt};
 use crate::fixtures::fits;
 use crate::hit_gate::Refusal;
 use crate::hit_gate::run_support::as_object as object;
@@ -519,6 +519,7 @@ fn a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file() {
             &path,
             &path,
             "second\n",
+            None,
             fits,
             |held: &File| {
                 at_sync = names_in(&scratch.0);
@@ -547,7 +548,7 @@ fn a_failed_sync_or_rename_leaves_the_earlier_receipt_and_no_staged_file() {
         seen.push((names_in(&scratch.0), source));
         Err(failed("rename"))
     };
-    let renamed = staged(&path, &path, "second\n", fits, File::sync_all, refuse);
+    let renamed = staged(&path, &path, "second\n", None, fits, File::sync_all, refuse);
     let expected = faulted(path.as_os_str(), "the rename", "the rename failed");
     assert_eq!(renamed, Err(fault(expected)));
     assert_eq!(names_in(&scratch.0), ["report.json"]);
@@ -772,7 +773,7 @@ fn the_siblings_name_holds_the_receipts_bytes() {
         held.sync_all()
     };
     let rename = |from: &Path, to: &Path| fs::rename(from, to);
-    staged(&path, &path, "text\n", fits, sync, rename).expect("the receipt is written");
+    staged(&path, &path, "text\n", None, fits, sync, rename).expect("the receipt is written");
     let [name] = &at_sync[..] else {
         panic!("one sibling: {at_sync:?}");
     };
@@ -780,10 +781,73 @@ fn the_siblings_name_holds_the_receipts_bytes() {
     assert_eq!(raw_names(&scratch.0), [b"r\xff.json".to_vec()]);
 }
 
+/// A name of 255 bytes, the most that a name can hold, is one that a receipt can be written to: the
+/// sibling repeats as much of it as leaves room for its own dots and letters.
+#[test]
+fn a_name_of_the_most_bytes_is_written_through_a_sibling_of_no_more() {
+    let scratch = Scratch::new("write");
+    let name = "r".repeat(255);
+    let path = scratch.0.join(&name);
+    let mut at_sync = Vec::new();
+    let sync = |held: &File| {
+        at_sync = raw_names(&scratch.0);
+        held.sync_all()
+    };
+    let rename = |from: &Path, to: &Path| fs::rename(from, to);
+    staged(&path, &path, "text\n", None, fits, sync, rename).expect("the receipt is written");
+    let [sibling] = &at_sync[..] else {
+        panic!("one sibling: {at_sync:?}");
+    };
+    assert_eq!(sibling.len(), 255);
+    drawn(sibling, format!(".{}.", "r".repeat(245)).as_bytes());
+    assert_eq!(names_in(&scratch.0), [name]);
+}
+
+/// A name of 247 dots and eight letters is what its own sibling is drawn as where the draw gives these
+/// letters. That draw is passed over while no entry stands at the name, and the next one is taken.
+#[test]
+fn a_drawn_name_that_is_the_target_s_own_is_drawn_again() {
+    let scratch = Scratch::new("write");
+    let dots = ".".repeat(247);
+    let target = scratch.0.join(format!("{dots}absentee"));
+    let mut draws = [b"absentee", b"followup"].into_iter();
+    let letters = |drawn: &mut [u8]| {
+        drawn.copy_from_slice(draws.next().expect("two draws"));
+        Ok(())
+    };
+    let (made, _) = sibling(&target, letters).expect("the second draw is free");
+    assert_eq!(made, scratch.0.join(format!("{dots}followup")));
+    assert_eq!(names_in(&scratch.0), [format!("{dots}followup")]);
+}
+
+/// A file that takes the place of another one at a stated mode has that mode before it has the name:
+/// the open sibling holds it ahead of the rename, and the umask takes nothing of it. No later change
+/// by the file's name is due, which another entry put there would take.
+#[test]
+fn a_stated_mode_stands_on_the_sibling_ahead_of_the_rename() {
+    let scratch = Scratch::new("write");
+    let path = scratch.0.join("target.sh");
+    file(&path, b"earlier\n", 0o775);
+    let mode = || Some(Permissions::from_mode(0o775));
+    let mut at_rename = 0;
+    let rename = |from: &Path, to: &Path| {
+        let found = fs::symlink_metadata(from).expect("the sibling stats");
+        at_rename = found.permissions().mode() & 0o7777;
+        fs::rename(from, to)
+    };
+    let written = masked(|| staged(&path, &path, "text\n", mode(), fits, File::sync_all, rename));
+    assert_eq!((written, at_rename), (Ok(()), 0o775));
+    masked(|| write_at_mode(&path, "later\n", Permissions::from_mode(0o775)))
+        .expect("it is written");
+    let found = fs::symlink_metadata(&path).expect("the file stats");
+    assert_eq!(found.permissions().mode() & 0o7777, 0o775);
+    assert_eq!(fs::read(&path).expect("reads"), b"later\n");
+}
+
 /// If the length check returns `EFBIG`, `staged` reports a write fault before writing any bytes,
 /// removes the sibling and leaves the earlier receipt; the same call with a check that passes writes
-/// the receipt. The check receives the UTF-8 byte count (three for `é\n`) after `staged` sets the
-/// sibling's final mode.
+/// the receipt. The check receives the UTF-8 byte count (three for `é\n`) while the sibling is empty and
+/// the caller's alone.
 #[test]
 fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
     let scratch = Scratch::new("write");
@@ -799,12 +863,12 @@ fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
         assert_eq!(found.len(), 0, "the check runs ahead of the first byte");
         assert_eq!(
             found.permissions().mode() & 0o7777,
-            0o644,
-            "the mode is set first"
+            0o600,
+            "the mode follows the bytes"
         );
         Err(io::Error::from_raw_os_error(libc::EFBIG))
     };
-    let refused = masked(|| staged(&path, &path, "é\n", large, File::sync_all, rename));
+    let refused = masked(|| staged(&path, &path, "é\n", None, large, File::sync_all, rename));
     let expected = faulted(path.as_os_str(), "the write", "File too large");
     assert_eq!(refused, Err(fault(expected)));
     assert_eq!(at_check.len(), 2, "{at_check:?}");
@@ -814,7 +878,7 @@ fn a_text_over_the_file_size_limit_fails_the_write_and_leaves_no_sibling() {
         assert_eq!(length, 3, "the check reads the text's bytes");
         Ok(())
     };
-    let written = staged(&path, &path, "é\n", within, File::sync_all, rename);
+    let written = staged(&path, &path, "é\n", None, within, File::sync_all, rename);
     assert_eq!(written, Ok(()));
     assert_eq!(names_in(&scratch.0), ["report.json"]);
     assert_eq!(fs::read(&path).expect("reads"), b"\xc3\xa9\n");
@@ -833,7 +897,7 @@ fn a_failed_removal_joins_the_sentence() {
         fs::remove_file(from).expect("the sibling is removed");
         Err(io::Error::other("the rename failed"))
     };
-    let refused = staged(&path, &path, "text\n", fits, File::sync_all, removing);
+    let refused = staged(&path, &path, "text\n", None, fits, File::sync_all, removing);
     let expected = format!(
         "{}; the sibling {} is not removed: No such file or directory",
         faulted(path.as_os_str(), "the rename", "the rename failed"),

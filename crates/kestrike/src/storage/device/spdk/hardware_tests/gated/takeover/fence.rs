@@ -213,10 +213,10 @@ impl Command {
     }
 
     /// Whether the command is a Register of `own` that laid its key, in the one shape that a Register is encoded in: with no
-    /// current key.
+    /// current key. The disk notes a listing for a Report alone, so a Register that states one proves nothing.
     fn registers(&self, own: &Issuer) -> bool {
         let laid = self.issuer == *own && (self.current, self.next) == (None, Some(own.key));
-        self.kind == Kind::Register && laid && self.granted()
+        self.kind == Kind::Register && laid && self.granted() && self.report.is_none()
     }
 }
 
@@ -285,6 +285,15 @@ fn last_shows<'c>(
 }
 
 impl Fence {
+    /// Whether a Preempt-and-Abort of the fence names another key than its issuer's own, as that of a second host does. A
+    /// restart's names its own.
+    pub(super) fn displaces(&self) -> bool {
+        let other = |command: &Command| command.next.is_some() && command.next != command.current;
+        let mut preempts =
+            (self.commands.iter()).filter(|command| command.kind == Kind::PreemptAndAbort);
+        preempts.any(other)
+    }
+
     /// `preempted` holds the fence to what a restart's takeover needs: a Preempt-and-Abort of `own` that names its own
     /// key and succeeded, with the last Report ahead of it and the last Report behind it each showing `own` alone
     /// holding. A restart builds its preempt from such a Report. `own` is the pair that the serving host issues its
@@ -309,7 +318,9 @@ impl Fence {
     /// `former` alone holding, and the last Report behind it showing `own` alone holding with no registration of `former`
     /// left. So the preempted key was a live registrant's, and that registrant's loss is on record. `own` was registered at
     /// the preempt: the Report ahead of it lists that pair, or a Register between the two laid its key. The device grants
-    /// a preempt to a registrant alone. Both pairs come from outside the record.
+    /// a preempt to a registrant alone. No other command that can change the reservation was granted between the two
+    /// Reports: behind one, the hold and the loss that they show would not be this preempt's. Both pairs come from outside
+    /// the record.
     ///
     /// # Errors
     ///
@@ -320,7 +331,7 @@ impl Fence {
             "Preempt-and-Abort that names the former's key and succeeded",
             "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding",
         ];
-        let (ahead, last) = self.between(&own, former, lacks)?;
+        let (ahead, behind, last) = self.between(&own, former, lacks)?;
         let listed = |row: &Row| row.host_id == own.host_id && row.key == own.key;
         let registered = match ahead {
             [first, rest @ ..] => {
@@ -332,6 +343,15 @@ impl Fence {
         if !registered {
             return Err(self.lacks("registration of the own pair ahead of its Preempt-and-Abort"));
         }
+        let changes = |command: &&Command| {
+            command.kind != Kind::Report && command.granted() && !command.registers(&own)
+        };
+        if let Some(other) = ahead.iter().chain(behind).find(changes) {
+            return Err(format!(
+                "the fence of start {} holds a granted {:?} beside its Preempt-and-Abort between the two Reports",
+                self.of.ordinal, other.kind
+            ));
+        }
         match last.lists_none_of(former) {
             true => Ok(()),
             false => Err(self.lacks("last Report with no registration of the former")),
@@ -339,22 +359,24 @@ impl Fence {
     }
 
     /// `between` finds the last Preempt-and-Abort of `own` that names the key of `named` and succeeded. It returns the
-    /// commands ahead of that one from the last Report on, which shows `named` alone holding, and what the last Report
-    /// behind it listed: `own` alone holding. `lacks` words the first two of these three for the reason.
+    /// commands ahead of that one from the last Report on, which shows `named` alone holding, those behind it up to the
+    /// last Report, and what that one listed: `own` alone holding. `lacks` words the first two of these three for the
+    /// reason.
     fn between(
         &self,
         own: &Issuer,
         named: &Issuer,
         [preempt, ahead]: [&str; 2],
-    ) -> Result<(&[Command], &Report), String> {
+    ) -> Result<(&[Command], &[Command], &Report), String> {
         let preempts = |command: &Command| command.granted() && command.preempts(own, named);
         let at = self.commands.iter().rposition(preempts);
         let at = at.ok_or_else(|| self.lacks(preempt))?;
         let (from, _) =
             last_shows(&self.commands[..at], own, named).ok_or_else(|| self.lacks(ahead))?;
-        let (_, last) = last_shows(&self.commands[at + 1..], own, own)
+        let behind = &self.commands[at + 1..];
+        let (to, last) = last_shows(behind, own, own)
             .ok_or_else(|| self.lacks("last Report that shows the own pair alone holding"))?;
-        Ok((&self.commands[from..at], last))
+        Ok((&self.commands[from..at], &behind[..to], last))
     }
 
     fn lacks(&self, what: &str) -> String {

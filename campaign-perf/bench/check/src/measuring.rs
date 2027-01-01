@@ -601,7 +601,11 @@ pub(crate) fn cell(
     ];
     let local = match inputs.kind {
         Kind::Ebs => Vec::new(),
-        Kind::Nvme => vec![
+        Kind::Hdd if volume_id(inputs.volume) => vec![
+            ("VOLUME", inputs.volume.to_owned()),
+            ("KIND", inputs.kind.word().to_owned()),
+        ],
+        Kind::Nvme | Kind::Hdd => vec![
             ("VOLUME", CACHE.to_owned()),
             ("SERIAL", inputs.volume.to_owned()),
             ("KIND", inputs.kind.word().to_owned()),
@@ -614,10 +618,16 @@ pub(crate) fn cell(
         .collect())
 }
 
+/// An `st1` volume's serial encodes its volume ID as `vol` followed by one or more ASCII hexadecimal digits.
+fn volume_id(serial: &str) -> bool {
+    let digits = serial.strip_prefix("vol").unwrap_or_default();
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) const fn measure_word(kind: Kind) -> &'static str {
     match kind {
         Kind::Ebs => "measure",
-        Kind::Nvme => "kinds-measure",
+        Kind::Nvme | Kind::Hdd => "kinds-measure",
     }
 }
 
