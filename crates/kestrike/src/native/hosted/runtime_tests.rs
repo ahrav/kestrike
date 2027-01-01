@@ -231,7 +231,7 @@ impl Drop for Shut<'_> {
     }
 }
 
-/// A cut of the owner's replies to a get of [`KEY`]: the driver's transport drops each START, DATA, COMPLETE and ERROR whose kind and index `withholds` names, ahead of the driver's receive. `crossed` and `withheld` hold each distinct kind and index that passed and that was dropped, in the order first seen.
+/// A cut of the owner's replies to a get of [`KEY`]: the driver's transport drops each DATA and ERROR whose kind and index `withholds` names, ahead of the driver's receive. `crossed` and `withheld` hold each distinct kind and index that passed and that was dropped, in the order first seen.
 #[derive(Default)]
 struct Cut {
     withholds: Option<fn(Kind, u32) -> bool>,
@@ -529,7 +529,7 @@ impl Gate {
         self.cut.lock().unwrap().withholds.is_some()
     }
 
-    /// Whether `datagram` passes the armed cut. A START, a DATA, a COMPLETE or an ERROR of [`KEY`] is noted as withheld where the cut names it and as crossed where it does not; every other datagram passes unnoted.
+    /// Whether `datagram` passes the armed cut. A DATA or an ERROR of [`KEY`] is noted as withheld where the cut names it and as crossed where it does not; every other datagram passes unnoted.
     fn crosses(&self, datagram: &[u8]) -> bool {
         let mut cut = self.cut.lock().unwrap();
         let reply = Message::decode(0, 0, 0, datagram).header;
