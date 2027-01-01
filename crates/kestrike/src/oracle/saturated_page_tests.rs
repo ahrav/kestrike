@@ -677,6 +677,25 @@ fn a_member_that_damage_excuses_counts_among_those_left_out() {
     }
 }
 
+/// What a load left out is settled at its commit. The loss of the whole volume behind the commit, ahead of the
+/// tenure's first lookup, takes the member out of no count: it stays omitted for its page, as it is with no such row.
+#[test]
+fn a_volume_lost_behind_the_commit_leaves_the_member_omitted() {
+    for lost in [false, true] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, PAYLOAD));
+        saturated(&mut s, K);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.load_ended(RECOVERED, (T1, CUT), 1);
+        if lost {
+            s.damaged(RECOVERED, None);
+        }
+        let omitted = vec![(K, A)];
+        assert_eq!(accounts(&s.finish()), [(T1, 1, 0, omitted)], "{lost}");
+    }
+}
+
 /// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
 /// which the log starts that tenure, lends it none, and the tenure's page row is no use of a cut that it drops.
 #[test]
