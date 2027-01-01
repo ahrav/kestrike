@@ -801,9 +801,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// `clock` reads that clock again: nondecreasing and on the timeline of `now`, as [`super::serve::serve`]
     /// requires of its `now`. A decision that is due at or behind a time reads `now` (TURN-SAMPLE). A bound, and a
     /// stamp a deadline counts from, reads `clock` at its own step (STEP-READING), so a turn with no such step
-    /// reads `clock` not at all. Two stamps are taken from `now` (TURN-SAMPLE) and read no clock: the end of the
-    /// REQUEST-AGAIN window, and the date and the judged age of a command that a status's sighting counts as held
-    /// with no answer (AGE-INSIDE in `duties_unanswered.rs`), for which a late sample is the safe side.
+    /// reads `clock` not at all. Two uses of `now` (TURN-SAMPLE) stand outside that rule and read no clock: the
+    /// stamp of the REQUEST-AGAIN window's end, and a status's sighting of the commands held with no answer, which
+    /// dates a command and judges its age on the turn's sample, so that the count comes late and never early
+    /// (AGE-INSIDE in `duties_unanswered.rs`).
     ///
     /// # Panics
     ///
