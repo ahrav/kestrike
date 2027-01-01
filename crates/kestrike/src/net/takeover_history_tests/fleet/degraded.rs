@@ -1465,7 +1465,8 @@ impl Fleet<'_> {
         }
     }
 
-    /// Cell `at`'s serving tenure holds its two INVALIDATEs and publishes a FILL of a new object.
+    /// Cell `at`'s serving tenure holds its two INVALIDATEs, each of which joins the cell's unsettled ones, and
+    /// publishes a FILL of a new object.
     fn serving_start(&mut self, live: &mut super::Live<'_>, at: usize) {
         let Some(((a, b), _)) = self.serving_objects(at) else {
             return;
@@ -1503,6 +1504,7 @@ impl Fleet<'_> {
                 submitted,
             };
             self.degraded.serving.holds.push(held);
+            self.cells[at].unsettled.push((n, page, tenure));
         }
         let fill = serving_fill(self.config.shape.objects);
         let submitted = self.page_counts(at);
@@ -1529,7 +1531,7 @@ impl Fleet<'_> {
 
     /// After the tenures stepped: each INVALIDATE of the serving phase whose own entry, key and interval, a duty turn
     /// acknowledged this round takes its acknowledgment mark and its place in the order of acknowledgments, in the
-    /// order the turn acknowledged it, and is recorded as the shard's INVALIDATE.
+    /// order the turn acknowledged it, leaves the cell's unsettled ones, and is recorded as the shard's INVALIDATE.
     pub(super) fn serving_acks(&mut self, live: &super::Live<'_>) {
         for (at, serving) in live.iter().enumerate().take(self.cells.len()) {
             let Some(serving) = serving.as_ref() else {
@@ -1559,8 +1561,11 @@ impl Fleet<'_> {
                     n,
                     tenure: Some(tenure),
                 };
-                self.cells[at].world.events.push(event);
-                self.cells[at].invalidated.insert(n);
+                let cell = &mut self.cells[at];
+                cell.unsettled
+                    .retain(|entry| !(entry.0 == n && entry.2 == tenure));
+                cell.world.events.push(event);
+                cell.invalidated.insert(n);
                 let admitted = super::oracles::Admitted::Invalidate;
                 self.admit(at, tenure, admitted, submitted);
             }

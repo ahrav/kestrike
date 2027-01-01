@@ -3,18 +3,24 @@
 //! publishes a FILL and holds two INVALIDATEs (`degraded::ServingLog`). Each cell is judged by its contract, the
 //! requests each owner actor sent during the fault and in the first recovery window, and the release of the held
 //! INVALIDATEs after the heal (`oracles::degraded`), with planted controls of the request bounds, of the count at
-//! the store double, of the acknowledgment inside an unknown-reply window and of the release.
+//! the store double, of the acknowledgment inside an unknown-reply window and of the release. Two further runs lose the
+//! host of one shard inside the outage, with its INVALIDATEs held and their removal records on the media: the fleet
+//! passes a successor that left their objects out and fails one that serves them.
 
 use super::degraded::{FAULT_ROUNDS, GET_ROUNDS, LATENCY_ROUNDS, Mark, SETTLE_ROUNDS};
 use super::degraded_tests::{failed_at, judged, unrun};
-use super::faults::{Action, Close, OWNER_RECOVERY_ROUNDS, Window};
+use super::faults::{Action, Close, Faults, OWNER_RECOVERY_ROUNDS, Window};
+use super::host_tests::hosted_unstarted;
 use super::hosts;
 use super::oracles;
 use super::repair_tests::planted;
 use super::volume_tests::passing;
 use super::*;
+use crate::net::takeover_history_tests::{Answer, Event};
+use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Sent;
+use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// Each serving scenario scripts one store window, over the serving duties of every cell.
 fn window(report: &Report) -> &Window {
@@ -186,6 +192,115 @@ pub(super) fn serving_outage_on(root: u64) {
             "{sent:?}"
         );
     }
+}
+
+/// The cell of `small` whose owner is lost inside the outage: s5, the one shard that H4 holds.
+const LOST: usize = 5;
+
+/// The run of [`lost_inside_the_outage`]: its report, the two objects whose INVALIDATEs the lost tenure held, and the
+/// object of each GET that a later tenure of the shard answered with a hit.
+struct Lost {
+    report: Report,
+    held: Vec<u8>,
+    hits: Vec<u8>,
+}
+
+/// The store outage of [`serving_outage_on`] on root 1 with the host of cell [`LOST`] lost inside it. Each tenure's
+/// storage clock follows the round, so the removal records of the phase's INVALIDATEs become durable, and the host is
+/// lost in the first round that finds the lost tenure's suffix log with no record pending. No coverage write of the
+/// held page committed by then, and the duties acknowledged neither INVALIDATE. The outage lasts twice its rounds, past
+/// the takeover's sweep: at the heal each other owner writes the page of the INVALIDATEs it holds, which the watch of
+/// an untouched shard refuses while the loss is open. `plant` is armed from the loss to the end of the host loop, in
+/// which the successor's load is the one load.
+fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
+    let config = Config::serving_outage(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    let mut script = config.scenario.episodes(false);
+    script[0].heal = Some(2 * FAULT_ROUNDS);
+    fleet.faults = Faults::new(script, fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _guards = super::guards(&config);
+    let (mut held, mut hits) = (Vec::new(), Vec::new());
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        let pending = |live: &Live<'_>| {
+            let serving = live[LOST].as_ref().expect("the lost shard's tenure");
+            serving.storage.with_suffix(|log| log.pending_records())
+        };
+        while fleet.degraded.serving.holds.is_empty() || pending(live) != Ok(0) {
+            let since = fleet.round - fleet.host_start;
+            assert!(since < FAULT_ROUNDS, "premise: the records are durable");
+            fleet.episodes(live, slots)?;
+            let now_ns = fleet.round * ROUND_US * 1_000;
+            for serving in live.iter().flatten() {
+                set_clock(serving.storage, &[Some(now_ns)]);
+            }
+            fleet.turn(live);
+        }
+        let shard = fleet.cells[LOST].placement.shard.get();
+        let holds = fleet.degraded.serving.holds.iter();
+        for hold in holds.filter(|hold| hold.shard == shard) {
+            let commits = fleet.store.0.borrow().commit_count(&hold.page);
+            assert_eq!(commits, hold.held.commits, "premise: no coverage write");
+            assert_eq!(hold.acknowledged, None, "premise: no acknowledgment");
+            held.push(hold.n);
+        }
+        let lost = fleet.lose_host(live, fleet.cells[LOST].holder, hosts::Up::Down)?;
+        assert_eq!(lost, [LOST], "premise: the host held one shard");
+        fleet.open_loss(live, lost, hosts::Ends::Hosts)?;
+        let from = fleet.cells[LOST].world.events.len();
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(plant));
+        let ran = fleet.run_hosts(live, slots);
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        let later = fleet.cells[LOST].world.events[from..].iter();
+        hits.extend(later.filter_map(|event| match event {
+            Event::Read {
+                n,
+                answer: Answer::Hit(..),
+                ..
+            } => Some(*n),
+            _ => None,
+        }));
+        ran
+    });
+    let report = played.expect("a run inside the limits");
+    assert_eq!(
+        held.len(),
+        2,
+        "premise: the lost tenure held both INVALIDATEs"
+    );
+    println!("held {held:?}, hits {hits:?}: {}", report.summary());
+    Lost { report, held, hits }
+}
+
+/// A host lost with two INVALIDATEs held, no coverage write of them committed and both removal records whole on the
+/// media: the successor's replay leaves the two objects out, and every verdict of the fleet passes it. The sweep counts
+/// seven objects, the eight of the checkpoint less the boot workload's INVALIDATE and the two held ones, with the boot
+/// workload's FILL and the phase's.
+#[test]
+fn a_successor_that_read_the_removal_records_of_two_held_invalidates_passes_without_their_objects()
+{
+    let Lost { report, held, hits } = lost_inside_the_outage(None);
+    for (name, verdict) in report.verdicts.named() {
+        assert_eq!(verdict.rule(), None, "{name}: {verdict:?}");
+    }
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    let last = report.shards[LOST].recoveries.last().expect("a takeover");
+    assert_eq!(last.sweep, Some((7, 7)));
+    assert_eq!(report.hosts.stale_hits, 0);
+    assert!(held.iter().all(|n| !hits.contains(n)), "{held:?}: {hits:?}");
+}
+
+/// The same history with a successor whose replay applies no exclusion, so that it serves both objects: the fleet
+/// counts each as a stale hit, and the shard's history fails as an exclusion revived after the restart.
+#[test]
+fn control_a_successor_that_serves_the_objects_of_two_held_invalidates_past_their_removal_records_fails()
+ {
+    let Lost { report, held, hits } = lost_inside_the_outage(Some(DeltaReplayPlant::NoExclusion));
+    assert!(held.iter().all(|n| hits.contains(n)), "{held:?}: {hits:?}");
+    assert_eq!(report.hosts.stale_hits, 2);
+    assert_eq!(hosts::expected(&report).rule(), Some(hosts::STALE_HIT));
+    let revived = "a recovery-safe exclusion was revived after restart";
+    assert_eq!(report.verdicts.retained.rule(), Some(revived));
 }
 
 /// Root 1 of [`serving_latency_on`].

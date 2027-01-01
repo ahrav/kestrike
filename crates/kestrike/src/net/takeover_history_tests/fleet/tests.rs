@@ -4817,6 +4817,83 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
     );
 }
 
+/// The directed rows of the settlement by a removal record, on a seeded cell whose shard record names one suffix of
+/// three blocks: whether `Cell::settle_removed` takes the held INVALIDATE of an object under tenure `T` as settled. A
+/// load reads the blocks that the record names from its cut and applies no record behind the first block that it cannot
+/// read, so a record settles the INVALIDATE exactly where it stands in that run. It settles none where the suffix is
+/// another tenure's, and none of an object that the checkpoint did not capture. A settled one leaves one unanswered
+/// INVALIDATE in the history, with the allocation that its record names.
+#[test]
+fn a_held_invalidate_settles_by_a_removal_record_exactly_where_a_load_of_its_suffix_reads_it() {
+    use super::super::{Event, Left};
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::warm_sim::{block_unit, invalidation_of, region, suffix_block_on};
+    const T: Tenure = Tenure { g: 3, a: 12 };
+    const EARLIER: Tenure = Tenure { g: 3, a: 10 };
+    let settled = |(cut, of): (u64, Tenure), blocks: &[(u64, u8)], n: u8| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a seeded fleet");
+        let (start, session) = (region(), super::degraded::fence_of(of));
+        let suffix = Suffix {
+            session,
+            start,
+            certified: start,
+            end: start + 3,
+        };
+        let record = ShardRecord {
+            attempts: 6,
+            cut: start + cut,
+            ancestry: Ancestry::new(&[suffix]).expect("one suffix"),
+            ..fleet.cells[0].record_read()
+        };
+        commit_shard(&fleet, &record);
+        let cell = &mut fleet.cells[0];
+        let captured = |cell: &Cell, n: u8| {
+            let mut entries = cell.world.a.entries.iter();
+            entries.find(|entry| entry.key == object_key(n)).cloned()
+        };
+        for &(at, removed) in blocks {
+            let entry = captured(cell, removed).expect("a captured object");
+            let (shard, lsn) = (cell.placement.shard, start + at);
+            let block = suffix_block_on(shard, session, lsn, &[invalidation_of(&entry)]);
+            cell.world.land(block_unit(lsn), &block);
+        }
+        let from = cell.world.events.len();
+        cell.settle_removed(T, vec![n]);
+        let settled = match &cell.world.events[from..] {
+            [] => false,
+            [
+                Event::Unanswered {
+                    n: named,
+                    tenure: T,
+                    left: Some(Left::Removed { frozen }),
+                    ..
+                },
+            ] => {
+                let entry = captured(cell, n).expect("a captured object");
+                assert_eq!((*named, *frozen), (n, entry.allocation));
+                true
+            }
+            events => panic!("{} events for one INVALIDATE", events.len()),
+        };
+        assert_eq!(cell.invalidated.contains(&n), settled);
+        settled
+    };
+    let (own, above) = ((0, T), (1, T));
+    assert!(settled(own, &[(0, 2)], 2), "in the first block");
+    assert!(settled(own, &[(0, 3), (1, 2)], 2), "behind a whole block");
+    assert!(!settled(own, &[(1, 2)], 2), "behind an unwritten block");
+    assert!(!settled(above, &[(0, 2), (1, 3)], 2), "below the cut");
+    assert!(settled(above, &[(1, 2)], 2), "at the cut");
+    let past = [(0, 3), (1, 3), (2, 3), (3, 2)];
+    assert!(!settled(own, &past, 2), "past the suffix's end");
+    assert!(!settled(own, &[(0, 3)], 2), "of another object");
+    assert!(!settled((0, EARLIER), &[(0, 2)], 2), "of another tenure");
+    assert!(!settled(own, &[(0, 2)], 9), "for no captured object");
+}
+
 #[test]
 fn a_saturated_page_excludes_a_captured_object_at_every_version() {
     use crate::failover::records::CoveragePage;
