@@ -1200,12 +1200,20 @@ fn seen<T>(mark: impl Fn() -> bool + Sync, end: Instant, command: impl FnOnce() 
     })
 }
 
-/// The children of the calling thread that nobody has waited for, as the kernel lists them. It
-/// keeps an ended child in that list until its parent reaps it. The command starts each child on
-/// the thread that called it and libtest runs each case on a thread of its own, so the list is
-/// empty behind a command that ended and reaped every child it started.
-fn unreaped() -> String {
-    fs::read_to_string("/proc/thread-self/children").expect("the thread's children")
+/// The wait by which the limit's case asks whether its thread has a child left: it answers for
+/// no child, for a child that runs and for one that ended and was not reaped.
+#[test]
+fn the_wait_for_no_child_tells_a_running_child_and_an_ended_one_that_nobody_reaped() {
+    use crate::chaos_harness::tests::{childless, wait_gone};
+    assert!(childless(), "a thread that started no child");
+    let mut child = std::process::Command::new("sleep");
+    let mut child = child.arg("600").spawn().expect("a child");
+    assert!(!childless(), "a child that runs");
+    child.kill().expect("the child is ended");
+    assert!(wait_gone(&child.id().to_string()), "the child ends");
+    assert!(!childless(), "a child that ended and that nobody reaped");
+    child.wait().expect("the child is reaped");
+    assert!(childless(), "a child that was reaped");
 }
 
 /// The process id in `fio.pid`, where the stand-in wrote it whole, with its line's end.
@@ -1247,16 +1255,15 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
             },
         );
         let took = begun.elapsed();
-        // The kernel's list is read on every attempt, ahead of any look at the stand-in's
-        // files: a child that the command left behind fails the attempt that left it, whether
-        // or not it had come as far as the line that writes `fio.pid`.
-        assert_eq!(unreaped(), "", "the command reaps each child it started");
-        if let Some(id) = started(&cell) {
-            assert!(
-                !Path::new("/proc").join(id.to_string()).exists(),
-                "fio is reaped"
-            );
-        }
+        // The wait asks the kernel on every attempt, ahead of any look at the stand-in's
+        // files, whether this thread has a child left, running or ended and not reaped. The
+        // command starts each child on the thread that called it, so a child that it left
+        // behind fails the attempt that left it, whether or not it had come as far as the
+        // line that writes `fio.pid`.
+        assert!(
+            crate::chaos_harness::tests::childless(),
+            "the command reaps each child it started"
+        );
         if !running {
             missed(&cell, limit, took, &refusal);
             return false;
