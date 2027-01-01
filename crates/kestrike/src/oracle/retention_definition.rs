@@ -49,9 +49,10 @@
 //! - Each capture row of a cut is an obligation of its own: an end or damage behind
 //!   one capture takes nothing from a later one, and a cover takes the entry out for
 //!   each. Of two that are lost the earlier names the failure.
-//! - Damage excuses an entry that is owed, up to the activated tenure's first
-//!   lookup that got a reply, whatever the reply says. A lookup that timed out, was
-//!   cancelled or was dropped got none.
+//! - Damage excuses an entry that is owed, up to the place of the activated tenure's
+//!   first lookup that got a reply, whatever the reply says. A lookup that timed out, was
+//!   cancelled or was dropped got none. Its place is ahead of its reply, and ahead of the
+//!   reply of a row of its tenure that read a later second.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
 //! without the witness under which an order loses an entry and breaks nothing
@@ -539,7 +540,7 @@ impl<'r> Judge<'r> {
             if start.cut.is_some() && of_it.any(|of| of.1.cut == start.cut) {
                 return None;
             }
-            let first = self.first_reply(by);
+            let first = self.first_look(by);
             let volume = recorded(ActionKind::Damaged).any(|(at, row)| {
                 row.damaged_unit.is_none()
                     && self.tag(row) <= by
@@ -564,14 +565,24 @@ impl<'r> Judge<'r> {
         })
     }
 
-    /// The instant at which tenure `by` first answered a lookup, whatever the reply said.
-    fn first_reply(&self, by: usize) -> Option<u32> {
-        let answered = self.rows.iter().filter(|row| {
+    /// The instant by which tenure `by` had looked a key up and given a reply, whatever it
+    /// said. Such a lookup took place ahead of its own reply. "The seconds of one tenure
+    /// are read from one clock that does not go back", so it took place as well ahead of
+    /// the reply of a row that read a later second there.
+    fn first_look(&self, by: usize) -> Option<u32> {
+        let looks = self.rows.iter().filter(|row| {
             row.kind == ActionKind::Lookup
                 && self.tag(row) == by
                 && (row.outcome).is_some_and(Outcome::is_answer)
         });
-        answered.map(|row| row.responded.map_or(0, |at| at.0)).min()
+        let passed = looks.flat_map(|look| {
+            let later = self.units.iter().filter(move |unit| {
+                let seconds = look.sample().zip(unit.row.sample());
+                unit.tenures == (by, by) && seconds.is_some_and(|(look, read)| look < read)
+            });
+            later.map(|unit| unit.to).chain([look.interval().1])
+        });
+        passed.min()
     }
 
     fn unit(&self, row: &'r Row, key: KeyId) -> Option<Unit<'r>> {
@@ -625,7 +636,8 @@ impl<'r> Judge<'r> {
 
     /// Whether damage excuses the omission of a held capture, where the activation is
     /// held to the captures of `owed`: a damage row behind it, at or below the activated
-    /// tenure and ahead of that tenure's first answered lookup, on a unit that the
+    /// tenure and ahead of the place of each lookup that the tenure answered
+    /// ([`first_look`](Self::first_look)), on a unit that the
     /// capture names or on the whole volume.
     ///
     /// The row units that a restore can have read are those of every capture of the
@@ -654,7 +666,7 @@ impl<'r> Judge<'r> {
         let rows = self.rows;
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
-        let first = self.first_reply(by);
+        let first = self.first_look(by);
         let refusals = self.of_load(by, ActionKind::LoadRefused);
         let refused = refusals.iter().map(|of| of.0).min();
         let damage: Vec<&Row> = (rows.iter())

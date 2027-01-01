@@ -258,12 +258,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_616,
+        histories: 6_674,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 225,
+        other_key_rule: 228,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -565,6 +565,12 @@ const NAMED: &[Named] = &[
     // leaves it open.
     ("A1 0<A T<0 m! qA", LOST, 2),
     ("A1 0<A T<0 m? qA", PASS, 0),
+    // A miss that read second 1 looked ahead of the other key's publication, which read
+    // second 2 and was answered ahead of the damage. Equal seconds order nothing, and the
+    // earlier tenure has a clock of its own.
+    ("A1 0<A T<0 (1m@1 C3@2 qA )1", LOST, 2),
+    ("A1 0<A T<0 (1m@1 C3@1 qA )1", PASS, 0),
+    ("A1 0<A T<0 (1m@1 0'C3@2 qA )1", PASS, 0),
     // A clock that read unavailable: no publication and no unanswered invalidation
     // takes hold by it.
     ("A1@-<10 hA", UNSAMPLED, 1),
@@ -899,11 +905,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_061,
+        histories: 2_096,
         parted: 0,
         bound: 519,
         bound_parted: 0,
-        told: 5_221,
+        told: 5_314,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
