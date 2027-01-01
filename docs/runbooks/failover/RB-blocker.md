@@ -1495,7 +1495,8 @@ route. Where none applies, the procedure that replaces a volume no host asked to
 `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}` with the owner entry and the shard record, and keep the
 volume and the record as they are.
 
-The drop is one exact-version write of the refusing tenure's own record, on the read that the tenure keeps
+The drop is one exact-version write of the refusing tenure's own record, at the version of the read that the tenure
+keeps, which is the one its warm source was built from
 (`Client::drop_checkpoint`). Where that read names another checkpoint than the one the load was given, the writer
 refuses ahead of any request and the record stands. The write clears checkpoint, cut and suffixes together, stores
 the refusal and the cause of the load that refused the checkpoint in their place, keeps `(g, owner, E)` and every

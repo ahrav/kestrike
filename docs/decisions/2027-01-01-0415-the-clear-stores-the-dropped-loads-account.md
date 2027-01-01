@@ -34,20 +34,23 @@ its cold-fallback record with everything that carried it, and the entry of a
 cold open names no refusal and no cause where its record holds none. This
 replaces the second sentence of the entry of 2026-12-03 on the fallback's
 verdict in [Decisions](../DECISIONS.md), that the pair stays in the volume's
-recovery status. In the entry there of 2026-12-25 on the grade of a renewed
-tenure it replaces what the entry says of the drop's record: that it lives in
-the status of the clearing process alone, that a cold incarnation in a process
-of its own reports neither field, and that a carrier of the status is not
-begun. In item (4) of the entry of 2026-12-31 it replaces the sentence on a
-record with no account and the comparison with the recovery status ahead of
-it: an attach that opens cold reads the pair once, at its start. Of the entry
-of 2026-12-25 it also replaces the row `load-refused` that stays silent, the
-restart whose clear no row reports, and the sixth condition as an open one.
-The entry of 2026-12-03 points to the entry of 2026-12-13 for the refusals at
-the store call; beside them, a drop that the verdict allows sends no clear
-where the owner lacks the refusal or the cause. A file in the state directory
-of the host that cleared was the other place. It is not taken: it is lost with
-the host.
+recovery status. It also replaces the entry there of 2026-12-21, which put a
+mark in the memory of the dropping caller in that sentence's place, on two
+returns of the clear, and which named the missing carrier as a gap. In the
+entry there of 2026-12-25 on the grade of a renewed tenure it replaces what
+the entry says of the drop's record: that it lives in the status of the
+clearing process alone, that a cold incarnation in a process of its own
+reports neither field, and that a carrier of the status is not begun. In item
+(4) of the entry of 2026-12-31 it replaces the sentence on a record with no
+account and the comparison with the recovery status ahead of it: an attach
+that opens cold reads the pair once, at its start. Of the entry of 2026-12-25
+it also replaces the row `load-refused` that stays silent, the restart whose
+clear no row reports, and the sixth condition as an open one. The entry of
+2026-12-03 points to the entry of 2026-12-13 for the refusals at the store
+call; beside them, a drop that the verdict allows sends no clear where the
+owner lacks the refusal or the cause. A file in the state directory of the
+host that cleared was the other place. It is not taken: it is lost with the
+host.
 
 (4) The order of builds. No composition of this build that drops writes to a
 store until every client of that store reads format 8 and keeps an account
@@ -70,8 +73,8 @@ restart whose drop is older than the action. A transfer carries no such
 record, since its write asks for a named checkpoint. The entry holds the pair
 for the tenure's whole attach, its end by failed journal writes included. The
 wave's runbook dates a drop by the record read ahead of the action, and gives
-a drop older than the action and one of unknown age an act other than a
-rollback.
+a drop older than the action, and one whose age or build stays unknown, an act
+other than a rollback.
 
 Limits, named here and not settled:
 

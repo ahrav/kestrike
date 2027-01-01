@@ -4300,7 +4300,7 @@
    "region": [{"cells": "load-refused", "cell": 2}],
    "in": ["The entry of an incarnation that opens cold over a record that holds them, on whatever host and in whatever process, reads the dropped load's `entries.load_refusal` and `entries.load_cause` beside `entries.metadata` `open`, and beside `metadata-failed` where failed journal writes ended that attach, and this row fires on a sealed report that carries that entry.",
           "A write that names the shard's next checkpoint, flips the volume or supersedes it ends the account in the record, and a later drop stores its own",
-          "of RB-wave dates it by the record read ahead of the restart, and names the act for an older drop and for one of unknown age",
+          "of RB-wave dates it by the record read ahead of the restart, and names the act for an older drop and for one whose age or build stays unknown",
           "Over a record that an earlier build cleared, whose `account:` line reads `none`, the entry reads `entries.metadata` `open` with no `entries.retention` and neither of the two fields, this row does not fire for it, and a rollout gate can halt its restart `load-damage` from that entry"],
    "out": ["and this row fires on that entry", "recovery status of the one that cleared"]},
   {"case": "the_committed_recovery_guide_holds_no_html_comment",
