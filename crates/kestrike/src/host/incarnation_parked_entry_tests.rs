@@ -257,3 +257,12 @@ fn a_tenure_its_hook_parks_while_its_authority_serves_publishes_no_entry_that_re
          the sealed entries the comparison names, of six"
     );
 }
+
+/// The statuses of one warm restart that served and that its duties' poll then retired, as its host's agent
+/// took them of the link's cell, in order: those of the serving owner, the one of the turn that ended the
+/// tenure and those of its park. For the cases of other modules that need statuses an owner published.
+pub(crate) fn statuses_of_a_retired_tenure() -> Vec<Status> {
+    let served = served(End::Listing);
+    let statuses = served.turns.iter().flat_map(|(took, _)| took);
+    statuses.copied().collect()
+}
