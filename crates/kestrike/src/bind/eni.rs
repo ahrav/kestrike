@@ -3173,12 +3173,14 @@ fn shows(line: &str, rule: &listing::Rule<'_>) -> bool {
 /// process: its `iif`
 /// or its `oif` stands without the kernel's mark of a detached name and
 /// is no link's name or alternative name. The kernel resolves the name a
-/// rule selects by to a device's index and matches by that index from
-/// then on, and marks the name as detached where no device holds it. A
-/// rule made by an alternative name therefore still selects its device
-/// once that name is taken off, and the listing shows no device for it:
-/// the device may be the ENI, the bind would detach the rule, and no
-/// release attaches it again. A rule whose name another device holds by
+/// rule selects by to a device's index when the rule is made and matches
+/// by that index from then on. Its mark of a detached name says that the
+/// rule is attached to no device, and not that no device holds the name:
+/// a rule made by an alternative name stays attached to its device once
+/// that name is taken off, with no mark, and the listing then shows no
+/// device for it. That device may be the ENI: the bind would then detach
+/// the rule, and no release attaches it again. A rule whose name another
+/// device holds by
 /// now is not such a rule, also where the kernel still has it attached
 /// to the ENI: no listing shows the index a rule is attached to.
 fn unheld(rule: &listing::Rule<'_>, links: &[listing::Link<'_>]) -> bool {

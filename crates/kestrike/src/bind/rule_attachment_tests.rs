@@ -3,20 +3,25 @@
 //!
 //! The kernel resolves the name a rule selects by, its `iif` or `oif`,
 //! to a device's index when the rule is made, matches by that index from
-//! then on, and marks the rule as detached where no device holds the
-//! name. A rule made by an alternative name of a device therefore still
-//! selects the device once the name is taken off it, and lists with no
-//! mark. A run on Linux 6.1.193 with iproute2 6.10.0 shows it for an
+//! then on, and marks the rule as detached where it is attached to no
+//! device. The mark says nothing of the name: a rule made by an
+//! alternative name of a device still selects the device once the name
+//! is taken off it, and lists with no mark, though no link holds the
+//! name. A run on Linux 6.1.193 with iproute2 6.10.0 shows it for an
 //! IPv4 rule: the printed line and the JSON object are the same with the
 //! name on the device and with the name taken off, no link holds the
 //! name, and a route lookup by the device still takes the rule's table.
 //! The capture refuses such a rule with `rules`, whichever device it
-//! was made for: the bind would detach the rule, and no release attaches
-//! it again.
+//! was made for: the rule may still select the ENI, the bind would then
+//! detach it, and no release attaches it again.
 //!
-//! Each case captures the fixture's ENI, `ens6` at the interface index 6,
-//! through `Host::net_state` on the fixture's two hosts: one without
+//! Each case of a capture's answer captures the fixture's ENI, `ens6` at
+//! the interface index 6, through `Host::net_state` on the fixture's two
+//! hosts: one without
 //! IPv6, whose network namespace holds no `if_inet6`, and one with IPv6.
+//! The case of the fixture's own form reads the fixture's kernel on both
+//! hosts and captures nothing, and the case of the shared bound captures
+//! on the host without IPv6 alone.
 //! `ens5` at the index 5 is the fixture's other device. A case scripts
 //! the host's IPv4 rules as the printed listing shows them, and the
 //! fixture's kernel prints the same rules as JSON beside the host's

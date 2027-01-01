@@ -477,6 +477,14 @@ const KERNEL_RULES: [&str; 3] = [
 /// as their numbers in strings ([`TABLES`], [`PROTOCOLS`], [`ACTIONS`]),
 /// and under `-details` each rule prints its protocol.
 ///
+/// The reader takes two states from a line that the line does not tell
+/// from another. A `[detached]` behind a name reads as the kernel's mark,
+/// and never as the end of a name that holds those words. A line that
+/// spells one of the kernel's own three rules reads as the kernel's, with
+/// the protocol 2, also where a caller added a rule of those words with
+/// the protocol 0. A case that means the other state of either pair
+/// scripts its JSON listing, [`READ4`]`[1]`, as well.
+///
 /// # Panics
 ///
 /// On a line the reader cannot cut by those words: a word of the tool's
