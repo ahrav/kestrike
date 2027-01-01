@@ -8959,13 +8959,18 @@ pull request that cites a mutation report, follow
   reports a pull request that adds an entry, a removed one restored included.
 - When a test fails in CI, start reproduction on the failing commit as
   soon as the case is known. Use the workspace lab step described below
-  for a lab case and `bash scripts/tool.sh reproduce-test` for other
-  cases. Use a separate Cargo target directory. Finish the run before
+  for a lab case. For a doc test, run `cargo test --locked --doc` on
+  the same packages with the flags, features and environment of the
+  failing lane. The tool cannot repeat a doc test. For other cases run
+  `bash scripts/tool.sh reproduce-test`. Use a separate Cargo target
+  directory. Finish the run before
   the next merge that touches the same Cargo package, with one exception
   for an unpublished batch.
 
-  The driver may publish an independent batch while that run is in progress
-  only under these conditions.
+  The driver may publish an independent batch during a `reproduce-test`
+  run only when the original harness reported the named case as failed.
+  A lab case, doc test, crash or timeout cannot use this exception.
+  All of these conditions must hold.
 
   - The original failure was before publication. Its complete gate record
     shows one failed case and no other failure. A gate stopped at the
@@ -8989,20 +8994,30 @@ pull request that cites a mutation report, follow
   that touches the package. If the case fails on a batch that excludes
   the change, or if the diagnosis proves wrong, stop publication and
   investigate. The driver collects the result even if the pull request
-  closes. A lab case needs its own result line as described below. Other
-  cases need a verdict of `reproduced` or `not reproduced`. Without the
-  required result, keep the package on hold. If the driver used the
-  exception and the tool reports `not reproduced`, hold the package until
-  the driver and reviewer recheck the cause and record their conclusion.
+  closes. A lab case needs its own result line as described below. Cite
+  the command, exit status and named case result for a doc test in the
+  same place as the evidence below. Neither run uses `artifact.json`.
+
+  For `reproduce-test`, collect `reproduced` or `not reproduced`. If the
+  driver used the exception and the tool reports `not reproduced`, hold
+  the package until the driver and reviewer recheck the cause and record
+  their conclusion. A crash or watchdog expiry shows no pass or failure.
+  If any of these runs ends without its required result, hold the
+  package until a rerun gives that result or a repair lands. The only
+  change that may proceed under this hold is a repair. The driver and
+  an independent reviewer must record where to find both logs,
+  why the case has no result, the cause and the repair. The full gate
+  must pass on the exact repair and the failing lane must run and pass
+  that case there. This changes no other publication hold.
   A diagnostic run gives no landing credit.
 
-  Start the tool at the checkout's top. It records the tree in its working
+  Start `reproduce-test` at the checkout's top. It records the tree in its working
   directory. Its record goes under `target/reproduce` there unless
   `--artifacts` names another. A start in a directory below the top ends as
   `rejected input: DIRECTORY is not the top level of its repository, TOP`
   and makes no directory. Cite the evidence on the pull request that caused
   the failure. If the driver cannot identify one, cite it on the next pull
-  request that touches the package. Include
+  request that touches the package. For `reproduce-test`, include
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
