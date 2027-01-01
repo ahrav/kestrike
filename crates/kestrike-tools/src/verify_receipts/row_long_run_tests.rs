@@ -10,7 +10,9 @@ use super::super::row::{Arm, Mutant, Run};
 use super::super::row_workspace::entries;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
-use super::{COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, TOOLED_CASE, reruns};
+use super::{
+    COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, TOOLED_CASE, declared, reruns,
+};
 use crate::environ::Environ;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -208,9 +210,6 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             (Ok(Ok(None)), Ok(own.to_vec()))
         );
     }
-    let worker = named(r#""crate": "kestrike", "target": "sim_worker""#);
-    let plain = ["camp::third", "camp::first"].map(|test| format!("kestrike sim_worker {test}"));
-    assert_eq!(taken(&worker, "two"), (Ok(Ok(None)), Ok(plain.to_vec())));
     for (package, target) in [
         ("replay", "replay_it"),
         ("kestrike", "sim_worker"),
@@ -218,8 +217,12 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         ("other", "sim_worker"),
     ] {
         let lanes = named(&format!(r#""crate": "{package}", "target": "{target}""#));
+        let own = ["camp::third", "camp::first"].map(|test| format!("{package} {target} {test}"));
+        assert_eq!(taken(&lanes, "two"), (Ok(Ok(None)), Ok(own.to_vec())));
         for id in ["tooled", "cites-it-too"] {
-            let refused = taken(&lanes, id).1.expect_err(id);
+            let (live, refused) = taken(&lanes, id);
+            assert_eq!(live, Ok(Ok(None)), "{package} {target}: {id}");
+            let refused = refused.expect_err(id);
             assert!(
                 refused.contains("which starts the Quint"),
                 "{package} {target}: {refused}"
@@ -265,6 +268,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     assert_eq!(held(tooled, "job"), Some(&Value::String(LONG_RUN.into())));
     assert!(texts(held(tooled, "tests")).is_some_and(|tests| tests.contains(&TOOLED_CASE)));
     let inventory = json::parse(&own(INVENTORY)).expect("the inventory is JSON");
+    assert!(declared(&inventory).is_ok(), "{:?}", declared(&inventory));
     let lane = held(&inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
     let Some(Value::Array(rows)) = lane.and_then(|lane| held(lane, "rows")) else {
         panic!("the lane declares its rows");
