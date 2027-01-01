@@ -2531,3 +2531,6 @@ pub(super) mod view_tests;
 #[cfg(test)]
 #[path = "duties_write_fault_tests.rs"]
 mod write_fault_tests;
+#[cfg(test)]
+#[path = "duties_writers_tests.rs"]
+mod writers_tests;
