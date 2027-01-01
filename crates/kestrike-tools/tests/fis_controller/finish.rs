@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kestrike_tools::fis_controller::{Failure, Judged};
@@ -12,6 +13,7 @@ use crate::fis_support::episode::{
     volume,
 };
 use crate::fis_support::fis::{Fis, LanePlan, Lost, Plan};
+use crate::fis_support::service::{Cleaned, Run};
 use crate::fis_support::{delivered, hardware_manifest, member};
 
 const STOP: &str = "fis stop-experiment";
@@ -2367,17 +2369,20 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
     }
 }
 
+/// The finish resolves the manifest's path once, ahead of the judgment: the judge is asked under
+/// the resolved path, and a credited section names that path. A judgment that gives no verdict
+/// is recorded with the path as the invocation gave it.
 #[test]
-fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as_given() {
+fn the_judge_is_asked_under_the_manifest_s_resolved_path_and_the_section_names_it() {
     let mut scene = Scene::new("end-manifest-link", LATENCY);
     let link = scene.path("manifest-link.json");
     std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
     scene.hardware = Some(link.clone());
     let lane = LanePlan::default();
     let ended = told_on(scene, Plan::default(), lane, |_| {}, credit()).ended;
-    assert_eq!(ended.judged[0].hardware_manifest, link);
     let resolved = hardware_manifest().canonicalize().expect("it resolves");
     assert_ne!(resolved, link);
+    assert_eq!(ended.judged[0].hardware_manifest, resolved);
     let Some(named) = ended.get("hardware_manifest") else {
         panic!(
             "the credited section names its manifest: {:?}",
@@ -2400,7 +2405,7 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
         .answer(Judged::Unjudged(Text::from("boom")));
     let ended = scene.complete(&mut fis, closing);
     assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
-    assert_eq!(ended.judged[0].hardware_manifest, link);
+    assert_eq!(ended.judged[0].hardware_manifest, resolved);
     let reason = format!(
         "the hardware judge rejects the case's lane receipt: the case's lane receipt cannot be \
          judged against the hardware manifest {}: boom",
@@ -2408,6 +2413,359 @@ fn the_section_names_the_manifest_s_resolved_path_and_the_judge_gets_the_path_as
     );
     assert_eq!(ended.failure(), reason);
     assert!(ended.digests().is_empty() && !ended.proof());
+}
+
+/// The section's manifest path and digest are of one file. The scene holds a manifest of its
+/// own, a copy of the checked-in one, whose digest the lane receipt holds, so a judgment under
+/// the checkout's default path is one under another name. The link at the manifest's path names
+/// the scene's file until the stand-in judgment, which credits the receipt, makes the link anew
+/// to name another file while it judges. The section names the scene's file, under whose
+/// resolved path the judge was asked, beside that file's digest. A close-out that resolves the
+/// path again behind the judgment names the second file beside the first one's digest.
+#[test]
+fn a_manifest_link_moved_during_the_judgment_leaves_the_judged_file_s_path_beside_its_digest() {
+    let mut scene = Scene::new("end-manifest-link-moved", LATENCY);
+    let first = scene.path("own-manifest.json");
+    fs::copy(hardware_manifest(), &first).expect("the scene's manifest is written");
+    let first = first.canonicalize().expect("it resolves");
+    assert_ne!(
+        first,
+        hardware_manifest().canonicalize().expect("it resolves"),
+        "the scene's manifest stands apart from the checkout's"
+    );
+    let second = scene.path("other-manifest.json");
+    fs::write(&second, b"{}\n").expect("the second file is written");
+    let link = scene.path("manifest-link.json");
+    std::os::unix::fs::symlink(&first, &link).expect("the link is made");
+    scene.hardware = Some(link.clone());
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.relinking(link.clone(), second.clone());
+    let ended = scene.complete(&mut fis, closing);
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    assert_eq!(
+        fs::read_link(&link).expect("the link reads"),
+        second,
+        "the judgment moved the link"
+    );
+    let bytes = fs::read(&first).expect("the first file reads");
+    let mut named = json::Object::new();
+    named.insert("path", Value::String(Text::from_os(first.as_os_str())));
+    named.insert("sha256", string(&hexdigest(&bytes)));
+    assert_eq!(
+        ended.get("hardware_manifest"),
+        Some(&Value::Object(named)),
+        "the first file's path beside its digest, and no member more"
+    );
+    assert_eq!(
+        ended.judged[0].hardware_manifest, first,
+        "the judge was asked under the path the section names"
+    );
+}
+
+/// How the directory on the manifest's path stands at the finish.
+#[derive(Clone, Copy, PartialEq)]
+enum Staging {
+    Stands,
+    Gone,
+    Unsearched,
+}
+
+/// An episode's end under a manifest the invocation names through a directory and back,
+/// `<d>/staging/../hw.json`, where `<d>/hw.json` is a copy of the checked-in manifest. The
+/// episode is built and run to its start with `staging` standing, and `staging` takes its state
+/// of `at` ahead of the finish: it stands, it is removed, or its mode becomes 0600, which lets
+/// the user search it no more. Returns the end, the path as given and the resolved path of the
+/// copy.
+fn through(label: &str, at: Staging) -> (Ended, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut scene = Scene::new(label, LATENCY);
+    let staging = scene.path("staging");
+    fs::create_dir(&staging).expect("the directory is made");
+    let own = scene.path("hw.json");
+    fs::copy(hardware_manifest(), &own).expect("the scene's manifest is written");
+    let own = own.canonicalize().expect("it resolves");
+    let given = staging.join("../hw.json");
+    scene.hardware = Some(given.clone());
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.answer(Judged::Reasons(Vec::new()));
+    let mode = |mode: u32| {
+        fs::set_permissions(&staging, fs::Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    let ended = scene.end(&mut fis, Some(closing), How::Complete, None, || match at {
+        Staging::Stands => {}
+        Staging::Gone => fs::remove_dir(&staging).expect("the directory goes"),
+        Staging::Unsearched => mode(0o600),
+    });
+    if at == Staging::Unsearched {
+        mode(0o700);
+    }
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    (ended, given, own)
+}
+
+/// The section of an end that gave no credit for a manifest path that does not resolve: the
+/// judge was not asked, none of the four digests and no release proof stand, and the failure is
+/// the sentence of a receipt that cannot be judged, with the path as given and `error`, the
+/// lookup's.
+fn unresolved(ended: &Ended, given: &Path, error: &str) {
+    assert!(
+        ended.judged.is_empty(),
+        "the judge is not asked: {:?}",
+        ended.judged
+    );
+    assert!(
+        ended.digests().is_empty() && !ended.proof(),
+        "{:?}",
+        ended.section
+    );
+    assert_eq!(
+        ended.failure(),
+        format!(
+            "the hardware judge rejects the case's lane receipt: the case's lane receipt \
+             cannot be judged against the hardware manifest {}: {error}",
+            given.display()
+        )
+    );
+    assert_eq!(ended.verdict(), "INCONCLUSIVE");
+}
+
+/// The finish resolves the manifest's path strictly: the kernel looks every name of the path
+/// up. With `staging` gone at the finish the system cannot traverse `<d>/staging/../hw.json`,
+/// though a resolution that drops `staging/..` unlooked names the file that stands, and the
+/// receipt gets no credit.
+#[test]
+fn a_manifest_path_through_a_directory_that_is_gone_at_the_finish_gives_no_credit() {
+    let (ended, given, _) = through("end-manifest-through-gone", Staging::Gone);
+    unresolved(&ended, &given, "No such file or directory (os error 2)");
+}
+
+/// The control of the strict resolution: while `staging` stands, `<d>/staging/../hw.json`
+/// resolves to `<d>/hw.json`, the judge is asked under that path and the section credits the
+/// receipt and names that path.
+#[test]
+fn a_manifest_path_through_a_standing_directory_is_credited_under_its_resolved_path() {
+    let (ended, _, own) = through("end-manifest-through-standing", Staging::Stands);
+    assert_eq!(ended.judged.len(), 1);
+    assert_eq!(ended.judged[0].hardware_manifest, own);
+    assert_eq!(ended.digests(), DIGESTS, "{:?}", ended.section);
+    let named = ended
+        .get("hardware_manifest")
+        .expect("the section names it");
+    assert_eq!(
+        member(named, &["path"]),
+        &Value::String(Text::from_os(own.as_os_str()))
+    );
+    assert!(ended.proof(), "{:?}", ended.section);
+}
+
+/// A directory the user cannot search stands on the manifest's path at the finish. The kernel
+/// refuses the lookup of `<d>/staging/../hw.json` there, though `staging` and `<d>/hw.json` both
+/// stand, and a resolution that backs over `..` with no search of `staging`, as the C library's
+/// can, names the file: the receipt gets no credit. A process that searches a mode 0600
+/// directory, as root does, skips the case with a line.
+#[test]
+fn a_manifest_path_through_a_directory_the_user_cannot_search_gives_no_credit() {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = crate::fis_support::Folder::new("end-manifest-through-probe");
+    let closed = probe.path().join("closed");
+    fs::create_dir(&closed).expect("the directory is made");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("the mode is set");
+    let searched = fs::metadata(closed.join(".")).is_ok();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).expect("the mode is set");
+    if searched {
+        eprintln!(
+            "a_manifest_path_through_a_directory_the_user_cannot_search_gives_no_credit: this \
+             process searches a mode 0600 directory, as root does, so the mode binds nothing \
+             and the case is skipped"
+        );
+        return;
+    }
+    let (ended, given, _) = through("end-manifest-through-unsearched", Staging::Unsearched);
+    unresolved(&ended, &given, "Permission denied (os error 13)");
+}
+
+/// The finish holds the entry at the resolved path to the entry its lookup of the given path
+/// found. The invocation names the scene's own manifest, which stands, and the seam's one
+/// resolution gives the path of another file of the same bytes. The judge is not asked, the
+/// section holds no digest and no release proof, and its failure names the resolved path as
+/// another file than the path as given. A finish that takes the resolved name unheld asks the
+/// judge under the other file and credits the receipt.
+#[test]
+fn a_resolved_path_that_names_another_file_than_the_lookup_found_gives_no_credit() {
+    let mut scene = Scene::new("end-manifest-resolved-apart", LATENCY);
+    let (own, other) = (scene.path("hw.json"), scene.path("other.json"));
+    for copy in [&own, &other] {
+        fs::copy(hardware_manifest(), copy).expect("the scene's manifest is written");
+    }
+    let own = own.canonicalize().expect("it resolves");
+    let other = other.canonicalize().expect("it resolves");
+    scene.hardware = Some(own.clone());
+    let lane = LanePlan::default();
+    let closing = Closing::of(&lane);
+    let mut fis = scene.fis(Plan::default(), lane);
+    scene.plane.judges.answer(Judged::Reasons(Vec::new()));
+    scene.plane.resolutions.push_back(Ok(other.clone()));
+    let ended = scene.complete(&mut fis, closing);
+    assert_eq!(ended.result, Ok(()), "{:?}", ended.section);
+    assert_eq!(
+        scene.plane.resolved,
+        std::slice::from_ref(&own),
+        "the seam resolves the path as given, once"
+    );
+    let apart = format!(
+        "the resolved path {} names another file than the path as given",
+        other.display()
+    );
+    unresolved(&ended, &own, &apart);
+}
+
+/// The cleanup behind an interrupted episode whose case saves a creditable receipt. The
+/// manifest's path is a link to the checked-in manifest, and `script` prepares the scene ahead
+/// of the run. A signal interrupts the watch of the episode, whose template is known, ahead of
+/// the case's end, and `spoil` then takes the link's path. The case takes no notice of the
+/// abandon mark and waits for no fault-end mark, so it ends within the cleanup's wait with
+/// exit 0 and a receipt that claims credit, which the cleanup's finish goes on to judge.
+/// Returns what the cleanup left, the scene and the link's path.
+fn interrupted(
+    label: &str,
+    script: impl FnOnce(&mut Scene),
+    spoil: impl FnOnce(&Path),
+) -> (Cleaned, Scene, PathBuf) {
+    let mut scene = Scene::new(label, LATENCY);
+    let link = scene.path("manifest-link.json");
+    std::os::unix::fs::symlink(hardware_manifest(), &link).expect("the link is made");
+    scene.hardware = Some(link.clone());
+    script(&mut scene);
+    let lane = LanePlan::default();
+    let closing = Closing {
+        ignore_abandon: true,
+        after_end: Vec::new(),
+        ..Closing::of(&lane)
+    };
+    let cleaned = scene.cleaned_with(
+        Run {
+            lane,
+            closing: Some(closing),
+            signal: Some(("describe-volume-status", 1, delivered())),
+            ..Run::default()
+        },
+        |_, _| spoil(&link),
+    );
+    assert!(
+        matches!(cleaned.completed, Some(Err(Failure::Interrupted(_)))),
+        "the signal interrupted the episode: {:?}",
+        cleaned.completed
+    );
+    (cleaned, scene, link)
+}
+
+/// What a cleanup leaves whose finish met a manifest path, `given`, that does not resolve for
+/// `why`: the cleanup returns no error and deletes the template, the case ended by itself with
+/// a receipt that claims credit, the judge was not asked, the section holds no digest and no
+/// release proof, its verdict and its failure are those of a receipt that cannot be judged,
+/// and it holds no doubt of a template or of the fault's end.
+fn withheld_and_deleted(cleaned: &Cleaned, scene: &Scene, given: &Path, why: &str) {
+    assert_eq!(cleaned.cleaned, Ok(()), "{:?}", cleaned.section);
+    assert_eq!(
+        cleaned.deleted,
+        ["EXT1"],
+        "the cleanup deletes the template it knows: {:?}",
+        cleaned.calls
+    );
+    assert_eq!(
+        cleaned.get("case_exit"),
+        Some(&whole(0)),
+        "the case ended by itself within the cleanup's finish: {:?}",
+        cleaned.section
+    );
+    let receipt = fs::read_to_string(scene.receipt()).expect("the lane receipt reads");
+    assert!(
+        receipt.contains(r#""credited": true"#),
+        "the case's receipt claims credit: {receipt}"
+    );
+    assert!(
+        scene.plane.judges.log.is_empty(),
+        "the judge is not asked: {:?}",
+        scene.plane.judges.log
+    );
+    for key in DIGESTS {
+        assert!(cleaned.get(key).is_none(), "no credit: {key}");
+    }
+    assert_eq!(cleaned.get("release_proof"), Some(&Value::Bool(false)));
+    assert_eq!(cleaned.text("verdict"), "INCONCLUSIVE");
+    assert_eq!(
+        cleaned.text("first_failure"),
+        format!(
+            "the hardware judge rejects the case's lane receipt: the case's lane receipt \
+             cannot be judged against the hardware manifest {}: {why}",
+            given.display()
+        )
+    );
+    for key in [
+        "template_unconfirmed",
+        "template_retained",
+        "fault_end_unconfirmed",
+        "cleanup_failure",
+    ] {
+        assert!(
+            cleaned.get(key).is_none(),
+            "no doubt behind the confirmed deletion: {key}: {:?}",
+            cleaned.section
+        );
+    }
+}
+
+/// A manifest path that does not resolve raises no error of the finish, so the cleanup behind
+/// an interrupted episode goes on to its deletion. Behind the interruption the link at the
+/// manifest's path is made to name itself, and the cleanup's finish meets the lookup's error.
+#[test]
+fn a_manifest_link_that_loops_at_the_finish_of_an_interrupted_episode_leaves_the_cleanup_its_deletion()
+ {
+    let (cleaned, scene, link) = interrupted(
+        "end-manifest-loop-interrupted",
+        |_| {},
+        |link| {
+            fs::remove_file(link).expect("the link is taken away");
+            std::os::unix::fs::symlink(link, link).expect("the link names itself");
+        },
+    );
+    assert_eq!(
+        fs::read_link(&link).expect("the link reads"),
+        link,
+        "the link names itself at the cleanup"
+    );
+    assert!(
+        scene.plane.resolved.is_empty(),
+        "the lookup fails ahead of the resolution: {:?}",
+        scene.plane.resolved
+    );
+    let looped = "Too many levels of symbolic links (os error 40)";
+    withheld_and_deleted(&cleaned, &scene, &link, looped);
+}
+
+/// A resolution that fails behind a lookup that found the manifest raises no error of the
+/// finish either. The link stands as it was made, the kernel's lookup of it finds the
+/// checked-in manifest, and the seam's one resolution fails. The cleanup's finish gives no
+/// credit and the cleanup goes on to its deletion.
+#[test]
+fn a_resolution_that_fails_behind_a_lookup_that_found_the_manifest_leaves_the_cleanup_its_deletion()
+{
+    let failed = || Err(std::io::Error::from_raw_os_error(libc::EIO));
+    let (cleaned, scene, link) = interrupted(
+        "end-manifest-resolution-fails",
+        |scene| scene.plane.resolutions.push_back(failed()),
+        |_| {},
+    );
+    assert_eq!(
+        scene.plane.resolved,
+        std::slice::from_ref(&link),
+        "the seam resolves the path as given, once, behind the lookup"
+    );
+    withheld_and_deleted(&cleaned, &scene, &link, "Input/output error (os error 5)");
 }
 
 #[test]
