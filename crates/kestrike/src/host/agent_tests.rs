@@ -11615,6 +11615,26 @@ fn a_store_alarm_behind_a_hold_that_paged_leaves_the_hold_at_its_one_page() {
     }
 }
 
+/// At a report period of 70 s the next start serves at each seal, so each report holds its entry, and a reader of
+/// the reports never misses it. The store alarm waits for the first report behind that start. There it is older than
+/// the report period and the 60 s restart grace together, and it stands once.
+#[test]
+fn a_serving_successor_stands_in_each_report_of_a_long_period_ahead_of_a_kept_store_alarm() {
+    let later = changed(serving(2), |entry| entry.served = Some(5));
+    let received = [
+        (3, serving(1)),
+        (4, regressed(1)),
+        (5, starting(2)),
+        (69, serving(2)),
+        (139, later),
+        (150, starting(3)),
+    ];
+    let rows = [serving(2), later].map(|row| [reported(&row)]);
+    let expected: [&[_]; 4] = [&rows[0], &rows[1], &[kept_alarm(&regressed(1))], &[]];
+    let fired = [("withdrawn-regression", 1)];
+    assert_reports("a long period", 70, &received, &expected, &fired);
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
