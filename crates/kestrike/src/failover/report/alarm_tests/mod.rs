@@ -3652,6 +3652,21 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
         );
         assert_eq!(times("read-failed-byte", &past), [0; 0], "schema {schema}");
         assert_eq!(times("write-failed-byte", &past), [0; 0], "schema {schema}");
+        let written = [
+            failed(7, 253),
+            failed(7, 254),
+            failed(7, 254),
+            failed(7, 300),
+        ];
+        let at = firing_times(&row(&catalog, "write-failed"), &written).1;
+        for (id, fired) in [
+            ("write-failed", vec![at[1], at[3]]),
+            ("read-failed", vec![]),
+            ("write-failed-byte", vec![]),
+            ("read-failed-byte", vec![]),
+        ] {
+            assert_eq!(times(id, &written), fired, "{id} at schema {schema}");
+        }
         let mut unguarded = row(&catalog, "read-failed-byte");
         unguarded["guard"] = Value::Array(Vec::new());
         let byte = firing_times(&unguarded, &past).0;
