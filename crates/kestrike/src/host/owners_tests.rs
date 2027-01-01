@@ -1456,7 +1456,8 @@ fn before_now(ago: Duration) -> Instant {
 
 /// An owner whose seat is out and whose thread reads the clock no more holds it for good, so `park` fails by the
 /// wall clock. The wait it measures ends at the owner's read and begins again at the next `park` that finds the
-/// clock's value unread.
+/// clock's value unread. The case ages the wait that this `park` began: it sets back the moment the stage stored
+/// and stores none of its own, so a stage whose `park` begins no wait fails the case at its second premise.
 #[test]
 #[should_panic(expected = "owner 1 runs and has not read the clock for 120 s")]
 fn park_fails_behind_an_owner_that_runs_and_reads_the_clock_no_more() {
@@ -1476,7 +1477,11 @@ fn park_fails_behind_an_owner_that_runs_and_reads_the_clock_no_more() {
         "premise: a read ends the wait, and the clock steps"
     );
     stage.park();
-    *stage.unread[1].lock().unwrap() = Some(before_now(Duration::from_secs(121)));
+    let mut wait = stage.unread[1].lock().unwrap();
+    let began = wait.as_mut();
+    let began = began.expect("premise: the park behind the clock's step began owner 1's wait");
+    *began = before_now(Duration::from_secs(121));
+    drop(wait);
     stage.park();
 }
 

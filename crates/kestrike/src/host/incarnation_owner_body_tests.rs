@@ -1595,7 +1595,10 @@ fn twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their
 }
 
 /// `Sim::park` with no loop. The first `park` takes no step, since range 1 has read nothing, and it leaves range
-/// 0's read in place: the second `park` steps on the two reads of 0.
+/// 0's read in place: the second `park` steps on the two reads of 0. Behind that step a read of 0 counts no more:
+/// a `park` takes no step with no new read, nor on range 0's read of the new value alone, and steps once more
+/// when range 1 has read that value too. A `park` that lets the clock run one step ahead of a range's last read
+/// passes the first step and fails the `park` behind it.
 #[test]
 fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_between_the_reads() {
     let sim = Sim::new(0);
@@ -1611,6 +1614,18 @@ fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_bet
         now(),
         STEP_US,
         "each range read 0, with a park between the two reads"
+    );
+    sim.park();
+    assert_eq!(now(), STEP_US, "no range has read the new value");
+    sim.read(0);
+    sim.park();
+    assert_eq!(now(), STEP_US, "range 1 has yet to read the new value");
+    sim.read(1);
+    sim.park();
+    assert_eq!(
+        now(),
+        2 * STEP_US,
+        "each range read the new value, with a park between the two reads"
     );
 }
 
