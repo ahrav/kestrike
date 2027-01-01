@@ -1,6 +1,6 @@
 //! The request driver over the simulated link against the simulated owner.
 //!
-//! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third. The late-return case runs the scenario's put and get over a link that returns a source buffer only behind its fragment's receipt, beside a control whose link returns each at delivery.
+//! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, or, in the two cases of the session policy's read-through that stage what a receive call does with its frames, over [`staged::Staged`] around that end, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third. The late-return case runs the scenario's put and get over a link that returns a source buffer only behind its fragment's receipt, beside a control whose link returns each at delivery.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -62,6 +62,7 @@ mod refused_sends;
 mod session_limits;
 mod sessions;
 mod slow_owner;
+mod staged;
 mod upload_share;
 #[cfg(test)]
 test_module! { mod waits; }
@@ -104,6 +105,15 @@ static ONE_SLOT: std::sync::LazyLock<[Slot<'static>; 1]> = std::sync::LazyLock::
         shard: crate::storage::store_tests::shard(),
         endpoints: &[0],
     }]
+});
+
+/// The fixtures' slot and, behind it, the slot of a scene's second endpoint, declared under a shard that no owner of the fixtures announces.
+static TWO_SLOTS: std::sync::LazyLock<[Slot<'static>; 2]> = std::sync::LazyLock::new(|| {
+    let beside = Slot {
+        shard: super::ownership::Shard::new(8).expect("a nonzero shard number"),
+        endpoints: &[1],
+    };
+    [ONE_SLOT[0], beside]
 });
 
 fn slot_zero(_: &[u8; 32], _: u32) -> u32 {
@@ -233,9 +243,9 @@ struct Uploader<'m> {
     net: Rc<RefCell<Net<'m>>>,
 }
 
-/// One driver beside one owner over one link.
-struct Scene<'s, 'm> {
-    driver: Driver<'m, LinkEnd<'m>>,
+/// One driver beside one owner over one link, the driver over the link's end itself unless the scene's [`Carrier`] names another transport `D`.
+struct Scene<'s, 'm, D = LinkEnd<'m>> {
+    driver: Driver<'m, D>,
     /// The uploader of a scene whose sizes name one, which each round turns behind the owner; no later owner of the scene serves it.
     uploader: Option<Uploader<'m>>,
     /// The owner; `None` between a kill and the launch behind it, while no process stands at the owner's address.
@@ -326,9 +336,11 @@ struct Sizes {
     boxes: u32,
     /// The client uses `4.max(asked.put.peer_puts)` source slots when `sources` is `None`.
     sources: Option<u32>,
+    /// The receive ring the driver's link end keeps posted, which the receive pool's reserve holds beside the batch.
+    ring: usize,
 }
 
-/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`FOUR_SLOTS`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, an owner under [`FOUR_SLOTS`], the fixtures' one PUT a peer, and the fixtures' retry intervals, 3,000 microseconds for the fetch and for the upload.
+/// The sizes of every scene that names none: a batch of eight, no request slots of the scene's own, so the client takes the owner's session slot cap, four under [`FOUR_SLOTS`], [`ENTRIES`] entries, the four bootstrap resends [`OPEN_US`] counts on, no uploader, [`LIMITS`] for the driver and for the store's body, [`POLICY`] for the driver's session policy, an owner under [`FOUR_SLOTS`], the fixtures' one PUT a peer, the fixtures' retry intervals, 3,000 microseconds for the fetch and for the upload, and a link end with no receive ring.
 const SIZES: Sizes = Sizes {
     batch: SHAPE.batch,
     request_slots: None,
@@ -344,7 +356,27 @@ const SIZES: Sizes = Sizes {
     retries: None,
     boxes: 16,
     sources: None,
+    ring: 0,
 };
+
+/// What a scene's driver is built over: the scene's link end itself, as one endpoint's transport, or a transport of a case's own around that end.
+trait Carrier {
+    /// The endpoints the driver holds over the transport: the first is the scene's owner's, under the fixtures' slot, and each further one stands under a slot and a shard of its own that no key routes to.
+    const ENDPOINTS: usize = 1;
+    type Over<'m>: Datagrams<'m>;
+    fn over<'m>(self, end: LinkEnd<'m>) -> Self::Over<'m>;
+}
+
+/// The link's end itself.
+struct Direct;
+
+impl Carrier for Direct {
+    type Over<'m> = LinkEnd<'m>;
+
+    fn over<'m>(self, end: LinkEnd<'m>) -> LinkEnd<'m> {
+        end
+    }
+}
 
 /// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, or the fetch boxes of `sizes` where they are more, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner runs under `sizes.owner` as it stands. Its widths size both ends: the storage keeps a fill record and an object slot for each PUT of the owner's cap, a read operation record for each request slot past that cap and two read-response buffers for each of those records, the owner's receive pool holds each PUT's window, and the driver's client takes the owner's session caps, its slot cap as its request slots where `sizes` names none, and a source slot for each PUT its principal runs at once. Under [`FOUR_SLOTS`] the storage keeps six read operation records, one for each request slot past the owner's PUT cap of two, and each other width is the fixtures' own value.
 fn scene_sized(
@@ -376,6 +408,19 @@ fn scene_of(
     sizes: Sizes,
     spares: usize,
     body: impl FnOnce(Scene<'_, '_>),
+) {
+    scene_over(seed, key_function, published, sizes, spares, Direct, body);
+}
+
+/// [`scene_of`] with the driver over what `carrier` makes of the scene's link end, under as many endpoints as the carrier names, each with the fixtures' client under a boot nonce of its own. The receive pool keeps the data buffers of each endpoint's client and reserves the link end's ring of `sizes` beside one batch.
+fn scene_over<C: Carrier>(
+    seed: u64,
+    key_function: KeyFunction,
+    published: &[([u8; 32], usize, &[u8])],
+    sizes: Sizes,
+    spares: usize,
+    carrier: C,
+    body: impl for<'s, 'm> FnOnce(Scene<'s, 'm, C::Over<'m>>),
 ) {
     let _sessions = crate::storage::restart_sessions();
     let mut asked = sizes.owner;
@@ -415,30 +460,38 @@ fn scene_of(
         (receive.unwrap(), arena(2), releases.unwrap())
     });
     let request_slots = sizes.request_slots.unwrap_or(asked.caps.slots);
+    let (endpoints, ring) = (C::ENDPOINTS as u32, sizes.ring as u32);
     let shape = EndpointConfig {
         request_slots,
         peer_requests: request_slots,
-        receive_reserve: sizes.batch,
+        receive_reserve: sizes.batch + ring,
         batch: sizes.batch,
         ..SHAPE
     };
     let sourced = (sizes.sources).unwrap_or(4.max(asked.put.peer_puts));
     let (packets, sourcing) = (
-        test_arena(sizes.batch + sizes.boxes.max(24), 16384),
-        arena(sourced),
+        test_arena(
+            shape.receive_reserve + endpoints * sizes.boxes.max(24),
+            16384,
+        ),
+        arena(endpoints * sourced),
     );
     let mut budget = EngineBudget::new(1 << 24);
-    let endpoint = shape.validate(packets.config(), 0).unwrap();
+    let endpoint = shape.validate(packets.config(), ring).unwrap();
     let receive = PacketPool::new(
         &packets,
         crate::storage::PoolKind::PacketReceive,
         shape.receive_reserve,
     )
     .unwrap();
-    let releases = Releases::new(shape.request_slots, &mut budget).unwrap();
+    let boards: Vec<_> = (0..endpoints)
+        .map(|_| Releases::new(shape.request_slots, &mut budget).unwrap())
+        .collect();
     let routes = super::client_tests::routes();
     let capacity = 64.max(2 * sizes.batch as usize);
-    let (end, owner_end, net) = network(capacity, 8400, seed, [super::link::Faults::default(); 2]);
+    let (mut end, owner_end, net) =
+        network(capacity, 8400, seed, [super::link::Faults::default(); 2]);
+    end.set_ring(sizes.ring);
     let address = owner_end.rejoin();
     // The uploader joins a link of its own, which the owner serves as its second peer.
     let (uploader, owner_ends) = match &upload_memory {
@@ -469,10 +522,12 @@ fn scene_of(
     let memory = DriverMemory {
         receive: &receive,
         endpoint,
-        peers: vec![PeerMemory {
-            releases: &releases,
-            sources: sources(&sourcing, sourced, &mut budget).unwrap(),
-        }],
+        peers: (boards.iter())
+            .map(|releases| PeerMemory {
+                releases,
+                sources: sources(&sourcing, sourced, &mut budget).unwrap(),
+            })
+            .collect(),
         routes: routes.clone(),
     };
     let mut client = ClientConfig {
@@ -489,16 +544,30 @@ fn scene_of(
         (client.fetch.retry_us, client.upload.retry_us) = (fetch, upload);
     }
     let config = DriverConfig {
-        clients: &[client],
+        clients: &vec![client; C::ENDPOINTS],
         entries: sizes.entries,
         limits: sizes.limits,
-        slots: &ONE_SLOT[..],
+        slots: &TWO_SLOTS[..C::ENDPOINTS],
         key_function,
         policy: sizes.policy,
     };
     let keys = &entries()[..1];
-    let driver = Driver::new(config, memory, end, keys, 1, &mut budget, fixed(0xC0))
-        .expect("the driver builds");
+    // The first client's nonce is the one every scene of one endpoint starts from, and each further client's stands eight above the one before it.
+    let mut drawn = 0;
+    let nonce = |nonce: &mut [u8; 16]| {
+        drawn += 8;
+        fixed(0xB8 + drawn)(nonce)
+    };
+    let driver = Driver::new(
+        config,
+        memory,
+        carrier.over(end),
+        keys,
+        1,
+        &mut budget,
+        nonce,
+    )
+    .expect("the driver builds");
     // Each device takes its storage's tenure as it is built, so the spares are built in launch order.
     let mut spares: Vec<_> = (later.iter())
         .map(|(storage, buffers)| (storage, controls.scope(buffers).device(storage)))
@@ -827,7 +896,7 @@ pub(crate) fn linked_under(
     });
 }
 
-impl<'m> Scene<'_, 'm> {
+impl<'m, D: Datagrams<'m>> Scene<'_, 'm, D> {
     /// The time of the next round.
     fn now(&self) -> u64 {
         self.turn * ROUND_US
@@ -1052,7 +1121,7 @@ impl<'m> Scene<'_, 'm> {
     }
 
     /// Counts the allocations of `call` on the driver toward the scene's total.
-    fn counted<R>(&mut self, call: impl FnOnce(&mut Driver<'m, LinkEnd<'m>>) -> R) -> R {
+    fn counted<R>(&mut self, call: impl FnOnce(&mut Driver<'m, D>) -> R) -> R {
         let before = crate::instrument::allocations();
         let result = call(&mut self.driver);
         self.allocated += crate::instrument::allocations() - before;
@@ -5054,7 +5123,10 @@ fn of_twenty_puts_that_waited_for_runs_a_pass_grants_the_twelve_the_journal_has_
 }
 
 /// Adds to `seen` the header of each frame that stands on the link toward the driver, and fails where a datagram there has no header that parses, so a note that is missing means that no frame stood there. What the owner sends in a round is in flight toward the driver until the next round's turn, so a call behind each round notes every frame the owner sent, and a frame that stands on the link for several rounds is noted once a round.
-fn sent_by_the_owner(scene: &Scene<'_, '_>, seen: &mut Vec<super::frame::Header>) {
+fn sent_by_the_owner<'m, D: Datagrams<'m>>(
+    scene: &Scene<'_, 'm, D>,
+    seen: &mut Vec<super::frame::Header>,
+) {
     scene.net.borrow_mut().retain(0, |bytes| {
         let header = Message::decode(0, 0, 0, bytes).header;
         seen.push(

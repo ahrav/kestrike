@@ -63,6 +63,10 @@ pub(super) struct Peer {
     pub(super) activated: bool,
     /// Whether this turn's poll withheld the endpoint's session: the shard route stopped admitting the session's tenure.
     pub(super) withheld: bool,
+    /// Whether this turn's poll accepted a datagram of the endpoint's.
+    heard: bool,
+    /// THE READ-THROUGH: the turns that kept the passed time from the endpoint's policy since its silence deadline came due. A last hand-off that finds no silence deadline due at a record that reads up sets it to zero, so one silence is granted the bound once.
+    deferred: u32,
     asking: Asking,
     /// Whether an INVALIDATE that this turn's offers made to the endpoint was not taken while the endpoint's session stood: the transport refused or failed it, or its frame failed to encode or tag. The turn offers the endpoint's engine no further INVALIDATE behind it; each turn's poll clears it.
     pub(super) send_refused: bool,
@@ -88,15 +92,18 @@ pub(super) struct Router {
     routes: Arc<ShardRoutes>,
     /// THE ROWS' WORD, as the module's list states it: true from the build, set at each place that list names, and cleared by its take alone.
     rows_changed: bool,
+    /// THE READ-THROUGH's bound: the most turns that keep the passed time from one endpoint's policy inside one due silence.
+    read_through: u32,
 }
 
 impl Router {
-    /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order and whose clients share `routes`.
+    /// The router of `slots`, which the driver's build checked, over endpoints whose policy bounds are `bounds` in endpoint order and whose clients share `routes`, with `read_through` as the bound of THE READ-THROUGH.
     pub(super) fn new(
         slots: &[Slot<'_>],
         bounds: Vec<Bounds>,
         asking: Vec<Asking>,
         routes: Arc<ShardRoutes>,
+        read_through: u32,
     ) -> Self {
         let mut peers: Box<[Peer]> = (bounds.into_iter().zip(asking))
             .map(|(bounds, asking)| Peer {
@@ -111,6 +118,8 @@ impl Router {
                 other_version: None,
                 activated: false,
                 withheld: false,
+                heard: false,
+                deferred: 0,
                 asking,
                 send_refused: false,
             })
@@ -133,6 +142,7 @@ impl Router {
             peers,
             routes,
             rows_changed: true,
+            read_through,
         }
     }
 
@@ -183,10 +193,11 @@ impl Router {
         &mut self.peers[endpoint]
     }
 
-    /// Adds the datagrams a poll of `endpoint`'s client accepted to the endpoint's count.
+    /// Adds the datagrams a poll of `endpoint`'s client accepted to the endpoint's count, and keeps for the turn's last hand-off whether it accepted one.
     pub(super) fn heard(&mut self, endpoint: usize, accepted: u32, other: Option<OtherVersion>) {
         let peer = &mut self.peers[endpoint];
         peer.accepted += u64::from(accepted);
+        peer.heard = accepted > 0;
         if other.is_some() || accepted > 0 {
             peer.other_version = other;
         }
@@ -364,6 +375,24 @@ impl Router {
             self.recover(clients, endpoint, now_us);
         }
         action == Some(Action::Open)
+    }
+
+    /// The turn's last hand-off to `endpoint`: gives its policy the passed time at `now_us` through [`signal`](Self::signal), or, by THE READ-THROUGH, keeps it back for this turn. It is kept back where the endpoint's record reads up with its silence deadline due, this turn's poll of the endpoint accepted no datagram, `drew` says that the hub's one receive of this turn drew a frame from the transport, and fewer turns than the bound kept it back since that deadline came due. Nothing else is kept back: a record that reads down or holds an opening is given the time in every turn. Returns whether the decision opened a session, which no turn that keeps the time back does.
+    pub(super) fn tick<'m, D: Datagrams<'m>>(
+        &mut self,
+        clients: &mut [Client<'m, D>],
+        endpoint: usize,
+        drew: bool,
+        now_us: u64,
+    ) -> bool {
+        let peer = &mut self.peers[endpoint];
+        if !peer.record.silence_due(now_us) {
+            peer.deferred = 0;
+        } else if drew && !peer.heard && peer.deferred < self.read_through {
+            peer.deferred += 1;
+            return false;
+        }
+        self.signal(clients, endpoint, Signal::Tick, now_us)
     }
 
     /// STANDBY RECOVERY begins behind the leaving of `endpoint`, whose record left up under no fault at `now_us`, where that leaving qualifies, as [`qualifies`](Self::qualifies) states. The slot then recovers: each other endpoint that reads up, none of which holds the route, is shown an unrouted refusal, the policy's decision alone, which returns no action and begins nothing of its own, and each other endpoint's record is hastened. The body runs at such a leaving alone, so it stands out of line, cold and never inlined: [`signal`](Self::signal) runs for every endpoint in every turn and holds none of this code.
