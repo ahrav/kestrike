@@ -889,7 +889,8 @@ fn sized(base: &std::path::Path, length: usize) -> std::ffi::OsString {
 
 /// The scratch check judges the parent's owner and each entry on the way for the user it is given. Read
 /// for the user who made them, a private directory and a link to it in a sticky directory that others
-/// can write both pass. Read for another user to whom the maker's id is the unmapped overflow id, the
+/// can write both pass on Linux, where the two directories read one mount id; elsewhere the walk reads
+/// none and refuses the private one. Read for another user to whom the maker's id is the unmapped overflow id, the
 /// directory is refused as another user's, the link is refused first, by its own path, and a
 /// directory below is refused for the directory on the way. Read for another user with no unmapped
 /// id, the first directory below the trusted one is refused.
@@ -922,9 +923,18 @@ fn the_scratch_check_judges_the_parent_and_each_link_for_the_user_it_is_given() 
         root: Root::Overflow,
     };
     for path in [&private, &link, &below] {
+        let passed = if cfg!(target_os = "linux") {
+            Ok(path.clone())
+        } else {
+            Err(Unusable::Exposed {
+                parent: path.clone(),
+                at: private.clone(),
+                exposure: Exposure::Crossed,
+            })
+        };
         assert_eq!(
             judged(trusted, path.as_os_str(), me, Mapping::Whole, mounts),
-            Ok(path.clone())
+            passed
         );
     }
     for (path, exposure) in [(&private, Exposure::Owned(me)), (&link, Exposure::Linked)] {

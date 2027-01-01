@@ -15,6 +15,7 @@ use super::push::{
     Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
     spawn_with_input, which,
 };
+use crate::paths::tests::{mount_of, other_mount};
 
 const PATHSPEC_MODES: [&str; 4] = [
     "GIT_LITERAL_PATHSPECS",
@@ -452,8 +453,14 @@ fn host_tmp_takes_a_worktree() -> Result<(), String> {
 /// path. A link is taken only where its own text, read from the resolved directory that holds the
 /// link, is that resolved path, so no second link stands on the way; every other linked `tmp` is an
 /// `Err`, which the case prints as a skip. A directory on the way passes with a group or other write
-/// bit where it has the sticky bit, as the tool passes it.
+/// bit where it has the sticky bit, as the tool passes it, and a directory looked up in such a one
+/// passes only where the kernel reports one mount id for the two.
 fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
+    takes_a_worktree_by(tmp, mount_of)
+}
+
+/// `takes_a_worktree_by` is [`takes_a_worktree`] with `mount` as the mount reader.
+fn takes_a_worktree_by(tmp: &Path, mount: impl Fn(&Path) -> Option<u64>) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
 
     // SAFETY: `getuid` takes no argument and touches no memory.
@@ -480,6 +487,7 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
     }
     let mut route: Vec<&Path> = resolved.ancestors().collect();
     route.reverse();
+    let mut sticky: Option<&Path> = None;
     for at in &route {
         let found =
             fs::symlink_metadata(at).map_err(|error| format!("{}: {error}", at.display()))?;
@@ -491,6 +499,13 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
                 at.display()
             ));
         }
+        if sticky.is_some_and(|above| other_mount(mount(above), mount(at))) {
+            return Err(format!(
+                "{} is not shown to stand on the mount of the sticky directory above it",
+                at.display()
+            ));
+        }
+        sticky = (found.mode() & 0o022 != 0).then_some(at);
     }
     let probe = resolved.join(format!("kestrike-probe-{}", std::process::id()));
     DirBuilder::new()
@@ -546,6 +561,40 @@ fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
             link.display()
         );
         assert!(further(takes_a_worktree(link)), "{}", link.display());
+    }
+}
+
+/// The premise refuses a directory that the tool refuses for its mount: one in a sticky directory
+/// that others can write, where the two read two mount ids or the kernel reports none for one of them.
+/// The ids are planted and no mount is made. A premise that judges owner and mode alone takes it.
+#[test]
+fn a_tmp_on_another_mount_below_a_sticky_directory_takes_no_worktree() {
+    let fx = Fixture::checking();
+    let real = fs::canonicalize(&fx.tmp).expect("the scratch directory resolves");
+    if let Err(reason) = takes_a_worktree(&real) {
+        eprintln!("skipped: the fixture's scratch directory is not taken: {reason}");
+        return;
+    }
+    let (sticky, level) = (real.join("sticky"), real.join("sticky/level"));
+    directory(&level, 0o700);
+    fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let refused = Err(format!(
+        "{} is not shown to stand on the mount of the sticky directory above it",
+        level.display()
+    ));
+    for (above, below) in [
+        (Some(7), Some(8)),
+        (None, Some(7)),
+        (Some(7), None),
+        (None, None),
+    ] {
+        let planted = |at: &Path| match at {
+            at if at == sticky => above,
+            at if at == level => below,
+            _ => Some(1),
+        };
+        let taken = takes_a_worktree_by(&level, planted);
+        assert_eq!(taken, refused, "{above:?} {below:?}");
     }
 }
 

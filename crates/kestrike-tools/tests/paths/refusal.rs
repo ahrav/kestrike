@@ -24,7 +24,8 @@ fn set_mode(path: &Path, mode: u32) {
 /// parent by the sentence that names both, ahead of any `mkdir`: the private directory stays empty
 /// and keeps the modification time the row gave it, which an entry made and removed there would
 /// move. Where the open directory is sticky, the lineage check passes the private directory
-/// inside it. The case makes its directories under the scratch root, whose lineage the check
+/// inside it on Linux, where the two read one mount id, and refuses it elsewhere, where the helper
+/// reads none. The case makes its directories under the scratch root, whose lineage the check
 /// passes, so the open directory is the first member from the root that it refuses. It makes them
 /// by the helper's `private_dir`, which sets the mode behind the `mkdir`, so a umask that clears
 /// an owner bit does not fail the making of the inner directory ahead of the refusal. The case
@@ -76,7 +77,11 @@ fn a_parent_below_a_directory_that_group_or_others_can_write_is_refused_before_m
     set_mode(&open, 0o1777);
     let passed = std::panic::catch_unwind(|| Scratch::within(&inner, "paths-refusal-inner"));
     set_mode(&open, 0o700);
-    assert!(passed.is_ok(), "1777: the lineage check passes {inner:?}");
+    assert_eq!(
+        passed.is_ok(),
+        cfg!(target_os = "linux"),
+        "1777: the lineage check passes {inner:?} where it reads one mount id for the two"
+    );
     drop(passed);
     drop(listing);
     let root = scratch.0.clone();

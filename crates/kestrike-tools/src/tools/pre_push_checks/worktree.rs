@@ -30,7 +30,11 @@
 //! up only `..` is exempt from the mode test: `..` resolves to the directory's parent, and moving the
 //! directory takes write access to that parent, which is judged. [`make_tree`] reads those statuses
 //! again before each directory it makes. A sticky directory passes, since only an entry's owner, the
-//! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can make a link in
+//! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can also make an
+//! entry there, and a mount shows the walk its own root in place of the entry it covers, which another
+//! user can own. So [`scratch`] refuses a directory looked up in a sticky directory that its group or
+//! every user can write unless the kernel reports one mount id for the two, by [`other_mount`]; where it
+//! reports none, as off Linux, such a directory is refused. Any user can make a link in
 //! such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes through
 //! a link that a user other than the real user and root owns in a directory its group or every user can
 //! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
@@ -1702,6 +1706,9 @@ pub(super) enum Exposure {
     Linked,
     /// A directory on the way that [`barred`] holds for.
     Planted,
+    /// A directory looked up in a sticky directory that its group or every user can write, where
+    /// [`other_mount`] holds for the two.
+    Crossed,
     /// The kernel may resolve a procfs link along the path to a target that differs from the path in
     /// the link text.
     Procfs,
@@ -1840,6 +1847,13 @@ pub(super) fn exposed(owner: u32, mode: u32, user: u32, mapping: Mapping) -> Opt
 /// scratch parent and of each directory above it.
 pub(super) fn writable(mode: u32) -> bool {
     mode & SHARED != 0 && mode & STICKY == 0
+}
+
+/// `other_mount` holds unless `above` and `level`, the mount ids read for a directory and for a
+/// directory looked up in it, are one id. `None` is an id that the kernel did not report, which shows
+/// no common mount.
+fn other_mount(above: Option<u64>, level: Option<u64>) -> bool {
+    above.is_none() || above != level
 }
 
 /// `owner` identifies the link's owner; `holder` is the parent directory's mode.
@@ -2345,9 +2359,10 @@ pub(super) enum Walk {
     },
     /// The path names no directory, for the entry and the [`Gap`] given.
     Missing(PathBuf, Gap),
-    /// The first link that [`planted`] holds for, the first directory that [`barred`] holds for, or
-    /// the first directory in which the walk looks up a name other than `..` while [`writable`]
-    /// holds for its mode.
+    /// The first link that [`planted`] holds for, the first directory that [`barred`] holds for, the
+    /// first directory in which the walk looks up a name other than `..` while [`writable`] holds for
+    /// its mode, or the first directory looked up in a sticky directory that others can write while
+    /// [`other_mount`] holds for the two.
     Foreign(PathBuf, Exposure),
 }
 
@@ -2596,9 +2611,11 @@ pub(super) fn walked<E: Entries>(
 /// `/..` stays `/`.
 /// `finish_walk` judges each link with [`planted`] and each directory, `/` and the last one included,
 /// with [`barred`]. Before it looks up a name other than `..` in a directory, it judges that
-/// directory's mode with [`writable`]. It tests each link's two filesystems with [`linked`].
+/// directory's mode with [`writable`]. A directory it reaches by such a name in a directory with a group
+/// or other write bit must stand on that directory's mount, by [`other_mount`].
+/// It tests each link's two filesystems with [`linked`].
 /// A status that a fresh `..` reads counts for the held directory above: its group and other write
-/// bits join the mode that [`planted`] and [`barred`] read for that directory, and its
+/// bits join the mode that [`planted`], [`barred`] and the mount compare read for that directory, and its
 /// [`writable`] result refuses the next lookup of a name other than `..` there and the
 /// directory where the path ends there.
 /// `finish_walk` calls `crossing` each time an entry it opened stands on a mount it has not read yet,
@@ -2919,6 +2936,10 @@ impl<E: Entries> Walker<'_, E> {
                         };
                         return Err(Ok(Walk::Foreign(at, exposure)));
                     }
+                    let (above, level) = (self.holds[here].mount, self.holds[entry].mount);
+                    if judged && holder & SHARED != 0 && other_mount(above, level) {
+                        return Err(Ok(Walk::Foreign(at, Exposure::Crossed)));
+                    }
                     chain.push(entry);
                 }
                 Kind::Other => return Err(Ok(Walk::Missing(at, Gap::Other))),
@@ -3069,6 +3090,11 @@ impl Unusable {
                 exposure,
             } => {
                 let (parent, entry) = (shown(parent), shown(at));
+                // The directory that others can write: the one above a crossing, the entry elsewhere.
+                let open = match exposure {
+                    Exposure::Crossed => at.parent().unwrap_or(at),
+                    _ => at,
+                };
                 let named = match exposure {
                     Exposure::Linked => format!(
                         "the scratch directory {parent} is reached through the link {entry}, which \
@@ -3097,6 +3123,7 @@ impl Unusable {
                     ),
                     Exposure::Owned(_)
                     | Exposure::Writable
+                    | Exposure::Crossed
                     | Exposure::Mapped
                     | Exposure::Unlisted
                     | Exposure::Served { .. }
@@ -3145,6 +3172,12 @@ impl Unusable {
                                 "is writable by its group or by other users and has no sticky bit"
                                     .to_owned()
                             }
+                            Exposure::Crossed => format!(
+                                "is not shown to stand on the mount of {}, the sticky directory \
+                                 above it that its group or other users can write, where a mount \
+                                 can cover an entry of another user",
+                                shown(open)
+                            ),
                             Exposure::Linked
                             | Exposure::Procfs
                             | Exposure::Unprobed
@@ -3171,13 +3204,13 @@ impl Unusable {
                          host or a user namespace whose root directory you or the initial \
                          namespace's root owns"
                     ),
-                    Exposure::Writable if at == Path::new("/") => format!(
+                    Exposure::Writable | Exposure::Crossed if open == Path::new("/") => format!(
                         "every path passes through /, so clear its group and other write bits, \
                          or {act} from a host or a user namespace where only its owner can write /"
                     ),
-                    Exposure::Planted => format!(
-                        "set TMPDIR to a directory outside {entry} that you own and only you can \
-                         write"
+                    Exposure::Planted | Exposure::Crossed => format!(
+                        "set TMPDIR to a directory outside {} that you own and only you can write",
+                        shown(open)
                     ),
                     Exposure::Procfs | Exposure::Unprobed => {
                         "set TMPDIR to the directory's own path".to_owned()

@@ -6706,14 +6706,24 @@ Unless a mount refusal or a recorded signal takes precedence, a path that needs
 more entries ends the push with exit 1 and
 `pre-push-checks: ENTRY: the scratch path leads through more than 256 entries, the most one walk holds; set TMPDIR to a directory on a shorter path`,
 where `ENTRY` is the first entry past the bound. Off Linux the tool holds
-pathname observations under the same cap and runs neither mount test below. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
+pathname observations under the same cap, runs neither mount test below and
+reads no mount id. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
 more, 4096 on Linux, ends the push before any status is read, with exit 1
 and `pre-push-checks: PATH: File name too long (os error 36)`. It also refuses a directory there whose path passes
 through a link whose reported owner it classifies as foreign, in a directory
 its group or every user can write, a sticky one included, since a user who
 owns such a link can replace it. A link with such an owner is trusted where
 the directory that
-holds it gives its group and other users no write access. A directory above
+holds it gives its group and other users no write access. The tool also
+refuses, with exit 2, a directory that the path looks up in a sticky
+directory its group or every user can write, unless `statx` reports one
+mount id for the two. Another user can make an entry in such a directory,
+and a mount over the entry shows the walk the mount's root in its place. So
+a directory there is refused where the two ids differ and where one of them
+is not reported, as on a kernel before 5.8 and off Linux. A `..` is no such
+lookup, and in a directory that only its owner can write no id is compared.
+The sentence names the sticky directory and the directory below it, and the
+remedy is a `TMPDIR` outside the sticky one. A directory above
 the scratch directory whose reported owner the tool classifies as foreign is
 refused whatever the mode
 of the directory that holds it, since its owner can rename what stands below
@@ -6805,7 +6815,9 @@ ID-mapped test holds on every kernel that has such mounts. Where `statx`
 reports no mount id for an entry, as on a kernel before 5.8 and where the
 kernel or a sandbox's filter answers the call with `ENOSYS`, the walk makes
 neither mount test for that entry, the ID-mapped one or the FUSE one below,
-and goes on by the reported owner: a missing mount id is no evidence that
+and goes on by the reported owner, but for a directory in a sticky directory
+that others can write, which it refuses as stated above: a missing mount id
+is no evidence that
 the entry stands on no FUSE mount. Two
 mounts stay outside the test: an overlay whose lower layers are ID-mapped
 shows translated owners and its own line carries no such option, and a

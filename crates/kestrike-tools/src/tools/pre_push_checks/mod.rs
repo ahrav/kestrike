@@ -5,7 +5,9 @@
 //! reads standard input it refuses a scratch directory, `TMPDIR` or `/tmp`, that a user other than its
 //! real user and root owns, or where the group or other users can write it or a directory its path is
 //! reached through while that directory has no sticky bit, or whose path passes through a link that such a
-//! user owns in a directory its group or other users can write. It then reads
+//! user owns in a directory its group or other users can write, or reaches a directory in a sticky
+//! directory that its group or other users can write where the kernel does not report one mount for the
+//! two. It then reads
 //! standard input whole, decodes it as UTF-8 with each other byte kept as a surrogate, and splits it into
 //! lines, and refuses the input before any Git read where a line's local or remote field is no full
 //! object id. [`Plan`] decides each line's checks, scans, guarded records and sent commits; the tool then
@@ -55,7 +57,8 @@
 //! for Git that cannot start for the worktree's removal by the line `pre-push: could not remove worktree
 //! <tree>: git: <error>`; a guarded chaos record that is missing or not JSON is a failure listed at the
 //! end with the failed checks. 2 is every other refusal before the checks, named by a `pre-push: ` line:
-//! a scratch directory that another user can reach by ownership, a write bit or a link, a malformed ref
+//! a scratch directory that another user can reach by ownership, a write bit, a link or a mount below a
+//! sticky directory, a malformed ref
 //! line, a ref line whose sent commits no bound limits or that takes the push past that count, a
 //! Git read that exits nonzero (subject to the presence-test, `git cat-file blob` and `git merge-base`
 //! rules below, and to the rule above for `git remote get-url origin`), Git output

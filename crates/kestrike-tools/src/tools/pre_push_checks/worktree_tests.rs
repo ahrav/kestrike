@@ -529,6 +529,17 @@ pub(crate) fn reached(directory: &std::path::Path) -> Walk {
     }
 }
 
+/// `beneath_sticky` is the walk's answer for a path through `level`, a directory on the mount of the
+/// sticky directory above it that others can write: `walk` on Linux, and the refusal of `level`
+/// elsewhere, where the walk reads no mount id.
+pub(crate) fn beneath_sticky(level: &std::path::Path, walk: Walk) -> Walk {
+    if cfg!(target_os = "linux") {
+        walk
+    } else {
+        Walk::Foreign(level.to_path_buf(), Exposure::Crossed)
+    }
+}
+
 pub(crate) fn mount_line(id: u64, options: &str) -> String {
     format!("{id} 1 0:1 / / {options} shared:1 - none none rw,idmapped\n")
 }
@@ -1350,7 +1361,10 @@ fn a_directory_on_the_way_is_refused_for_an_owner_that_is_neither_the_user_nor_r
             "shared/made/parent",
             me,
             Mapping::Whole,
-            reached(&layout.join("shared/made/parent")),
+            beneath_sticky(
+                &layout.join("shared/made"),
+                reached(&layout.join("shared/made/parent")),
+            ),
         ),
         (
             "an absent name on the way",
@@ -2795,11 +2809,15 @@ fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_i
     let mounts = Some(mounts.as_bytes());
     let walk = |path: &str| foreign_entry(Some(&scratch.0), &at(path), me, Mapping::Whole, mounts);
     let open = |path: &str| Ok(Walk::Foreign(at(path), Exposure::Writable));
+    let by = |level: &str, walk: Walk| Ok(beneath_sticky(&at(level), walk));
     assert_eq!(walk("open"), Ok(reached(&at("open"))));
     assert_eq!(walk("open/leaf"), open("open"));
     assert_eq!(walk("open/absent"), open("open"));
     assert_eq!(walk("open/.."), Ok(reached(&scratch.0)));
-    assert_eq!(walk("sticky/leaf"), Ok(reached(&at("sticky/leaf"))));
+    assert_eq!(
+        walk("sticky/leaf"),
+        by("sticky/leaf", reached(&at("sticky/leaf")))
+    );
     assert_eq!(
         walk("absent/../open/leaf"),
         Ok(Walk::Missing(at("absent"), Gap::Absent))
@@ -2820,15 +2838,67 @@ fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_i
     assert_eq!(walk("open/leaf/deep"), open("open"));
     assert_eq!(walk("via/deep"), open("open"));
     assert_eq!(walk("via"), open("open"));
+    let last = || Walk::Foreign(at("sticky/leaf/open"), Exposure::Writable);
     assert_eq!(
         walk("sticky/leaf/open"),
-        Ok(reached(&at("sticky/leaf/open")))
+        by("sticky/leaf", reached(&at("sticky/leaf/open")))
     );
-    assert_eq!(walk("sticky/leaf/open/last"), open("sticky/leaf/open"));
+    assert_eq!(walk("sticky/leaf/open/last"), by("sticky/leaf", last()));
     std::fs::set_permissions(at("open"), std::fs::Permissions::from_mode(0o1777))
         .expect("the mode is set");
-    assert_eq!(walk("via/deep"), Ok(reached(&at("open/leaf/deep"))));
-    assert_eq!(walk("via/deep/far/last"), open("sticky/leaf/open"));
+    assert_eq!(
+        walk("via/deep"),
+        by("open/leaf", reached(&at("open/leaf/deep")))
+    );
+    assert_eq!(walk("via/deep/far/last"), by("open/leaf", last()));
+}
+
+/// A private directory looked up in a sticky directory that its group or others can write is refused
+/// where the two read two mount ids, and where the kernel reports none for either or for both. The ids
+/// are planted, each listed as an ordinary mount, and no mount is made. A walk that judges each level's
+/// own mount and compares no two reaches the directory in each row, and one that compares only where
+/// both ids are read reaches it in the rows with `None`.
+#[test]
+fn a_directory_on_another_mount_below_a_sticky_directory_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = crate::paths::tests::Scratch::new("crossing");
+    let sticky = scratch.0.join("sticky");
+    let leaf = sticky.join("leaf");
+    std::fs::create_dir_all(&leaf).expect("the directories are made");
+    for (path, mode) in [(&leaf, 0o700), (&sticky, 0o1777)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    let listed = [1, 7, 8].map(|id| mount_line(id, "rw")).concat();
+    for (above, level) in [
+        (Some(7), Some(8)),
+        (None, Some(7)),
+        (Some(7), None),
+        (None, None),
+    ] {
+        let entries = Stubbed {
+            mount: &|held| {
+                Some(Ok(match held {
+                    held if holds(held, &sticky) => above,
+                    held if holds(held, &leaf) => level,
+                    _ => Some(1),
+                }))
+            },
+            probe: &|_| None,
+            owner: &|found| found.owner,
+        };
+        let walk = walked(
+            Some(&scratch.0),
+            &leaf,
+            crate::ownership::real_uid(),
+            Mapping::Whole,
+            &entries,
+            || Some(listed.clone().into_bytes()),
+        );
+        let refused = Ok(Walk::Foreign(leaf.clone(), Exposure::Crossed));
+        assert_eq!(walk, refused, "{above:?} {level:?}");
+    }
 }
 
 #[test]
@@ -2992,6 +3062,38 @@ fn each_refusal_s_line_names_the_directory_and_the_entry_it_is_refused_for() {
         )
     );
     let private = "set TMPDIR to a private directory, one that you own and only you can write";
+    let crossed = |open: &str| {
+        format!(
+            "is not shown to stand on the mount of {open}, the sticky directory above it that its \
+             group or other users can write, where a mount can cover an entry of another user"
+        )
+    };
+    for (at, named, remedy) in [
+        (
+            "/tmp/build",
+            format!("is reached through /tmp/build, which {}", crossed("/tmp")),
+            "set TMPDIR to a directory outside /tmp that you own and only you can write",
+        ),
+        (
+            "/tmp/build/tmp",
+            crossed("/tmp/build"),
+            "set TMPDIR to a directory outside /tmp/build that you own and only you can write",
+        ),
+        (
+            "/tmp",
+            format!("is reached through /tmp, which {}", crossed("/")),
+            "every path passes through /, so clear its group and other write bits, or push from a \
+             host or a user namespace where only its owner can write /",
+        ),
+    ] {
+        assert_eq!(
+            line(exposed(at, Exposure::Crossed)),
+            (
+                format!("pre-push: the scratch directory /tmp/build/tmp {named}; {remedy}"),
+                2
+            )
+        );
+    }
     let owned = |id: u32| {
         format!(
             "reads as owned by the user id {id}, which is neither your id nor one the tool takes \

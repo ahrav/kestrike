@@ -49,7 +49,7 @@ mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
 use scratch::{
-    exposed, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
+    exposed, exposed_by, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
 };
 
 impl Scratch {
@@ -111,10 +111,9 @@ impl Scratch {
             io::Error::new(error.kind(), format!("{}: {error}", parent.display()))
         })?;
         let uid = real_uid();
-        if let Some(member) = exposed(&resolved, uid, root_id()) {
+        if let Some((member, clause)) = exposed(&resolved, uid, root_id()) {
             let said = format!(
-                "{} lies in {}, which another account owns or which group or others can write \
-                 without the sticky bit",
+                "{} lies in {}, {clause}",
                 resolved.display(),
                 member.display()
             );
@@ -1327,7 +1326,44 @@ fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
     fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).expect("the mode is set");
     let first = std::panic::catch_unwind(|| exposed(&open.join("absent/inner"), uid, root));
     fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).expect("set to 0700");
+    let first = first.map(|found| found.map(|(member, _)| member));
     assert_eq!(first.ok(), Some(Some(open)));
+}
+
+/// The walk refuses a private directory directly below a sticky directory that its group or others
+/// can write where the two read two mount ids, and where the kernel reports none for either or for
+/// both, and it names the lower one. The ids are planted, each other member of the lineage reads
+/// one id, and no mount is made. A walk that judges owner and mode alone passes each row, and one
+/// that compares only where both ids are read passes the rows with `None`.
+#[test]
+fn a_member_on_another_mount_below_a_sticky_directory_is_refused() {
+    let scratch = Scratch::new("paths-crossing");
+    let sticky = scratch.0.join("sticky");
+    let inner = sticky.join("inner");
+    private(&sticky);
+    private(&inner);
+    let clause = "which is not shown to stand on the mount of the sticky directory above it that \
+                  group or others can write, so no directory in it is taken";
+    for mode in [0o1777, 0o1770, 0o1702] {
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        for (above, level) in [
+            (Some(7), Some(8)),
+            (None, Some(7)),
+            (Some(7), None),
+            (None, None),
+        ] {
+            let planted = |at: &Path| match at {
+                at if at == sticky => above,
+                at if at == inner => level,
+                _ => Some(1),
+            };
+            assert_eq!(
+                exposed_by(&inner, real_uid(), root_id(), planted),
+                Some((inner.clone(), clause)),
+                "{mode:o} {above:?} {level:?}"
+            );
+        }
+    }
 }
 
 /// The walk reads a lineage from the root down, so it refuses a relative parent before any read,
@@ -1817,7 +1853,7 @@ fn the_walk_names_a_member_that_another_account_owns() {
     }
     let other = stranger();
     let member = exposed(&scratch.0, other, other);
-    let member = member.expect("the walk names a member for a user that owns none");
+    let (member, _) = member.expect("the walk names a member for a user that owns none");
     assert!(scratch.0.starts_with(&member), "{}", member.display());
     let owner = fs::symlink_metadata(&member).map(|status| status.uid());
     let owner = owner.expect("the member reads");
@@ -1826,8 +1862,8 @@ fn the_walk_names_a_member_that_another_account_owns() {
     private(&leaf);
     let above = exposed(&leaf, other, other);
     assert_eq!(
-        above.as_deref(),
-        Some(member.as_path()),
+        above.as_ref().map(|(member, _)| member),
+        Some(&member),
         "the walk on the leaf"
     );
 }
