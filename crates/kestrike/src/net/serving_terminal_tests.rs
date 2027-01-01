@@ -365,7 +365,9 @@ fn a_guard_dropped_beside_a_park_leaves_sigint_and_sighup_ignored() {
     });
 }
 
-/// Waits for `reached`, for at most [`PROMPT`], and fails with `what` where it does not come.
+/// Polls `reached` five milliseconds apart until it holds, and fails with `what` at a poll that finds it unmet at
+/// or behind [`PROMPT`] from the call's start. A poll that finds it met returns, also where the sleep ahead of that
+/// poll passed the bound.
 fn until(reached: impl Fn() -> bool, what: &str) {
     let began = Instant::now();
     while !reached() {

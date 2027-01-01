@@ -12,10 +12,11 @@
 //! action as it stood, and the call goes on. The rule starts at a change and
 //! not at the containment's notice, which a runtime tells its callers ahead
 //! of this call, and it says nothing of a containment that asks no
-//! supervisor. Nothing sets the three back: they stay ignored behind an
-//! acknowledgement, where the release goes on and the process holds what its
-//! start acquired less what the release gave back, and behind a lost channel,
-//! where the thread parks.
+//! supervisor. The library sets none of the three back: each change that
+//! the host made stands until the program changes that signal's action,
+//! behind an acknowledgement, where the release goes on and the process
+//! holds what its start acquired less what the release gave back, and
+//! behind a lost channel, where the thread parks.
 //!
 //! The channel carries frames of at most [`FRAME`] bytes, each ended by one
 //! `\n`; an acknowledgement matches when the bytes before it are exactly

@@ -31,11 +31,11 @@ holds in their place.
   its own admission: it reads the mappings under their lock ahead of its
   guard, its first count and every stage (`admitted_on` of
   `crates/kestrike/src/native/hosted.rs`). Where that read refuses, as on a
-  host whose mappings' file does not stand, the program tries one line on
-  its error stream and ends at status 1 with no new end record, whatever
-  the boxes read, before the change and behind it. Behind a passed
-  admission the share of the lock, the install of the stop signals and the
-  record's publication can each still fail.
+  host whose mappings' file does not stand, the program tries to report
+  the refusal on its error stream and ends at status 1 with no new end
+  record, whatever the boxes read, before the change and behind it.
+  Behind a passed admission the share of the lock, the install of the
+  stop signals and the record's publication can each still fail.
 - "`KESTRIKE_START_CONFIG_MAPPINGS` (109) on a host with no bound device",
   and in the reason "On a host with no bound device a record with this one
   fault read 109". The record read 109 there under three conditions that

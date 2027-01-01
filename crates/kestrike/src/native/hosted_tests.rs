@@ -3152,7 +3152,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         "leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a",
         "to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds",
         "largest power of two that is at most half the pool's count: 512 below 2,048",
-        "takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is",
+        "takes a `--reserve` of 1032 under `--batch 8`. A smaller reserve of one\nbuffer or more is",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }

@@ -783,8 +783,9 @@ pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
 
 /// Asks for SIGINT, SIGHUP and SIGQUIT to be ignored for the process, ahead of a park or of a controller supervisor's
 /// exchange, and sets [`PARKED`]. It reads no result of the three `signal` calls: a change the host turns down leaves
-/// that signal's action as it stood, the latch reads `true` all the same, and the caller goes on. SIGINT and SIGHUP stay
-/// as the call left them, since each caller of [`signals_ignored`] leaves their actions alone behind it. The call
+/// that signal's action as it stood, the latch reads `true` all the same, and the caller goes on. The serving guard's
+/// install and its drop change neither SIGINT's action nor SIGHUP's while the latch reads `true`. This function, which
+/// reads the latch as well, asks for all three again at each call, also where the latch reads `true`. The call
 /// allocates nothing: it takes the lock of [`PARKED`], a static's, makes three `signal` calls and returns the lock, so a
 /// caller that takes a lock of its own behind the call holds neither under the other.
 pub(crate) fn ignore_terminal_signals() {

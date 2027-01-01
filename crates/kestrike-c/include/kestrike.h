@@ -1058,9 +1058,10 @@ uint32_t kestrike_version(void);
  * line behind the first,
  * `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends
  * this custody, and none of them proves the device contained`. Ahead of the
- * attempt, and where the attempt is skipped, the thread sets the action of
- * SIGINT, SIGHUP and SIGQUIT to ignore for the whole process, over an
- * action the program set, so none of the three ends the parked process.
+ * attempt, and where the attempt is skipped, the thread asks for the action
+ * of SIGINT, SIGHUP and SIGQUIT to be set to ignore for the whole process,
+ * over an action the program set. It reads no answer to the three changes:
+ * one that the host turns down leaves that signal's action as it stood.
  * The device may still
  * reach memory
  * the process hands back at its exit, so the process is to stay alive until

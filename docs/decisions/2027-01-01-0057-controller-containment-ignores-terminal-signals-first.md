@@ -7,10 +7,11 @@ the exchange with the controller, for the action of SIGINT, SIGHUP and
 SIGQUIT to be set to ignore for the whole process. It reads no answer
 to the three changes: one that the host turns down leaves that signal's
 action as it stood, the signals' latch reads true all the same, and the
-containment goes on. The library sets none of the three back: they stay
-ignored behind the controller's acknowledgement, where the release goes
-on, and behind a lost channel, where the thread parks. SIGTERM keeps
-the action the program gave it.
+containment goes on. The library sets none of the three back: each
+change that the host made stands until the program changes that
+signal's action, behind the controller's acknowledgement, where the
+release goes on, and behind a lost channel, where the thread parks.
+SIGTERM keeps the action the program gave it.
 
 The invariant, NO TERMINAL SIGNAL ENDS A CONTAINMENT: from a change
 that the supervisor asked for and the host made, on the road that holds

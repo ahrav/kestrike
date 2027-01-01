@@ -16,9 +16,12 @@
 //! called.
 //!
 //! One case runs in a process of its own and reads the actions of SIGINT, SIGHUP and SIGQUIT by
-//! `sigaction`, from their default actions: ignored once the request is out and nothing is acknowledged,
-//! ignored again, from the default actions, once a second caller stands ahead of the channel's lock, still
-//! ignored behind the acknowledgement and, from the default actions again, behind a lost channel.
+//! `sigaction`, from their default actions. Under one caller alone they read ignored once the request is out
+//! and nothing is acknowledged, and still behind the acknowledgement, with no second asking between. Under
+//! two callers, from the default actions again, they read ignored with the request out and ignored again,
+//! from the default actions, once a second caller stands ahead of the channel's lock; neither caller returns
+//! while the acknowledgement is withheld, and the three read ignored still behind it. From the default
+//! actions again, they read ignored behind a lost channel.
 //!
 //! "For the life of the process" is observed for the 300 ms of unparks only. A caller left parked at the
 //! end of a test stays parked until the test process exits.
@@ -428,17 +431,23 @@ fn a_watchdog_dropped_before_its_deadline_never_calls_its_supervisor() {
 const IGNORED: &str = "native::containment_lost_channel_tests::the_terminal_s_signals_read_ignored_with_the_request_out_for_a_second_caller_ahead_of_the_channel_s_lock_behind_the_acknowledgement_and_behind_a_lost_channel";
 
 /// NO TERMINAL SIGNAL ENDS A CONTAINMENT, read by `sigaction` in a process of its own, where the three
-/// signals start at their default actions and the host turns no change of them down. SIGINT, SIGHUP and
-/// SIGQUIT read ignored once the request is out and no acknowledgement was sent. Set back to their default
+/// signals start at their default actions and the host turns no change of them down. Under one caller, on a
+/// supervisor of its own, SIGINT, SIGHUP and SIGQUIT read ignored once the request is out and no
+/// acknowledgement was sent, and ignored still behind the acknowledgement, with that caller returned and no
+/// second caller's asking between. Under two callers, on a second supervisor and from the default actions
+/// again, they read ignored once the request is out and no acknowledgement was sent. Set back to their default
 /// actions there, they read ignored again once a second caller has entered, which waits on the channel's
-/// lock behind the first caller's exchange, its call not yet counted and nothing acknowledged. They read
+/// lock behind the first caller's exchange, its call not yet counted and nothing acknowledged. Through
+/// [`OBSERVED`] of unparks with the acknowledgement withheld, neither caller returns. They read
 /// ignored still behind the acknowledgement, with both callers returned. From their default actions again,
 /// they read ignored behind a channel that ended with no acknowledgement, with both callers parked.
 ///
 /// The case rejects a supervisor that asks for the three only behind a lost channel: a terminal's
 /// interrupt, hangup or quit ends its process while it waits on its controller, with its device not shown
 /// stopped. It rejects one that asks for them behind the channel's lock, under which a second asking
-/// thread waits with the three as it found them, and one that sets them back behind the acknowledgement.
+/// thread waits with the three as it found them, and one that sets them back behind the acknowledgement,
+/// whether at every acknowledgement or only where no second caller asked ahead of it. It rejects one whose
+/// second caller asks for the three and returns while the first caller's exchange holds the channel's lock.
 #[test]
 fn the_terminal_s_signals_read_ignored_with_the_request_out_for_a_second_caller_ahead_of_the_channel_s_lock_behind_the_acknowledgement_and_behind_a_lost_channel()
  {
@@ -454,16 +463,29 @@ fn the_terminal_s_signals_read_ignored_with_the_request_out_for_a_second_caller_
         let (returned, returns) = mpsc::channel();
         let (default, ignored) = ([libc::SIG_DFL; 3], [libc::SIG_IGN; 3]);
 
+        // One caller alone: no second call asks for the three between the request and the acknowledgement, so the read behind the return shows what the acknowledgement's road itself left.
+        let open_alone = defaults();
+        let (alone, _wire, feed) = supervised(false);
+        let only = caller(&alone, &returned, "the only caller");
+        let sent_alone = reaches(|| alone.requested());
+        let waiting_alone = actions();
+        feed.send(Ok(format!("contained {ENDPOINT}\n").into_bytes()))
+            .unwrap();
+        let back_alone = returns.recv_timeout(PATIENCE).ok();
+        let acknowledged_alone = (alone.acknowledged(), alone.calls(), actions());
+        drop(only);
+
         let open = defaults();
         let (supervisor, _wire, feed) = supervised(false);
         let first = caller(&supervisor, &returned, "the first caller");
         let sent = reaches(|| supervisor.requested());
         let waiting = actions();
-        // A call counts itself under the channel's lock, which the first caller holds through its exchange: a second caller that has set the three and is not counted stands ahead of that lock.
+        // A call counts itself under the channel's lock, which the first caller holds through its exchange: a second caller that has set the three and is not counted has not passed that lock. The watch behind it holds that this caller has not returned either, while the acknowledgement is withheld.
         let open_between = defaults();
         let second = caller(&supervisor, &returned, "the second caller");
         let set_again = reaches(|| actions() == ignored);
         let unanswered = (supervisor.calls(), supervisor.acknowledged());
+        let withheld = watch(&supervisor, [&first, &second], &returns);
         feed.send(Ok(format!("contained {ENDPOINT}\n").into_bytes()))
             .unwrap();
         let mut back = [
@@ -485,6 +507,25 @@ fn the_terminal_s_signals_read_ignored_with_the_request_out_for_a_second_caller_
         let watched = watch(&lost, [&first, &second], &returns);
         let parked = actions();
 
+        assert_eq!(
+            open_alone, default,
+            "the premise of the one caller: the three start at default"
+        );
+        assert!(sent_alone, "the one caller sends the request");
+        assert_eq!(
+            waiting_alone, ignored,
+            "under one caller, with the request out and no acknowledgement sent"
+        );
+        assert_eq!(
+            back_alone,
+            Some("the only caller"),
+            "the one caller returns"
+        );
+        assert_eq!(
+            acknowledged_alone,
+            (true, 1, ignored),
+            "behind the acknowledgement of one caller, with no second call's asking ahead of it"
+        );
         assert_eq!(open, default, "the premise: the three start at default");
         assert!(sent, "the first call sends the request");
         assert_eq!(
@@ -500,6 +541,14 @@ fn the_terminal_s_signals_read_ignored_with_the_request_out_for_a_second_caller_
             unanswered,
             (1, false),
             "the second call waits on the channel's lock, and nothing is acknowledged"
+        );
+        assert_eq!(
+            withheld,
+            Watched {
+                returned: None,
+                acknowledged: false
+            },
+            "neither caller returns, and nothing is acknowledged, while the acknowledgement is withheld"
         );
         assert_eq!(
             back,

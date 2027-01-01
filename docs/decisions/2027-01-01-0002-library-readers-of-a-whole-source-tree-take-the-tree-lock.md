@@ -85,10 +85,14 @@ shared read of the workspace whose texts a plant does not copy.
   the four case modules; and one of the two rules of the closed-gates
   rule's cache. The cache tells an unchanged text by comparing its
   contents with the kept tree's, also where the text stands at another
-  address, and a borrowed map leaves that rule as it is. It takes a
-  slice for the present map's own entry by the slice's address, and
-  under a borrowed map an unchanged entry of every map stands at the
-  kept text's address, so what the address shows would be stated anew.
+  address, and a borrowed map leaves that rule as it is: an entry that
+  owns its text, as one that a case restores by a clone of the kept
+  text, is still told unchanged by its contents, at an allocation of
+  its own. It takes a slice for the present map's own entry by the
+  slice's address, and under a borrowed map the entries that borrow
+  the same kept text share one slice across maps, so the slice's
+  pointer names no one map, and what the address shows would be stated
+  anew.
 - It is not taken in this change: the bound is met with the lock, and
   a change of the type under those guards is reviewed for what each
   case still rejects, as a change of its own.
@@ -153,12 +157,16 @@ Limits.
   none of the four processes holds a map of the whole workspace that a
   case copies (a case of `failover/report/tests.rs` does copy the
   entries outside tests of the kept `reached` and builds an edited copy
-  of its own list of this crate's sources outside tests), and the lane
-  judges the five processes in the order of its list at every run and
-  stops at the first it turns away. So a growth in one of the four
-  shows by the lane's own row in a run that turns none ahead of it
-  away, and a process behind the one turned away gets no judged row in
-  that run. Where one of them comes near its
+  of its own list of this crate's sources outside tests), and the
+  workspace lane, where it reaches its peak pass, judges the five
+  processes in the order of its list and stops at the first it turns
+  away. So a growth in one of the four shows by the lane's own row in
+  a run whose pass visits that process. A process the pass does not
+  visit gets no judged row in that run: each one behind the process
+  turned away, and all five where a step ahead of the pass fails. The
+  suite's raw records, the rows of `peak-rss.txt` in the lane's
+  evidence, stand apart from those verdicts: a run can hold a process's
+  raw record and no verdict on it. Where one of them comes near its
   bound, the cure is the one this decision builds for the library, the
   lock for the readers of a whole tree, or the shared read weighed
   above. Three of those files, `host/serve_label_tests.rs`,
