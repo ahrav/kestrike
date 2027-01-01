@@ -160,7 +160,7 @@ pub fn glyph(outcome: &Outcome) -> char {
 /// rows with a finish time, and `finished_last_hour` those finished at or
 /// after `observed_ms.saturating_sub(HOUR_MS)`. The wall quantiles take
 /// the zero-based index `ceil((n - 1) * q / 100)` of the sorted wall times
-/// of rows whose finish follows their intent.
+/// of rows with both times and a finish at or after the intent.
 #[derive(Debug, Clone, Default)]
 pub struct Totals {
     pub by_state: BTreeMap<JobState, u64>,
@@ -214,12 +214,24 @@ pub fn totals(snapshot: &Snapshot) -> Totals {
         totals.finished_last_hour += part.finished_last_hour;
         walls.extend(part_walls);
     }
-    walls.sort_unstable();
-    let quantile =
-        |q: usize| (!walls.is_empty()).then(|| walls[((walls.len() - 1) * q).div_ceil(100)]);
-    totals.wall_p50_ms = quantile(50);
-    totals.wall_p95_ms = quantile(95);
-    totals.wall_max_ms = walls.last().copied();
+    if !walls.is_empty() {
+        let last = walls.len() - 1;
+        let p50 = last.div_ceil(2);
+        // Exactly floor(last / 20) ranks lie above ceil(95 * last / 100).
+        let p95 = last - last / 20;
+        let (median, upper, max) = if walls.is_sorted() {
+            (walls[p50], walls[p95], walls[last])
+        } else if walls.is_sorted_by(|a, b| a >= b) {
+            (walls[last - p50], walls[last - p95], walls[0])
+        } else {
+            let median = *walls.select_nth_unstable(p50).1;
+            let (_, upper, tail) = walls[p50..].select_nth_unstable(p95 - p50);
+            (median, *upper, tail.iter().max().copied().unwrap_or(*upper))
+        };
+        totals.wall_p50_ms = Some(median);
+        totals.wall_p95_ms = Some(upper);
+        totals.wall_max_ms = Some(max);
+    }
     totals
 }
 
@@ -305,18 +317,27 @@ mod tests {
 
     #[test]
     fn totals_count_settled_outcomes_and_rank_attempt_wall_times() {
-        let jobs = (1..=20)
-            .map(|n| job(&n.to_string(), "p", n, "pass", n * 1000))
-            .collect();
-        let mut shown = snapshot(jobs);
-        shown.observed_ms = HOUR_MS + 10_000;
-        let counted = totals(&shown);
-        assert_eq!(counted.by_label["pass"], 20);
-        assert_eq!(counted.by_domain[&None], 20);
-        assert_eq!(counted.attempts, 20);
-        assert_eq!(counted.finished_last_hour, 11);
-        assert_eq!(counted.wall_p50_ms, Some(11_000));
-        assert_eq!(counted.wall_p95_ms, Some(20_000));
-        assert_eq!(counted.wall_max_ms, Some(20_000));
+        for (n, last_hour, p50, p95) in [(20, 11, 11_000, 20_000), (42, 33, 22_000, 40_000)] {
+            let jobs = (1..=n)
+                .map(|i| job(&i.to_string(), "p", i, "pass", i * 1000))
+                .collect();
+            let mut shown = snapshot(jobs);
+            shown.observed_ms = HOUR_MS + 10_000;
+            let check = |shown: &Snapshot| {
+                let counted = totals(shown);
+                assert_eq!(counted.by_label["pass"], n);
+                assert_eq!(counted.by_domain[&None], n);
+                assert_eq!(counted.attempts, n);
+                assert_eq!(counted.finished_last_hour, last_hour);
+                assert_eq!(counted.wall_p50_ms, Some(p50));
+                assert_eq!(counted.wall_p95_ms, Some(p95));
+                assert_eq!(counted.wall_max_ms, Some(n * 1000));
+            };
+            check(&shown);
+            shown.jobs.reverse();
+            check(&shown);
+            shown.jobs.rotate_left(13);
+            check(&shown);
+        }
     }
 }
