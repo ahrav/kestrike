@@ -311,7 +311,7 @@ fn damaged_before_serving(
 /// restore that a script leaves open, and it could raise a doubt where a move
 /// follows the restore.
 ///
-/// Four limits keep an excuse that a read behind the damage makes false. A
+/// Six limits keep an excuse that a read behind the damage makes false. A
 /// restore of another entry that the same row unit holds retires nothing. A
 /// read that began again behind the damage on a lease that a refused read
 /// returned retires nothing. Where one cut captured the entry on two payload
@@ -320,8 +320,13 @@ fn damaged_before_serving(
 /// delivery whose lookup comes after no restore of its tenure retires nothing
 /// where no capture says where the tenure's own copy stands, also in a tenure
 /// that never published the label, whose answer the restored copy alone can have
-/// supplied; the [definition](super::retention_definition) judges no delivery,
-/// so no comparison with it shows this one.
+/// supplied. Nor does one whose tenure had evicted the entry ahead of the lookup,
+/// where a capture says that the own copy stood on another unit: that copy was
+/// gone, and it still counts as one that can have answered. And a lookup of the
+/// recovery's own evidence can order two rows by its clock sample, which nothing
+/// holds to the samples of the live rows, so it can put an answer ahead of the
+/// restore that supplied it. The [definition](super::retention_definition) judges
+/// no delivery, so no comparison with it shows the last four.
 ///
 /// Evidence from after the activation, in a later tenure, judges only later
 /// activations.
