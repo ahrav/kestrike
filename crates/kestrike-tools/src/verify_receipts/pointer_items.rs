@@ -7,7 +7,7 @@
 //! sides when the comparison reaches it and dropped behind it. The four members that state a
 //! held property are the one exception: a member of them that a side lacks reads as `null`, by
 //! [`stated`]. A lane whose link the rule reads
-//! has its items here: [`record_items`] holds those of the Quint, the TLC and the long-run lane.
+//! has its items here: [`record_items`] holds those of the Quint, the TLC and the two qualified lanes.
 
 use std::cell::OnceCell;
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ use super::pointer_links::{assumed, held, judge, linked, record, reference, text
 use super::pointer_sides::Side;
 use super::quint_cases::Listed;
 use super::records::records_of;
-use super::row_long_run::LONG_RUN;
+use super::row_long_run::QUALIFIED;
 use super::row_tlc::TLC;
 use super::shared::Crash;
 use crate::json::{self, Object, Text, Value};
@@ -166,7 +166,7 @@ impl<'a> Registered<'a> {
         Ok(held)
     }
 
-    /// `qualified` is what the side's inventory declares for `cases` of the job [`LONG_RUN`]: the
+    /// `qualified` is what the side's inventory declares for `cases` of `job`, one of [`QUALIFIED`]: the
     /// lane's `qualified` entry, of whose rows it keeps those alone that hold one of `cases`. A
     /// change of another row of the lane changes nothing of those cases.
     ///
@@ -175,13 +175,13 @@ impl<'a> Registered<'a> {
     /// `qualified` returns a crash where the working tree's inventory declares no such lane: a
     /// declaration that both sides lack would compare equal, and a credit would stand on a lane
     /// with no rule.
-    fn qualified(&self, cases: &[&Text]) -> Result<Option<Value>, Fault> {
+    fn qualified(&self, job: &str, cases: &[&Text]) -> Result<Option<Value>, Fault> {
         let inventory = self.registry(&self.inventory, INVENTORY)?;
         let lanes = inventory.and_then(|inventory| held(inventory, "qualified"));
-        let mut lane = lanes.and_then(|lanes| held(lanes, LONG_RUN)).cloned();
+        let mut lane = lanes.and_then(|lanes| held(lanes, job)).cloned();
         if lane.is_none() && self.side.commit.is_none() {
             let sentence = format!(
-                "{INVENTORY} of the working tree declares no qualified lane {LONG_RUN}, which an entry under a credit names"
+                "{INVENTORY} of the working tree declares no qualified lane {job}, which an entry under a credit names"
             );
             return Err(Crash::new(Text::from(sentence)).into());
         }
@@ -429,7 +429,7 @@ pub(super) const LINKED: &str = "the obligation record";
 /// is named at, so a case named again adds no item, in this record or in a later one of the
 /// entry whose items share `seen`: the items of a case stand once at the first record that
 /// cites it, where a change of its outcome or of its block differs. The first occurrence of a
-/// case in the TLC lane contributes its expected outcome. A long-run record brings one item
+/// case in the TLC lane contributes its expected outcome. A record of a job of [`QUALIFIED`] brings one item
 /// more, what the lane's inventory declares of its [`cases`], by [`Registered::qualified`].
 pub(super) fn record_items<'s>(
     side: &'s Registered,
@@ -447,8 +447,8 @@ pub(super) fn record_items<'s>(
         return Ok(());
     };
     let job = text(record, "job");
-    if job == Some(LONG_RUN) {
-        let lane = side.qualified(&cases(record))?;
+    if let Some(job) = job.filter(|job| QUALIFIED.contains(job)) {
+        let lane = side.qualified(job, &cases(record))?;
         let item = format!("the qualified rows of {name}");
         items.push((item, shown(lane.as_ref())));
     }

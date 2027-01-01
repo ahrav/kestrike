@@ -28,6 +28,7 @@ use super::super::row_copy_tests::Temporary;
 use super::super::row_long_run::LONG_RUN;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
+use super::super::row_search_nightly::SEARCH_NIGHTLY;
 use super::super::row_tlc::{TLC, Tlc};
 use super::super::row_workspace::Workspace;
 use super::super::starts::Starts;
@@ -148,6 +149,7 @@ fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
     let served = [
         (WORKSPACE, 1),
         (LONG_RUN, 1),
+        (SEARCH_NIGHTLY, 1),
         (QUINT, 1),
         (LOOM, 1),
         (TLC, 1),
@@ -184,10 +186,10 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
     let other = |stated: &str| {
         format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
     };
-    for job in [WORKSPACE, LONG_RUN, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, SEARCH_NIGHTLY, LOOM, TLC] {
         held(job, None, Err(absent.to_owned()));
     }
-    for job in [WORKSPACE, LONG_RUN, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, SEARCH_NIGHTLY, LOOM, TLC] {
         held(
             job,
             Some(&format!("{ran}\n")),

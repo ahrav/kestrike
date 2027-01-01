@@ -485,6 +485,11 @@ fn ledger(mutant: [&str; 2]) -> String {
             record(row_long_run::ROW, row_long_run::RECORD),
         )
         .replace("--job workspace", "--job long-run"),
+        plain(
+            row_long_run::NIGHTLY_ROW,
+            record(row_long_run::NIGHTLY_ROW, row_long_run::NIGHTLY_RECORD),
+        )
+        .replace("--job workspace", "--job search-nightly"),
         expects(row_long_run::WORDED, "endures")
             .replace("--job workspace", "--job long-run")
             .replace("--record unit-one", "--record long-run-holds"),
@@ -1134,7 +1139,7 @@ pub(super) type Edit = (&'static str, &'static str, &'static str);
 /// `edited` makes each of `edits` below `root`. It reads an edited file through [`beneath`] and
 /// writes it through [`planted`], so a link that the recorded checkout or the recorded evidence
 /// holds at an edited path, or above it, leads no edit out of the scratch directory.
-pub(super) fn edited(root: &Path, edits: &[Edit]) {
+pub(super) fn edited(root: &Path, edits: &[(&str, &str, &str)]) {
     for (path, old, new) in edits {
         let file = beneath(root, path, true);
         let before = fs::read_to_string(file).expect("an edited file reads");
@@ -1289,8 +1294,8 @@ fn fixture(case: &Case, top: &Path, git_directory: &Path) -> (String, Value) {
     assert_eq!(files.get(PEAK.0).map(text).as_deref(), Some(PEAK.1));
     files.insert(PEAK.0, Value::String(PEAK.2.into()));
     files.insert(LAB.0, Value::String(LAB.1.into()));
-    if row_long_run::holds(case.row) {
-        *files = row_long_run::evidence();
+    if let Some(lane) = row_long_run::lane(case.row) {
+        *files = row_long_run::evidence(lane);
     }
     let head = built(case, top, git_directory, &checkout, files);
     (head, evidence)
@@ -1426,8 +1431,8 @@ fn built(
     if let Some(shared) = row_selection::shared(case.standin) {
         row_selection::workspace(top, shared);
     }
-    if row_long_run::holds(case.row) {
-        row_long_run::laid(top);
+    if let Some(lane) = row_long_run::lane(case.row) {
+        row_long_run::laid(top, lane);
     }
     if case.row == CHECKED_ROW {
         for path in CHECKED_FILES {
@@ -1786,10 +1791,10 @@ fn laid(case: &Case) -> Laid {
         _ => {}
     }
     let path = |path: &Path| path.to_str().expect("a scratch path is UTF-8").to_owned();
-    let (job, selected) = match row_long_run::holds(case.row) {
-        true => ("long-run", &["qualified", "--module", "long-run"][..]),
-        false => ("workspace", &["ordinary"][..]),
-    };
+    let lane = row_long_run::lane(case.row);
+    let qualified = lane.map(|lane| ["qualified", "--module", lane]);
+    let selected = qualified.as_ref().map_or(&["ordinary"][..], |words| words);
+    let job = lane.unwrap_or("workspace");
     // A file of the evidence is named through `beneath`, so the fixture reads none, and names
     // none to the tool, that a link of the recorded evidence leads to.
     let within = |name: &str| path(&beneath(&work, &format!("e/{name}"), true));

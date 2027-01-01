@@ -99,6 +99,8 @@ mod row_quint;
 #[cfg(target_os = "linux")]
 mod row_receipt;
 #[cfg(target_os = "linux")]
+mod row_search_nightly;
+#[cfg(target_os = "linux")]
 mod row_tlc;
 #[cfg(target_os = "linux")]
 mod row_workspace;

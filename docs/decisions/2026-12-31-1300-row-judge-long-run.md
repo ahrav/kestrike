@@ -73,5 +73,5 @@ and writes no receipt, where it wrote one that `credit` then refused. A
 The cases: `each_row_of_the_long_run_lane_ends_as_it_states` of
 `crates/kestrike-tools/tests/verify_receipts_replay/row_long_run.rs`, those of
 `row_long_run_tests.rs`, and
-`a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_cases`
+`a_qualified_lane_s_record_holds_the_lane_s_settings_and_the_rows_of_its_own_cases`
 of `pointer_tests.rs`.

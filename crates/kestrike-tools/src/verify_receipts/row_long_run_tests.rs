@@ -7,11 +7,12 @@ use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Arm, Mutant, Run};
+use super::super::row_search_nightly::{SEARCH_NIGHTLY, SEARCH_NIGHTLY_LANE};
 use super::super::row_workspace::entries;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
 use super::{
-    COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, TOOLED_CASE, declared, reruns,
+    COUNTS, LONG_RUN, LONG_RUN_LANE, Qualified, RERUN_BUILD, TOOLED, TOOLED_CASE, declared, reruns,
 };
 use crate::environ::Environ;
 use crate::json::{self, Value};
@@ -22,7 +23,7 @@ fn own(path: &str) -> String {
     fs::read_to_string(top.join(path)).expect("a file of the checkout reads")
 }
 
-/// The recipe is the hosted job as the checkout's workflow states it. The job's lines up to its
+/// The recipe of each qualified lane is its hosted job as the checkout's workflow states it. The job's lines up to its
 /// first step named `Evidence`, which saves the evidence, are held as they stand, but for the commit that its checkout
 /// action is pinned at, and so are the workflow's own keys and the names of its `env` block: a
 /// step, a condition, a runner or an environment that either gains fails here until the recipe
@@ -32,48 +33,13 @@ fn own(path: &str) -> String {
 #[test]
 fn the_recipe_is_the_hosted_job_and_neither_it_nor_the_workflow_states_more_for_the_lane() {
     let workflow = own(WORKFLOW);
-    let (_, job) = workflow
-        .split_once("\n  long-run:\n")
-        .expect("the workflow holds the job");
-    let (job, _) = job
-        .split_once("      - name: Evidence\n")
-        .expect("the job saves its evidence");
-    let (ahead, behind) = job
-        .split_once("actions/checkout@")
-        .expect("the job checks its commit out");
-    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_hexdigit());
-    let [lane, summary] = HOSTED_STEPS;
-    let lane = lane.replacen(" bash ", "\n          bash ", 1);
-    let summary = summary.strip_prefix("exec ").expect("the summary's step");
-    let stated = format!(
-        r#"    if: >-
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch'
-    needs: [preflight, workspace]
-    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 90
-    env:
-      EVIDENCE: ${{{{ github.workspace }}}}/evidence
-    steps:
-      - uses: actions/checkout@
-        with:
-          persist-credentials: false
-      - name: Pinned toolchains
-        run: >-
-          exec timeout --kill-after=60s 10m
-          bash scripts/rust-lane.sh toolchains
-      - name: Long-run gate
-        run: >-
-          {lane}
-      - name: Summary
-        if: always()
-        run: {summary}
-      - name: Obligation receipt and credit
-        if: always()
-        run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence
-"#
-    );
-    assert_eq!(format!("{ahead}actions/checkout@{behind}"), stated);
+    for (lane, gate) in [
+        (&LONG_RUN_LANE, "Long-run gate"),
+        (&SEARCH_NIGHTLY_LANE, "ServeCore search, nightly bounds"),
+    ] {
+        let name = lane.jobs[0];
+        assert_eq!(hosted(&workflow, name), recipe(lane, gate), "{name}");
+    }
     let keys = workflow
         .lines()
         .filter(|line| line.starts_with(|first: char| !first.is_whitespace() && first != '#'));
@@ -94,6 +60,57 @@ fn the_recipe_is_the_hosted_job_and_neither_it_nor_the_workflow_states_more_for_
     ]
     .concat();
     assert_eq!(names, known, "the names of the workflow's env block");
+}
+
+/// The lines of the job `name` up to its first step named `Evidence`, without the commit of its checkout action.
+fn hosted(workflow: &str, name: &str) -> String {
+    let (_, job) = workflow
+        .split_once(&format!("\n  {name}:\n"))
+        .expect("the workflow holds the job");
+    let (job, _) = job
+        .split_once("      - name: Evidence\n")
+        .expect("the job saves its evidence");
+    let (ahead, behind) = job
+        .split_once("actions/checkout@")
+        .expect("the job checks its commit out");
+    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_hexdigit());
+    format!("{ahead}actions/checkout@{behind}")
+}
+
+/// The same lines as the recipe of `lane` has them, where the job names the lane's step `gate`.
+fn recipe(lane: &Qualified, gate: &str) -> String {
+    let name = lane.jobs[0];
+    let [lane, summary] = lane.hosted_steps;
+    let lane = lane.replacen(" bash ", "\n          bash ", 1);
+    let summary = summary.strip_prefix("exec ").expect("the summary's step");
+    format!(
+        r#"    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    needs: [preflight, workspace]
+    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
+    timeout-minutes: 90
+    env:
+      EVIDENCE: ${{{{ github.workspace }}}}/evidence
+    steps:
+      - uses: actions/checkout@
+        with:
+          persist-credentials: false
+      - name: Pinned toolchains
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
+      - name: {gate}
+        run: >-
+          {lane}
+      - name: Summary
+        if: always()
+        run: {summary}
+      - name: Obligation receipt and credit
+        if: always()
+        run: bash scripts/tool.sh verify-receipts credit --job {name} --evidence evidence
+"#
+    )
 }
 
 /// The watchdog of a rerun is the limit that the lane's script gives the lane's whole run, so no
@@ -149,7 +166,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     let scratch = Scratch::new("row-long-run-reruns");
     let top = scratch.0.as_path();
     let environ = Environ::new();
-    let taken = |inventory: &str, id: &'static str| {
+    let taken_in = |lane: &Qualified, inventory: &str, id: &'static str| {
         let checkout = Checkout {
             top,
             quint: Runner::new(Starts::own(top)),
@@ -164,7 +181,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             ledger: "verification/e/ledger.json",
             project: None,
             row: "e-row",
-            job: LONG_RUN,
+            job: lane.jobs[0],
             module: None,
             selection: Selection::Record(id),
         };
@@ -185,19 +202,26 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         };
         let named =
             |rerun: &super::Rerun<'_>| format!("{} {} {}", rerun.package, rerun.target, rerun.test);
-        let live = LongRun.planned(&run, false);
+        let live = lane.planned(&run, false);
         let live = live.map_err(|fault| fault.reason().to_string());
-        let own = reruns(&run)
+        let own = reruns(lane, &run)
             .map(|tests| tests.iter().map(named).collect::<Vec<_>>())
             .map_err(|fault| fault.reason().to_string());
         (live, own)
     };
+    let taken = |inventory: &str, id| taken_in(&LONG_RUN_LANE, inventory, id);
     let two = [
         "replay replay_it camp::third",
         "replay replay_it camp::first",
     ];
     let planned = (Ok(Ok(None)), Ok(two.map(str::to_owned).to_vec()));
     assert_eq!(taken(LANES, "two"), planned);
+    let nightly = LANES.replace("\"campaigns\"", "\"search-nightly\"");
+    let apart = ["other other_it camp::third", "other other_it camp::first"];
+    assert_eq!(
+        taken_in(&SEARCH_NIGHTLY_LANE, &nightly, "two"),
+        (Ok(Ok(None)), Ok(apart.map(str::to_owned).to_vec()))
+    );
     let untargeted = LANES.replace(r#", "target": "replay_it""#, "");
     let named = |entry: &str| LANES.replace(r#""crate": "replay", "target": "replay_it""#, entry);
     for (entry, package) in [
@@ -264,7 +288,10 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     assert_eq!(held(tooled, "job"), Some(&Value::String(LONG_RUN.into())));
     assert!(texts(held(tooled, "tests")).is_some_and(|tests| tests.contains(&TOOLED_CASE)));
     let inventory = json::parse(&own(INVENTORY)).expect("the inventory is JSON");
-    assert!(declared(&inventory).is_ok(), "{:?}", declared(&inventory));
+    for job in [LONG_RUN, SEARCH_NIGHTLY] {
+        let named = declared(&inventory, job);
+        assert!(named.is_ok(), "{named:?}");
+    }
     let lane = held(&inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
     let Some(Value::Array(rows)) = lane.and_then(|lane| held(lane, "rows")) else {
         panic!("the lane declares its rows");

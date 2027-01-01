@@ -190,6 +190,14 @@ fn refused(example: &str, job: &str, output: Output, exit: u32, expected: &[&str
                 "{reasons:?}"
             );
         }
+        if let Output::Skipped(root) = output {
+            let [row] = rows.as_slice() else {
+                panic!("the skipped root blocks one row: {rows:?}");
+            };
+            assert_eq!(string(member(row, "id")), "fleet-scheduled-roots");
+            let skipped = format!("skipped members ['{root}']");
+            assert_eq!(words(member(row, "reasons")), [skipped]);
+        }
         for row in rows {
             let (id, kind) = (string(member(row, "id")), string(member(row, "kind")));
             let reasons = words(member(row, "reasons")).join("; ");
@@ -250,6 +258,21 @@ fn a_qualified_lane_refuses_a_failed_case() {
         101,
         &expected,
         false,
+    );
+}
+
+/// The lane stores its own run, in which each case passed and each summary line stands, and one root of the
+/// fleet's scheduled row prints no line. The selection's judge names that root, and the lane credits nothing.
+#[test]
+fn a_qualified_lane_blocks_a_run_that_skipped_a_scheduled_root() {
+    let expected = ["selection-refused"];
+    refused(
+        "a skipped root",
+        "search-nightly",
+        Output::Skipped("repair-and-host isolated-old-owner root 2"),
+        0,
+        &expected,
+        true,
     );
 }
 

@@ -34,6 +34,8 @@ pub(super) enum Output {
     Bare,
     Capped,
     BoundOnly,
+    /// A passing run without the line of the one scheduled root named.
+    Skipped(&'static str),
 }
 
 pub(super) struct Fixture<'a> {
@@ -166,14 +168,25 @@ impl<'a> Fixture<'a> {
                 ),
                 header, filtered
             ),
-            Output::Passing | Output::Bare | Output::Capped | Output::BoundOnly => {
+            Output::Passing
+            | Output::Bare
+            | Output::Capped
+            | Output::BoundOnly
+            | Output::Skipped(_) => {
                 let lines = if matches!(kind, Output::Capped) {
                     "serve-search-shallow: Incomplete Totals { alphabet: 12, depth: 5 }\n"
                 } else {
                     ""
                 };
-                let mut outcomes =
-                    self.outcomes(matches!(kind, Output::Passing | Output::BoundOnly));
+                let mut outcomes = self.outcomes(matches!(
+                    kind,
+                    Output::Passing | Output::BoundOnly | Output::Skipped(_)
+                ));
+                if let Output::Skipped(root) = kind {
+                    let line = format!("fleet: scheduled {root}: pass\n");
+                    assert_eq!(outcomes.matches(&line).count(), 1, "{root}");
+                    outcomes = outcomes.replacen(&line, "", 1);
+                }
                 if matches!(kind, Output::BoundOnly) {
                     let completed = "serve-search-shallow: Exhaustive Totals";
                     assert_eq!(outcomes.matches(completed).count(), 1);

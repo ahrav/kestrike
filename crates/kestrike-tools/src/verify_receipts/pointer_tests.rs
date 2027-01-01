@@ -22,6 +22,8 @@ use super::pointer_links::{
 use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
 use super::report::Refusal;
+use super::row_long_run::LONG_RUN;
+use super::row_search_nightly::SEARCH_NIGHTLY;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
 use super::test_support::{ROOM, wide};
@@ -2512,8 +2514,13 @@ fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_li
 }
 
 #[test]
-fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exact_tests_of_either()
-{
+fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_a_qualified_lane_and_no_exact_tests_of_either() {
+    for lane in [LONG_RUN, SEARCH_NIGHTLY] {
+        reads_a_link_to_a_record_of(lane);
+    }
+}
+
+fn reads_a_link_to_a_record_of(lane: &str) {
     const CATALOG: &str = r#"{"records": [
         {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
         {"id": "churn", "job": "long-run", "tests": [], "controls": []}]}"#;
@@ -2546,7 +2553,8 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
             ),
         ),
     ];
-    let scratch = Scratch::new("pointer-tlc-long-run");
+    let of_lane = |text: &str| text.replace("long-run", lane);
+    let scratch = Scratch::new("pointer-tlc-qualified");
     let top = scratch.0.as_path();
     let write = |path: &str, text: &str| {
         let place = top.join(path);
@@ -2563,8 +2571,8 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
         )
     };
     let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
-    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
-    let catalog = json::parse(CATALOG).unwrap();
+    write(LINE, &of_lane(&format!(r#"{{"rows": [{ledger}]}}"#)));
+    let catalog = json::parse(&of_lane(CATALOG)).unwrap();
     let quint = Runner::new(Starts::own(top));
     let named = [OsString::from(LINE)];
     let undeclared =
@@ -2579,7 +2587,7 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
             Some(undeclared),
         ),
     ] {
-        let inventory = json::parse(inventory).unwrap();
+        let inventory = json::parse(&of_lane(inventory)).unwrap();
         let pointed = judgment(
             top,
             &Environ::new(),
@@ -2596,30 +2604,37 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
                 "linked-with-no-module" => gap,
                 _ => *reason,
             };
-            reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
+            reason.map(|reason| of_lane(&format!("ledger-link: {LINE}: row {id}: {reason}")))
         });
         assert_eq!(said, refused.collect::<Vec<_>>());
     }
 }
 
-/// A long-run record's items hold what the inventory declares of its cases: a change of a witness
+/// The items of a record of a qualified lane hold what the inventory declares of its cases: a change of a witness
 /// of a row that holds one of them, a control's among them, or of the lane's own target, differs,
 /// and a change of a row that holds none does not. A record that a row assumes brings its own
 /// rows, and a lane that the working tree does not declare is a crash.
 #[test]
-fn a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_cases() {
-    let scratch = Scratch::new("pointer-long-run-items");
+fn a_qualified_lane_s_record_holds_the_lane_s_settings_and_the_rows_of_its_own_cases() {
+    for lane in [LONG_RUN, SEARCH_NIGHTLY] {
+        items_hold_the_rows_of(lane);
+    }
+}
+
+fn items_hold_the_rows_of(lane: &str) {
+    let of_lane = |text: &str| text.replace("long-run", lane);
+    let scratch = Scratch::new("pointer-qualified-items");
     let top = &scratch.0;
     let environ = environ();
-    let row = object(&format!(
+    let row = object(&of_lane(&format!(
         r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job long-run --record r", "assumptions": [{}]}}"#,
         assumption("a")
-    ));
-    let catalog = json::parse(
+    )));
+    let catalog = json::parse(&of_lane(
         r#"{"records": [
  {"id": "r", "job": "long-run", "tests": ["c::one", "c::two"], "controls": [{"test": "c::five"}]},
  {"id": "a", "job": "long-run", "tests": ["c::three"], "controls": []}]}"#,
-    )
+    ))
     .unwrap();
     const LANES: &str = r#"{"qualified": {"campaigns": {"target": "other"},
  "long-run": {"crate": "p", "target": "t", "ignored": true, "rows": [
@@ -2631,7 +2646,7 @@ fn a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_ca
     fs::create_dir_all(place.parent().unwrap()).unwrap();
     let read = |old: &str, new: &str| {
         assert_eq!(LANES.matches(old).count(), 1, "{old}");
-        fs::write(&place, LANES.replace(old, new)).unwrap();
+        fs::write(&place, of_lane(&LANES.replace(old, new))).unwrap();
         let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
         row_items(&side, &row).map_err(|fault| fault.reason().to_string())
     };
@@ -2656,7 +2671,7 @@ fn a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_ca
     }
     let undeclared = read("\"long-run\"", "\"another\"").unwrap_err();
     assert!(
-        undeclared.contains("declares no qualified lane long-run"),
+        undeclared.contains(&of_lane("declares no qualified lane long-run")),
         "{undeclared}"
     );
 }

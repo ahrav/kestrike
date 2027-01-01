@@ -1,6 +1,8 @@
-//! The cases of the arm of the job `long-run`: the fixture of [`super::row`] with that job in the
+//! The cases of the arm of the job `long-run`, and of the same arm for the job `search-nightly`: the
+//! fixture of [`super::row`] with that job in the
 //! workflow, its `qualified` entry in the inventory, one record of the lane in the catalog, and
-//! the lane's own run in the place of the recorded one.
+//! the lane's own run in the place of the recorded one. The texts below name the first job, and the
+//! second's checkout and evidence are the same with its name in that place.
 //!
 //! The lane's target is the package's integration test, whose one case is ignored, as the
 //! repository's own lane has it: a rerun that builds another target, builds over the workspace's
@@ -25,6 +27,17 @@ pub(super) const WORDED: &str = "e-expects-a-word-of-its-long-run-case-s-id";
 /// The value of the stand-ins under which Cargo builds the lane's one target by its package and
 /// the test executable holds its cases as ignored ones.
 const LANE: &str = "long-run";
+/// The row over the record of the nightly searches' lane, that record and that lane.
+pub(super) const NIGHTLY_ROW: &str = "e-a-nightly-search-holds";
+pub(super) const NIGHTLY_RECORD: &str = "search-nightly-holds";
+const NIGHTLY: &str = "search-nightly";
+
+/// The scheduled roots that the nightly searches' lane declares for its second case.
+const ROOTS: &[Edit] = &[(
+    "scripts/test-inventory.json",
+    "\"id\": \"endures\", \"kind\": \"campaign\",",
+    "\"id\": \"endures\", \"kind\": \"campaign\", \"member\": \"^root ([0-9]+): pass$\", \"members\": [\"1\", \"2\"],",
+)];
 
 /// The changes of the recorded checkout, ahead of its commit.
 const CHECKOUT: &[Edit] = &[
@@ -124,26 +137,40 @@ const EVIDENCE: [(&str, &str); 6] = [
 const REPORT: &str = r#"{"baseline": "1111111111111111111111111111111111111111", "cfg": "qualified", "code": 0, "credited": true, "module": "long-run", "policy_gaps": [], "reason": null, "rows": [{"credited": true, "id": "begins", "kind": "campaign", "reasons": []}, {"credited": true, "id": "endures", "kind": "campaign", "reasons": []}], "targets": {"replay_it": {"declared_ignored": 0, "executed": 2, "failed": 0, "filtered": 0, "listed": 2, "observed_ignored": 0, "runnable": 2, "selected": 2}}, "verdict": "credited"}
 "#;
 
-/// `holds` says whether the row `id` is one of these cases'.
-pub(super) fn holds(id: &str) -> bool {
-    [ROW, EXACT, WORDED].contains(&id)
+/// `lane` is the lane of the row `id`, or `None` for a row that is none of these cases'.
+pub(super) fn lane(id: &str) -> Option<&'static str> {
+    match id {
+        ROW | EXACT | WORDED => Some(LANE),
+        NIGHTLY_ROW => Some(NIGHTLY),
+        _ => None,
+    }
 }
 
-/// `laid` changes the checkout under `top`, ahead of its commit, into one that runs the lane.
-pub(super) fn laid(top: &Path) {
-    edited(top, CHECKOUT);
+/// `laid` changes the checkout under `top`, ahead of its commit, into one that runs `lane`.
+pub(super) fn laid(top: &Path, lane: &str) {
+    for (path, old, new) in CHECKOUT {
+        edited(top, &[(*path, *old, &new.replace(LANE, lane))]);
+    }
+    if lane == NIGHTLY {
+        edited(top, ROOTS);
+    }
     let write = |path: &str, text: &str| planted(top, path, Value::String(text.into()));
     let script = "scripts/rust-lane.sh";
     let stands = fs::read_to_string(beneath(top, script, true)).expect("the lane script reads");
-    write(script, &(stands + SCRIPT));
+    write(script, &(stands + &SCRIPT.replace(LANE, lane)));
     write(SOURCE.0, SOURCE.1);
 }
 
-/// `evidence` is the files of the lane's run, below the work directory.
-pub(super) fn evidence() -> Object {
+/// `evidence` is the files of a run of `lane`, below the work directory. The nightly searches' second
+/// case prints a line for each of its roots.
+pub(super) fn evidence(lane: &str) -> Object {
     let mut files = Object::new();
     for (path, text) in EVIDENCE {
-        files.insert(path, Value::String(text.into()));
+        let mut text = text.replace(LANE, lane);
+        if lane == NIGHTLY {
+            text = text.replace(" rounds\n", " rounds\nroot 1: pass\nroot 2: pass\n");
+        }
+        files.insert(path, Value::String(text.as_str().into()));
     }
     files
 }
@@ -256,5 +283,30 @@ const FAILED: &[Edit] = &[
 #[test]
 fn each_row_of_the_long_run_lane_ends_as_it_states() {
     let differing = differing(CASES);
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+/// The detail of a credited run of the nightly searches' lane.
+const NIGHTLY_CREDITED: &str = "search-nightly-holds: search-nightly credited at {head}; camp::begins ... ok; camp::endures ... ok";
+#[rustfmt::skip]
+const NIGHTLY_CASES: &[Case] = &[
+    Case { name: "a row of the nightly searches' lane over a stored run",
+        shows: "one interface a lane: the lane's own judge credits a record of the job from a stored run that holds each scheduled root once; exit 0",
+        row: NIGHTLY_ROW, standin: LANE, said: NIGHTLY_CREDITED, ..GOOD },
+    Case { name: "a row of the nightly searches' lane with no stored run",
+        shows: "the recipe: the two steps of the lane's own hosted job in a clean copy, and no step of the long-run lane; exit 0",
+        row: NIGHTLY_ROW, standin: LANE, stored: false, said: NIGHTLY_CREDITED, ..GOOD },
+    Case { name: "a stored run of the nightly searches' lane that skipped a scheduled root",
+        shows: "no credit for fewer roots than the lane declares: each case is ok and its witness line stands, and the selection's judge names the root that no line holds; exit 2",
+        evidence: &[("e/run.txt", "root 2: pass\n", "")], judged: true,
+        row: NIGHTLY_ROW, standin: LANE, said: "skipped members ['2']", ..REFUSED },
+    Case { name: "a mutant that the nightly searches' case rejects",
+        shows: "the mutant: each case of the record is rerun in the lane's one target among the ignored cases, and the second fails with the row's text; exit 1",
+        row: NIGHTLY_ROW, standin: LANE, said: "camp::endures FAILED: the counter moved by 2", ..REJECTED },
+];
+
+#[test]
+fn each_row_of_the_nightly_searches_lane_ends_as_it_states() {
+    let differing = differing(NIGHTLY_CASES);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
