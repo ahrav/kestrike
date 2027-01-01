@@ -112,9 +112,7 @@ if [[ "$*" == *--ioengine=spdk* ]]; then
     esac
   done
   cap=8
-  resend() { while [ "${early:-0}" -gt 0 ]; do early=$((early - 1)); kill -INT $$; done; }
   [ -f "$dir/spdk-behavior" ] && . "$dir/spdk-behavior"
-  [ "${early:-0}" -gt 0 ] && { trap - INT; kill -INT $$; }
 else
   name=${2#*=}
   echo "fio ${name#drive-0-}" >> "$dir/order"
@@ -606,18 +604,78 @@ fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() 
     assert!(!cell.at("record").exists());
 }
 
-/// A behavior of fio's stand-in that waits for a signal sets its traps, writes `ready` and then
-/// calls `resend`, which sends it each SIGINT that came ahead of the trap. So `ready` stands
-/// ahead of every signal that the behavior takes.
-const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
-                    trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                    sleep 1000 & echo > \"$dir/ready\"; resend\n\
-                    for turn in 1 2 3; do wait; done\n";
-const OBEYING: &str = "trap 'echo INT >> \"$dir/signals\"; kill $! 2> /dev/null; exit 128' INT\n\
-                       trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                       sleep 1000 & echo > \"$dir/ready\"; resend\n\
-                       [ ! -f \"$dir/stop\" ] || kill -TERM $PPID\n\
-                       for turn in 1 2 3; do wait; done\n";
+/// The traps of a behavior that waits for a signal, and its lines behind them: `waiting` puts
+/// the sleeper and the mark `ready` ahead of the traps and the counted signals behind them.
+type Waits = (&'static str, &'static str);
+
+const DEAF: Waits = (
+    "trap 'echo INT >> \"$dir/signals\"' INT\n\
+     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n",
+    "for turn in 1 2 3; do wait; done\n",
+);
+const OBEYING: Waits = (
+    "trap 'echo INT >> \"$dir/signals\"; kill $! 2> /dev/null; exit 128' INT\n\
+     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n",
+    "[ ! -f \"$dir/stop\" ] || kill -TERM $PPID\n\
+     for turn in 1 2 3; do wait; done\n",
+);
+
+/// The first two commands of a stand-in that waits for a signal: the count of the signals that
+/// came early starts at zero, whatever the environment holds, and SIGINT is trapped to count.
+const COUNTING: &str = "early=0\ntrap 'early=$((early + 1))' INT\n";
+
+/// The lines of a behavior that waits for a signal: the sleeper and the mark `ready` under the
+/// counting trap, then the behavior's own traps, then each counted SIGINT sent to the stand-in
+/// itself, then the behavior's rest.
+fn handoff((traps, rest): Waits) -> String {
+    format!(
+        "sleep 1000 & echo > \"$dir/ready\"\n{traps}\
+         while [ \"$early\" -gt 0 ]; do early=$((early - 1)); kill -INT $$; done\n{rest}"
+    )
+}
+
+/// `waiting` gives the cell a stand-in of fio that waits for a signal, and no other cell: the
+/// stand-in of every other case stays as `STAND_IN` has it. bash drops a SIGINT that comes
+/// while it waits for a foreground command and no trap stands, so a signal that came ahead of a
+/// behavior's own trap would be lost. This stand-in runs `COUNTING` as its first two commands
+/// and `handoff` as its behavior. So a SIGINT that comes at any line behind the first two is
+/// taken by the behavior's own trap, once, behind the mark.
+fn waiting(cell: &Cell, waits: Waits) {
+    let head = "#!/bin/bash\n";
+    assert!(STAND_IN.starts_with(head));
+    let counting = STAND_IN.replacen(head, &format!("{head}{COUNTING}"), 1);
+    crate::stand_in::executable(&cell.at("fio"), &counting);
+    cell.write("spdk-behavior", &handoff(waits));
+}
+
+/// The handoff of a waiting stand-in, run by bash alone: a count that the environment sets is
+/// taken for no signal, and a SIGINT that comes ahead of the handoff is taken once, by the
+/// behavior's own trap, behind the mark.
+#[test]
+fn a_waiting_stand_in_takes_an_early_sigint_once_behind_its_mark_and_no_inherited_count() {
+    let cell = seated("measure-raw-handoff");
+    let logs: Waits = ("trap 'echo INT >> \"$dir/signals\"' INT\n", "kill $!\n");
+    let dir = cell.at("ready");
+    let dir = dir.parent().expect("the cell").display();
+    let script = format!("{COUNTING}dir='{dir}'\nkill -INT $$\n{}", handoff(logs));
+    // The test program can run with SIGINT ignored, which no shell traps: `env` sets the signal
+    // to its default for bash, as the command does for fio on this road.
+    let mut bash = std::process::Command::new("/usr/bin/env");
+    let words = [
+        "--default-signal=INT",
+        "early=5",
+        "/bin/bash",
+        "-c",
+        &script,
+    ];
+    let ended = bash.args(words).output().expect("bash runs");
+    assert!(
+        ended.status.success() && ended.stderr.is_empty(),
+        "{ended:?}"
+    );
+    assert_eq!(lines(&cell, "signals"), ["INT"]);
+    assert!(written(&cell.at("ready")).is_some());
+}
 
 struct Deaf(i32);
 
@@ -669,7 +727,7 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
     bounded(|limit| {
         let _reaped = Reaped;
         let cell = seated("measure-raw-obeys");
-        cell.write("spdk-behavior", OBEYING);
+        waiting(&cell, OBEYING);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, ready) = limited(&cell, &line, limit, PATIENT);
         if !ready {
@@ -696,7 +754,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
         // and its sleeper with it.
         let _reaped = Reaped;
         let cell = seated("measure-raw-overstays");
-        cell.write("spdk-behavior", DEAF);
+        waiting(&cell, DEAF);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, ready) = limited(&cell, &line, limit, BRIEF);
         if !ready {
@@ -752,7 +810,7 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
         assert_eq!(allowed(&asked, end, &jobs), Ok(own));
         drop(command);
         let _reaped = Reaped;
-        cell.write("spdk-behavior", OBEYING);
+        waiting(&cell, OBEYING);
         let interrupt = Interrupt::new();
         let drive = cell.at("drive0").display().to_string();
         let mut drives = [
@@ -800,7 +858,7 @@ fn a_sigterm_of_the_command_sends_fio_one_sigint_through_the_command_s_own_handl
     if started_again(SIGNALED).is_some() {
         process::install_handlers().expect("the handlers stand");
         let cell = seated("measure-raw-signaled");
-        cell.write("spdk-behavior", OBEYING);
+        waiting(&cell, OBEYING);
         cell.write("stop", "");
         let line = format!("{} {COMMON} {POINT}", cell.drive(0));
         let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a signal");
@@ -959,16 +1017,21 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         let (behavior, cause) = says(line, status);
         (behavior, cause, line.to_owned())
     };
-    let stopped = "trap 'echo \"did not shutdown within 10000 milliseconds\" >&2; kill $!; exit 128' INT\n\
-                   sleep 1000 & echo > \"$dir/ready\"; resend; wait; wait\n";
+    let stopped: Waits = (
+        "trap 'echo \"did not shutdown within 10000 milliseconds\" >&2; kill $!; exit 128' INT\n",
+        "wait; wait\n",
+    );
     let filled = "head -c 1048577 /dev/zero >&2\n";
-    let left_bound = |(behavior, cause, line): (&str, &str, &str), limit: u64, waits: bool| {
+    let left_bound = |behavior: Result<&str, Waits>, (cause, line): (&str, &str), limit: u64| {
         let _reaped = Reaped;
         let cell = seated("measure-raw-unstopped");
-        cell.write("spdk-behavior", behavior);
+        match behavior {
+            Ok(behavior) => cell.write("spdk-behavior", behavior),
+            Err(waits) => waiting(&cell, waits),
+        }
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, ready) = limited(&cell, &asked, limit, PATIENT);
-        if waits && !ready {
+        if behavior.is_err() && !ready {
             return false;
         }
         let expected = format!(
@@ -997,11 +1060,11 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
             "the file is longer than 1048576 bytes".to_owned(),
         ),
     ] {
-        left_bound((&behavior, &cause, &line), 600, false);
+        left_bound(Ok(&behavior), (&cause, &line), 600);
     }
     bounded(|limit| {
         let cause = format!("the command reached its {limit} s, and SIGINT ended fio");
-        left_bound((stopped, &cause, "did not shutdown within"), limit, true)
+        left_bound(Err(stopped), (&cause, "did not shutdown within"), limit)
     });
 }
 
@@ -1024,15 +1087,17 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
 
 #[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
-    let within = "trap 'kill $!; kill -KILL $$' INT\n\
-                  sleep 1000 & echo > \"$dir/ready\"; resend; wait; wait\n";
-    let killed = |behavior: &str, cause: &str, limit: u64, waits: bool| {
+    let within: Waits = ("trap 'kill $!; kill -KILL $$' INT\n", "wait; wait\n");
+    let killed = |behavior: Result<&str, Waits>, cause: &str, limit: u64| {
         let _reaped = Reaped;
         let cell = seated("measure-raw-killed");
-        cell.write("spdk-behavior", behavior);
+        match behavior {
+            Ok(behavior) => cell.write("spdk-behavior", behavior),
+            Err(waits) => waiting(&cell, waits),
+        }
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, ready) = limited(&cell, &line, limit, PATIENT);
-        if waits && !ready {
+        if behavior.is_err() && !ready {
             return false;
         }
         let expected = format!(
@@ -1048,10 +1113,10 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         assert_eq!(state_dirs(&cell), 1);
         true
     };
-    killed("kill -KILL $$\n", "fio ended", 600, false);
+    killed(Ok("kill -KILL $$\n"), "fio ended", 600);
     bounded(|limit| {
         let cause = format!("the command reached its {limit} s, and fio ended");
-        killed(within, &cause, limit, true)
+        killed(Err(within), &cause, limit)
     });
 }
 
@@ -1367,13 +1432,16 @@ fn a_script_in_the_binder_s_place_is_refused_ahead_of_any_act() {
 fn a_run_behind_an_unsafe_end_starts_no_bind_and_no_fio() {
     let unseen = "[ \"$1\" = --release ] || exec sleep 20\n";
     for (file, behavior) in [
-        ("spdk-behavior", DEAF),
-        ("spdk-behavior", "kill -KILL $$\n"),
-        ("spdk-behavior", "echo 'failed to start' >&2\n"),
-        ("binder-behavior", unseen),
+        ("spdk-behavior", Err(DEAF)),
+        ("spdk-behavior", Ok("kill -KILL $$\n")),
+        ("spdk-behavior", Ok("echo 'failed to start' >&2\n")),
+        ("binder-behavior", Ok(unseen)),
     ] {
         let cell = seated("measure-raw-again");
-        cell.write(file, behavior);
+        match behavior {
+            Ok(behavior) => cell.write(file, behavior),
+            Err(waits) => waiting(&cell, waits),
+        }
         let line = format!("{} --cpus 0 --limit-s 600 {POINT}", cell.drive(0));
         let mut asked = asked(&cell, Word::Point, "spdk", &line);
         let spdk = asked.spdk.as_mut().expect("the road through SPDK");
