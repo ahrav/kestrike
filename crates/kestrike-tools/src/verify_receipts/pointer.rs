@@ -4,12 +4,12 @@
 //! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
 //! judges each at the head and, with a base, against the merge base. The rule reads a row's link
-//! to a record of the `workspace`, the `quint`, the `loom` or the `tlc` lane, a row's selection
-//! of exact tests for the `workspace` lane and, of the library that holds its module, for the
-//! `loom` lane, a row's link to each record its `assumptions` name and a property's link to a
-//! `quint` record, and refuses every other link until its reading is added: [`row_gap`] holds
-//! the jobs a row links, [`property_gap`] the lane whose target and evidence form a property
-//! is held to, and the items module the items that lane's credit is compared by.
+//! to a record of the `workspace`, the `long-run`, the `quint`, the `loom` or the `tlc` lane, a
+//! row's selection of exact tests for the `workspace` lane and, of the library that holds its
+//! module, for the `loom` lane, a row's link to each record its `assumptions` name and a
+//! property's link to a `quint` record, and refuses every other link until its reading is added:
+//! [`row_gap`] holds the jobs a row links, [`property_gap`] the lane whose target and evidence
+//! form a property is held to, and the items module the items that lane's credit is compared by.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -29,6 +29,7 @@ use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
 use super::row::{formed, reported, unexpected};
+use super::row_long_run::{LONG_RUN, declared};
 use super::row_loom::{LOOM, library};
 use super::row_tlc::TLC;
 use super::shared::nonblank;
@@ -51,7 +52,7 @@ const PROJECT_FILE: &str = "ledger-project";
 /// A row selects `workspace` tests by id in a target that `row` can map to the judge's package.
 pub(super) const WORKSPACE: &str = "workspace";
 /// The rule links a row to a record of one of these jobs.
-const LINKED: [&str; 4] = [WORKSPACE, QUINT, LOOM, TLC];
+const LINKED: [&str; 5] = [WORKSPACE, LONG_RUN, QUINT, LOOM, TLC];
 /// The target by which a judge names a package's library. The library's own name is Cargo's
 /// to give, which the rule does not ask, so it holds a row of that target to no one name of
 /// the inventory, and by [`library_gap`] to a package that the inventory lists.
@@ -243,7 +244,9 @@ pub(super) fn module_gap(named: &Judge, record: Option<&Object>) -> Option<Strin
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
 /// `-`, which the inventory lists for the judge's package and for no other, by the reading
 /// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is held to a
-/// package the inventory lists, by [`library_gap`]. The rule accepts exact test selections
+/// package the inventory lists, by [`library_gap`]; or its record is one of the job [`LONG_RUN`]
+/// and the inventory declares no such lane, by [`declared`], without which the command judges no
+/// record of it. The rule accepts exact test selections
 /// only for `workspace` and `loom`, and for `loom` only of the package and the library that
 /// [`library`] returns for the judge's module. [`row_gap`] uses [`unexpected`] to check a text
 /// `mutant.expect` against the command's rejection format. It reports a `credited` row over
@@ -300,6 +303,12 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             _ if let Some(reason) = module_gap(&named, record) => reason,
             Selection::Record(_) if !LINKED.contains(&job) => {
                 format!("the rule reads no link of a row to a record of the job {job}")
+            }
+            Selection::Record(_)
+                if job == LONG_RUN
+                    && let Err(undeclared) = declared(head.inventory) =>
+            {
+                undeclared
             }
             Selection::Record(linked) => {
                 let Some(record) = record.filter(|_| credited) else {

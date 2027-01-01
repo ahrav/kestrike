@@ -171,6 +171,8 @@ mod cut_standby_tests;
 #[cfg(test)]
 mod degraded_tests;
 #[cfg(test)]
+mod detector_count_tests;
+#[cfg(test)]
 mod driven;
 #[cfg(test)]
 mod ended_tests;
@@ -230,6 +232,8 @@ mod stopped_tests;
 mod successive_tests;
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod two_host_loss_tests;
 #[cfg(test)]
 mod undelivered_transfer_tests;
 #[cfg(test)]
@@ -2595,6 +2599,7 @@ fn refuse_armed_cases(entry: &str) {
     owners::refuse_armed(entry);
     handoff_faults::refuse_armed(entry);
     handoff_deadline::refuse_armed(entry);
+    topology::refuse_armed(entry);
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),

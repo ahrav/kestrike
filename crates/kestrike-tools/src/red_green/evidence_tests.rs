@@ -6,7 +6,6 @@ use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::thread::JoinHandle;
@@ -14,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{Evidence, Readings, evidence};
+use crate::genmc::case::tests::socket_at;
 use crate::paths::DEPTH;
 use crate::paths::tests::{Scratch, on_main_thread_stack};
 use crate::red_green::reasons::tests::{leg, options};
@@ -280,13 +280,7 @@ fn receipt(scratch: &Scratch) -> PathBuf {
     let locked = receipt.join("local-1-1-1-base.8/attempt-1.stderr");
     fs::write(&locked, "").expect("written");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("locked");
-    let socket = scratch.0.join("s");
-    UnixListener::bind(&socket).expect("the socket is bound");
-    fs::rename(
-        &socket,
-        receipt.join("local-1-1-1-base.13/attempt-1.stderr"),
-    )
-    .expect("moved");
+    socket_at(&receipt.join("local-1-1-1-base.13/attempt-1.stderr"));
     let elsewhere = scratch.0.join("elsewhere");
     fs::create_dir(&elsewhere).expect("made");
     fs::write(elsewhere.join("artifact.json"), ELSEWHERE[0]).expect("written");

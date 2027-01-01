@@ -29,6 +29,7 @@ mod catalog;
 mod declaration;
 mod pointer;
 mod row;
+mod row_long_run;
 mod row_selection;
 mod runner;
 mod stale_pins;
