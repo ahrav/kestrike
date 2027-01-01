@@ -635,9 +635,10 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   `(g, 2E)`. Read the status and the withdrawal cause from the same one of the two, and never take the entry's
   own `entries.tenure` for an ended exit's. `entries.exit` alone serves a report of schema 9, a process that
   still runs and the `resumed-*` statuses, which no ended exit holds.
-- **Action:** on each report look for the owner's entry for the shard; where it shows `entries.exit`, read its
-  operation and status with the entry's tenure and `entries.withdrawal`; where it shows `entries.ended_exit`, read
-  that field's operation, status, tenure and withdrawal together
+- **Action:** on each report of the owner's host read each entry for the shard. Where the owner's entry shows
+  `entries.exit`, read its operation and status with the entry's tenure and `entries.withdrawal`. Where any entry shows
+  `entries.ended_exit`, a standby's among them, read that field's operation, status, tenure and withdrawal together,
+  whatever the entry's own role
   ([reading a host report](README.md#reading-a-host-report)). Under the id of step 2's action the status reads
   `received`, `draining`, then `withdrawn`, `waiting` and `exited`, or `resumed-<reason>`, or
   `restarting-<reason>`, or `overtaken`. Within one owner process, the entry holds the last accepted request and its
