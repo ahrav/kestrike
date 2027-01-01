@@ -29,11 +29,22 @@ lookup that finds the entry absent counts as absent.
 
 A refused start removes nothing. It leaves the lock's entry it made.
 
+The start looks that no service of the hosted client holds the state
+directory's lock, the lock of the entry `bind.lock`, by taking that lock at
+one try. Where the entry stands, it keeps the lock from that look to the
+point directly behind its third removal and gives it back there, ahead of
+the library's start, which takes the same entry's lock where the mappings
+stand in the state directory. Its own lock, on the entry `c_client.lock`, is
+asked at one try as well, so no start of this program waits on another.
+
 The record is read by `record_read`, the reader `stop` reads its records by,
 which now takes the record's bound from its caller: 512 bytes for a record of
 this program's, and for the start's read the hosted format's 65,536
 (`RECORD_BYTES` of `crates/kestrike/src/native/hosted.rs`, stated again in C
-as `HOSTED_RECORD`, with its row in the table of values stated twice).
+as `HOSTED_RECORD`, with its row in the table of values stated twice). A
+record counts as read only where it was read whole: the one read returned
+the bytes the descriptor reported the entry to hold, inside the bound. Fewer
+bytes, or more, are no record.
 
 `end_pairs` returns -1 where the pairs it writes do not fit a record's 512
 bytes, apart from the verdict. `stop` takes such an `end` record as none, with
@@ -43,7 +54,9 @@ no record and prints no `END` line for such pairs and ends at 1. `serve` and
 hexadecimal digits with a hyphen as the ninth, the fourteenth, the nineteenth
 and the twenty-fourth. A `serve` whose read of the kernel's identity has
 another form ends at 1 ahead of any removal, and `stop` takes a `ready` record
-whose run has another form as no whole record.
+whose run has another form as no whole record. It takes a `ready` record
+whose `start_us` no `serve` prints as none either: the time is a number with
+no sign and no zero ahead of it.
 
 ## Reason
 
@@ -70,10 +83,27 @@ The start's read stands behind the look at `requests` and directly ahead of
 the removals. Where both refuse, the entry `requests` is named first, as
 before, and nothing is removed under either.
 
-The bound of 65,536 bytes: the hosted client's `end` record holds the time of
-each of its sixteen stages, and such a record is longer than 512 bytes. Under
-the C program's own bound every whole record of the hosted client would
-refuse the start.
+The bound of 65,536 bytes: an `end` record of the hosted client that holds
+the time of each of its sixteen stages is longer than 512 bytes. Under the C
+program's own bound some whole records of the hosted client would refuse the
+start.
+
+The hosted client's lock is kept across the read and the removals. The look
+gave it back at once, and the read of the `end` record and the three removals
+came behind it: a start of the hosted client that began in between held that
+lock and could publish an `end` record that names a held stage, which a
+removal then took unread. The lock is not kept longer, since the library's
+start takes the lock of the same entry.
+
+The size the descriptor reported: `record_read` asked once for a byte more
+than the bound and judged the last byte it was given, so a read that
+returned fewer bytes than the entry holds, ended by a line feed, read as a
+whole record.
+
+`stop` compared the `ready` record with the text it wrote again from the
+values it read, and read the time of the start as any text, so a record with
+`start_us=05` passed as a writer's. `worded` of `c_words.h` holds the time to
+the form `serve` prints it in.
 
 `stop` wrote the `end` record again into a record's bytes and compared the two
 texts. Pairs under a long run did not fit and were cut, and a stored record
@@ -88,9 +118,33 @@ record fit, and a record of another run's form is none that a `serve` wrote.
 
 - A record cut behind the line feed of its `held=none` pair reads as whole to
   the start: it decides by that pair alone.
-- An entry that comes to stand under `end` between the start's lookup and its
-  removal is removed unread. No program writes one there while the start
-  holds its lock and the hosted program's lock was free a moment before.
+- Where the entry `bind.lock` stands, no start of either program publishes an
+  `end` record between the start's lookup and its last removal: the start
+  holds its own lock and the hosted client's, and each program publishes its
+  records under its lock. This program asks each lock once. A start of the
+  hosted client that begins meanwhile tries that lock again for up to its own
+  bound, gets it behind this start's third removal and goes on beside the
+  `serve` of this program, as it did before this entry.
+- Where the entry `bind.lock` does not stand, the look has no lock to hold,
+  and the start goes on as before. This program makes no such entry: the rule
+  for who makes it, and as what, stands in `crates/kestrike/src/bind/lock.rs`
+  alone (the directory's owner, by an exclusive create, a regular file of
+  mode `0o600` with one name), and an entry made otherwise would have the
+  hosted client's start refuse the directory from then on. Where none
+  stands, no start of the hosted client has taken that directory's lock
+  before. One that begins inside this start's window makes the entry and
+  takes its lock, and this start holds nothing against it. The worst pattern:
+  this start stalls between its read of `end` and its third removal for as
+  long as a whole run of the hosted client lasts; in that stall the hosted
+  client starts for the first time in that directory, serves, stops and
+  publishes an `end` record with a `held` pair; this start then removes that
+  record unread. A start of the hosted client that does not begin while this
+  program holds its own lock would close it, or another rule that keeps the
+  two programs' records apart. That decision is another change's,
+  `hosted-start-admission-reads-the-c-program-record-and-lock`, and not this
+  entry's.
+- An entry that another writer than the two programs leaves under `end`
+  between the start's lookup and its removal is removed unread.
 - A `serve` cannot reach pairs that do not fit: its run has 36 signs and each
   other value is its own. The refusal stands there so that no caller of
   `end_pairs` takes a cut text.
@@ -106,4 +160,9 @@ another user's, and none has the `serve` of this program read a kernel's
 identity of another form: the program reads one fixed file of the kernel. A
 run of `stop` ends at 0 only on a host with a free hugepage of the record's
 pool, so on a host with none the rows at the record's bound are held to
-their lines alone.
+their lines alone. The lock's case reads the lock from the stand-in for the
+library, whose own `unlinkat` asks for it ahead of each removal and whose
+start asks again: it shows the lock held at the three removals and free at
+the start, and runs no start of the hosted client beside the program. No
+fixture arranges a short read of a regular file, so no case rejects a reader
+that judges the bytes of one read without the entry's size.

@@ -4,11 +4,14 @@
  * the thirteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
  * line's write, and `nanosleep`, its wait ahead of a request it submits
- * again. A case builds it under the library's file name and links the
+ * again, and `unlinkat`, its call for each removal. A case builds it under
+ * the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
  * past it, the signals' case reads which signals a `serve` that is up
- * ignores, the two peers' case reads what a start was given, the peers'
+ * ignores, the two peers' case reads what a start was given, the lock's case
+ * reads what an ask for the hosted program's lock meets at each removal of a
+ * `serve` and at its start, the peers'
  * fact's case reads what `status` answers for the rows a script gives, and
  * the owner change's cases read what the request steps answer over a
  * scripted owner.
@@ -35,6 +38,18 @@
  * start named. The stand-in
  * tells a hold itself: its `pause`, the call a service stays in, writes one
  * word on the error stream and then stays.
+ *
+ * Under the script `told`, the word of KESTRIKE_SCRIPT_LOCK, the stand-in
+ * asks for the hosted program's lock itself, the lock of the entry
+ * `bind.lock`, and says what the ask met. Its `unlinkat` asks in the
+ * removal's directory ahead of the removal, through an open of its own and
+ * without a wait, and writes one line on the error stream: `scripted:
+ * removal <name> lock=<met>`, where `<met>` reads `held` for a lock that
+ * another open holds, `free` for one the ask took, which it gives back, and
+ * `absent` for an entry that could not be opened. The start writes
+ * `scripted: start lock=<met>` for the directory of the last removal. A
+ * service that holds the lock from ahead of a removal reads `held` there,
+ * and one that gave it back ahead of its start reads `free` there.
  *
  * The rows' call answers by the header's rule for the count its script
  * gives, with the rows of ROWS: with no script, a count of zero, as a runtime
@@ -134,6 +149,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -445,12 +462,51 @@ static kestrike_completion *owner_submitted(uint8_t outcome, kestrike_submit_res
 	return completion;
 }
 
+/* The directory of the service's last removal under the script of KESTRIKE_SCRIPT_LOCK, and -1 ahead of one. */
+static int removals = -1;
+
+/*
+ * What an ask for the lock of the entry `bind.lock` of `directory` meets,
+ * through an open of this call's own and without a wait: `held` where
+ * another open holds the lock, `free` where the ask took it, which the
+ * close gives back, and `absent` where the entry could not be opened.
+ */
+static const char *lock_met(int directory)
+{
+	int lock = openat(directory, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+	const char *met = lock < 0 ? "absent" : flock(lock, LOCK_EX | LOCK_NB) == 0 ? "free" : "held";
+
+	if (lock >= 0)
+		close(lock);
+	return met;
+}
+
+/*
+ * The C library's `unlinkat`, by the kernel's call, which the service calls
+ * for each removal. Under the script of KESTRIKE_SCRIPT_LOCK it first writes
+ * what an ask for the hosted program's lock meets in the removal's
+ * directory, as the head of this file states the line.
+ */
+int unlinkat(int directory, const char *name, int flags)
+{
+	const char *script = getenv("KESTRIKE_SCRIPT_LOCK");
+
+	if (script != NULL && strcmp(script, "told") == 0) {
+		removals = directory;
+		dprintf(STDERR_FILENO, "scripted: removal %s lock=%s\n", name, lock_met(directory));
+	}
+	return (int)syscall(SYS_unlinkat, directory, name, flags);
+}
+
 int32_t kestrike_start(const kestrike_config *config,
 		       kestrike_start_result *result)
 {
 	const char *script = getenv("KESTRIKE_SCRIPT_START");
 	const char *acts = getenv("KESTRIKE_SCRIPT_OWNER");
+	const char *lock = getenv("KESTRIKE_SCRIPT_LOCK");
 
+	if (lock != NULL && strcmp(lock, "told") == 0)
+		dprintf(STDERR_FILENO, "scripted: start lock=%s\n", lock_met(removals));
 	if (script != NULL && strcmp(script, "told") == 0)
 		told(config);
 	if (acts != NULL)

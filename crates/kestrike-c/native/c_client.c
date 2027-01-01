@@ -22,10 +22,13 @@
  * at its load, so the words of two peers size that pool for both.
  *
  * `serve` builds the record from its words, looks that no service of the
- * hosted program holds the state directory's lock, takes its own, on the
+ * hosted program holds the state directory's lock, which it takes at one try
+ * where that lock's entry `bind.lock` stands and keeps to its last removal,
+ * takes its own, on the
  * entry `c_client.lock`, at one try, reads an `end` record that stands there,
  * removes the records `end` and `ready`
- * and the socket `requests` there, reads the free hugepages of the words'
+ * and the socket `requests` there, gives the hosted program's lock back,
+ * reads the free hugepages of the words'
  * page size, starts the runtime, reads them again, publishes `ready`, listens
  * on `requests`, prints its `READY` line and, where NOTIFY_SOCKET names the
  * service manager's socket, sends `READY=1` there; it reads no other
@@ -71,7 +74,9 @@
  * `stop` runs the words behind `--`, waits for the service's exit on the state
  * directory's lock, which a `serve` holds from ahead of its first removal to
  * its exit, and ends at 0 only where those words ended at 0, a whole `ready`
- * record named a run of the kernel's form ahead of them and no `end` record
+ * record named a run of the kernel's form and a time of the start as a
+ * `serve` prints one, a number with no sign and no zero ahead of it, ahead
+ * of them and no `end` record
  * stood, the `end`
  * record behind them is that run's as its writer writes one, each pair once,
  * inside a record's 512 bytes,
@@ -1442,7 +1447,10 @@ static int recorded(int state, const char *name, const char *pairs)
  * with no link followed, held on its descriptor to a regular file of root or
  * of this user that neither its group nor others can write, whole inside
  * `bound`, the most bytes a record of its format holds, with no NUL byte,
- * and ended by a line feed. Returns the record's length, or -1.
+ * and ended by a line feed. A record is read whole only where the one read
+ * returned the bytes the descriptor reported the entry to hold: fewer bytes,
+ * or more, are no record, and neither is a size above `bound`. Returns the
+ * record's length, or -1.
  */
 static ssize_t record_read(int state, const char *name, char *text, size_t bound)
 {
@@ -1456,7 +1464,8 @@ static ssize_t record_read(int state, const char *name, char *text, size_t bound
 		length = read(file, text + 1, bound + 1);
 	if (file >= 0)
 		close(file);
-	if (length < 1 || (size_t)length > bound || text[length] != '\n')
+	if (length < 1 || length != (ssize_t)entry.st_size || (size_t)length > bound ||
+	    text[length] != '\n')
 		return -1;
 	text[length + 1] = '\0';
 	return strlen(text) == (size_t)length + 1 ? length : -1;
@@ -1554,20 +1563,20 @@ static int locked(int state, int how)
 
 /*
  * Whether no service of the hosted program is up on the held state directory
- * `state`. That program holds a lock of the directory's entry `bind.lock`
- * from ahead of its first removal to its exit, so a lock taken here and given
- * back at once shows none; an entry that does not stand is no such start's.
- * The lock is given back because the library's start takes the same entry's
- * where the mappings stand in the state directory.
+ * `state`, with the lock that shows it in `*lock`. That program holds a lock
+ * of the directory's entry `bind.lock` from ahead of its first removal to its
+ * exit, so a lock taken here at one try shows none. The lock is kept: while
+ * the caller holds it, no start of that program has it, and so none
+ * publishes a record there. The caller gives it back behind its last
+ * removal, ahead of the library's start, which takes the same entry's lock
+ * where the mappings stand in the state directory. An entry that does not
+ * stand is no such start's and has no lock to hold: `*lock` is then below
+ * zero.
  */
-static int unserved(int state)
+static int unserved(int state, int *lock)
 {
-	int lock = openat(state, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-	int free = lock < 0 ? errno == ENOENT : flock(lock, LOCK_EX | LOCK_NB) == 0;
-
-	if (lock >= 0)
-		close(lock);
-	return free;
+	*lock = openat(state, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+	return *lock < 0 ? errno == ENOENT : flock(*lock, LOCK_EX | LOCK_NB) == 0;
 }
 
 /*
@@ -1654,7 +1663,7 @@ static int serve(struct start *start)
 	struct timespec began;
 	struct statfs mount;
 	struct stat entry;
-	int state, listener, ready, served = 0, pool, ok;
+	int state, hosted, listener, ready, served = 0, pool, ok;
 	int32_t answer;
 	mode_t mask;
 	FILE *id;
@@ -1665,7 +1674,7 @@ static int serve(struct start *start)
 	if (state < 0)
 		return failed("--state: ", why);
 	/* A service that is up keeps every entry: the look comes ahead of the lock's own. */
-	if (!unserved(state))
+	if (!unserved(state, &hosted))
 		return failed("a hosted service holds the state directory's lock", "");
 	if (!locked(state, LOCK_EX | LOCK_NB))
 		return failed("the state directory's lock is held, or is no closed file", "");
@@ -1710,6 +1719,14 @@ static int serve(struct start *start)
 	    (unlinkat(state, "ready", 0) != 0 && errno != ENOENT) ||
 	    (unlinkat(state, SOCKET, 0) != 0 && errno != ENOENT))
 		return failed("an earlier start's record could not be removed", "");
+	/*
+	 * The hosted program's lock, held since the look, goes back here,
+	 * behind the last removal: no start of that program had it meanwhile,
+	 * so none published an `end` record for a removal to take unread. The
+	 * library's start takes the same entry's lock.
+	 */
+	if (hosted >= 0)
+		close(hosted);
 	/*
 	 * The three signals a write can raise are ignored, and the stop's two set
 	 * a flag: the stop itself is called in ordinary code, behind the step
@@ -1821,8 +1838,9 @@ static int serve(struct start *start)
  * `stop`, as the head of this file states it, for the state directory at
  * `path` and the service manager's stop `words`, by the hosted `stop`'s rule.
  * Ahead of the words it notes the run that a whole `ready` record names, a
- * `serve`'s with each pair once as its writer spells it and a run of the
- * kernel's form, and whether an `end`
+ * `serve`'s with each pair once as its writer spells it, a run of the
+ * kernel's form and a time of the start as a `serve` prints one, a number
+ * with no sign and no zero ahead of it, and whether an `end`
  * record stands; only a lookup that finds the entry absent counts as absent.
  * The words run whatever the state directory reads, as a child whose exit this
  * process reaps under the default action of SIGCHLD, and the step never calls
@@ -1842,7 +1860,7 @@ static int stop(const char *path, char **words)
 {
 	char ready[RECORD + 3], end[RECORD + 3], again[RECORD + 3], run[RECORD], theirs[RECORD];
 	char pair[4][COUNT], noted[2][COUNT], counts[3][COUNT], count[COUNT];
-	uint64_t kilobytes = 0, backing = 0;
+	uint64_t kilobytes = 0, backing = 0, took;
 	int64_t first;
 	struct stat entry;
 	const char *why;
@@ -1858,6 +1876,7 @@ static int stop(const char *path, char **words)
 			      " start_us=%47[^\n]",
 		       run, noted[0], noted[1], pair[2]) == 4 &&
 		run_formed(run) &&
+		worded(pair[2], INT64_MAX, &took) &&
 		snprintf(again, sizeof again,
 			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
 			 noted[0], noted[1], pair[2]) > 0 &&

@@ -16,7 +16,11 @@
 //! contained. The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
-//! stand-in's script gives. The exercise's case, the sessions' case, the
+//! stand-in's script gives. The lock's case reads from the stand-in what an
+//! ask for the hosted program's lock meets ahead of each removal of a
+//! `serve` and at its start, and the end record's case reads each of its
+//! refusals a second time from a `serve` over the stand-in, whose start
+//! writes a line where it is entered. The exercise's case, the sessions' case, the
 //! put's case, the unread session's case and the late wake's case run
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
@@ -135,9 +139,20 @@ fn checked() {
 /// status, its standard output and its error stream. It runs under
 /// `timeout`, which kills a program that is still up two minutes on.
 fn ran(program: &Path, words: &[String]) -> (Option<i32>, String, String) {
+    ran_under(program, words, &[])
+}
+
+/// [`ran`] with `scripts` as the program's whole environment: the scripts
+/// of the stand-in the program is linked against, each the name of its
+/// environment variable and its word.
+fn ran_under(
+    program: &Path,
+    words: &[String],
+    scripts: &[(&str, &str)],
+) -> (Option<i32>, String, String) {
     let mut run = Command::new("timeout");
     let run = run.args(["-s", "KILL", "120"]).arg(program).args(words);
-    let run = run.env_clear().output();
+    let run = run.env_clear().envs(scripts.iter().copied()).output();
     let run: Output = run.unwrap_or_else(|error| panic!("{program:?} did not start: {error}"));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (run.status.code(), text(&run.stdout), text(&run.stderr))
@@ -861,8 +876,8 @@ mod program {
     use super::{
         FREED, HELD, HOLDS, HOSTED_HELD, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RUNS, SEED, STAGES,
         STATED, Scene, Served, UNREAD, UNRESOLVED, WRITE_SIGNALS, asked, bound, checked, client,
-        complete, entries, filled, held, idle, keyed, nonce, probed, ran, reload, replied,
-        scripted, served, serving, sessionless, shipped, symlink, valued,
+        complete, entries, filled, held, idle, keyed, nonce, probed, ran, ran_under, reload,
+        replied, scripted, served, serving, sessionless, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1089,18 +1104,26 @@ mod program {
     /// one `held` pair refuses it with the line of the unread record: a
     /// record with no such pair, one cut ahead of that pair's line feed or
     /// ahead of the pair, an empty one, one that names `none` and then a
-    /// stage, one of a byte more than the hosted program's bound, one its
+    /// stage, one of a byte more than the hosted program's bound, one inside
+    /// that bound whose second `held` pair stands behind byte 512, the bound
+    /// of a record of this program's, one its
     /// group can write, a directory, and a link to a whole record. Each
     /// refused start leaves the entry, the `ready` record and the socket
-    /// as they stood, the record byte for byte.
+    /// as they stood, the record byte for byte. Each refusal is read a
+    /// second time from the service over the stand-in, whose start writes a
+    /// line on the error stream where it is entered: the refused start
+    /// ends with its own line alone, and the control, a start over a record
+    /// it goes on over, leaves the stand-in's line.
     ///
     /// The case rejects the removal with no read, under which the start
     /// goes on over each held record and the record is gone. It rejects as
     /// well a reader held to this program's own bound of a record, which
     /// refuses the hosted program's whole record, a search for the text
     /// `held=none` anywhere in the entry, a read of the first `held` pair
-    /// alone, and a start that removes the `ready` record or the socket
-    /// ahead of its read.
+    /// alone, a search of a record's first 512 bytes alone, a start that
+    /// removes the `ready` record or the socket
+    /// ahead of its read, and a start that calls the library's start ahead
+    /// of its read and refuses behind it.
     #[test]
     fn a_start_reads_the_end_record_first_and_refuses_one_that_is_held_or_not_whole() {
         enum Entry {
@@ -1154,7 +1177,17 @@ mod program {
         let hosted = HOSTED_HELD.replace("held=PortStop", "held=none");
         let hosted = hosted.replace("ok=false\n", &times);
         assert!(hosted.len() > 512, "premise: longer than this program's");
+        let late = padded(1_024).replace("\nok=true\n", "\nheld=3\nok=true\n");
+        let second = late
+            .rfind("\nheld=")
+            .expect("the record's second held pair");
+        assert!(
+            second > 512,
+            "premise: behind a record's bytes of this program"
+        );
         let held = with("held=3").replace("ok=true", "ok=false");
+        let service = scripted(&scene.own);
+        let marks = [("KESTRIKE_SCRIPT_START", "told")];
         let refused = [
             ("a stage of this format", Entry::Record(held), UNRESOLVED),
             (
@@ -1195,6 +1228,11 @@ mod program {
                 UNREAD,
             ),
             (
+                "a second held pair behind byte 512",
+                Entry::Record(late),
+                UNREAD,
+            ),
+            (
                 "a record its group can write",
                 Entry::Open(FREED.to_owned()),
                 UNREAD,
@@ -1204,13 +1242,12 @@ mod program {
         ];
         for (name, entry, line) in &refused {
             let before = stood(entry);
-            let said = format!("c_client: {line}\n");
-            assert_eq!(
-                ran(client(), &words),
-                (Some(1), String::new(), said),
-                "{name}"
-            );
+            let said = (Some(1), String::new(), format!("c_client: {line}\n"));
+            assert_eq!(ran(client(), &words), said, "{name}");
             assert_eq!(shot(), before, "what stood behind: {name}");
+            let unmarked = ran_under(&service, &words, &marks);
+            assert_eq!(unmarked, said, "no start ahead of the refusal: {name}");
+            assert_eq!(shot(), before, "what stood behind the stand-in: {name}");
         }
         let admitted = [
             ("this format's", FREED.to_owned()),
@@ -1227,6 +1264,47 @@ mod program {
             assert_eq!(ran(client(), &words), went_on, "{name}");
             assert_eq!(entries(&scene.state), ["c_client.lock"], "{name}");
         }
+        stood(&Entry::Record(FREED.to_owned()));
+        let marked = asked(&scene, &words, &service, &marks, &[]).1;
+        assert!(
+            marked.starts_with("scripted: start "),
+            "the control, a start over a record it goes on over, is marked: {marked}"
+        );
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A start that finds the hosted program's lock free, the lock of the
+    /// state directory's entry `bind.lock`, holds it from its look to its
+    /// last removal and gives it back ahead of the library's start, which
+    /// takes the same entry's lock. The service runs over the stand-in under
+    /// its lock script, in a state directory where that entry and an earlier
+    /// start's whole `end` record stand: the stand-in asks for the lock
+    /// itself, through an open of its own and without a wait, ahead of each
+    /// removal and at the start, and says what the ask met. At the removals
+    /// of `end`, of `ready` and of the socket, in that order, another open
+    /// holds the lock, which is the service's, and at the start it is free.
+    ///
+    /// The case rejects a look that gives the lock back at once: a hosted
+    /// start then takes the lock between the look and a removal and
+    /// publishes an `end` record, which the removal takes unread. It
+    /// rejects as well a start that keeps the lock past its last removal,
+    /// which the library's start would find held.
+    #[test]
+    fn a_start_holds_the_hosted_program_s_lock_from_its_look_to_its_last_removal() {
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        keyed(&scene.state.join("bind.lock"), "", 0o600);
+        keyed(&scene.state.join("end"), FREED, 0o600);
+        let script = [("KESTRIKE_SCRIPT_LOCK", "told")];
+        let said = asked(&scene, &scene.words(&scene.key), &service, &script, &[]).1;
+        let met: Vec<&str> = said.lines().take(4).collect();
+        let expected = [
+            "scripted: removal end lock=held",
+            "scripted: removal ready lock=held",
+            "scripted: removal requests lock=held",
+            "scripted: start lock=free",
+        ];
+        assert_eq!(met, expected);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
@@ -2474,7 +2552,9 @@ mod program {
     /// its run. A `ready` record whose run is of another form, one sign, 37
     /// signs or upper-case digits, is no writer's, so a `stop` over it and
     /// an `end` record of the same run that would pass ends at 1 as over
-    /// no whole `ready` record. At a record's boundary of 512 bytes, a run
+    /// no whole `ready` record, and so does one over a `ready` record whose
+    /// time of the start stands behind a zero, `start_us=05`, which no
+    /// `serve` prints. At a record's boundary of 512 bytes, a run
     /// long enough that the `end` record's pairs hold one byte more than
     /// fits is cut where the record's bound cuts it: under a `ready` record
     /// of that run the cut record ends the `stop` at 1 as over no whole
@@ -2487,8 +2567,9 @@ mod program {
     /// the pairs fitted, and takes a stored record that is cut at the same
     /// byte for the writer's, which passes the first of them on to the
     /// host's count and reads the second as another start's. They reject a
-    /// bound one byte short, which refuses the record that fills it, and a
-    /// `stop` that notes a run of any form.
+    /// bound one byte short, which refuses the record that fills it, a
+    /// `stop` that notes a run of any form, and one that takes the time of
+    /// the start as any text.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
         let scene = Scene::made();
@@ -2624,6 +2705,10 @@ mod program {
         runs.push((stop(&leaves(&cut)), none));
         runs.push((stop(&leaves(&fills)), another));
         fs::write(scene.state.join("ready"), ready.trim_end()).expect("a cut record stands");
+        runs.push((stop(&leaving), failed(unbound)));
+        // A `serve` prints the time of its start as a number with no zero ahead of it.
+        let zero = ready.replace("start_us=5\n", "start_us=05\n");
+        fs::write(scene.state.join("ready"), zero).expect("a record no writer wrote stands");
         runs.push((stop(&leaving), failed(unbound)));
         let words = ["stop", "--state", "/sys/kernel/mm/hugepages", "--", "true"];
         let (status, _, err) = ran(client(), &words.map(str::to_owned));
