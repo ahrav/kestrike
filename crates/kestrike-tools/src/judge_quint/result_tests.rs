@@ -47,7 +47,7 @@ fn case(kind: &str) -> Case {
     let mut fields = CaseFields::new(kind);
     let (invariant, temporal) = (Some("safety".to_owned()), Some("progress".to_owned()));
     match kind {
-        "typecheck" => fields.command = Command::Typecheck,
+        "typecheck" => (fields.command, fields.temporal) = (Command::Typecheck, temporal),
         "simulation" => (fields.command, fields.invariant) = (Command::Simulate, invariant),
         "replay" | "committed" => fields.command = Command::Replay,
         "passing" => fields.invariant = invariant,
@@ -465,10 +465,11 @@ fn another_outcome_command_or_exit_status_is_a_mismatch() {
     assert_eq!(first, Err(other));
 }
 
-/// The runner puts `bin` of the case's directory ahead on the `PATH` of a replay and of a case with a temporal property,
-/// so it starts neither where the directory's path holds a colon, and no run left such evidence. The path is the one that
-/// the producer recorded. A case of another kind runs under such a path. The refusal stands behind the one of a command
-/// that differs, and ahead of the exit status.
+/// The runner puts `bin` of the case's directory ahead on the `PATH` of a replay and of a TLC case with a temporal
+/// property, so it starts neither where the directory's path holds a colon, and no run left such evidence. The path is
+/// the one that the producer recorded. A case of another kind runs under such a path, the typecheck among them, which
+/// declares a temporal property that no TLC checks. The refusal stands behind the one of a command that differs, and
+/// ahead of the exit status.
 #[test]
 fn a_replay_or_a_temporal_case_of_a_producer_s_directory_that_holds_a_colon_is_a_mismatch() {
     let colon = "/build/a:b/quint/case";

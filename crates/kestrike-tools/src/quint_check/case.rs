@@ -111,6 +111,11 @@ impl CaseFields {
             deadline: None,
         }
     }
+
+    /// Holds for a TLC case with a temporal property, which the runner gives a `java` of its own ahead on the `PATH`.
+    pub fn checks_temporal(&self) -> bool {
+        self.command == Command::Tlc && self.temporal.is_some()
+    }
 }
 
 /// One validated run, identified by its family and name.

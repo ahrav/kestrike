@@ -157,6 +157,7 @@ patterns! {
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [0-9]+\.[0-9]+s)?)?)?)?;?)?\z";
     FAILED = r"\Atest result: FAILED\. 0 passed; 1 failed; \d+ ignored; \d+ measured; \d+ filtered out; finished in [0-9]+\.[0-9]+s\z";
     PANICKED = r"\Athread '(.+)' (?:\(\d+\) )?panicked at [^\s]+:\d+:\d+:\z";
+    EVIDENCE = &format!(r"{RESULTED}|{CHANGED}|{THREAD}.*? panicked at ");
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
     SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
     RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
@@ -730,7 +731,8 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
 /// For a replay that passes every check of its verdict, `judge` returns [`Refused::Value`] with the sentence of the refusal that [`Dispatch::command`] gives for the case, ahead of the two checks of the log's test name below, and returns no facts.
-/// For a replay that replaces nothing in its model, `judge` returns [`Refused::Mismatch`] where `log` holds the opening of the report that Quint read a changed model.
+/// For a replay, `judge` returns [`Refused::Mismatch`] where a line of `log` that counts as a result, a panic or the report of a changed model holds the opening of a second one.
+/// For a replay that replaces nothing in its model, `judge` returns [`Refused::Mismatch`] where a line of `log` counts as the report that Quint read a changed model.
 /// For the control of a regeneration that passes every other check, `judge` returns [`Refused::Mismatch`] when the one panic of `log` is of a thread other than the test of the case's command.
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 /// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
@@ -836,8 +838,18 @@ pub(super) fn verdict(
         return Ok(Object::new());
     }
     let steps = steps.map_err(value)?;
-    if f.command == Command::Replay && differing(case).is_none() && log.contains(CHANGED) {
-        refuse! { Mismatch, f.name, "the log says that Quint read a changed model, and the case changes none" }
+    if f.command == Command::Replay {
+        let two = |line: &Line<'_>| {
+            told("", line.text).is_some_and(|text| EVIDENCE.find_iter(text).nth(1).is_some())
+        };
+        if let Some(line) = lines(log).find(two) {
+            let line = quoted(line.text);
+            refuse! { Mismatch, f.name, "the log holds two lines of evidence in the one line {line}" }
+        }
+        let changed = lines(log).any(|line| told(CHANGED, line.text).is_some());
+        if changed && differing(case).is_none() {
+            refuse! { Mismatch, f.name, "the log says that Quint read a changed model, and the case changes none" }
+        }
     }
     if let Some(steps) = steps {
         // The steps of a replay that declares a violation are given for the control of a regeneration alone.
@@ -882,11 +894,25 @@ fn only<'l>(
     whole.captures(report).filter(|_| one)
 }
 
-/// `resulted` holds where `texts` has one result of libtest and that text matches `whole`. A text counts by the opening
-/// alone, at whatever place, so a second result counts behind a test's start and where `whole` does not match it.
-fn resulted<'l>(whole: &Regex, texts: impl Iterator<Item = &'l str>) -> bool {
-    let mut found = texts.filter(|text| text.contains("test result:"));
-    let one = found.next().is_some_and(|result| whole.is_match(result));
+/// The openings of libtest's result and of a panic's header, which says ` panicked at ` behind the thread's name.
+const RESULTED: &str = "test result:";
+const THREAD: &str = "thread '";
+
+/// `told` returns the text of `line` where the line counts as the evidence that `opener` opens, which is [`RESULTED`],
+/// [`THREAD`] for a panic, [`CHANGED`] or, for any of the three, the empty text. A line counts where the evidence opens
+/// it, or stands directly behind the `test <name> ... ` that libtest prints ahead of a test's output. It counts by that
+/// opening, ahead of a look at its form. The same words behind any other text are that text's own: such a line gives no
+/// credit and takes none.
+fn told<'l>(opener: &str, line: &'l str) -> Option<&'l str> {
+    let text = Some(printed(line)).filter(|text| text.starts_with(opener))?;
+    let first = EVIDENCE.find(text)?;
+    (first.start() == 0).then_some(text)
+}
+
+/// `resulted` holds where one line of `log` counts as libtest's result and matches `whole` from its start.
+fn resulted(whole: &Regex, log: &str) -> bool {
+    let mut found = lines(log).filter(|line| told(RESULTED, line.text).is_some());
+    let one = found.next().is_some_and(|line| whole.is_match(line.text));
     one && found.next().is_none()
 }
 
@@ -896,9 +922,9 @@ fn printed(line: &str) -> &str {
     started.map_or(line, |started| &line[started.end()..])
 }
 
-/// The thread that a panic's header names, behind the start of a test where libtest left one on the header's line.
+/// The thread that a panic's header in its whole form names.
 fn panicked(line: &str) -> Option<&str> {
-    PANICKED.captures(printed(line)).map(first)
+    PANICKED.captures(told(THREAD, line)?).map(first)
 }
 
 fn tested(line: &str) -> Option<&str> {
@@ -912,11 +938,8 @@ fn reported<'l>(
     log: &'l str,
     passed: bool,
 ) -> Option<regex::Captures<'l>> {
-    let texts = || lines(log).map(|line| line.text);
-    if !resulted(&RESULT, texts()) {
-        return None;
-    }
-    only(opener, report, texts().map(printed)).filter(|_| passed)
+    let texts = lines(log).map(|line| printed(line.text));
+    only(opener, report, texts).filter(|_| passed && resulted(&RESULT, log))
 }
 
 fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
@@ -946,9 +969,6 @@ const MODEL_READ: &str = "model_sha256";
 /// digest, ` in ` and the name of the trace follow.
 pub(super) const CHANGED: &str = "quint-check: Quint reads the changed model ";
 
-/// What each panic's header holds, whatever its thread and its place.
-const PANIC: &str = " panicked at ";
-
 /// The verdict of a regeneration's control. Its log holds, line by line and in this order:
 ///
 /// - the report of the runner's `quint` that Quint reads the changed model for the trace that the case names;
@@ -956,36 +976,33 @@ const PANIC: &str = " panicked at ";
 ///   next line, byte for byte;
 /// - libtest's one result in its whole form, one failed test and none passed.
 ///
-/// A line counts as a panic or as a result by its opening, ahead of a look at its form. Each such report of the log, for
-/// whatever trace, gives the same digest, and the facts give it on. A writer that fails, as over a model that does not
-/// parse or whose invariant a trace breaks, a replay that disagrees at a state and another trace that differs each panic
-/// in other words. An ordinary replay that fails in the declared words reports no changed model.
+/// What counts as a report, a panic or a result is [`told`]'s rule. Each such report of the log, for whatever trace,
+/// gives the same digest, and the facts give it on. A writer that fails, as over a model that does not parse or whose
+/// invariant a trace breaks, a replay that disagrees at a state and another trace that differs each panic in other
+/// words. An ordinary replay that fails in the declared words reports no changed model.
 fn differed<'l>(case: &Case, log: &'l str, code: &Integer) -> Facts {
     let f = case.fields();
     let said = f.invariant.as_deref().unwrap_or_default();
-    let calm = |line: &&str| !line.contains(PANIC);
-    let mut behind = log.lines().skip_while(calm);
-    let alone = behind.next().and_then(panicked).is_some()
-        && behind.next() == Some(said)
-        && behind.clone().all(|line| calm(&line));
-    let failed = resulted(&FAILED, log.lines()) && resulted(&FAILED, behind);
+    let mut panics = lines(log).filter(|line| told(THREAD, line.text).is_some());
+    let (ahead, behind) = log.split_at(panics.next().map_or(log.len(), |line| line.at));
+    let mut below = behind.lines();
+    let alone = below.next().and_then(panicked).is_some()
+        && below.next() == Some(said)
+        && panics.next().is_none();
+    let failed = resulted(&FAILED, log) && resulted(&FAILED, behind);
     if *code != Integer::from(TEST_FAILED) || !failed || !alone {
         refuse! { Mismatch, f.name, "expected the one failure '{said}' (exit {code})" }
     }
-    let report = |line: &'l str| {
-        let (_, said) = line.split_once(CHANGED)?;
+    let report = |line: Line<'l>| {
+        let said = told(CHANGED, line.text)?.strip_prefix(CHANGED)?;
         Some(said.split_once(" in ").unwrap_or((said, "")))
     };
     let named = |(_, trace): &(&str, &str)| differing(case) == Some(trace);
-    let mut ahead = log.lines().take_while(calm).filter_map(report);
-    let Some((ran, _)) = ahead.find(named) else {
+    let Some((ran, _)) = lines(ahead).filter_map(report).find(named) else {
         refuse! { Mismatch, f.name, "the log does not say ahead of '{said}' that Quint read the changed model for that trace" }
     };
-    if let Some((other, _)) = log
-        .lines()
-        .filter_map(report)
-        .find(|(digest, _)| *digest != ran)
-    {
+    let another = |(digest, _): &(&str, &str)| *digest != ran;
+    if let Some((other, _)) = lines(log).filter_map(report).find(another) {
         let [ran, other] = [ran, other].map(quoted);
         refuse! { Mismatch, f.name, "the log says that Quint read the changed models {ran} and {other}" }
     }

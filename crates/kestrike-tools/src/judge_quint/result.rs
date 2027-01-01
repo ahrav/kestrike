@@ -139,8 +139,8 @@ fn mismatch(reason: String) -> Error {
 /// It returns the first of these, in order: a mismatch for a TLC case's port other than an integer
 /// from 1 through 65,535, or for a non-null port of another case, where a missing port counts as
 /// null; a mismatch where `expected` differs from the case's `ok` or `violation`, then where
-/// `command` differs from the view's `argv[1..]`; for a replay and for a case with a temporal property, whose runner puts
-/// `bin` of `producer` ahead on the `PATH`, the mismatch of [`on_path`]; a mismatch for an exit status that is no integer,
+/// `command` differs from the view's `argv[1..]`; for a replay and for a TLC case with a temporal property, whose runner
+/// puts `bin` of `producer` ahead on the `PATH`, the mismatch of [`on_path`]; a mismatch for an exit status that is no integer,
 /// or zero for a violation or nonzero for a pass; the tool failure `<name>: <text>` for the view's
 /// [`Error::Value`] at `inputs`, and a tool failure for `inputs` other than the SHA-256 of each text
 /// by its name; for a shard, a tool failure for a link at the case's directory, an input or
@@ -208,7 +208,7 @@ pub fn common_checks(
     if !equal(member("command"), &ran_argv) {
         return Err(ran());
     }
-    if fields.command == Command::Replay || fields.temporal.is_some() {
+    if fields.command == Command::Replay || fields.checks_temporal() {
         on_path(producer).map_err(|reason| mismatch(format!("{name}: {reason}")))?;
     }
     let Value::Integer(returncode) = member("returncode") else {

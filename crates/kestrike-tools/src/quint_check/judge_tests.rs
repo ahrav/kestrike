@@ -3398,6 +3398,8 @@ fn a_report_a_result_and_a_witness_line_are_found_by_their_openers_and_read_whol
                 "{passed}"
             );
         }
+        let noted = format!("{log}note: previous test result: unavailable\n");
+        assert_eq!(rejudged(row, &noted), whole);
     }
 }
 

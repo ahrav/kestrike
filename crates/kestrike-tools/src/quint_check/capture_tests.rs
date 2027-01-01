@@ -181,6 +181,15 @@ fn report(digest: &str, trace: &str) -> String {
     format!("quint-check: Quint reads the changed model {digest} in {trace}\n")
 }
 
+/// The words of a result, of a panic and of a report with `digest`, each behind text of the line's own.
+fn quotes(digest: &str) -> String {
+    format!(
+        "note: previous test result: unavailable\nnote: thread 'other' (7) panicked at a.rs:1:1:\n\
+         missing expected output: {}",
+        report(digest, "overflow")
+    )
+}
+
 /// The lines that the control's run leaves where its test panics at `place` in the words `said`: for each trace the
 /// runner's report and Quint's own output, then the lines of the test and of Cargo.
 fn failed(place: &str, said: &str) -> String {
@@ -205,6 +214,10 @@ fn failed(place: &str, said: &str) -> String {
 /// point and digits. An ordinary replay can fail in the very words, over a fixture that went stale: its log names no
 /// changed model and is refused, as is a log that names the model for other traces alone or names two models. A verdict
 /// that reads the exit status alone, looks for the words anywhere in the log or asks for no model passes one of them.
+///
+/// A line that says the report is missing is no report, though it quotes one. A line that opens a report and holds a
+/// second opening, of a report with another digest, a panic or a result, is refused: its second part would count for
+/// nothing. The words of each of the three behind other text take nothing from the control.
 #[test]
 fn the_control_passes_on_its_declared_failure_alone() {
     use crate::json::{Object, Value};
@@ -333,6 +346,10 @@ fn the_control_passes_on_its_declared_failure_alone() {
         (declared.replace("quint-check: ", ""), &unnamed),
         (declared.replace(&own, ""), &unnamed),
         (declared.replace(&own, "") + &own, &unnamed),
+        (
+            declared.replace(&own, &format!("missing expected output: {own}")),
+            &unnamed,
+        ),
         (declared.replace(&earlier[0], &earlier[1]), &two),
         (declared.clone() + &report(DIGESTS[1], "overflow"), &two),
         (
@@ -347,16 +364,30 @@ fn the_control_passes_on_its_declared_failure_alone() {
         let refusal = format!("capture-replay-mutant-side-list-emptied: {reason}");
         assert_eq!(judged(&log, 101), Err(Refused::Mismatch(refusal)));
     }
+    let shared = "capture-replay-mutant-side-list-emptied: the log holds two lines of evidence in the one line ";
+    for second in [&*earlier[1], spaced, RESULT] {
+        let joined = earlier[0].replace('\n', second);
+        let judged = judged(&declared.replace(&earlier[0], &joined), 101);
+        assert!(
+            matches!(&judged, Err(Refused::Mismatch(reason)) if reason.starts_with(shared)),
+            "{second}: {judged:?}"
+        );
+    }
     let other = declared.replace(
         &format!("test {REPLAY_TEST} ..."),
         "test storage::other ...",
     );
     assert!(matches!(judged(&other, 101), Err(Refused::Mismatch(_))));
+    let quoted = quotes(DIGESTS[1]);
+    let noted = format!("{quoted}{declared}{quoted}");
+    assert_eq!(judged(&noted, 101).as_ref(), Ok(&read));
 }
 
 /// The run of the changed model over a test that has lost its comparison: four traces, agreement and exit status 0,
 /// behind the report of the changed model. The ordinary replay refuses that log, as its control does, and passes on the
-/// same log with no report. Its one result is the log's one, whatever stands ahead of a second on its line.
+/// same log with no report. Its one result is the log's one: a second counts behind a test's start as well. A line that
+/// quotes a result, a panic or a report behind other words takes nothing from the replay, and one that opens two of them
+/// is refused.
 #[test]
 fn the_ordinary_replay_refuses_a_log_that_names_a_changed_model() {
     use crate::json::Value;
@@ -373,6 +404,9 @@ fn the_ordinary_replay_refuses_a_log_that_names_a_changed_model() {
     );
     let facts = r#"{"traces": 4, "actions": 43}"#;
     assert_eq!(judged(&replay(), &ended).as_deref(), Ok(facts));
+    let quoted = quotes(DIGESTS[0]);
+    let noted = format!("{quoted}{ended}{quoted}");
+    assert_eq!(judged(&replay(), &noted).as_deref(), Ok(facts));
     let refused = |case: &Case, log: &str, reason: &str| {
         let refusal = format!("{}: {reason}", case.fields().name);
         assert_eq!(judged(case, log), Err(Refused::Mismatch(refusal)), "{log}");
@@ -381,7 +415,17 @@ fn the_ordinary_replay_refuses_a_log_that_names_a_changed_model() {
     let reports = REPLAY_TRACES.map(|(trace, _)| report(DIGESTS[0], trace));
     refused(&replay(), &(reports.concat() + &ended), another);
     refused(&replay(), &(ended.clone() + &reports[0]), another);
-    refused(&replay(), &format!("[ok] {}{ended}", reports[2]), another);
+    let started = format!("test {REPLAY_TEST} ... {}", reports[2]);
+    refused(&replay(), &(started + &ended), another);
+    let joined = format!("thread 'other' (7) panicked at a.rs:1:1:{RESULT}");
+    refused(
+        &replay(),
+        &(joined.clone() + &ended),
+        &format!(
+            "the log holds two lines of evidence in the one line \"{}\"",
+            joined.trim_end()
+        ),
+    );
     refused(
         &changed(),
         &(reports.concat() + &ended),

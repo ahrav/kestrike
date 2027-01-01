@@ -4387,10 +4387,13 @@ list empties it, where the model keeps its two entries. The runner stages that
 copy in the case's directory. Each replay finds a `quint` of the runner's
 ahead on its `PATH`, and for the control that program puts the staged copy over
 the one that `capture_fixtures` made beside a trace, then starts the selected
-Quint. It lays the copy only in the control's own run, at the call
-`run case.qnt` in the directory of a declared trace. Every other call, one of a
-later run among them, starts the selected Quint and writes nothing. The changed
-line keeps `safety`, which the writer has Quint check, so
+Quint. It lays the copy where three things hold: `KESTRIKE_CHANGED_MODEL` names
+the staged copy, the call is `run case.qnt`, and the directory has the name of a
+declared trace. The runner sets that variable for its control and clears it for
+every other replay. The program marks no live run: somebody who calls it by hand
+with the saved environment, the same words and a directory of that name turns
+the copying on as well. The changed line keeps `safety`, which the writer has
+Quint check, so
 all four traces are made. Three equal their fixtures, and `overflow`
 differs in `side` of its last state, which the replay does not compare. The
 case passes where its test fails with the one panic
@@ -4401,7 +4404,10 @@ disagrees are each refused. Its log names the model that ran: the runner's
 passes only where the one for `overflow` is the staged copy's and no line names
 another. The runner also holds the staged copy, behind the test, to the text
 that it staged ahead of it. Every other replay is refused where its log holds
-such a line. The writer records the digest of the text it read,
+such a line. A result, a panic and such a report count where they open a line
+or stand directly behind libtest's `test <name> ... `; the same words elsewhere
+in a line count for nothing, and a line that opens two of them is refused. The
+writer records the digest of the text it read,
 so under the control a trace in the test's scratch directory names the
 checkout's model and not the copy that Quint ran. The control shows that the
 test compares `overflow` with its file. That the same loop compares the other

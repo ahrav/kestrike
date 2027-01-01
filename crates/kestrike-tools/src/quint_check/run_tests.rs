@@ -951,8 +951,14 @@ struct Replayed {
 /// Runs the capture replay `name` over the checkout's models, with its output and its stand-ins under `place` and `quint`
 /// as the selected Quint. A stand-in takes Cargo's place. Behind the command `ahead` it makes the trace writer's copy of
 /// the model in a directory of each declared trace and runs `start` there, and then it ends as the test does, by `ends`.
-/// The caller's environment names the staged model of [`CONTROL`] in the variable of the changed model.
-fn replayed(place: &Path, name: &str, quint: &Path, [ahead, start, ends]: [&str; 3]) -> Replayed {
+/// The caller's environment gives `marker` in the variable of the changed model, or leaves that variable out.
+fn replayed(
+    place: &Path,
+    name: &str,
+    quint: &Path,
+    marker: Option<&Path>,
+    [ahead, start, ends]: [&str; 3],
+) -> Replayed {
     use crate::fixtures::tests::script;
 
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -978,11 +984,8 @@ fn replayed(place: &Path, name: &str, quint: &Path, [ahead, start, ends]: [&str;
     script(&bin.join("cargo"), &cargo);
     let mut path = bin.into_os_string();
     path.push(":/usr/bin:/bin");
-    let changed = output.join(CONTROL).join("capture.qnt");
-    let environ: Environ = vec![
-        ("PATH".into(), path),
-        ("KESTRIKE_CHANGED_MODEL".into(), changed.into()),
-    ];
+    let mut environ: Environ = vec![("PATH".into(), path)];
+    environ.extend(marker.map(|marker| ("KESTRIKE_CHANGED_MODEL".into(), marker.into())));
     let (interrupt, mut out) = (Interrupt::new(), Vec::new());
     let end = Runner::new(&environ, &interrupt, &mut out).run_case(
         &loaded,
@@ -1032,8 +1035,10 @@ fn four_reports(text: &str) -> String {
 /// The control fails where the staged model is gone ahead of the first start: no Quint starts, and each start ends at the
 /// failed copy's status. It fails where the committed model stands in the staged one's place, though its log names the
 /// file that Quint read. It fails where the test ends in the declared words over no start of `quint`, as an ordinary replay
-/// can, and where its log names another model. Called otherwise than the writer calls it, for the version, over another
-/// file or in a directory of another name, the control's `quint` leaves the model that stands there as it was.
+/// can, and where its log names another model. Called otherwise than the writer calls it, for the version, in other words
+/// over the same file, over another file or in a directory of another name, the control's `quint` leaves the model that
+/// stands there as it was. The runner names the staged model to it itself: the passing rows hold under a caller's
+/// environment that leaves the variable out and under one that names another model in it.
 #[test]
 fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_s_copy() {
     let (_models, _, [model, emptied]) = capture_world();
@@ -1088,7 +1093,7 @@ fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_
         (
             CONTROL,
             "",
-            &*marked("quint --version"),
+            &*marked("quint --version; quint typecheck case.qnt"),
             Some("marked\n"),
             String::new(),
             &ran,
@@ -1113,36 +1118,47 @@ fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_
             Some(unnamed),
         ),
     ] {
-        let row = format!("{name}: {ahead}: {start}");
-        let (scratch, selected, _) = capture_world();
-        let ends = if name == CONTROL { DIFFERS } else { AGREES };
-        let left = replayed(&scratch.0, name, &selected, [ahead, start, ends]);
-        assert_eq!(
-            left.read,
-            [read; 4].map(|read| read.map(str::to_owned)),
-            "{row}"
-        );
-        assert_eq!(left.said, said, "{row}");
-        assert_eq!(&left.statuses, statuses, "{row}");
-        match (left.end, refusal) {
-            (End::Passed(_), None) => {}
-            (End::Failed(reason), Some(refusal)) if reason.ends_with(refusal) => {}
-            (end, _) => panic!("{row}: {end:?}"),
+        let foreign = Some(Path::new("/elsewhere/capture.qnt"));
+        let markers: &[_] = if refusal.is_none() {
+            &[None, foreign]
+        } else {
+            &[None]
+        };
+        for &marker in markers {
+            let row = format!("{name}: {marker:?}: {ahead}: {start}");
+            let (scratch, selected, _) = capture_world();
+            let ends = if name == CONTROL { DIFFERS } else { AGREES };
+            let left = replayed(&scratch.0, name, &selected, marker, [ahead, start, ends]);
+            assert_eq!(
+                left.read,
+                [read; 4].map(|read| read.map(str::to_owned)),
+                "{row}"
+            );
+            assert_eq!(left.said, said, "{row}");
+            assert_eq!(&left.statuses, statuses, "{row}");
+            match (left.end, refusal) {
+                (End::Passed(_), None) => {}
+                (End::Failed(reason), Some(refusal)) if reason.ends_with(refusal) => {}
+                (end, _) => panic!("{row}: {end:?}"),
+            }
         }
     }
 }
 
 /// The `quint` that a control leaves in its directory gives a later replay that selects it the writer's own copies, which
 /// hold the committed model: the later run is another one, though its writer calls `quint` in the same words beside
-/// traces of the same names, and though its caller's environment names the control's staged model.
+/// traces of the same names, and though its caller's environment names the control's staged model, which the runner
+/// clears.
 #[test]
 fn a_later_replay_over_the_quint_of_a_control_runs_the_committed_model() {
     let (scratch, selected, [model, emptied]) = capture_world();
-    let first = replayed(&scratch.0, CONTROL, &selected, ["", RUN, DIFFERS]);
+    let staged = scratch.0.join("output").join(CONTROL).join("capture.qnt");
+    let marker = Some(&*staged);
+    let first = replayed(&scratch.0, CONTROL, &selected, marker, ["", RUN, DIFFERS]);
     assert!(matches!(first.end, End::Passed(_)), "{:?}", first.end);
     assert_eq!(first.said, four_reports(&emptied));
-    let left = scratch.0.join("output").join(CONTROL).join("bin/quint");
-    let second = replayed(&scratch.0, REPLAY, &left, ["", RUN, AGREES]);
+    let left = staged.with_file_name("bin/quint");
+    let second = replayed(&scratch.0, REPLAY, &left, marker, ["", RUN, AGREES]);
     assert_eq!(second.read, [(); 4].map(|()| Some(model.clone())));
     assert_eq!((&*second.said, &*second.statuses), ("", "0\n0\n0\n0\n"));
     assert!(matches!(second.end, End::Passed(_)), "{:?}", second.end);

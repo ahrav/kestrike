@@ -290,8 +290,8 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(
 /// The variable that gives the session replay's test its instance. The test in the `kestrike` crate reads the same name.
 const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
 
-/// The variable that holds the path of the changed model in the run of a regeneration's control, and in no other run. The
-/// case's `quint` alone reads it.
+/// The variable that names the changed model. The runner sets it for the run of a regeneration's control and takes it out
+/// of every other replay's environment. The control's `quint` alone reads it.
 const CHANGED_MODEL: &str = "KESTRIKE_CHANGED_MODEL";
 
 /// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
@@ -302,11 +302,13 @@ const CHANGED_MODEL: &str = "KESTRIKE_CHANGED_MODEL";
 ///
 /// A control of a regeneration gives its changed model through the same shim. The trace writer copies the checkout's
 /// model beside each trace's instance and starts Quint there, and `changed` names that file and declares the traces: the
-/// shim puts the copy staged in `directory` over the writer's and then starts the selected binary. It does so only as the
-/// writer of this run calls it: with [`CHANGED_MODEL`] naming the copy in this very `directory`, the words
-/// `run case.qnt` ahead and a declared trace's name as its working directory's. At every other call, one that asks for the
-/// version or one of a later run that selects this shim as its Quint among them, it starts the selected binary and
-/// writes nothing.
+/// shim puts the copy staged in `directory` over the writer's and then starts the selected binary. It does so where
+/// [`CHANGED_MODEL`] names the copy in this very `directory`, the words `run case.qnt` stand ahead and its working
+/// directory has a declared trace's name. At a call that lacks one of the three, as one that asks for the version, it
+/// starts the selected binary and writes nothing. The runner sets the variable for its control and clears it for every
+/// other replay, so a later one that selects this shim as its Quint reads its writer's own copies. The variable marks no
+/// live run: a caller who starts the shim by hand with the saved environment, the same words and a directory of such a
+/// name turns the copying on as well.
 ///
 /// A trace so made names the digest of the checkout's model, which the writer read, while Quint ran the changed one, and
 /// that holds for the traces of this case's scratch directory alone. They differ from the committed traces in their
@@ -568,7 +570,7 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, session, changed, &directory, self.environ))
             .transpose()?;
-        let mut uncolored = if f.command == Command::Tlc && f.temporal.is_some() {
+        let mut uncolored = if f.checks_temporal() {
             tlc_environment(&directory, self.environ).map_err(|e| format!("{}: {e}", f.name))?
         } else {
             self.environ.clone()
