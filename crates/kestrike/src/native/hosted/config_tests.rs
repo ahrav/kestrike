@@ -1987,7 +1987,7 @@ fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window() {
     );
 }
 
-/// The clients' fetch boxes together are refused at load above the receive pool's count less the reserve, naming `clients.fetch.boxes`, by the request driver's own predicate asked with that difference. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 32 serve data: 32 boxes pass the load, and 33 and 34 are refused, by a line that names the pool and the reserve. The refusal is no client's own, so it stands under no client's index: over the 38 buffers of a slot of two, 36 for data, the owner's 4 boxes beside a standby's 32 pass and beside a standby's 33 are refused, each client's boxes within the 36. The first failing check decides: a client's own check stands ahead of the boxes together, so the standby's too few bootstrap resends name those resends under its index, where the two clients' boxes together pass the 36 data buffers and where the owner's 37 boxes alone pass them, and a silence floor under the retry interval names the floor; the boxes together stand ahead of the `ReadResponse` pool, so too many boxes beside no buffer a put can send from name the boxes. The case rejects a load that holds the boxes to the pool's count with no reserve taken off, which passes 33 boxes over 34 buffers; a load that holds each client's boxes alone, which passes 4 and 33 over 36; a load that sums the boxes client by client inside its clients' checks and returns at the first sum above the bound, which refuses the owner's 37 boxes as `Boxes` ahead of the standby's own refusal; and a load that reads no boxes against the pool, which leaves both to the start's driver stage.
+/// The clients' fetch boxes together are refused at load above the receive pool's count less the reserve, naming `clients.fetch.boxes`, by the request driver's own predicate asked with that difference. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 32 serve data: 32 boxes pass the load, and 33 and 34 are refused, by a line that names the pool and the reserve. The refusal is no client's own, so it stands under no client's index: over the 38 buffers of a slot of two, 36 for data, the owner's 4 boxes beside a standby's 32 pass and beside a standby's 33 are refused, each client's boxes within the 36. The first failing check decides: a client's own check stands ahead of the boxes together, so the standby's too few bootstrap resends name those resends under its index, where the two clients' boxes together pass the 36 data buffers and where the owner's 37 boxes alone pass them, and a silence floor under the retry interval names the floor; the boxes together stand ahead of the `ReadResponse` pool, so too many boxes beside no buffer a put can send from name the boxes. The case rejects a load that holds the boxes to the pool's count with no reserve taken off, which passes 33 boxes over 34 buffers; a load that holds each client's boxes alone, which passes 4 and 33 over 36; a load that sums the boxes client by client inside its clients' checks and returns at the first sum above the bound, which refuses the owner's 37 boxes as `Boxes` ahead of the standby's own refusal; and a load that reads no boxes against the pool, which leaves both to the start's driver stage. The public sizing call, `Config::engine_bytes_needed`, runs the same checks: it answers a sum for 32 boxes and `Boxes` for 33, and the case rejects a sizing call that skips the bound and answers a size for a value no start takes.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2018,6 +2018,14 @@ fn the_clients_fetch_boxes_together_are_refused_at_load_above_the_receive_pool_s
         assert_eq!(refused.field(), "clients.fetch.boxes", "{boxes} boxes");
         assert_eq!(refused.to_string(), line, "{boxes} boxes");
     }
+    // The public sizing call runs the load's checks: it answers a sum at the edge and the boxes' refusal one above it.
+    let sized = |boxes: u32| {
+        let mut config = config();
+        config.clients[0].fetch.boxes = boxes;
+        config.engine_bytes_needed()
+    };
+    assert_eq!(sized(32).err(), None, "32 boxes are sized");
+    assert_eq!(sized(33), Err(ConfigError::Boxes), "33 boxes are sized");
     let pair = |standby: u32, change: fn(&mut Config)| {
         let mut config = config();
         paired(&mut config);
