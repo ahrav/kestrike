@@ -405,6 +405,15 @@ fn awaited(what: &str, mut stands: impl FnMut() -> bool) {
     }
 }
 
+/// Runs `client` beside the tenure of start `ordinal` once its open record stands. The tenure of another case's rig goes
+/// on to its client where that record did not come inside its own wait, and the client's failure would name another
+/// cause. Each call of a client ends at the exercise's own limit.
+fn opened<T>(exercise: &Exercise, ordinal: u64, client: impl FnOnce() -> T) -> T {
+    let open = exercise.base.state.join(record_name("open", ordinal));
+    awaited("the open record", || open.exists());
+    client()
+}
+
 /// Whether the last status of start `ordinal` holds the owner's entry of its volume.
 fn entered(exercise: &Exercise, ordinal: u64) -> bool {
     let last = status::last(&exercise.base.state, &exercise.base, ordinal);
@@ -2585,7 +2594,8 @@ fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     let mut doubled = Doubled::new();
     let rigs = (&mut killed, &mut doubled);
     let (first, exit, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
-        let exit = commands::filled_to(&exercise, commands::remote, &mut Vec::new());
+        let fill = || commands::filled_to(&exercise, commands::remote, &mut Vec::new());
+        let exit = opened(&exercise, 1, fill);
         kill.store(true, Ordering::Release);
         exit
     });
@@ -2607,8 +2617,10 @@ fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     state::publish(cell.cycle.dir(), "cell-end.2", end.as_bytes()).unwrap();
     let rigs = (&mut cell.rig, &mut cell.doubled);
     let (third, (exit, out), _) = tenure_over(&cell.cycle, rigs, (3, &given), untouched(), |_| {
-        awaited("the third start's entry", || entered(&exercise, 3));
-        checked(&exercise, word, commands::remote)
+        opened(&exercise, 3, || {
+            awaited("the third start's entry", || entered(&exercise, 3));
+            checked(&exercise, word, commands::remote)
+        })
     });
     assert_eq!(third.open, Opened::Cold, "{third:?}");
     assert_eq!(
