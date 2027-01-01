@@ -1,4 +1,4 @@
-//! The terminal identity catalog: for every counter that issues an identity
+//! The terminal identity catalog: for each counter family it lists
 //! (the retirement era, the fill serial, the index sequence, the slot
 //! incarnation, the command generation, the request and wire generations,
 //! the release board's attachment number, the buffer incarnation and the
@@ -6,7 +6,10 @@
 //! issuance, its exact refusal or quarantine, that no identity repeats,
 //! that a stale token changes nothing and that the old rights drain and
 //! clean up lawfully, plus the probes that show a clock jump advances time
-//! and no counter.
+//! and no counter. The list is the catalog's scope: a counter that issues
+//! an identity outside these families, as the number of the client's
+//! INVALIDATE requests does, has its probes in its own module and stands
+//! outside the catalog and the record it credits.
 //!
 //! Each probe carries a width label. An `Actual` probe plants the
 //! production bound at its real width; an `Accelerated` probe runs a

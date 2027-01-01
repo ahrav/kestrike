@@ -60,21 +60,34 @@ no refund. The constructor therefore stages the charge and publishes
 it once the namespace is built, as the client's own builder stages its
 charges: a caller's budget is charged for a namespace that was built,
 and for nothing else. A caller that builds a namespace directly and
-catches the panic keeps its bytes for a later build. The case
-`an_attachment_refused_at_the_board_s_last_number_leaves_the_caller_s_budget_as_it_stood`
-of `crates/kestrike/src/net/client_namespace_tests.rs` holds it, and
-rejects a charge written to the caller's budget ahead of the
-attachment.
+catches the panic keeps its bytes for a later build. The attachment
+stays behind the board's check and the charge, so each refusal leaves
+the board unattached and its number as it stood. The case
+`a_refused_build_leaves_the_caller_s_budget_and_the_board_as_they_stood`
+of `crates/kestrike/src/net/client_namespace_tests.rs` holds both: a
+budget one byte short is refused with the board's number and the
+budget unchanged, a board at its last number unwinds out of the
+constructor with a budget that was partly spent beforehand unchanged,
+and that budget then builds on the board that refused the short one.
+It rejects a charge written to the caller's budget ahead of the
+attachment, and an attachment made ahead of the charge.
 
 The case `a_board_at_its_last_number_attaches_no_further_namespace` of
 `crates/kestrike/src/net/fetch_tests.rs` attaches a namespace under
 `u64::MAX`, runs a method of its core, and requires the next
 attachment to stop with the check's words and to leave the board's
-number as it stood. It rejects a wrapping
+number as it stood and the board free. Under the last number it also
+drains the rights of the attachment before: a lease that outlives
+that attachment stays reserved as an orphan, its drop discharges the
+orphan and credits nothing to the request that took its table slot
+and its handle, and a lease of the last attachment is released to its
+own request. It rejects a wrapping
 addition, under which the next attachment succeeds, and the plain
 addition, which stops with the overflow check's words in a test build
-and wraps in a release build. The test-only `Releases::start_board_at`
-sets the number, beside `start_wire_at`.
+and wraps in a release build. It also rejects a board that ignores a
+lease's drop under its last number, and an attachment that marks the
+board in use ahead of the checked addition. The test-only
+`Releases::start_board_at` sets the number, beside `start_wire_at`.
 
 The terminal identity catalog of
 `crates/kestrike/src/net/terminal_tests.rs` held a family for the

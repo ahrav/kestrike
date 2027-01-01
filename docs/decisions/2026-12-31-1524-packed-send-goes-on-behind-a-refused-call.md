@@ -78,20 +78,27 @@ the client do with the datagrams of a refused call: the send of one
 datagram offers nothing again, and the packed send offers the
 datagrams behind the leading one to the poll's next call.
 
-Five texts said that a close offers no CANCEL twice, or that the
+Six texts said that a close offers no CANCEL twice, or that the
 client offers no refused frame again, and spoke of "a send the
 transport refuses" for two different answers. They now say which
 frames go to a next call and which answer ends a pass: the doc of the
 driver's close in `crates/kestrike/src/net/driver/mod.rs`, the module
 text of `crates/kestrike/src/native/hosted/runtime.rs` on the stop's
 close, the hosted client's guide `docs/agents/hosted-client.md` under
-the orderly stop and under what a service can tell, and the docs of
+the orderly stop and under what a service can tell, the docs of
 `PollReport::blocked` and `Client::close` in
-`crates/kestrike/src/net/client.rs`. A send call that takes nothing
-with no error sets `blocked`, leaves its frames due and ends a
-close's pass. A call that the transport answers with an error,
-`RecoveryDue` among them, sets `failed` and ends nothing. Words
-alone. The entry of 2026-12-26 on the hosted stop's close in
+`crates/kestrike/src/net/client.rs`, and the module text of
+`crates/kestrike/src/net/mod.rs`. A send call that takes nothing
+with no error sets `blocked`, leaves the frames it was given unsent
+and ends a close's pass. Those frames are the close's datagrams: a
+final ACK that the close made due, a CANCEL or a PUT CANCEL. So
+`blocked` names a zero take and says nothing of delivery, and a
+report with `blocked` unset does not say that a CANCEL went out. A
+call that the transport answers with an error, `RecoveryDue` among
+them, sets `failed` and ends nothing. In the hosted client's turn it
+is a send by an endpoint's poll that records that error; an
+invalidate that the turn offers behind its polls is refused with no
+count and offered again. Words alone. The entry of 2026-12-26 on the hosted stop's close in
 `docs/DECISIONS.md` keeps its words, "offers no CANCEL twice", as
 the record of its date; the texts above are the ones a reader acts
 on.
@@ -104,17 +111,23 @@ the numbers above. It rejects either stop built for that error alone,
 which every case that stood before it passes. The sizes of the calls
 do not tell which datagrams a call was given, since every CANCEL has
 one length, so the case reads the kind, the request and the sequence
-of each frame of a refused call and requires, of the close's nine
-calls, the CANCELs from the one behind the last call's leading CANCEL
-on. That rejects a loop that builds the next call from the refused
-call's leading datagram again. The case
+of each frame of a refused call. It requires of the refused poll the
+nine GETs and then the ninth alone, and of the close's nine calls the
+CANCELs from the one behind the last call's leading CANCEL on, each
+datagram one frame long. That rejects a loop that builds the next
+call from the refused call's leading datagram again, and one that
+finds a reoffered GET by the datagrams it skipped where it has to
+count frames. The case
 `a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recovery_due`
 holds the put's side of the reading: a BEGIN behind the first call's
 eight datagrams is carried by the later calls of the poll, each
-refused, and the upload ends `Unknown` where its session ends before a
-retry. It rejects a loop that, behind such a refusal, counts only the
-first call's datagrams as carried, under which the upload ends
-`NotStarted`. The case
+refused, as the put's one BEGIN under its own wire ID and sequence.
+The refused poll decides nothing of the upload, and the upload ends
+`Unknown` where its session ends before a retry. It rejects a loop
+that, behind such a refusal, counts only the first call's datagrams
+as carried, under which the upload ends `NotStarted`, and one that
+ends the upload `Unknown` at the refusal, which a caller could read as
+a put it need not retry. The case
 `a_lone_get_refused_by_a_transport_whose_recovery_is_due_is_lost_and_retried`
 holds the send of one datagram to the same reading: one call, the
 input-output error, no frame kept due, and the GET resent by its
