@@ -34,17 +34,18 @@ pub enum ContractError {
 }
 
 impl ClockContract {
+    /// Refuses the first value outside its domain in the order of the encoded bytes: the provenance, the rate-error bound, the maximum uncertainty.
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.max_uncertainty_ns == 0 {
-            return Err(ContractError::ZeroUncertainty);
+        if self.provenance == 0 {
+            return Err(ContractError::ZeroProvenance);
         }
         if u64::from(self.rate_error_ppb) >= NANOS_PER_SECOND {
             return Err(ContractError::RateErrorTooLarge {
                 rate_error_ppb: self.rate_error_ppb,
             });
         }
-        if self.provenance == 0 {
-            return Err(ContractError::ZeroProvenance);
+        if self.max_uncertainty_ns == 0 {
+            return Err(ContractError::ZeroUncertainty);
         }
         Ok(())
     }
@@ -87,19 +88,19 @@ impl ClockContract {
         let word = |at: usize| {
             u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
         };
-        let provenance = word(8);
-        if provenance == 0 {
-            return Err(Malformed::Provenance);
-        }
         let mut uncertainty = [0; 8];
         uncertainty.copy_from_slice(&bytes[16..24]);
         let contract = Self {
             scale,
             max_uncertainty_ns: u64::from_le_bytes(uncertainty),
             rate_error_ppb: word(12),
-            provenance,
+            provenance: word(8),
         };
-        contract.validate().map_err(|_| Malformed::Bounds)?;
+        contract.validate().map_err(|refused| match refused {
+            ContractError::ZeroProvenance => Malformed::Provenance,
+            ContractError::RateErrorTooLarge { .. } => Malformed::RateError,
+            ContractError::ZeroUncertainty => Malformed::Uncertainty,
+        })?;
         Ok(contract)
     }
 }
@@ -115,6 +116,6 @@ pub(crate) enum Malformed {
     Reserved,
     Provider,
     Provenance,
-    /// The bounds fail [`ClockContract::validate`].
-    Bounds,
+    RateError,
+    Uncertainty,
 }

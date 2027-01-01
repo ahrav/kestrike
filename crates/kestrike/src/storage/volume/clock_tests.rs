@@ -691,6 +691,25 @@ fn the_golden_contract_decodes_and_each_malformed_field_refuses() {
     }
 }
 
+/// A rate error of 1,000,000,000 parts per billion, `0x3B9A_CA00` at byte 12, and an uncertainty of zero at byte 16 each refuse by a name of their own, and a contract with both names the rate, whose bytes come first.
+#[test]
+fn a_contract_names_its_rate_error_and_its_uncertainty_in_byte_order() {
+    let mut rate = GOLDEN_CONTRACT;
+    rate[12..16].copy_from_slice(&[0x00, 0xCA, 0x9A, 0x3B]);
+    let mut uncertainty = GOLDEN_CONTRACT;
+    uncertainty[16..24].fill(0);
+    let mut both = rate;
+    both[16..24].fill(0);
+    assert_eq!(
+        [rate, uncertainty, both].map(|bytes| ClockContract::decode(&bytes)),
+        [
+            Err(Malformed::RateError),
+            Err(Malformed::Uncertainty),
+            Err(Malformed::RateError),
+        ]
+    );
+}
+
 fn encodes_and_decodes(golden: [u8; 24]) {
     assert_eq!(
         TEST_CLOCK.encode(),
