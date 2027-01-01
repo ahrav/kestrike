@@ -2125,6 +2125,34 @@ fn pending_held_entries_preserve_intact_findings_and_unbound_watchdogs_are_visib
     );
 }
 
+/// The guide teaches the evidence of a fix by one example. A replay runs the
+/// build that failed and refuses each other one, and a run number draws
+/// another seed on another build, so neither can be that evidence.
+/// Rejects the example `replay passes on build 7be0`, which no command makes.
+#[test]
+fn the_guide_s_evidence_of_a_fix_is_a_case_that_fails_at_its_parent() {
+    let guide = include_str!("../../README.md");
+    let (_, block) = guide
+        .split_once("  --disposition resolved \\\n  --evidence \"fixed in ")
+        .expect("the guide resolves a finding with a commit");
+    let (evidence, below) = block.split_once('"').expect("the evidence ends");
+    assert!(
+        evidence.ends_with(" fails at its parent and passes on it"),
+        "{evidence}"
+    );
+    assert!(!evidence.contains("replay"), "{evidence}");
+    let (_, below) = below.split_once("```\n\n").expect("the block ends");
+    let (words, _) = below.split_once("\n\n").expect("the paragraph ends");
+    for word in [
+        "replay",
+        "run number",
+        "another seed",
+        "[Prove a bug](../../docs/agents/simulation.md#prove-a-bug)",
+    ] {
+        assert!(words.contains(word), "lacks {word:?}: {words}");
+    }
+}
+
 /// A resolved disposition whose evidence holds a placeholder is refused
 /// ahead of any read of the state, so the line is the same for a state
 /// that does not stand, and a finding's entries stay as they were. The

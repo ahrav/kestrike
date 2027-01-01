@@ -2479,9 +2479,15 @@ campaign findings --state "$STATE"
 campaign triage --state "$STATE" --from-run <finding> --step replay   # or rerun, reduce
 campaign dispose --state "$STATE" --finding <finding> \
   --disposition resolved \
-  --evidence "fixed in 3f2a9c1d, replay passes on build 7be0"        # or harness, release-blocker
+  --evidence "fixed in 3f2a9c1d; late_ack_is_refused fails at its parent and passes on it"   # or harness, release-blocker
 campaign report --state "$STATE" | jq '{release_blockers, regression_candidates}'
 ```
+
+A replay runs the build that failed and refuses each other one, and the
+same run number on another build draws another seed, so a pass of either
+does not show that a fix holds. Show it by a regression test or a
+scripted history that fails at the fix's parent and passes on the fix, as
+[Prove a bug](../../docs/agents/simulation.md#prove-a-bug) directs.
 
 `report` prints one JSON object of many members; read it by member, as
 the `jq` line does. The line's exit status is `jq`'s: a `report` that
