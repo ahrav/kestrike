@@ -265,6 +265,49 @@ mod either;
     );
 }
 
+/// A `path` redirects a module where it is an attribute that a `cfg_attr` applies, in a nested one
+/// too. One that the predicate compares with a string, or that another attribute takes as data,
+/// leaves the item its default file, with an escape in the string or without one: a search of the
+/// attribute's whole text refuses the escaped ones and takes `other.rs` for a second file.
+#[test]
+fn a_path_that_a_predicate_compares_or_another_attribute_holds_names_no_file() {
+    let root = r#"
+#[cfg_attr(path = "a\\b.rs", allow(dead_code))]
+mod compared;
+#[cfg_attr(path = "other.rs", allow(dead_code))]
+mod unescaped;
+#[cfg_attr(unix, doc(path = "a\\b.rs"))]
+mod held;
+#[cfg_attr(any(unix, path = "a\\b.rs"), allow(dead_code), path = "named.rs")]
+mod applied;
+#[cfg_attr(unix, cfg_attr(path = "other.rs", path = "a\\b.rs"))]
+mod nested;
+"#;
+    let files = [
+        "compared.rs",
+        "unescaped.rs",
+        "held.rs",
+        "applied.rs",
+        "named.rs",
+        "other.rs",
+        r"a\b.rs",
+        r"a\\b.rs",
+    ];
+    let refused = r#"the `path` value "a\\b.rs" of `mod nested` holds a backslash, and the walk decodes no escape"#;
+    ends(
+        "walk-predicate-path",
+        root,
+        &files,
+        &[
+            (&["compared"], Ok(&["compared.rs"])),
+            (&["unescaped"], Ok(&["unescaped.rs"])),
+            (&["held"], Ok(&["held.rs"])),
+            (&["applied"], Ok(&["named.rs", "applied.rs"])),
+            (&["nested"], Err(refused)),
+        ],
+    );
+}
+
 /// The values that the compiler reads as they are written stay read: a cooked one with no
 /// backslash, and a raw one, in which a backslash is a character of the name. A refusal of every
 /// value with a backslash, or of every cooked value, fails here.

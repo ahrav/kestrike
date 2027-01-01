@@ -9226,7 +9226,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   refuses an ID where a `mod` item that its search reaches has a cooked
   `path` value with a backslash, inside `cfg_attr` too: the compiler decodes
   the escape and `admit` decodes none, so the value names another file. A raw
-  value is read as written. It
+  value is read as written. A `path` that a `cfg_attr`'s predicate compares,
+  or that another attribute takes as data, is no `path` value. It
   weighs no `cfg` inside a `cfg_attr`, no `cfg` other than `cfg(any())` and
   `cfg(false)` on an `include!` call, no feature against a manifest, no
   option against a target and no macro that drops a test, so review checks

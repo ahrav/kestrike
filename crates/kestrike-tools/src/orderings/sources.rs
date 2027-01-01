@@ -557,12 +557,12 @@ fn led(root: &Path, place: &str) -> Option<String> {
 /// One path attribute of a `mod` declaration. `direct` is true for `#[path = ...]` and false for a
 /// `path` in `cfg_attr`, `cooked` is true for a cooked string literal, `target` is the literal's
 /// content, and `hash` and `line` place the attribute's `#`.
-struct PathAttribute {
+pub(crate) struct PathAttribute {
     hash: usize,
     line: usize,
-    direct: bool,
-    cooked: bool,
-    target: String,
+    pub(crate) direct: bool,
+    pub(crate) cooked: bool,
+    pub(crate) target: String,
 }
 
 /// One `mod` declaration among the direct entries of a group.
@@ -853,6 +853,22 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
         .into_iter()
         .map(|value| attribute(false, value))
         .collect()
+}
+
+/// `installed_paths` returns the path attributes that `attribute` gives its item, in order.
+/// `attribute` is the text of one attribute from its `#` to its `]`, with no comment ahead of the
+/// `#`. A `path` in the predicate of a `cfg_attr`, or in the arguments of another attribute, is
+/// none.
+///
+/// # Errors
+///
+/// `installed_paths` returns the refusal of [`rust_tokens::read`] on `attribute`.
+pub(crate) fn installed_paths(attribute: &str) -> Result<Vec<PathAttribute>, rust_tokens::Refusal> {
+    let tokens = rust_tokens::read(attribute)?;
+    Ok(match direct_entries(&tokens, None)[..] {
+        [(_, hash), (group, _)] => held_paths(attribute, &tokens, hash, group),
+        _ => Vec::new(),
+    })
 }
 
 fn declaration_at(

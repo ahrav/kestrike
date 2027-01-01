@@ -22,6 +22,7 @@ use super::shared::spelled;
 use super::source::{Source, crate_source};
 use crate::classes::{SPACE, compiled, is_word};
 use crate::control_text::{cfg_truth, name_of, word_of};
+use crate::orderings::sources::installed_paths;
 use crate::production_text::closing;
 use crate::text::text;
 
@@ -66,11 +67,6 @@ static CFG_NAMED: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A\[{SP
 /// parenthesis closes it.
 static CFG_WHOLE: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?s)\A\[{SPACE}*cfg{SPACE}*\((.*)\){SPACE}*\]\z")));
-
-static PATH_VALUE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"path{SPACE}*={SPACE}*")));
-
-static PLAIN_VALUE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"\A#\[{SPACE}*path{SPACE}*={SPACE}*")));
 
 static TEST_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\][ \t]*$"));
 
@@ -532,7 +528,9 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// `path_values` returns the `path` values above `item` and a flag indicating whether any
 /// `path` attribute is plain: `#[path = "file"]` itself, where a value inside `cfg_attr` holds
 /// only in the builds that meet its condition. A value is the text between the quotes of a
-/// string. An attribute whose `#` stands apart
+/// string. The attributes are those of [`installed_paths`], so a `path` that the predicate of a
+/// `cfg_attr` compares, or that another attribute takes as data, gives no value and no fault. An
+/// attribute whose `#` stands apart
 /// from its `[` is not read: its item keeps the default place.
 ///
 /// # Errors
@@ -540,39 +538,38 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// `path_values` returns the `Unreadable` fault of the first value that is a cooked string with a
 /// backslash, inside `cfg_attr` too. The compiler decodes the escape that the backslash opens and
 /// this walk decodes none, so the value names another file than the one the compiler builds. The
-/// fault names the item's file, the item and the value as written.
+/// fault names the item's file, the item and the value as written. An attribute whose text gives
+/// no tokens is an `Unreadable` fault that names the file and the item.
 fn path_values(read: &Read, item: &Item) -> Result<(Vec<String>, bool), Fault> {
-    let masked = read.masked();
     let lines = item.attributes();
+    let named = &read.masked()[item.name()];
     let (mut values, mut plain) = (Vec::new(), false);
-    for attribute in ATTRIBUTES.find_iter(&masked[lines.clone()]) {
-        let start = lines.start + attribute.start();
-        let text = attribute.as_str();
-        for found in PATH_VALUE.find_iter(text) {
-            let edge = !text[..found.start()].ends_with(is_word);
-            let quoted = matches!(text.as_bytes().get(found.end()), Some(b'r' | b'"'));
-            let at = start + found.end();
-            let Some(value) = read.source.views.string(at).filter(|_| edge && quoted) else {
-                continue;
-            };
-            let cooked = text.as_bytes().get(found.end()) == Some(&b'"');
-            if cooked && value.contains('\\') {
+    for attribute in ATTRIBUTES.find_iter(&read.masked()[lines.clone()]) {
+        let text = lines.start + attribute.start()..lines.start + attribute.end();
+        let installed = installed_paths(&read.code()[text]).map_err(|refusal| {
+            let reason = refusal.reason().to_string();
+            let of = ": an attribute of `mod ";
+            Fault::new(
+                "Unreadable",
+                text!(read.source.file, of, named, "`: ", reason),
+            )
+        })?;
+        for path in installed {
+            if path.cooked && path.target.contains('\\') {
                 return Err(Fault::new(
                     "Unreadable",
                     text!(
                         read.source.file,
                         ": the `path` value \"",
-                        value,
+                        path.target,
                         "\" of `mod ",
-                        masked[item.name()],
+                        named,
                         "` holds a backslash, and the walk decodes no escape"
                     ),
                 ));
             }
-            values.push(value.to_owned());
-            plain |= PLAIN_VALUE
-                .find(text)
-                .is_some_and(|opened| start + opened.end() == at);
+            plain |= path.direct;
+            values.push(path.target);
         }
     }
     Ok((values, plain))

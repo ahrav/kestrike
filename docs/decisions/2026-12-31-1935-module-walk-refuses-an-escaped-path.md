@@ -8,6 +8,14 @@ ends in `;` and on an inline block. The fault names the file, the item and
 the value as written, and says that the walk decodes no escape. A cooked
 value with no backslash and a raw value are read as before.
 
+A `path` value is that of a `path` attribute: `#[path = "..."]` itself, or an
+attribute that a `cfg_attr` applies behind its predicate, in a nested
+`cfg_attr` too. The walk takes them from `installed_paths` of
+`crates/kestrike-tools/src/orderings/sources.rs`, which reads the attribute's
+tokens. A configuration key named `path` in a predicate, and a `path` among
+the data of another attribute, redirect no module, so they give neither a
+fault nor a file, where the walk took each such text for a value.
+
 This adds to the entry of 2026-12-06 in [Decisions](../DECISIONS.md) that
 opens "The module walk of `scripts/verify-receipts.py` yields one result for
 each way", which states the places of a `mod` item. It turns two sentences
