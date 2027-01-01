@@ -23,7 +23,7 @@ use super::super::io2::tenure_tests::{Dir, names};
 use super::bound::Asked;
 use super::bound_tests::{PACE_NS, RUN, over_the_rig, small, small_text};
 use super::fill::{FillLeft, Filled};
-use super::fill_tests::filled;
+use super::fill_tests::{filled, logged};
 use super::hit::Left;
 use super::log::Sampling;
 use super::measure::{
@@ -756,8 +756,9 @@ fn a_fill_span_s_samples_of_another_run_print_no_row() {
 }
 
 /// The spans stand apart. Each end of the fill span that a condition, the gate or a void holds back prints no line of it,
-/// and `RECORD` keeps its counts, its log and the word of why. The hit span's two lines are printed all the same, and the
-/// run exits with 0. The ends, by the condition or the clause that each fails:
+/// and `RECORD` keeps its counts, its log as the case writes it here for each end, and the word of why. The judge runs over
+/// no samples of a fill span that is held back, but for the one end that the judge's own output makes. The hit span's two
+/// lines are printed all the same, and the run exits with 0. The ends, by the condition or the clause that each fails:
 ///
 /// - The first condition: a microsecond of gaps more than 5 percent of the span, and reads that bound no share.
 /// - The second: one Publish inside the span.
@@ -766,9 +767,12 @@ fn a_fill_span_s_samples_of_another_run_print_no_row() {
 ///   that never opened.
 /// - The fifth: a judge that printed no line of a fill, as over too few of them.
 /// - The sixth: a get or a fill that was refused, and one that failed.
-/// - The gate's other clauses: a sample that no turn read, an end that reads lower at the close, and a closing certified end
-///   one block above the opening head.
+/// - The gate's other clauses: a sample that no turn read, a log that stood closed at the close, a sample whose own ends
+///   contradict one another, an end that reads lower at the close, and a closing certified end one block above the opening
+///   head.
 /// - A loaded key that missed.
+///
+/// Between two logs, with one sample alone and over a closed or a contradicted one `RECORD` states no movement.
 ///
 /// A hit span that is held back leaves the fill span's three lines standing as well.
 #[test]
@@ -780,39 +784,62 @@ fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
     fn flight(fill: &mut Filled) -> &mut Flight {
         fill.span.flight.as_mut().unwrap()
     }
-    let changes: [(Change, &str, Option<&str>); 17] = [
+    let (gate, moved) = ("/gate", "/moved");
+    let another = || vec![(gate, json!("another")), (moved, Value::Null)];
+    let beside = |mut log: Vec<(&'static str, Value)>, end: &'static str, reads: Value| {
+        log.push((end, reads));
+        log
+    };
+    let of = |word: &str, end, reads| {
+        beside(vec![(gate, word.into()), (moved, Value::Null)], end, reads)
+    };
+    let changes: Vec<(Change, &str, Option<&str>, Vec<(&str, Value)>)> = vec![
         (
             |fill| flight(fill).idle.as_mut().unwrap().total_us += 1,
             "share",
             None,
+            vec![],
         ),
         (
             |fill| fill.span.flight = Err("a count moved".to_owned()),
             "passes",
             Some("a count moved"),
+            vec![],
         ),
         (
             |fill| flight(fill).adopted = 1,
             "adopted",
             Some("fewer than two Publishes were adopted"),
+            vec![],
         ),
         (
             |fill| {
-                (fill.opening, fill.closing) = Default::default();
+                (fill.opening, fill.closing, fill.opened_us) = Default::default();
                 fill.span.cut = Some(Cut::new("the tenure ended while the fill span Waits"));
             },
             "cut",
             Some("the tenure ended while the fill span Waits"),
+            vec![
+                (gate, json!("unread")),
+                (moved, Value::Null),
+                ("/opening", Value::Null),
+                ("/closing", Value::Null),
+                ("/opening_held", json!(0)),
+                ("/closing_held", json!(0)),
+                ("/opened_us", Value::Null),
+            ],
         ),
         (
             |fill| recorded(&mut fill.closing).session += 1,
             "log",
             Some("another"),
+            beside(another(), "/closing/session", json!(8)),
         ),
         (
             |fill| recorded(&mut fill.closing).start += 1,
             "log",
             Some("another"),
+            beside(another(), "/closing/start", json!(101)),
         ),
         (
             |fill| {
@@ -821,61 +848,111 @@ fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
             },
             "log",
             Some("another"),
+            beside(
+                beside(another(), "/opening/session", json!(0)),
+                "/closing/session",
+                json!(0),
+            ),
         ),
-        (|_| {}, "judge", None),
-        (|fill| fill.span.counts.refused = 1, "requests", None),
-        (|fill| fill.span.counts.failed = 1, "requests", None),
-        (|fill| fill.span.counts.fills_refused = 1, "requests", None),
-        (|fill| fill.span.counts.fills_failed = 1, "requests", None),
+        (|_| {}, "judge", None, vec![]),
+        (
+            |fill| fill.span.counts.refused = 1,
+            "requests",
+            None,
+            vec![],
+        ),
+        (|fill| fill.span.counts.failed = 1, "requests", None, vec![]),
+        (
+            |fill| fill.span.counts.fills_refused = 1,
+            "requests",
+            None,
+            vec![],
+        ),
+        (
+            |fill| fill.span.counts.fills_failed = 1,
+            "requests",
+            None,
+            vec![],
+        ),
         (
             |fill| fill.opening.ended = Some(Err(CaptureError::Unavailable)),
             "log",
             Some("unread"),
+            of("unread", "/opening", Value::Null),
         ),
         (
             |fill| fill.closing.ended = Some(Err(CaptureError::Unavailable)),
             "log",
             Some("unread"),
+            of("unread", "/closing", Value::Null),
+        ),
+        (
+            |fill| fill.closing.ended.as_mut().unwrap().as_mut().unwrap().open = false,
+            "log",
+            Some("closed"),
+            of("closed", "/closing/open", json!(false)),
+        ),
+        (
+            |fill| recorded(&mut fill.closing).certified = 126,
+            "log",
+            Some("crossed"),
+            of("crossed", "/closing/certified", json!(126)),
         ),
         (
             |fill| recorded(&mut fill.closing).end = 183,
             "log",
             Some("back"),
+            vec![
+                (gate, json!("back")),
+                ("/moved/reserved", json!(-1)),
+                ("/closing/reserved", json!(183)),
+            ],
         ),
         (
             |fill| recorded(&mut fill.closing).certified = 121,
             "log",
             Some("idle"),
+            vec![
+                (gate, json!("idle")),
+                ("/moved/certified", json!(11)),
+                ("/closing/certified", json!(121)),
+            ],
         ),
         (
             |fill| fill.loaded = 1,
             "loaded",
             Some("a loaded key missed"),
+            vec![],
         ),
     ];
-    for (change, word, why) in changes {
+    for (nth, (change, word, why, ends)) in changes.into_iter().enumerate() {
         let ((hit, mut fill), plan) = left();
         change(&mut fill.span);
-        let (counts, log) = (fill.span.span.counts, fill.span.json("io2", None, None));
-        let lines = match word {
-            "judge" => &JUDGED[1..],
-            _ => &JUDGED,
+        let counts = fill.span.span.counts;
+        let mut log = logged();
+        for (end, reads) in ends {
+            *log.pointer_mut(end).unwrap() = reads;
+        }
+        let (lines, runs) = match word {
+            "judge" => (&JUDGED[1..], 2),
+            _ => (&JUDGED[..], 1),
         };
         let stand = Stand::new("baseline", lines, 0);
         let behind = Behind::of(Ok((Ok(((hit, fill), plan)), Stopped::Clean)), whole);
         let ended = stand.end(true, LATE_US).ended(behind, stated());
         let (record, measures) = (&ended.record, &ended.measures);
-        assert_eq!((ended.exit, measures.len()), (0, 2), "{word}: {measures:?}");
+        let told = format!("end {nth}, {word}: {measures:?}");
+        assert_eq!((ended.exit, measures.len()), (0, 2), "{told}");
         let own = "\"target\": \"io2.hit-latency-p99-duties-capture\"";
-        assert!(
-            measures.iter().all(|line| line.contains(own)),
-            "{measures:?}"
-        );
+        assert!(measures.iter().all(|line| line.contains(own)), "{told}");
+        let words = stand.read("words").unwrap();
+        assert_eq!(words.lines().count(), runs, "{told}");
         let spans = &record["duties"]["spans"];
-        assert_eq!(spans[0]["printed"], true, "{word}");
-        let told = ["printed", "withheld", "why", "relayed"].map(|member| &spans[1][member]);
-        assert_eq!(json!(told), json!([false, word, why, null]));
-        assert_eq!(spans[1]["log"], log["log"], "{word}");
+        assert_eq!(spans[0]["printed"], true, "{told}");
+        let members = ["printed", "withheld", "why", "relayed"];
+        let members = members.map(|member| &spans[1][member]);
+        assert_eq!(json!(members), json!([false, word, why, null]), "{told}");
+        assert_eq!(spans[1]["log"], log, "{told}");
         let ends = [
             "completed",
             "refused",
@@ -890,11 +967,7 @@ fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
             counts.fills_refused,
             counts.fills_failed
         ]);
-        assert_eq!(
-            json!(ends.map(|member| &spans[1][member])),
-            counted,
-            "{word}"
-        );
+        assert_eq!(json!(ends.map(|member| &spans[1][member])), counted);
         assert!(stand.read(FILL_SAMPLES).is_some(), "{word}");
     }
     let ((mut hit, fill), plan) = left();
