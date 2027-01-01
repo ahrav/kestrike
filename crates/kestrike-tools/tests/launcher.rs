@@ -327,6 +327,7 @@ fn kill_group(_: u32, leader: &Pinned) {
 ///
 /// The call is one that the test process does not trace: to the helper's poll a traced child's stop
 /// reads as its end, and `finish` would return that stop as the call's status.
+#[track_caller]
 fn finish(command: Command, stdin: &[u8]) -> Output {
     finish_within(command, stdin, LIMIT, kill_group)
 }
@@ -447,6 +448,7 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 /// cases. Behind that wait, and behind the poll that ends the loop, the helper releases the
 /// handle, whose drop then sends nothing. The child is one that the test process does not trace:
 /// to the poll, a traced child's stop reads as its end.
+#[track_caller]
 fn finish_within(
     mut command: Command,
     stdin: &[u8],
@@ -1433,7 +1435,9 @@ fn a_kill_that_ends_no_leader_is_named() {
         let mut reached = None;
         let begun = Instant::now();
         let hung = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(hang(), b"", Duration::ZERO, |group, _| reached = Some(group))
+            finish_within(hang(), b"", Duration::ZERO, |group, _| {
+                reached = Some(group)
+            })
         }));
         let took = begun.elapsed();
         let group = reached.expect("the limit calls the signal function");

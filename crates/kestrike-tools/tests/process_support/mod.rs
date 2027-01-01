@@ -641,10 +641,9 @@ impl Pinned {
     /// # Errors
     ///
     /// The error of a record's read, an error for an `id` that `pid_t` does not hold, `InvalidInput`
-    /// for an `id` of 0, and
-    /// `InvalidData` for a `/proc` of another PID namespace and for a `held` that is no pidfd or
-    /// whose process has another id or is reaped. A refusal closes `held` and sends its process no
-    /// signal.
+    /// for an `id` of 0, and `InvalidData` for a `/proc` of another PID namespace and for a `held`
+    /// that is no pidfd or whose process has another id or is reaped. A refusal closes `held` and
+    /// sends its process no signal.
     pub(crate) fn handed(id: u32, held: OwnedFd) -> io::Result<Self> {
         let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
         names_one_process(pid)?;
@@ -813,9 +812,9 @@ impl Drop for Pinned {
 
 /// One control message with room for two descriptors, as `sendmsg` reads it and `recvmsg` writes it:
 /// the descriptors stand right behind the header. [`sent`] fills one place. The kernel rounds the
-/// message's room up to the header's alignment, so on a 64-bit target the room for one descriptor
-/// takes two, and a second that a sender adds is installed there: it has a place that
-/// [`received`] reads.
+/// room for a message up to the header's alignment, so on a 64-bit target the room for one
+/// descriptor takes two. [`received`] reads the second place as well, where the kernel installs a
+/// descriptor that a sender adds.
 #[repr(C)]
 struct Rights {
     header: libc::cmsghdr,
@@ -934,21 +933,29 @@ const REAPED: Duration = Duration::from_secs(10);
 /// can stand stopped or blocked ahead of both. A thread beside the spawn bounds it by `within`. At the
 /// bound it kills the child through the handle that the child sent, which ends the spawn. Where no
 /// handle came, or the spawn still stands [`REAPED`] behind the kill, this process holds nothing that
-/// can end the child or the spawn: the thread says so on standard error and aborts the process. The
-/// other cases of the test executable end with it, as they would behind a hang.
+/// can end the child or the spawn: the thread aborts the process. The other cases of the test
+/// executable end with it, as they would behind a hang. Its words on standard error name the calling
+/// thread, which the test harness names for its case, the place in the case that made the start, the
+/// program, the bound and what became of the handle.
 ///
 /// A child whose start fails behind its spawn is not left to run: it is killed and reaped through one
 /// more descriptor of the handle that it sent. That handle needs no check of `/proc`, since the child
-/// alone holds the other end of the socket. A child that ended ahead of its send gives no handle, and
-/// its entry stays with the test process until a wait takes it, since its number alone names it.
+/// alone sends over the socket. A child that ended ahead of its send gives no handle, and its entry
+/// stays with the test process until a wait takes it, since its number alone names it.
 ///
 /// # Errors
 ///
 /// The spawn's error. Behind the spawn, `TimedOut` for a child killed at the bound, the error of
 /// [`received`] or the error of [`Pinned::handed`], each with the outcome of the child's end.
+#[track_caller]
 pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Child, Pinned)> {
     use std::io::Write;
     use std::sync::mpsc::{RecvTimeoutError, channel};
+    let case = std::thread::current();
+    let (place, program) = (
+        std::panic::Location::caller(),
+        command.get_program().to_owned(),
+    );
     let socket = &handing_itself(&mut command);
     let (returned, spawning) = channel::<()>();
     let (spawned, late) = std::thread::scope(|scope| {
@@ -957,12 +964,21 @@ pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Chi
             if !stands(within) {
                 return false;
             }
-            let killed = received(socket).and_then(|handle| signalled(&handle, libc::SIGKILL));
-            if killed.is_ok() && !stands(REAPED) {
-                return true;
-            }
-            let what = "a child's program did not start, and nothing held here ends its spawn";
-            let _ = writeln!(io::stderr(), "{what}: {within:?}, {killed:?}");
+            let handle = match received(socket) {
+                Err(error) => format!("no handle came from the child: {error}"),
+                Ok(handle) => {
+                    let sent = signalled(&handle, libc::SIGKILL);
+                    if sent.is_ok() && !stands(REAPED) {
+                        return true;
+                    }
+                    format!("a kill through the child's handle did not end the spawn: {sent:?}")
+                }
+            };
+            let name = case.name().unwrap_or("(a thread with no name)");
+            let _ = writeln!(
+                io::stderr(),
+                "the test process is aborted for the case {name}, which started {program:?} at {place}: the program did not run within {within:?}, and {handle}"
+            );
             std::process::abort()
         });
         let spawned = command.spawn();
@@ -1000,6 +1016,7 @@ pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Chi
 /// streams held by then. Each pass takes the bytes that stand in the pipe, a mebibyte at most, and
 /// waits for no end of them: a process that outlives the child can keep the streams open. The error is
 /// the poll's, or `TimedOut` at the bound, with the outcome of the kill.
+#[track_caller]
 fn supervised(mut command: Command, within: Duration) -> (io::Result<(i32, i32)>, String) {
     let (pipe, sink) = io::pipe().expect("premise: a pipe");
     rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).expect("premise: its flag");
@@ -1737,6 +1754,7 @@ const LISTENS: Duration = Duration::from_secs(60);
 /// In a process that [`ANSWERED`] marks, `leg` returns the leg to run. Otherwise it runs the
 /// case `name` once per leg in a child of the test executable, each within 60 seconds, and
 /// returns `None`.
+#[track_caller]
 fn leg(name: &str, legs: &[&str]) -> Option<String> {
     if let Some(leg) = std::env::var_os(ANSWERED) {
         return Some(leg.to_string_lossy().into_owned());
@@ -2129,7 +2147,8 @@ fn blocked_at(call: libc::c_long) -> Command {
 /// [`started`] bounds a spawn whose child does not reach its program. A child that blocks at its exec
 /// has sent its handle: the start kills it, reaps it and fails. A child that blocks at the send itself
 /// is named by nothing that the process holds: the process ends by `SIGABRT` behind its words on
-/// standard error, so that run is made in one more process. A start with no bound comes back in both
+/// standard error, so that run is made in one more process. The words name the case, the bound and the
+/// missing handle. A start with no bound comes back in both
 /// rows when the alarm ends the child, 20 seconds behind its start.
 #[test]
 fn a_start_whose_child_reaches_no_program_fails_within_its_bound() {
@@ -2157,14 +2176,18 @@ fn a_start_whose_child_reaches_no_program_fails_within_its_bound() {
             let module = module_path!()
                 .split_once("::")
                 .map_or("", |(_, module)| module);
+            let id = format!("{module}::{name}");
             again
-                .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+                .args(["--exact", &id, "--nocapture", "--test-threads=2"])
                 .env(ANSWERED, "aborts");
             let (report, said) = supervised(again, Duration::from_secs(30));
+            let words = [id.as_str(), file!(), "1s", "no handle"];
             assert!(
                 matches!(report, Ok((libc::CLD_KILLED, libc::SIGABRT)))
-                    && said.contains("did not start"),
-                "{report:?}: {said}"
+                    && said
+                        .lines()
+                        .any(|line| words.iter().all(|word| line.contains(word))),
+                "a line with {words:?} ahead of the abort: {report:?}: {said}"
             );
         }
         _ => {
