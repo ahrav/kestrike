@@ -506,8 +506,10 @@ which come at the hand-back with no ask of their own. A command leaves its ask a
 runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. A worker
 thread of the armed tenure does both for it. The owner's turn hands the worker one piece at a time, a look for an ask
 or a record to publish, and takes the answer at a later turn. So the disk's own file work holds up no pick and no
-Report, however slow the state directory is, and delays an ask's answer. The hook of the instant still reads and
-writes its own records there on the owner's thread, inside the turn. Two looks start at least 10 ms apart. At the
+Report, however slow the state directory is, and delays an ask's answer. The hook of the instant has a worker of its
+own for the same work, the look for an ask and the publication of its answer, as "The crash exercise's cases" states;
+the record of a write's hold alone is written on the owner's thread, ahead of its park.
+Two looks start at least 10 ms apart. At the
 hand-back of the driver the owner waits for the worker's answer to each record it hands over and to the one look
 that can be out: their count bounds the wait, and no clock does. The disk takes
 an ask of the session that the start's accepted open record states, and of no other. Each ask states `started` too, the
@@ -2099,6 +2101,21 @@ behind that row, so a coverage beside no such row is one that no pass obtained. 
 no failure stands ahead: a hit with other bytes, a standing `check:1` or `check:2` and a miss of an owed fill
 fail the cycle first.
 
+**The owner's record and the owner's thread.** A tenure whose thread has a watch starts one worker thread,
+`instant-record-worker`, and a tenure with no watch starts none. The owner's serving turn reads no file for the
+watch: at most every 10 ms it hands the worker a look for an ask, and on the turn that takes what the look found
+it makes the record of that turn and hands the worker its line, which the worker writes and syncs unchanged. So
+an answer states one turn, it is written one turn or more behind the look, and a state directory that stalls
+holds up no pick of a completion and no Report; it delays an answer. An order of the pass has its effect on the
+turn that takes the worker's word on the published answer. The record of a hold at an instant of the pass goes
+the same way, in one piece with the read of the standing ask. The record of a write's hold is the one that the
+owner's thread writes itself, inside the turn of the hold: the owner parks behind that attempt, so no serving
+turn follows a record of a hold that a reader can see. The name `cell-instant.<ordinal>` has one writer at a
+time: a write's hold takes no turn on which the worker owes the word on a record, and waits for the next turn
+that qualifies. A publication that fails ends the publications of the tenure, whichever thread met it. At a
+tenure's end the volume is given back first; the worker then ends behind the piece it has, and the end waits
+for that one piece and for no clock. An ask that the end overtook has no answer, or the answer that the worker
+held then, which states a turn ahead of the end: its asker reads that record or ends at its limit.
 What a verdict of `check` rests on, beside the rules above:
 
 - **A miss that the rules counted stands.** Where `check` counts a miss that fails, from the ledger's rows,
@@ -2314,8 +2331,9 @@ tenure's `reuse` runs the same pass and asks for the owner's record inside it:
 
 - Ahead of each refill it publishes an ask through `cell-ask.<ordinal>` and waits for no answer. It sends
   the refill, and behind the refill's reply it waits for the record that answers that ask, inside the
-  command's limit, read anew for each ask. The owner looks for an ask at most every 10 ms, so it writes its
-  record while the refill's write is outstanding.
+  command's limit, read anew for each ask. The owner has a look for an ask made at most every 10 ms and answers
+  with the record of the turn that takes what the look found, so its
+  record states the refill's write where that write is outstanding on that turn.
 - It takes the first record that names a payload write or a metadata command outstanding, whatever the
   record counts of the command table's commands, and holds it to the two rules of `settle`: the record keeps
   the counts of `late` and names no range. It then prints two lines, each once, and asks no more:
