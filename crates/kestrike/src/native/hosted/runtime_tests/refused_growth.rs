@@ -172,11 +172,11 @@ fn a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with
 
 /// A refusal at each allocation behind the native initialization's return, in turn, loses lines of the kept log and nothing else. In a child process of the case's own, the environment's stage of a start that keeps its log runs over the scripted steps once for each count from zero on: the test allocator grants that many allocations from the scripted initialization's return and refuses every later one, until a run meets no refusal. The rows are a failed initialization and one that returned 0, each with no hold of the native log and under one.
 ///
-/// Every run returns the initialization's own result, and its kept log holds lines of the whole log in their order, each with its line feed, or the one line of a lost log. Written out by hand: a run that is granted nothing keeps no line of the log, a failed start the line of a lost log in its place, which goes to its keeper with no copy, and a good start nothing, since its keeper gets a copy; a failed start that is granted its capture's copy and nothing else keeps the report's finished line, since its report is moved to the kept log and not copied; the run whose one refusal is the last allocation of the stretch, the growth for the last line feed, keeps every line but the unfinished last one; and the run that meets no refusal keeps the log whole. A good start's environment holds its own log beside the keeper's: the report as it was written where the keeper's copy was the first allocation refused, and the line of a lost log where the capture's copy was.
+/// Every run returns the initialization's own result, read from the initialization's code alone: a start whose initialization returned 0 is a live environment on every row, whatever was refused. Its kept log holds lines of the whole log in their order, each with its line feed, or the one line of a lost log. Written out by hand: a run that is granted nothing keeps no line of the log, a failed start the line of a lost log in its place, which goes to its keeper with no copy, and a good start nothing, since its keeper gets a copy; a failed start that is granted its capture's copy and nothing else keeps the report's finished line, since its report is moved to the kept log and not copied; the run whose one refusal is the last allocation of the stretch, the growth for the last line feed, keeps every line but the unfinished last one; and the run that meets no refusal keeps the log whole. A good start's environment holds its own log beside the keeper's: the report as it was written where the keeper's copy was the first allocation refused, and the line of a lost log where the capture's copy was.
 ///
-/// The last rows refuse the capture's copy alone, in a failed start: the start's result is the initialization's own, and the kept log holds the line of a lost log first, on a line of its own, with the held text behind it, also where that text ends with no line feed. A capture that gives no byte beside a held line reads the same way: the failure counts as probed.
+/// The last rows refuse the capture's copy alone, in a failed start: the start's result is the initialization's own, and the kept log holds the line of a lost log first, on a line of its own, with the held text behind it, also where that text ends with no line feed. A capture that gives no byte beside a held line reads the same way, with nothing refused: the failure counts as probed, a good start's environment holds an empty log, and the held line stands in the keeper alone. A fill with no slot gives its initialization no keeper and returns its result.
 ///
-/// The case rejects an infallible allocation at any place of the stretch, which ends the child at the count that refuses it; a refusal that changes the initialization's result, as a reading does that takes held text with no capture in it, or with the line of a lost one joined to its last line, for the log of a failure ahead of the bus; a kept log whose last line stands with no line feed; a copy of a failed start's report where a move serves; a fill that copies the log it keeps, which meets the refusal and ends the child; and an environment that loses its own log with its keeper's copy, whose port's attach would then find no placement in it.
+/// The case rejects an infallible allocation at any place of the stretch, which ends the child at the count that refuses it; a refusal that changes the initialization's result, as a reading does that takes held text with no capture in it, or with the line of a lost one joined to its last line, for the log of a failure ahead of the bus; a kept log whose last line stands with no line feed; a copy of a failed start's report where a move serves; a fill that copies the log it keeps, which meets the refusal and ends the child; an environment that loses its own log with its keeper's copy, whose port's attach would then find no placement in it; a good start that is refused as a failed one where its capture and its keeper's copy are both refused; held text put into a good start's environment where its capture was empty; and a fill that gives a keeper to a start with no slot, which would keep the log such a start echoes.
 #[test]
 fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_lines_of_the_kept_log_and_nothing_else()
  {
@@ -193,9 +193,13 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
                 let held = hold.then_some(AHEAD);
                 let started = stage(&slot, held, REPORT, rc, Refused::Behind(*granted));
                 let fired = refusals() - fired;
-                match (&started, rc) {
+                // The result is chosen by the initialization's code alone: a good start is a live environment on every row, whatever was refused.
+                match rc {
                     // A good start's environment holds the line of a lost log where nothing was granted, and else the report as it was written, behind the held line where their join was granted.
-                    (Ok(log), 0) => {
+                    0 => {
+                        let log = started.as_ref().unwrap_or_else(|refused| {
+                            panic!("{row}: a good start is refused: {refused:?}")
+                        });
                         let shown = match *granted {
                             0 => log == LOST,
                             _ => *log == written(false) || *log == written(hold),
@@ -204,7 +208,7 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
                         let joined = fired > 0 || *log == written(hold);
                         assert!(joined, "{row}: no refusal, the environment's whole log");
                     }
-                    _ => {
+                    rc => {
                         let result = Err(EnvError::Init(rc));
                         assert_eq!(started, result, "{row}: the initialization's result");
                     }
@@ -275,10 +279,23 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
                 "held {held:?}: the lost log's line"
             );
         }
-        // A capture that gives no byte beside held text shows nothing either: the failure reads as probed, and the held line is kept.
-        let slot = KeptLog::default();
-        let started = stage(&slot, Some(AHEAD), c"", FAILED, Refused::Nothing);
-        assert_eq!(started, Err(EnvError::Init(FAILED)), "an empty capture");
-        assert_eq!(slot.take(), Some(AHEAD_KEPT.to_owned()), "an empty capture");
+        // A capture that gives no byte beside held text shows nothing either: the failure reads as probed, a good start's environment holds an empty log, and the held line is kept by the keeper alone.
+        for (rc, result) in [
+            (FAILED, Err(EnvError::Init(FAILED))),
+            (0, Ok(String::new())),
+        ] {
+            let slot = KeptLog::default();
+            let started = stage(&slot, Some(AHEAD), c"", rc, Refused::Nothing);
+            assert_eq!(started, result, "result {rc}: an empty capture");
+            let kept = Some(AHEAD_KEPT.to_owned());
+            assert_eq!(slot.take(), kept, "result {rc}: an empty capture");
+        }
+        // A start with no slot keeps no log: its initialization is given no keeper, so it echoes, and the fill returns what the initialization returned. The row's code says whether a keeper was given.
+        let echoed = KeptLog::fill(None, |kept| Err(EnvError::Init(i32::from(kept.is_some()))));
+        assert_eq!(
+            echoed.map(drop),
+            Err(EnvError::Init(0)),
+            "a fill with no slot"
+        );
     });
 }
