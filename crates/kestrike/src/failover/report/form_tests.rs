@@ -1711,6 +1711,8 @@ fn a_frame_that_names_schema_17_at_another_length_is_refused_by_its_length() {
 /// A report of each schema from 9 to 16 reads whole with the declared gauge unavailable and not as a count of 0,
 /// whatever the producer of its host part stated. The writer seals the same host part at schema 17 with the gauge
 /// it states: the schema-16 frame with the flag and the two counts, written here by hand, behind its host part.
+/// The stated gauge is 1 of 3, two unequal words: a writer that laid the limit into both words, or the two in the
+/// other order, seals other bytes than the ones written here.
 #[test]
 fn a_report_of_schemas_9_to_16_reads_whole_with_the_declared_gauge_unavailable() {
     let entry = bare("vol-0a", RecordedRole::Owner);
@@ -1721,7 +1723,7 @@ fn a_report_of_schemas_9_to_16_reads_whole_with_the_declared_gauge_unavailable()
             self_suspect_us: Some(0),
             nominations: Some(0),
             clock: Some(ClockTrust::Trusted),
-            declared: known(3, 3),
+            declared: known(1, 3),
         },
         ..state()
     };
@@ -1755,8 +1757,8 @@ fn a_report_of_schemas_9_to_16_reads_whole_with_the_declared_gauge_unavailable()
     );
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&stated, &[entry], 0, 0).unwrap();
-    let three_of_three = [1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3];
-    assert_eq!(sealed, seventeenth(sixteen, &three_of_three));
+    let one_of_three = [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3];
+    assert_eq!(sealed, seventeenth(sixteen, &one_of_three));
     let report = Reader::default().accept(&sealed, key).unwrap();
     assert_eq!((report.schema, report.host), (17, stated));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
