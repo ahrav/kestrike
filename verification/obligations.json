@@ -8697,7 +8697,7 @@
       "id": "checkpoint-unit-identity-and-row-codec-verified",
       "property": "u5-p2-unit-identity; UniqueCapture",
       "transition": "the record identity of checkpoint unit j of capture c by session s of a shard, and one checkpoint row's decode and encode",
-      "invariant": "over two symbolic (shard, session, capture, unit) tuples the unit identities are equal exactly when the tuples are, the allocation word holds the capture above the unit index, and the version is the capture and the session the session; over symbolic row bytes the row decode admits exactly the rows whose reserved bytes are zero and whose extent index lies below a nonzero count, and an admitted row of an entry of up to three extents encodes back to the same bytes",
+      "invariant": "over two symbolic (shard, session, capture, unit) tuples the unit identities are equal exactly when the tuples are, the allocation word holds the capture above the unit index, and the version is the capture and the session the session; over symbolic row bytes the decode of a row with no placement admits exactly the rows whose bytes 75 to 79 and 88 to 95 are zero, whose byte 74 is zero or, for an extent index of zero where the image carries visited marks, one, and whose extent index lies below a nonzero count, and it gives that mark back, and an admitted row of an entry of up to three extents encodes back to the same bytes",
       "job": "kani",
       "module": "pr",
       "tests": [
@@ -8705,7 +8705,7 @@
         "storage::recovery::checkpoint::verification::row_codec_round_trips_and_refuses_reserved_bytes"
       ],
       "controls": [],
-      "reference": "the payload layout the storage::recovery::checkpoint module documentation states, restated in the harness as byte offsets; Checkpoint::identity, row and put_row are the codec's own functions; covers reach equal identities, a shared checkpoint with distinct units, an admitted row and a refused row with zero reserved bytes; a hand-run control that truncates the capture to 16 bits in the allocation word fails the identity harness's allocation assertion"
+      "reference": "the payload layout the storage::recovery::checkpoint module documentation states, restated in the harness as byte offsets; Checkpoint::identity, row and put_row are the codec's own functions; covers reach equal identities, a shared checkpoint with distinct units, an admitted row, an admitted row with a visited mark and a refused row whose byte 74 is one and whose other reserved bytes are zero, so no cover shows that a refusal for the count or the index alone is reached; a hand-run control that truncates the capture to 16 bits in the allocation word fails the identity harness's allocation assertion"
     },
     {
       "id": "client-abandon-takes-only-an-unknown-upload",

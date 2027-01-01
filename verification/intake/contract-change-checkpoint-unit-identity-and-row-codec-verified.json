@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-checkpoint-unit-identity-and-row-codec-verified",
+  "kind": "contract-change",
+  "changed": "The invariant of checkpoint-unit-identity-and-row-codec-verified said that the row decode admits exactly the rows whose reserved bytes are zero and whose extent index lies below a nonzero count. It says that the decode of a row with no placement admits exactly the rows whose bytes 75 to 79 and 88 to 95 are zero, whose byte 74 is zero or, for an extent index of zero where the image carries visited marks, one, and whose extent index lies below a nonzero count, and that it gives that mark back. No code and no proof changes. The record's reference names the covers that the proof holds.",
+  "property_action": {
+    "action": "none",
+    "reason": "The proof row_codec_round_trips_and_refuses_reserved_bytes has asserted the new rule since the change of 28 December 2026 that gave a row its visited mark. The record had kept the rule from before that change."
+  }
+}
