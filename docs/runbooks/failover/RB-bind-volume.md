@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 191 |
+| Revision | 192 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -446,12 +446,15 @@ the bind has its inputs, its refusals and its verdict in
   command that would keep a second host off it. Where the operator holds no profile `{ec2_read_profile}`, the read is
   not made, and the same stop holds.
 - **Retry or reconcile:** repeat freely.
-- **Rollback or roll-forward:** none; the step changes nothing. The services stopped for an attempt are handed
+- **Rollback or roll-forward:** none; the step changes nothing, and neither does a block or a read of this rule:
+  the start of a service that the rule admits is the act of that service's own procedure, made under that
+  procedure's effect, and no act of this step. The services stopped for an attempt are handed
   back by this rule and by no other, one service at a time, and the rule serves two ends of an attempt. The
   first is an attempt that is abandoned. An attempt is abandoned only
   where no `kestrike-bind` command of it runs: none was started, or the one that was started returned with the
   controller on `nvme`. The second is an attempt that step 4 ended with a release that printed `released` and
-  exited 0 within its wait, and with no escalation: the handoff and the two proofs below hold for it as they stand. Where
+  exited 0 within its wait, and with no escalation: the handoff, the two proofs, the bar and the verified open
+  below hold for it as they stand. Where
   step 4 ended in an
   escalation, the services stay stopped, and their hand-back is `{escalation_owner}`'s. An item of step 3's
   Deviation that keeps the services stopped holds over this rule until
@@ -463,7 +466,7 @@ the bind has its inputs, its refusals and its verdict in
   handoff of that volume asks: for a shard's planned move that is the runbook RB-handoff, and this runbook
   names no proof and no procedure of its own for it. Where nobody vouches that no other host serves the
   volume, the service stays stopped and the operator escalates to `{escalation_owner}`. A stopped service is
-  handed back only where that handoff stands and both of these are shown. First, the
+  handed back only where that handoff stands, both of these are shown and the bar behind them is kept. First, the
   controller of every volume the service opens on `{bind_host}`, this attempt's volume among them, is on `nvme`
   by its driver link: for each such volume this step's first block, run in a root shell of its own with that
   volume's ID in the place of `{volume_id}`, prints what it prints for a volume on `nvme` and nothing else:
@@ -486,20 +489,55 @@ the bind has its inputs, its refusals and its verdict in
   finishes behind its word and ahead of the service's start is the hazard itself. A look for a running
   `kestrike-bind` does not show it either: an operator who stands behind step 2's read has started no tool
   yet, and a service handed back then can open that owner's namespace behind the read that showed it unheld.
+  The bar on attachments is the one that step 3's Precondition states for a bind and a release, kept here for
+  another span: from the start of the first block of a hand-back until the open of the started service is
+  verified, or the hand-back is given up, attach nothing to `{bind_host}` and detach nothing from it. A block
+  names a volume's devices for the moment of its run, and the service opens them later by the name its own
+  configuration holds: a kernel name that a detach frees goes to the next attachment.
   The hand-back keeps one order. Every agreement is in force, with each clearance it states, the handoff of
   each volume the service opens is vouched, and no stop of
   step 3's Deviation and no pending
-  retry holds the service; then every block is run; then the service is started; then this operator reports
-  the start to each operator that agreed, which discharges the agreements. Each agreement is a wait of
+  retry holds the service; then the bar on attachments begins; then every block is run; then the service is
+  started; then its open is verified; and only then does this operator report the hand-back made to each
+  operator that agreed, which discharges the agreements. Each agreement is a wait of
   its own, on the operator's clock, from the request to that operator's word. Where the volumes a service
   opens or their owners cannot be
   named, where the handoff of a volume the service opens is not vouched for, where a block prints anything
   else than those lines or has not returned within `{bind_wait}` of its
   start, where two blocks name one controller, where an agreement or a clearance it states has not come within
-  `{bind_wait}`, or where one cannot be kept until the service is started, the service stays stopped: start
+  `{bind_wait}`, or where an agreement or the bar cannot be kept until the open is verified, the service stays
+  stopped: start
   nothing, report to each operator that agreed that the hand-back is given up, and escalate to
   `{escalation_owner}` with each service, each volume's ID beside its block's lines, the agreements asked and
-  those given. For a retry
+  those given.
+  The service is started once. Behind a start that fails, or that has not
+  returned within `{bind_wait}` of its start on the operator's clock: make no second start, report to each
+  operator that agreed that the hand-back is given up, and escalate to `{escalation_owner}` with the start as
+  made and what it printed.
+  The open is verified inside `{bind_wait}` of the service's start, on the operator's clock, for each volume the
+  service opens, by two prints in that volume's shell. First, the volume's block, run again, prints what it
+  printed ahead of the start: the same controller, the same names and the same device numbers. Second, step 2's
+  read, made as that step's Action makes it, with its four reads ahead of the script, prints two headings that
+  hold the block's device lines and, behind them, a line that starts `device confirmed: ` and names a process of
+  the started service on a device number of those lines. The two reads that step 2's Deviation gives for such a
+  line show whose process it is, and the script exits 1 behind it, as behind every line. Both prints of each
+  block and each read's output are kept with the hand-back's evidence.
+  Where a block, run again, prints otherwise, or where such a line names a process of the service on a device
+  number that no block of this hand-back printed ahead of the start: stop the service again by its own
+  procedure at once, start nothing, and escalate to `{escalation_owner}` with both prints of each block and
+  the read's output. Behind that stop's return the hand-back is given up, and this operator reports it so to
+  each operator that agreed. Where no read inside the wait names a process of the service behind headings that
+  hold the block's device lines, the service stays as it is, the bar and the agreements stay in force, and the
+  operator escalates to `{escalation_owner}` with the same prints.
+  The hold ends at the verified open: an open that the service makes later by a kernel name is under the
+  service's own procedure.
+  This rule changes no service's open, for either kind of service that it hands back. A service that opens a
+  node of the namespace under the kernel's driver, as step 2's read finds it, is of any maker: its open is its
+  own and not this product's, and this runbook has no word on how such a service names its device. The owner of
+  a state directory and a `kestrike-soak` run are this product's: their open is the product's attach, which
+  takes a controller on `vfio-pci` by a bind's record, refuses one on `nvme` and opens no node of the
+  namespace, so no read names a holder for such a service.
+  For a retry
   that is pending the services stay stopped; where a stop of a hosted client reads unresolved, or the client
   use of the host since the boot began cannot be established, start nothing, as the Entry conditions state.
 - **Evidence:** the read's command as run with its line, the block's printed lines, the read of the namespace as
