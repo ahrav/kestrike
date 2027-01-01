@@ -828,6 +828,54 @@ impl Trusted {
     pub(crate) fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
     }
+
+    /// Makes the directory `name` with mode `0o700` as an entry of `above`, a directory this rule judged and
+    /// the caller holds, and syncs `above`, so that a power cut keeps the name ahead of the first record in
+    /// the directory. Where the sync fails, `made` removes the empty directory, and the next call makes and
+    /// syncs it again.
+    ///
+    /// `made` returns the entry, opened below `above` with no link followed, once the rule admits it on
+    /// that descriptor. `level` is the path a refusal names the entry by.
+    ///
+    /// An entry can stand under `name` by then, as behind a `..` detour that leads the path back to a
+    /// standing level. `made` makes nothing there: the rule's walk judges `level` by its path, as it judges
+    /// the nearest existing ancestor, and `made` returns the directory that walk ended at. An entry that is
+    /// no directory fails as its creation does.
+    fn made(self, above: &File, name: &OsStr, level: &Path) -> io::Result<File> {
+        let unmade = |error| {
+            let fault = StateDirFault::Create(error);
+            io::Error::from(StateDirRefusal::new(level.to_owned(), fault))
+        };
+        let unread = |error| level_refused(Untrusted::unexamined(level, PathFault::Unread, error));
+        let parent = HeldDirectory::duplicate(above.as_fd()).map_err(unmade)?;
+        match parent.make_directory(name, 0o700) {
+            Ok(()) => Mappings::sync_in(&parent).map_err(|error| {
+                let _ = parent.remove_directory(name);
+                unmade(error)
+            })?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let (_, stands) = self.judged(level).map_err(level_refused)?;
+                return match stands.metadata() {
+                    Ok(entry) if entry.is_dir() => Ok(stands),
+                    _ => Err(unmade(error)),
+                };
+            }
+            Err(error) => return Err(unmade(error)),
+        }
+        let pin = libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY;
+        let held = examined(entry_of(above, name, pin)).map_err(unread)?;
+        let opened = Opened::Named(level.as_os_str());
+        let meta = examined(opened.read("fstat", || held.metadata())).map_err(unread)?;
+        let kind = examined(opened.read("fstatfs", || file_system_type(held.as_fd())));
+        let entry = Entry {
+            path: level.to_owned(),
+            meta,
+            kind: kind.map_err(unread)?,
+            link: None,
+        };
+        self.private(level, Ok(&entry)).map_err(level_refused)?;
+        Ok(held)
+    }
 }
 
 /// Whether `entry` is an entry that an owner the caller trusts owns and
@@ -1333,12 +1381,15 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 
 /// Creates `state_dir` where it is missing and checks that only root or
 /// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
-/// [`private_state_dir`] before anything is created beneath it, each missing
-/// directory is created with mode `0o700`, top level first, only after the
-/// path above it passes [`private_state_dir`], and the whole path passes
+/// [`private_state_dir`] before anything is created beneath it, and the call keeps the descriptor that
+/// walk ended at. Each missing directory is created with mode `0o700`, top level first, as an entry of the
+/// directory above it that the call holds and judged, whatever that directory's path names by then. The
+/// made level is then opened below that held directory with no link followed and judged on that
+/// descriptor before the next level is made in it, and the whole path passes
 /// [`private_state_dir`] afterwards. A `name/../` detour can lead the path
-/// above a missing level out of the nearest existing ancestor, so each
-/// level's own parent is checked.
+/// above a missing level out of the nearest existing ancestor and back to a level that stands, so a
+/// level that ends in `..`, and one that stands once the levels above it do, is walked and judged by its
+/// path, and the next level is made in the directory that walk ended at.
 ///
 /// # Errors
 ///
@@ -1351,7 +1402,6 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// returns an error of the creation error's kind that holds the creation
 /// error.
 pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
     let shared = level_refused;
     let unmade = |path: &Path, error: io::Error| {
@@ -1360,7 +1410,7 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             StateDirFault::Create(error),
         ))
     };
-    let private = |path: &Path| trusted.canonical(path).map(drop).map_err(shared);
+    let judged = |path: &Path| trusted.judged(path).map_err(shared);
     let levels: Vec<&Path> = state_dir
         .ancestors()
         .map(|ancestor| {
@@ -1386,27 +1436,24 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         }
     }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
-    private(existing)?;
+    let (_, mut above) = judged(existing)?;
     if missing == 0 {
-        // Nothing to create: an existing entry that is no directory fails
-        // as its creation does.
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(state_dir)
-            .map_err(|error| unmade(state_dir, error))?;
+        // Nothing to create: an existing entry that is no directory fails as its creation does.
+        let stands = above.metadata();
+        if !stands.map_err(|error| unmade(state_dir, error))?.is_dir() {
+            let exists = io::Error::from_raw_os_error(libc::EEXIST);
+            return Err(unmade(state_dir, exists));
+        }
     }
     for depth in (0..missing).rev() {
-        if depth + 1 < missing {
-            private(levels[depth + 1])?;
-        }
-        match fs::DirBuilder::new().mode(0o700).create(levels[depth]) {
-            Ok(()) => named(levels[depth]).map_err(|error| unmade(levels[depth], error))?,
-            Err(_) if levels[depth].is_dir() => {}
-            Err(error) => return Err(unmade(levels[depth], error)),
-        }
+        let level = levels[depth];
+        above = match level.file_name() {
+            Some(name) => trusted.made(&above, name, level)?,
+            // A level that ends in `..` stands once the level ahead of it does.
+            None => judged(level)?.1,
+        };
     }
-    private(state_dir)
+    judged(state_dir).map(drop)
 }
 
 pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
