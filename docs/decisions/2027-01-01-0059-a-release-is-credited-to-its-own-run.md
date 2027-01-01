@@ -6,19 +6,26 @@ source, by the crate's draw of a run's id (`Clock::invocation` of
 `crates/kestrike-tools/src/kani/run.rs`). `Execution::invoke` of
 `crates/kestrike-tools/src/hardware_run/role.rs` writes the word and a
 line feed into a new file `invocation` of the run directory, where
-`new_lane` makes the role's lane ahead of that case, and gives the
+`new_lane` makes the role's lane ahead of the preparation of that case,
+and gives the
 word to the role's observer; `new_lane` gives the lane's observer the
-same word. An observer that holds a word writes it into each event it
+same word. A first case that the lane leaves unstarted, as one whose
+mappings file is past the byte limit, therefore stands beside the file.
+An observer that holds a word writes it into each event it
 appends, as the member `invocation` (`Observer::invoked` and `appended`
-of `crates/kestrike-tools/src/hardware_host/observer.rs`). A role that
-ends ahead of its first case, a refusal among them, writes no word and
+of `crates/kestrike-tools/src/hardware_host/observer.rs`); a field of
+that key in an append would take the word's place, and no caller of the
+lane or of the fault controller gives one. A role that
+ends before it reaches its first case, a refusal among them, writes no
+word and
 leaves an `end` event with none, as before, and the fault controller's
 observer is given none.
 
 The word is drawn where the lane is made and not at the open of the run
-directory. A release is a case, so a run that starts no case has no
-release for the judge to hold to a word: such a run has no word and no
-release, and a word there would only change what the run leaves. Two
+directory. A release is a case, so a run that ends before reaching its
+first case has no release for the judge to hold to a word: such a run
+has no word and no release, and a word there would only change what the
+run leaves. Two
 recorded rows hold what it leaves. The case
 `hardware_lane_command::each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launcher`
 of `crates/kestrike-tools/tests/hardware_lane_command.rs` compares the
@@ -48,6 +55,15 @@ every read they made before and behind the role's end:
   `killed` and its `ready`; that event stands under `observed`, and it
   equals the log's observation of that name in every member, its
   `ordinal` among them.
+
+The third check holds the two names in the release's own entry to the
+log. It does not hold a chain as a whole: the order judge keeps the
+events of every case of the sections it is given and finds each entry
+of a chain among them by role, name and detail (`judge_order`,
+`events_of` and `found` of
+`crates/kestrike-tools/src/hardware_lane/order.rs`), so an event of
+another name, or of another case's entry, that a chain reads is not
+compared with the log by this check.
 
 This narrows the entry of 2026-12-25 in [the decisions](../DECISIONS.md)
 that opens "The hardware lane's judge takes a release case's null end
@@ -91,8 +107,13 @@ What a user of the lane reads differently:
   more. A run that ends ahead of its first case leaves the files and the
   events it left before. No reader of an event holds a closed list of
   its members.
-- A refusal by an earlier read keeps its sentence: the three checks
-  stand last, so they refuse only what the reads credited before.
+- A refusal by an earlier check of a receipt's files keeps its
+  sentence: among the checks the reads make of one receipt's files the
+  three stand last, behind the role's end. Only that order is kept. What
+  a judgment checks behind the files of its receipts comes behind the
+  three: a release whose exit event reads its host's clock ahead of its
+  start event and whose directory holds no word of its run, which that
+  later check refused, now reads the refusal of the file.
 - A case that is no release is judged as before.
 
 Not chosen: a word in the receipt, which a writer of the receipt sets; a

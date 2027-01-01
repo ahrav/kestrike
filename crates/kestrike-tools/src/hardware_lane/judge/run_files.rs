@@ -217,7 +217,7 @@
 //! for the reads to credit. The
 //! reads
 //! take the word from that file of the receipt's own directory, which must open as a regular
-//! file and hold, within [`WORD_BYTES`] bytes, one line of text with its line feed. The start
+//! file and hold a word in the one form that [`run_word`] states. The start
 //! event the case records, the log's two observations and the exit event the case records must
 //! each hold that word as the text of their `invocation`. The receipt states no word of its own:
 //! its `start` and its `end` select events of the log by equality in every member, and the word
@@ -544,9 +544,9 @@ struct Events {
 ///    each of the two observations stands in the same transcript, the selection's must stand
 ///    ahead of the release's there, and the defect names the transcript; no order is read
 ///    across the two transcripts. Then the word of the run: the file [`INVOCATION`] in the
-///    receipt's own directory must open, through any links, as a regular file of at most
-///    [`WORD_BYTES`] bytes of UTF-8 that hold one line, text of one byte or more and a line
-///    feed behind it, and the defect of a directory with no such file names the file and the
+///    receipt's own directory must open, through any links, as a regular file that holds a
+///    word in the form [`run_word`] states, and the defect of a directory with no such file
+///    names the file and the
 ///    cause. The case's `start`, the log's observation of each of the two names and the case's
 ///    `end`, in that order, must each hold that text as the member `invocation`, and the defect
 ///    names the first that holds another value or none, and the log. Then the entry's own
@@ -1193,7 +1193,8 @@ fn case_defect<'a>(
             ));
         }
     }
-    // The release stands by items 1 to 8, so what is left to show is that it is this run's.
+    // Items 1 to 7 leave no defect of the case. What is left to show is that the release is this
+    // run's; the defect is kept in the case's place and reported behind item 8.
     let own = own_run(run, log, &printed, [start, end], &observations, entry);
     if let Some(place) = at.last_mut() {
         place.own = own.map(|defect| text!(name, " ", said, ": ", defect));
@@ -1448,14 +1449,16 @@ fn chain_name(event: &Value) -> &Value {
     }
 }
 
-/// The word of the run whose directory is `run`: the one line of the file [`INVOCATION`] there,
-/// without its line feed.
+/// The word of the run whose directory is `run`: the text of the file [`INVOCATION`] there,
+/// without its line feed. The file's accepted form is this and no other: UTF-8, at most
+/// [`WORD_BYTES`] bytes with its last, which is one line feed, and ahead of that line feed a
+/// text that is not empty and holds no line feed and no carriage return.
 ///
 /// # Errors
 ///
 /// `run_word` returns the sentence of a directory that holds no word of its run: by its cause,
-/// a file that does not open as a regular file or cannot be read, and a file of more than
-/// [`WORD_BYTES`] bytes or of anything but one line of text with its line feed.
+/// a file that does not open as a regular file or cannot be read, and a file of another form
+/// than the accepted one.
 fn run_word(run: &Path) -> Result<String, Text> {
     let path = run.join(INVOCATION);
     let none = |cause: String| {

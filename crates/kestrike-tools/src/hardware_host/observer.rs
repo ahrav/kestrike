@@ -256,7 +256,11 @@ impl Observer {
     }
 
     /// This observer with `invocation` as the word of its run: each event it appends from then
-    /// on holds the word as its member `invocation`. The hardware lane draws one word for each
+    /// on holds the word as its member `invocation`, but for an append whose `fields` hold a
+    /// member of that key, which takes the word's place as a field takes the place of any
+    /// member of its key. The hardware lane and the fault controller give no field of that
+    /// key, so every event of a run of the lane holds the run's word. The hardware lane draws
+    /// one word for each
     /// run of a role ahead of the role's first case and gives it to both observers of that run,
     /// so the events of two runs of a
     /// role under one episode differ in it, and the lane's judge holds a release's events to
@@ -528,6 +532,8 @@ impl Observer {
         if let Some(invocation) = &self.invocation {
             event.insert("invocation", Value::String(invocation.clone()));
         }
+        // A field takes the place of a member of its key, the run's word among them. No caller
+        // of the hardware lane or of the fault controller gives a field `invocation`.
         for (key, value) in fields.iter() {
             event.insert(key.clone(), value.clone());
         }
