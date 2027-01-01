@@ -1204,6 +1204,51 @@ impl Series {
     }
 }
 
+/// What the ledger holds of one command of one tenure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// The highest reading of a count whose first reading stood at its largest value, where the count may have
+    /// stood higher all along: a lower bound with no origin, over which no reading shows a rise.
+    Floor(u64),
+    /// The highest reading behind an origin. Every failure up to it is raised already or stood there at the
+    /// first reading.
+    Anchored(u64),
+}
+
+/// One mark for each command of a tenure (writer host, shard, volume, activated tenure, command), which both rows
+/// of the command's pair read and advance. The writer boot is no part of the key: it governs which records are
+/// accepted, and a tenure's count goes on over the agent's boots.
+#[derive(Default)]
+struct CommandLedger {
+    marks: BTreeMap<String, Mark>,
+}
+
+impl CommandLedger {
+    /// Takes one reading of the command under `key` and returns whether it shows a rise: a reading above an
+    /// anchored mark, which it moves there. A mark never falls, so a late report of an earlier boot that reads
+    /// below it changes nothing.
+    ///
+    /// The first reading of a key counts from zero where `unseen` holds ([`Rule::unseen`]), so the whole reading
+    /// is its rise. Otherwise it is the baseline, which shows none, and where it is `capped`, at the count's
+    /// largest value, it is a floor with no origin: the count may have passed that value before the monitor
+    /// read it. A floor takes the highest reading and shows no rise until a reading below the largest value, at
+    /// least as high as the floor, anchors the mark there, again with no rise.
+    fn observe(&mut self, key: String, reading: u64, capped: bool, unseen: bool) -> bool {
+        let (mark, rose) = match self.marks.get(&key).copied() {
+            None if unseen => (Mark::Anchored(reading), reading > 0),
+            None if capped => (Mark::Floor(reading), false),
+            None => (Mark::Anchored(reading), false),
+            Some(Mark::Floor(floor)) if !capped && reading >= floor => {
+                (Mark::Anchored(reading), false)
+            }
+            Some(Mark::Floor(floor)) => (Mark::Floor(floor.max(reading)), false),
+            Some(Mark::Anchored(high)) => (Mark::Anchored(high.max(reading)), reading > high),
+        };
+        self.marks.insert(key, mark);
+        rose
+    }
+}
+
 fn lookup<'a>(scope: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(scope, |value, key| value.get(key))
 }

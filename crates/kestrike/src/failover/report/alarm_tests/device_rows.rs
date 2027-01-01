@@ -601,6 +601,90 @@ fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading
     assert_eq!(wrong, [""; 0], "each history fires as its table says");
 }
 
+/// The three states of one command's mark, by what each reading shows: nothing for a first reading, which is the
+/// baseline, unless the report ahead held no entry of the tenure, where the whole reading is the rise; a rise for
+/// a reading above the mark and for no other; and nothing over a floor, a first reading at the count's largest
+/// value, until a reading below that value and no lower than the floor anchors the mark. Each list gives the
+/// readings of one key as the count, whether it stands at its largest value and whether its report counts from
+/// zero, and beside each whether it shows a rise, worked by hand. A mark that fell to a lower reading would show
+/// the 1 of the fourth list twice, and a floor that took a lower reading for its origin would show a rise on
+/// the last reading of the sixth.
+#[test]
+fn a_command_s_mark_shows_a_rise_above_its_highest_reading_and_none_over_a_floor() {
+    use super::CommandLedger;
+    type Readings<'a> = &'a [((u64, bool, bool), bool)];
+    let lists: [(&str, Readings<'_>); 8] = [
+        (
+            "a baseline and a rise",
+            &[((3, false, false), false), ((4, false, false), true)],
+        ),
+        (
+            "a first reading that counts from zero",
+            &[((3, false, true), true), ((3, false, false), false)],
+        ),
+        (
+            "a first zero that counts from zero",
+            &[((0, false, true), false)],
+        ),
+        (
+            "a lower reading behind a rise",
+            &[
+                ((0, false, false), false),
+                ((1, false, false), true),
+                ((0, false, false), false),
+                ((1, false, false), false),
+                ((2, false, false), true),
+            ],
+        ),
+        (
+            "a floor, then an anchor, then a rise",
+            &[
+                ((254, true, false), false),
+                ((254, true, false), false),
+                ((300, false, false), false),
+                ((300, false, false), false),
+                ((301, false, false), true),
+            ],
+        ),
+        (
+            "a lower reading behind a floor",
+            &[
+                ((254, true, false), false),
+                ((0, false, false), false),
+                ((254, true, false), false),
+                ((1, false, false), false),
+            ],
+        ),
+        (
+            "a largest value behind an anchor",
+            &[
+                ((253, false, false), false),
+                ((254, true, false), true),
+                ((254, true, false), false),
+                ((255, false, false), true),
+            ],
+        ),
+        (
+            "a mark that stands counts from zero no more",
+            &[((5, false, false), false), ((5, false, true), false)],
+        ),
+    ];
+    for (name, readings) in lists {
+        let mut ledger = CommandLedger::default();
+        let shown: Vec<bool> = (readings.iter())
+            .map(|&((count, capped, unseen), _)| {
+                ledger.observe("a key".to_owned(), count, capped, unseen)
+            })
+            .collect();
+        let due: Vec<bool> = readings.iter().map(|&(_, rose)| rose).collect();
+        assert_eq!(shown, due, "{name}");
+    }
+    let mut ledger = CommandLedger::default();
+    let apart = [("one tenure", 4), ("another tenure", 7), ("one tenure", 5)];
+    let shown = apart.map(|(key, count)| ledger.observe(key.to_owned(), count, false, false));
+    assert_eq!(shown, [false, false, true], "each key holds its own mark");
+}
+
 /// A byte row looks at the wide count of its own command alone: an entry that states one wide count and not the
 /// other raises the wide row for the one and the byte row for the other. The rise from 3 tells a row that hears a
 /// rise from one that hears the largest byte value alone. Each accepted report is held to the schema that the
