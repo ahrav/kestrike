@@ -40,8 +40,8 @@ const LOST: u64 = 7;
 const BACK: u64 = 14;
 /// A's next start bumps the record on this second: one second of backoff behind the take-back, and one to start.
 const BUMP: u64 = BACK + 2;
-/// B's wait makes its last role read on this second, unless it ends before: one restart grace behind the bump, the
-/// first start of A past that grace four seconds on, and ten windows of the detector.
+/// B's wait is stopped on this second ahead of its role read, unless it ends before: one restart grace behind the
+/// bump, the first start of A past that grace four seconds on, and ten windows of the detector.
 const END: u64 = BUMP + 74;
 /// The run that A's first start behind its take-back is announced with. Its wait ran as the one before.
 const RERUN: u32 = 8;
@@ -67,7 +67,7 @@ struct Laid {
     answers: Range<u64>,
     /// The second ahead of whose turn A's agent starts again, alone on its host.
     again: Option<u64>,
-    /// B's wait makes its last role read on this second, unless it ends before.
+    /// B's wait is stopped on this second ahead of its role read, unless it ends before.
     until: u64,
 }
 
@@ -363,8 +363,8 @@ impl Seconds {
         }
     }
 
-    /// The production wait of `identity`'s host from the next second on, to its end or to its role read of the second
-    /// `until`, with the fence of [`Seconds::waited`].
+    /// The production wait of `identity`'s host from the next second on, to its end or to its stop ahead of the role
+    /// read of the second `until`, with the fence of [`Seconds::waited`].
     fn waits(
         &mut self,
         identity: Identity,
@@ -677,10 +677,11 @@ fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to
 
 /// A's agent reads its take-back between the write and the bump, one attempt above the nomination it sent, and marks
 /// the shard. Its host then reads healthy over each start that holds, past one restart grace and ten windows of the
-/// detector, B's agent nominates nobody, and B's wait issues no write and no reservation command.
+/// detector, B's agent nominates nobody, and B's wait issues no write and no reservation command and lasts to its
+/// stop on [`END`].
 ///
 /// The control plants the mark out of the agent's reading. The bit falls and B's agent nominates, each on the second
-/// that the case of the late read derives.
+/// that the case of the late read derives, and once A is fenced B's wait takes the shard over as it does there.
 #[test]
 fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_the_control_with_no_mark_does_not()
  {
@@ -704,7 +705,7 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
             recovery: (None, None, None, None),
         },
     };
-    assert_eq!(left.third.0, waited, "the end of B's wait");
+    assert_eq!(left.third, (waited, END), "the end of B's wait");
 
     let (left, fired) = planted("unmarked", || (run(), fired()));
     assert!(fired, "control: the plant changed a reading of the mark");
@@ -713,6 +714,13 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
     assert_eq!(healthy, turned, "control: the health bit of A's host");
     let first = nominated(&left.read);
     assert_eq!(first, Some(24), "control: the first nomination");
+    let commands = ["report", "register", "lineage", "report"];
+    let completed = Taken::completed((beside, b_host()), &commands);
+    let third = (completed, left.fenced);
+    assert_eq!(left.third, third, "control: the end of B's wait");
+    let record = changes(&left.read, |second| second.record);
+    let moved = [(17, beside), (left.fenced + 1, (b_host(), None, 9))];
+    assert_eq!(record, moved, "control: the shard record");
 }
 
 /// A's agent reads its take-back ahead of A's next start and marks the shard. A's starts then refuse their connect
