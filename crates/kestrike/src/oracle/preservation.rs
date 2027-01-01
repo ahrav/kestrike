@@ -62,11 +62,14 @@
 //! with the activated tenure or a later one, answered after the activation,
 //! hits its label, and that lookup's delivery completes, with the client
 //! accepting both wherever the history records its decision; `check` has
-//! judged the delivered bytes against the label's content. A member is
-//! excused when a damage row names its row unit or its payload unit, or the
-//! unit that a `LoadRefused` row of the activation names (the
+//! judged the delivered bytes against the label's content. An entry is one
+//! member, by its key and label, however many capture rows of the cut name it:
+//! the account counts it, its service and the bytes of that delivery once. A
+//! member is excused when damage excuses each of its capture rows. A damage
+//! row excuses a capture row when it names that row's row unit or its payload
+//! unit, or the unit that a `LoadRefused` row of the activation names (the
 //! retention module states the rule, [`damages`]), is
-//! recorded after its capture, is tagged at or below the activated tenure,
+//! recorded after the capture, is tagged at or below the activated tenure,
 //! and precedes the first lookup of the member's key answered at or above
 //! that tenure after the activation, or the tenure's first such lookup when
 //! the key was never looked up. The bound is the member's own key's first
@@ -74,9 +77,13 @@
 //! answered; retention's bound, the tenure's first lookup of any key, is a
 //! conservative tenure-wide choice, and it bounds here as well a damage row
 //! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
-//! the member's own unit once that unit was read whole after it, as the
-//! retention module
-//! states. A damage row that names
+//! the member's own unit once a read behind the row must have read that unit
+//! whole: a restore from the judged cut read the row unit, or a complete
+//! delivery read the payload unit, and each copy that can have supplied the
+//! delivery's answer stands there. That is the copy its tenure restored, where
+//! the restore began ahead of the answer, and the tenure's own copy, where no
+//! restore had answered by the lookup's invocation. The retention module states
+//! the rule. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage
 //! rows from the faults it injected, so recovery's own loss report excuses
@@ -97,6 +104,8 @@
 //! activation does not count, though the retention rule reads the dropped
 //! cut's entries up to the drop when it judges a later hit. The count is 0
 //! for a cut the tenure did not drop, and the judgment reads it nowhere.
+
+use std::collections::HashSet;
 
 use super::action::ActionKind;
 use super::checker::{check, implied_ends};
@@ -124,7 +133,8 @@ pub(crate) const NEVER_SERVED: &str =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Preserved {
     pub(crate) tenure: Tenure,
-    /// The members of the retained set.
+    /// The members of the retained set, each entry once by its key and label,
+    /// however many capture rows of the cut name it.
     pub(crate) members: u32,
     /// The members served, and the bytes each one's first hit with a
     /// complete delivery carried.
@@ -137,8 +147,8 @@ pub(crate) struct Preserved {
     /// cut has no member, so `members` alone reads it like a cut that
     /// captured nothing; this count says what the drop gave up at the
     /// activation. An entry counts once, by its key and label, however many
-    /// capture rows of the cut name it, where `members` counts each capture
-    /// row of the retained set. Every captured entry counts, one that an
+    /// capture rows of the cut name it, as in `members`. Every captured entry
+    /// counts, one that an
     /// effect below the tenure had removed from the retained set included,
     /// so the count is at least the number of distinct entries the tenure
     /// would have had to restore. A capture of the cut recorded after the
@@ -213,15 +223,22 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             dropped: dropped_count(&rows, &log, activation),
         };
         let refused = refusals(&rows, &log, activation);
+        let mut counted = HashSet::new();
         for entry in members {
-            account.members += 1;
+            // A further capture row of a counted entry is judged and counts nothing.
+            let first = counted.insert((entry.key(), entry.label));
+            account.members += u32::from(first);
             let named = entry.key().zip(entry.label);
             let named = named.expect("a member of a retained set names its key and label");
             if let Some(delivery) = served_by(&rows, &log, activation, entry) {
-                account.served += 1;
-                account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
+                if first {
+                    account.served += 1;
+                    account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
+                }
             } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
-                account.excused.push(named);
+                if first {
+                    account.excused.push(named);
+                }
             } else {
                 return Err(Verdict::Violation(Violation {
                     obligation: Obligation::Restart,

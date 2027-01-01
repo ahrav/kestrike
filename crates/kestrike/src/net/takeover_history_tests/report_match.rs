@@ -32,22 +32,22 @@
 //! count like any other, where the oracle accounts a damage row to an entry only behind the entry's capture.
 //!
 //! The first is the oracle's witness for row-unit damage (`oracle::retention`, `damages`), which accounts a
-//! damage row to an entry of the judged cut whose row unit it names, until a restore shows the unit read whole:
-//! a `Restore` row behind the
-//! unit's last damage row, ahead of the load's activation or in the load's tenure, of an object and label that
-//! the load's cut and the restore's cut each captured on the unit, by a `Captured` row that names the unit as its
-//! row unit and stands ahead of the load's `Activate` row and, for the restore's cut, ahead of the activation of
-//! the tenure that restored. The oracle applies that witness to each entry of the judged
+//! damage row to an entry of the judged cut whose row unit it names, until a restore that binds the unit shows it
+//! read whole: a `Restore` row behind the unit's last damage row, ahead of the load's activation or in the load's
+//! tenure, from the load's own cut, of an
+//! object and label that the cut captured on the unit and on no other. The leg reads for it the cut's `Captured`
+//! rows of that object and label ahead of the activation of the tenure that restored, and no later than the load's
+//! own `Activate` row. The oracle applies that witness to each entry of the judged
 //! cut. The leg applies it once for a unit, since a load reads a unit whole or fails it whole. A restore of an
-//! entry that either cut captured on another unit, as another label of the object may be, shows nothing of the
-//! unit.
+//! entry that the cut captured on another unit, as another label of the object may be, shows nothing of the
+//! unit. A restore from another cut read a unit of that cut's own checkpoint, and an entry that the cut captured on
+//! two units leaves open which of them the restore read: neither shows the unit whole.
 //!
-//! The leg reads the `Captured` rows by their place in the history: for the restore's cut it takes the rows ahead
-//! of the activation of the tenure that restored and, for a restore whose tenure has no `Activate` row ahead of
-//! it, the rows ahead of the `Restore` row. The oracle's own reading of a unit, the `read_unit` of `damages`,
-//! credits a `Captured` row of the restore's cut wherever it stands, with no such bound. So for a history that
-//! captures behind the restoring tenure's activation, the leg counts a unit that the oracle's reading takes as
-//! read whole.
+//! The leg reads the `Captured` rows by their place in the history. For a restore whose tenure has no `Activate`
+//! row ahead of it, it takes the rows ahead of the `Restore` row. The oracle passes no history with such a restore,
+//! since no activation named its cut to that tenure. The oracle also asks that the restore began behind the damage
+//! row, since its restore row can hold an interval that was open at the damage. A `Restore` row of the harness is one
+//! event with no interval, so the leg reads its place alone.
 //!
 //! The second is the harness's own record of a repair. The world keeps one image of the media as the capturing
 //! tenure left them, taken where the world is built, and a unit is repaired where its bytes on the media equal
@@ -635,8 +635,8 @@ impl Load {
                 } => {
                     row > since
                         && (row < at || *tenure == self.tenure)
-                        && captured_on(ahead, (*n, *label, cut), unit)
-                        && captured_on(opened(*tenure, row), (*n, *label, *from), unit)
+                        && *from == cut
+                        && captured_on_alone(opened(*tenure, row), (*n, *label, cut), unit)
                 }
                 _ => false,
             })
@@ -659,15 +659,19 @@ impl Load {
     }
 }
 
-/// Whether a `Captured` row of `cut` names `unit` as the row unit of object `n` under `label`.
-fn captured_on(events: &[Event], (n, label, cut): (u8, Label, CutId), unit: u32) -> bool {
-    events.iter().any(|event| {
-        matches!(
-            event,
-            Event::Captured { n: of, label: under, units: (row, _), cut: from, .. }
-                if (*of, *under, *from, *row) == (n, label, cut, unit)
-        )
-    })
+/// Whether the `Captured` rows of `cut` for object `n` under `label` name `unit`, and no other, as their row unit.
+fn captured_on_alone(events: &[Event], (n, label, cut): (u8, Label, CutId), unit: u32) -> bool {
+    let mut units = events.iter().filter_map(|event| match event {
+        Event::Captured {
+            n: of,
+            label: under,
+            units: (row, _),
+            cut: from,
+            ..
+        } if (*of, *under, *from) == (n, label, cut) => Some(*row),
+        _ => None,
+    });
+    units.next() == Some(unit) && units.all(|of| of == unit)
 }
 
 /// A `Restart` violation of `rule` whose op is `at`, the index of a load's `Activate` row in the world's events.
@@ -1743,14 +1747,14 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 /// A damage row counts where it stands between the cut record and the `Activate` row and names a unit of the
 /// checkpoint, once for each unit, whether or not the load's cut captured an entry on it, as it captured none on
 /// the checkpoint's first unit; a whole-volume row outside those rows changes nothing.
-/// A restore shows the unit read whole when it is a restore of object 1's first label, which the load's cut
-/// captured on the unit, from a cut that captured it there as well, the load's own or the third, behind the unit's
-/// last damage row and either ahead of the activation or in the load's tenure. A `Captured` row behind the
-/// activation shows nothing, for the load's cut and for the restore's, and neither does one behind the activation
-/// of an earlier tenure that restored. A `Captured` row of the restore's cut between another tenure's activation
-/// and the restoring tenure's own is read, so the bound is the restoring tenure's activation. A restore from
-/// another cut that captured the entry on the unit shows nothing where the load's cut captured it there only
-/// behind the activation. The first damage rows behind the `Activate` row
+/// A restore shows the unit read whole when it is a restore of object 1's first label from the load's own cut,
+/// which captured it on the unit and on no other, behind the unit's last damage row and either ahead of the
+/// activation or in the load's tenure. A restore from another cut shows nothing, also where that cut captured the
+/// entry on the unit, as the third did and as a fourth does between two activations. A `Captured` row behind the
+/// activation shows nothing. Where the load's cut captured the entry on a second unit as well, a restore shows
+/// neither unit whole. A second unit's `Captured` row counts so ahead of the restoring tenure's activation, behind
+/// another tenure's activation too, and it counts for nothing behind the restoring tenure's: that is the bound.
+/// The first damage rows behind the `Activate` row
 /// are the load's where they are the damage rows of the noted lies, as many as the note counts and in its order,
 /// with a row of another kind passed over;
 /// where they are other damage rows, the judgment stops for want of them. A whole-volume row is a damage row
@@ -2161,7 +2165,7 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
                 vec![damaged(unit), restore(1, first(1), earlier, third)],
                 vec![],
             ],
-            0,
+            1,
         ),
         (
             "an earlier tenure's restore from a cut captured between another activation and its own",
@@ -2179,6 +2183,53 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
                         cut: Some(fourth),
                     },
                     restore(1, first(1), earlier, fourth),
+                ],
+                vec![],
+            ],
+            1,
+        ),
+        (
+            "the load's own restore of an entry its cut captured on two units",
+            [
+                vec![captured(first(1), elsewhere, CUT)],
+                hit(),
+                own(first(1), CUT),
+            ],
+            1,
+        ),
+        (
+            "a second unit captured between another activation and that of the tenure that restored",
+            [
+                vec![],
+                vec![
+                    damaged(unit),
+                    Event::Activate {
+                        tenure: earliest,
+                        cut: Some(CUT),
+                    },
+                    captured(first(1), elsewhere, CUT),
+                    Event::Activate {
+                        tenure: earlier,
+                        cut: Some(CUT),
+                    },
+                    whole(),
+                ],
+                vec![],
+            ],
+            1,
+        ),
+        (
+            "a second unit captured behind the activation of the tenure that restored",
+            [
+                vec![],
+                vec![
+                    damaged(unit),
+                    Event::Activate {
+                        tenure: earlier,
+                        cut: Some(CUT),
+                    },
+                    captured(first(1), elsewhere, CUT),
+                    whole(),
                 ],
                 vec![],
             ],

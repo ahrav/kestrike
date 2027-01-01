@@ -505,13 +505,96 @@ fn a_dropped_cut_counts_each_label_of_a_key_and_a_twice_captured_entry_once() {
     }
 }
 
+/// The account of a kept cut counts each entry once, however many capture rows of the cut name it. `CUT` captures
+/// `(K, A)` on row unit 0 and payload unit 1, then what the history lists, and `T1` restores and serves each entry.
+/// Two capture rows of the one entry on the same units read 1 member, 1 served and the entry's 48 bytes, 8 of
+/// metadata and 40 of body; a count of the capture rows reads 2 members and 96 bytes there. The entry again on
+/// another row unit and another payload unit, behind the capture of `(J, C)`, reads 2 members and 96 bytes: a count
+/// that drops only a repeat of the row before it, or that tells entries apart by their units, reads 3 members there.
+#[test]
+fn a_kept_cut_counts_a_twice_captured_entry_once() {
+    let cases = [
+        ("one entry captured twice", &[((K, A), (0, 1))][..], 1),
+        (
+            "one entry captured twice around another",
+            &[((J, C), (0, 2)), ((K, A), (3, 6))][..],
+            2,
+        ),
+    ];
+    for (what, later, entries) in cases {
+        let mut s = Script::new();
+        let published = [(K, A), (J, C)];
+        let published = &published[..entries as usize];
+        for &(key, label) in published {
+            s.publish(key, label, BODY);
+        }
+        s.cut_recorded(RECOVERED, CUT);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        for &(entry, units) in later {
+            s.captured(RECOVERED, entry, CUT, units);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        for &(key, label) in published {
+            s.restore(key, label, CUT);
+            let op = s.lookup(key, HIT, Some(label));
+            let payload = bytes(key, label, BODY);
+            s.deliver(op, key, label, BODY, Outcome::Complete, payload);
+        }
+        let account = the_account(&s.finish());
+        assert_eq!(
+            (
+                account.tenure,
+                account.members,
+                account.served,
+                account.served_bytes,
+                account.dropped
+            ),
+            (T1, entries, entries, u64::from(entries) * 48, 0),
+            "{what}"
+        );
+    }
+}
+
+/// An unserved entry that a kept cut captured in two rows is excused only where damage excuses each of its rows.
+/// `CUT` captures `(K, A)` on row units 0 and 2, damage lands on one of the two, and `T1` restores the entry and
+/// misses its key. No damage row names the other row's units, so the entry reads as never served, whichever row is
+/// the whole one. A judgment that excuses an entry by any one of its rows excuses it in both histories, one that asks
+/// its first row alone excuses it with damage on unit 0, and one that asks its last row alone with damage on unit 2.
+#[test]
+fn an_unserved_entry_with_one_capture_row_on_whole_units_is_not_excused() {
+    for damaged in [0, 2] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.captured(RECOVERED, (K, A), CUT, (2, 1));
+        s.damaged(RECOVERED, Some(damaged));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, A, CUT);
+        s.lookup(K, MISSING, None);
+        let verdict = preserved(&s.finish()).expect_err("an unserved entry on a whole unit");
+        assert_eq!(
+            verdict.violated(),
+            Some((
+                Obligation::Restart,
+                "a retained entry outside every damage set was never served after host loss"
+            )),
+            "damage on unit {damaged}"
+        );
+    }
+}
+
 /// The count stands on the account of the activation whose own tenure dropped its cut, and is of that cut's
 /// entries alone. Where `T1` drops `CUT` with both entries and `T1_THIRD` restores and serves the one entry of
 /// `OTHER_CUT`, the first account reads 2 dropped and the second 0 beside its member. Where `T1_THIRD` drops
 /// `OTHER_CUT` in place of that, its account reads 1, its own cut's one entry, though `CUT`'s two captures also
 /// stand ahead of its activation. Where `OTHER_CUT` captured `(K, A)`, which `CUT` holds too, ahead of both
 /// activations and `T1_SECOND` drops it behind `T1`'s drop of `CUT`, the accounts read 2 and 1: an entry that an
-/// earlier dropped cut also held counts for the later cut.
+/// earlier dropped cut also held counts for the later cut. Where `T1` keeps `CUT`, serving both its entries, and
+/// `T1_SECOND` drops `OTHER_CUT`, the first account reads 0 dropped beside its 2 members: a count that takes any
+/// later drop for the first activation's own reads 1 or 2 there. Where `CUT` holds one entry that the earlier
+/// tenure evicted, `T1` activates the cut and uses nothing, and `T1_SECOND` activates the same cut and drops it,
+/// the accounts read 0 and 1 dropped: a count that takes any activation's drop of the cut, or a later drop behind
+/// an activation that used nothing, reads 1 on the first.
 #[test]
 fn a_dropped_count_stands_on_the_dropping_activations_account_and_is_of_its_own_cut() {
     let counts = |history: &History| -> Vec<(Tenure, u32, u32)> {
@@ -538,6 +621,35 @@ fn a_dropped_count_stands_on_the_dropping_activations_account_and_is_of_its_own_
     shared.lookup(K, MISSING, None);
     shared.lookup(J, MISSING, None);
     assert_eq!(counts(&shared.finish()), [(T1, 0, 2), (T1_SECOND, 0, 1)]);
+    let mut kept = Script::new();
+    kept.publish(K, A, BODY);
+    kept.publish(J, C, BODY);
+    kept.captured(RECOVERED, (K, A), CUT, (0, 1));
+    kept.captured(RECOVERED, (J, C), CUT, (0, 2));
+    kept.activate(RECOVERED, Some(T1), Some(CUT));
+    for (key, label) in [(K, A), (J, C)] {
+        kept.restore(key, label, CUT);
+        let op = kept.lookup(key, HIT, Some(label));
+        let payload = bytes(key, label, BODY);
+        kept.deliver(op, key, label, BODY, Outcome::Complete, payload);
+    }
+    kept.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    kept.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    kept.dropped(RECOVERED, (T1_SECOND, OTHER_CUT), LoadCause::Saved);
+    kept.activate(RECOVERED, Some(T1_THIRD), None);
+    kept.lookup(K, MISSING, None);
+    kept.lookup(J, MISSING, None);
+    assert_eq!(counts(&kept.finish()), [(T1, 2, 0), (T1_SECOND, 0, 1)]);
+    let mut unused = Script::new();
+    unused.publish(K, A, BODY);
+    unused.captured(RECOVERED, (K, A), CUT, (0, 1));
+    unused.evict(K, A);
+    unused.activate(RECOVERED, Some(T1), Some(CUT));
+    unused.activate(RECOVERED, Some(T1_SECOND), Some(CUT));
+    unused.dropped(RECOVERED, (T1_SECOND, CUT), LoadCause::Saved);
+    unused.activate(RECOVERED, Some(T1_THIRD), None);
+    unused.lookup(K, MISSING, None);
+    assert_eq!(counts(&unused.finish()), [(T1, 0, 0), (T1_SECOND, 0, 1)]);
 }
 
 /// A cut that captured no entry reads 0 members and 0 dropped, dropped or not: the dropped count tells the
