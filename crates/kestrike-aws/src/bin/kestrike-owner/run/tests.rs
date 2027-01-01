@@ -3967,13 +3967,13 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
 /// Each end with no proven stop of a device, on a listed host, by its end and the words its line opens with.
 /// An end that reads as orderly does not stand over a left device: a stopped body, a tenure that ended as
 /// planned, a deposal and a standby's run, which returns its transport with no stop, each behind a release
-/// held at the registration's undo, end as a left device. An end whose label a reader acts on keeps its
-/// own: a rerun that is not planned, a hold and a fault, behind the same release. So do a start that was
-/// refused and a cycle's end, since the operator's reset is owed first. A stopped body ends as a left
-/// device as well where the undo itself refused, behind the stages a release runs ahead of it. The line
-/// keeps the body's own words and the held stage ahead of the words of reach. The stopped body behind a
-/// release that is held past both proven stops and the undo leaves no device in reach: it is released with
-/// the incarnation's end, and the reading says that the owner lock stays with the process.
+/// held at the registration's undo, end as a left device. Five ends keep their own: a rerun that is not
+/// planned, a hold and a fault, behind the same release, whose statuses name their labels in the starter's
+/// record; a start that was refused; and a cycle's end, since the operator's reset is owed first. A stopped
+/// body ends as a left device as well where the undo itself refused, behind the stages a release runs ahead
+/// of it. The line keeps the body's own words and the held stage ahead of the words of reach. The stopped
+/// body behind a release that is held past both proven stops and the undo leaves no device in reach: it is
+/// released with the incarnation's end, and the reading says that the owner lock stays with the process.
 ///
 /// A reading that ends a stopped body alone as a left device fails the rows of the planned end, of the
 /// deposal and of the standby's run. One that ends every left device so fails the rows of a refused start,

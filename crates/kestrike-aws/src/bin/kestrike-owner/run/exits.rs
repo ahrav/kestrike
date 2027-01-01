@@ -59,10 +59,12 @@ pub(crate) enum End {
     Planned = 11,
     /// A stop of a device was not proven on a listed host: inside the incarnation's stop, at a deadline,
     /// behind an unwind, or behind a body that returned where the bring-up's release shows no proven stop
-    /// (`hold::in_reach`). The start's files and the mark of the boot stay. Behind a body that returned this
-    /// end takes the place of the body's own, which the run's line still names. Five ends keep theirs: a
-    /// start that was refused ([`End::Failed`]), a rerun that is not planned ([`End::Rerun`]), a hold
-    /// ([`End::Held`]), a fault ([`End::Fault`]) and the end of a store cycle ([`End::Cycle`]).
+    /// (`hold::in_reach`). The end removes nothing more. It does not promise that the start's files and the
+    /// mark of the boot stand: a containment that is asked late ends the process so whatever the release
+    /// behind it removed (`hold::Parked`). Behind a body that returned this end takes the place of the body's
+    /// own, which the run's line still names. Five ends keep theirs: a start that was refused
+    /// ([`End::Failed`]), a rerun that is not planned ([`End::Rerun`]), a hold ([`End::Held`]), a fault
+    /// ([`End::Fault`]) and the end of a store cycle ([`End::Cycle`]).
     Left = 13,
 }
 
