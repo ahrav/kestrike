@@ -7694,6 +7694,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.fills_held()
     }
 
+    /// How many uploads wait for room in the storage, and when the one that has waited longest began to wait. Once that one has ended, its time stands until the next pass over the uploads, at the latest that of the next turn that runs its stages, and is older than each wait that lives.
     pub fn fills_waiting(&self) -> Option<(u32, u64)> {
         self.put.room_waiting()
     }
