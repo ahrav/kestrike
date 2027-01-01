@@ -104,6 +104,14 @@ fn agent_of(host: Host, booted_at_us: u64) -> Agent {
     .expect("an agent")
 }
 
+/// What a status of B's wait says: its phase, and the check its last takeover attempt was refused at.
+type Standing = (Phase, Option<RecoveryCheck>);
+
+fn standing(status: &Status) -> Standing {
+    let check = status.entry.and_then(|entry| entry.recovery.check);
+    (status.phase, check)
+}
+
 /// What one second read, behind the take-back.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Second {
@@ -114,8 +122,8 @@ struct Second {
     dead: Option<Failure>,
     /// Whether B's agent sent its process a nomination.
     nominates: bool,
-    /// The status of B's wait that B's agent took: its phase, and the check its last takeover attempt was refused at.
-    waits: Option<(Phase, Option<RecoveryCheck>)>,
+    /// The status of B's wait that B's agent took.
+    waits: Option<Standing>,
     /// The shard record as the agents read it.
     record: Road,
 }
@@ -276,8 +284,7 @@ impl Seconds {
                 self.reports.extend(out.report.map(|bytes| (at, bytes)));
             }
             if peer.host == b_host() {
-                let entry = |status: &Status| status.entry.and_then(|entry| entry.recovery.check);
-                read.waits = statuses.last().map(|status| (status.phase, entry(status)));
+                read.waits = statuses.last().map(standing);
                 read.dead = match peer.agent.watch().liveness(a_host()) {
                     Some(Liveness::Dead(suspicion)) => Some(suspicion.failure),
                     _ => None,
@@ -419,12 +426,13 @@ impl Seconds {
         // B's own requests alone: the fence and the cases' other writes go through clients of their own.
         let recorder = Recorder::new(&world.store);
         let connected = Rc::new(Cell::new(false));
+        let last = Rc::new(Cell::new(None));
         let connecting = {
             let (link, recorder) = (Rc::clone(&link), recorder.clone());
-            let connected = Rc::clone(&connected);
+            let (connected, last) = (Rc::clone(&connected), Rc::clone(&last));
             move || {
-                // B's agent turns no more while the tenure runs, so the last status of the wait goes here.
-                let _ = link.status.take();
+                // B's agent turns no more from here on, so the last status of the wait is read here.
+                last.set(link.status.take().as_ref().map(standing));
                 recorder.device("connect");
                 connected.set(true);
             }
@@ -478,6 +486,7 @@ impl Seconds {
         let (ends, _) = ends_of(&world, ahead, ran, statuses.take());
         Served {
             at: self.at,
+            last: last.get(),
             ends,
             writes,
             got,
@@ -488,8 +497,11 @@ impl Seconds {
 /// What the production incarnation of B left.
 #[derive(Debug, PartialEq)]
 struct Served {
-    /// The second on which it ended, which is that of its takeover: the timeline stands while the tenure runs.
+    /// The second of the wait's last view period, in which its takeover starts. The timeline stands from there on, so
+    /// this times neither the takeover nor the service behind it.
     at: u64,
+    /// The last status that the wait published, as the connect of its takeover found it.
+    last: Option<Standing>,
     /// Its end, with the statuses of its tenure.
     ends: Ends,
     /// The keys of the store writes that B's process issued over its whole incarnation, in three parts: ahead of the
@@ -815,8 +827,10 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
 /// - 50, B's agent nominates: a probe and its answer take a second each.
 /// - 52, B's agent takes the refusal of the takeover that the nomination started, since A stands unfenced
 ///   (TAKEOVER-FENCE in `failover::takeover`).
-/// - The fence's own second: B's takeover writes the record once, registers B's pair, preempts A's, and serves warm at
-///   the epoch of its attempt.
+/// - The view period of the fence's own second: B's takeover starts. It writes the record once, registers B's pair,
+///   preempts A's, and serves warm at the epoch of its attempt. The timeline stands from there on, so the case reads
+///   the order of these and no second of B's service. The last status that the wait published still shows the
+///   refusal.
 /// - One second on: the record names B alone, one attempt up, and A's host owns nothing that could turn its bit.
 ///
 /// B's process issues no store write ahead of the fence, over each view period of its wait. Between the fence and its
@@ -845,13 +859,14 @@ fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_
     assert_eq!(dead, declared, "what B's agent reads of A's host");
     let first = nominated(&read);
     assert_eq!(first, Some(50), "the first nomination of B's agent");
-    let waits = changes(&read, |second| second.waits);
+    // B's agent takes a status a second up to the fence's. The timeline gives it none of the tenure's.
+    let waiting = read.iter().filter(|second| second.at <= fenced).copied();
+    let waits = changes(&waiting.collect::<Vec<_>>(), |second| second.waits);
     let published = [
         (15, None),
         (17, Some((Phase::Starting, None))),
         (18, Some((Phase::Standby, None))),
         (52, Some((Phase::Standby, Some(RecoveryCheck::Unfenced)))),
-        (fenced + 1, None),
     ];
     assert_eq!(waits, published, "the statuses of B's wait");
     let beside: Road = (a_host(), Some(b_host()), 7);
@@ -875,6 +890,7 @@ fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_
     let (record, page) = (Key::Shard(shard()), |at| Key::Page(shard(), at));
     let served = Served {
         at: fenced,
+        last: Some((Phase::Standby, Some(RecoveryCheck::Unfenced))),
         ends,
         writes: vec![
             Vec::new(),
