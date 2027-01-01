@@ -418,7 +418,11 @@ what is read again and again stays below nine tenths of its objects.
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
   larger `object_bytes`, and its refusal names the limit. The command prints
-  the size the storage places as `placed_bytes`.
+  the size the storage places as `placed_bytes`. The owner refuses a larger body
+  as too large and stores nothing of it, so a piece of 256,000 or of 262,144
+  bytes does not fit. A service with such pieces leaves them at its origin, or it
+  cuts each into parts under keys of their own. Each part then takes a slot, its
+  units and a request, and the service puts the piece together.
 - **A volume is full by its slots as well as by its bytes.** Each object
   that rests takes one object slot and the units of its bytes, and the owner
   evicts down to the lesser of the two. Size a volume by both: `keys_max` for the
