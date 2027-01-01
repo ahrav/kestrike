@@ -65,8 +65,11 @@
 //! their response ordinals, which admission holds apart.
 //!
 //! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps. One that
-//! stops there gives that reason and never a pass, and a failure of another key
-//! stands ahead of it.
+//! stops there gives that reason, never a pass and no failure of its own, and a
+//! failure of another key stands ahead of it. An end by expiry stands on the latest
+//! second that its tenure is known to have read. Where a sample that two tenures
+//! could hold is the one sign of a later second, and the key fails without it and not
+//! with it, that sample is the reason, as in the key search.
 //!
 //! # What a recorder has to keep
 //!

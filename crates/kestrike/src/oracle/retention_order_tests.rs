@@ -78,6 +78,9 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
         ("A1w? A2? 0<A (1hA@6 x2? m@7 )1 T<0", None),
         // An end by a grace or by a collision's collateral reports the refusal.
         ("A1w C2 0<A 0<C T<0 eA rC ngA", None),
+        // An expiry is a use of the entry, ahead of the tenure's first restore and behind it.
+        ("A1w? C2 0<A 0<C T<0 dA@9 rC", Some(LIVE_ONLY)),
+        ("A1w? C2 0<A 0<C T<0 rC dA@9", Some(LIVE_ONLY)),
         // The request of A recorded no target tenure. It landed ahead of the miss.
         ("A1?~ m@0 0<A", None),
         // The second miss stands behind the restore. Ahead of the eviction it would put
