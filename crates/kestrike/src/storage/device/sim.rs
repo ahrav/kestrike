@@ -553,6 +553,8 @@ struct Command {
     unrung: bool,
     /// Applied when the command executes.
     fault: Option<Fault>,
+    /// The command ended ahead of its execution ([`SimControl::try_end`]), so a power cut lands none of it.
+    ended: bool,
     /// The device's count of commands it accepted before this one.
     ordinal: u64,
     /// A gray delay the command still serves; its execution ends it.
@@ -1649,6 +1651,7 @@ impl Core {
             held: false,
             unrung: false,
             fault: None,
+            ended: false,
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
@@ -2097,7 +2100,7 @@ impl Core {
         command.memory = DmaRange::new(addr, command.memory.offset(), command.memory.byte_len());
     }
 
-    /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
+    /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone. A pending write that [`SimControl::try_end`] ended lands no byte.
     fn cut(&mut self, seed: u64) -> Cut {
         for at in 0..self.pending.len() {
             self.gather(at);
@@ -2108,7 +2111,9 @@ impl Core {
         };
         let mut waiting: Vec<&Command> = (self.pending.iter())
             .filter(|command| {
-                command.op == Operation::Write && command.progress == Progress::Waiting
+                command.op == Operation::Write
+                    && command.progress == Progress::Waiting
+                    && !command.ended
             })
             .collect();
         waiting.sort_by_key(|command| std::cmp::Reverse(command.ordinal));
@@ -3268,6 +3273,23 @@ impl SimControl {
     pub(crate) fn fault(&self, token: CommandToken, fault: Fault) {
         self.try_fault(token, fault)
             .unwrap_or_else(|refusal| self.panic(refusal));
+    }
+
+    /// Ends pending `token` with the error `status`, as a controller does that refuses or aborts the command ahead of its media step: the command completes with `status` in its own turn and moves no byte, at its execution or at a power cut. A [`Fault::Status`] alone leaves a waiting write to the cut, which can land it.
+    ///
+    /// # Errors
+    ///
+    /// As [`try_fault`](Self::try_fault) for that `Status`.
+    pub(crate) fn try_end(
+        &self,
+        token: CommandToken,
+        status: DeviceStatus,
+    ) -> Result<(), ScriptRefusal> {
+        self.try_fault(token, Fault::Status(status))?;
+        let mut core = self.0.borrow_mut();
+        let at = core.pending_at(ScriptKind::Fault, token)?;
+        core.pending[at].ended = true;
+        Ok(())
     }
 
     /// Keeps pending `token` out of every ready set until the device clock reaches `until`, then lets it execute and terminate as any other command; the command holds its queue room meanwhile.

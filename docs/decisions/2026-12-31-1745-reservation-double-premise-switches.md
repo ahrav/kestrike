@@ -16,12 +16,19 @@ two switches.
 With both off the double passes each medium command in every state of its
 table and lets each queued command complete in its own order, as it did.
 
-A rule ends a command at the device, so its words hold for a command that
-the device runs in parts as well: the command ends in every part and
-completes once, and the count of a rule counts the parts. The double models
-the split and does not refuse it. The device names the parts of a command
-already, so a model is as small as a refusal and leaves no case with a
-bound to know.
+A rule ends a command at the device, so its two words hold for each input
+that the device takes:
+
+- A command that the device runs in parts ends in every part and completes
+  once. The count of a rule counts the parts.
+- A write that a rule ended lands no byte at a power cut ahead of its
+  completion. The device keeps the end on the command
+  (`SimControl::try_end`), where a scripted `Fault::Status` alone leaves a
+  waiting write to the cut.
+
+The double models both inputs and refuses neither. The device names the
+parts of a command already, and one mark on a command keeps it from the cut,
+so a model is as small as a refusal and leaves no case with a bound to know.
 
 Reason: NEW-EXCLUSION and END-foreign are rows of
 `docs/storage-assumptions.md` with the word `external assumption`. The

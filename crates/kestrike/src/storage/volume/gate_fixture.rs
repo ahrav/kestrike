@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::super::device::ReservationLimits;
 #[cfg(test)]
-use super::super::device::sim::{Fault, SimDisk, WeakControl};
+use super::super::device::sim::{SimDisk, WeakControl};
 #[cfg(test)]
 use super::super::device::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
@@ -439,16 +439,17 @@ pub(crate) struct Registry {
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
     /// While set, each medium command that a host double submits while the table excludes its pair
-    /// ([`Registry::excludes`]) completes with Reservation Conflict and moves no byte (NEW-EXCLUSION), and so does
-    /// each part of one that the device splits. The submit is accepted as before. A command submitted ahead of the
-    /// table's change completes in its own order.
+    /// ([`Registry::excludes`]) completes with Reservation Conflict and moves no byte (NEW-EXCLUSION), at its
+    /// execution or at a power cut ahead of it, and so does each part of one that the device splits. The submit is
+    /// accepted as before. A command submitted ahead of the table's change completes in its own order.
     pub(crate) exclusion: bool,
     /// The medium commands that `exclusion` ended, a split one counted by its parts.
     pub(crate) excluded: usize,
     /// While set, a lineage preempt that completes with success ends each medium command that a host double of a
     /// registration it removes submitted ahead of it and that its device has not executed: the command completes
-    /// with the status of a preempt's abort and moves no byte (END-foreign). A command that executed ahead of the
-    /// preempt keeps its completion, and one that already carries a scripted fault keeps that.
+    /// with the status of a preempt's abort and moves no byte (END-foreign), at its execution or at a power cut
+    /// ahead of it. A command that executed ahead of the preempt keeps its completion, and one that already carries
+    /// a scripted fault keeps that.
     pub(crate) abort: bool,
     /// The medium commands that `abort` ended, a split one counted by its parts.
     pub(crate) aborted: usize,
@@ -758,15 +759,15 @@ impl Registry {
     /// Ends the medium commands of the host doubles of `removed` that their devices have not executed
     /// ([`Registry::abort`]).
     fn abort_commands(&mut self, removed: &[Pair]) {
-        let aborted = Fault::Status(DeviceStatus::Nvme(PREEMPT_ABORTED << 1));
+        let aborted = DeviceStatus::Nvme(PREEMPT_ABORTED << 1);
         let devices = self.devices.iter();
         for (_, device) in devices.filter(|(pair, _)| removed.contains(pair)) {
             let Some(device) = device.upgrade() else {
                 continue;
             };
-            // The device refuses a fault on a command that executed or that carries one.
+            // The device ends no command that executed or that carries a scripted fault.
             let held = device.held().into_iter();
-            let ended = held.filter(|held| device.try_fault(held.token, aborted).is_ok());
+            let ended = held.filter(|held| device.try_end(held.token, aborted).is_ok());
             self.aborted += ended.count();
         }
     }
@@ -937,12 +938,12 @@ impl Reserving {
             self.inner.leave_unrung(token);
         }
         if registry.exclusion && registry.excludes(self.own) {
-            let conflict = Fault::Status(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1));
+            let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
             let device = self.inner.control();
             let parts = device.parts(token);
             let whole = parts.is_empty().then_some(token);
             for command in parts.into_iter().chain(whole) {
-                (device.try_fault(command, conflict))
+                (device.try_end(command, conflict))
                     .expect("a command that the device just accepted waits with no fault");
                 registry.excluded += 1;
             }
@@ -2284,6 +2285,27 @@ fn a_rule_that_ends_a_command_ends_each_part_of_a_split_one_and_no_byte_moves() 
                 (completes(rule.status()), [Some(0x22), Some(0x11)], counts),
                 "{rule:?}, {arm}"
             );
+        }
+    }
+}
+
+/// A write that a rule of the table ended lands no byte where a power cut comes ahead of its completion, whole or in
+/// two parts. With no rule on, some of the same cuts land the same write. A rule that leaves the command a fault for
+/// its execution leaves the write to the cut, which reads no fault.
+#[test]
+fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completion() {
+    for parts in [1, 2] {
+        let landed = |on| {
+            let lands = |seed: &u64| {
+                let ruling = Ruling::over(on, true, parts);
+                ruling.control.cut(*seed);
+                ruling.medium() != Some(0x11)
+            };
+            (0..16).filter(lands).count()
+        };
+        assert!(landed(None) > 0, "control: no rule, {parts} parts");
+        for rule in [Rule::Exclusion, Rule::Abort] {
+            assert_eq!(landed(Some(rule)), 0, "{rule:?}, {parts} parts");
         }
     }
 }
