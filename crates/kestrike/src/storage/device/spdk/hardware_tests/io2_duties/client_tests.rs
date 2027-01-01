@@ -974,20 +974,24 @@ fn a_refusal_of_a_fill_s_prepare_or_fragment_that_does_not_pass_is_a_cut() {
     assert_eq!(length, Cut::new("client: a fill's fragment, Length"));
 }
 
-/// A refusal for want of room leaves its flight for a later turn only while the client holds a slot of another request. With
-/// none held it is a cut that names it: the client's wire IDs are spent for its life, which no end of a request changes. No
-/// case can bring a client to its last wire ID, since only the module of the product's client can set the first one.
+/// A refusal for want of room leaves its flight for a later turn only while other requests hold each slot of the client.
+/// With a slot free it is a cut that names it, with no request held and with one short of all: the client's wire IDs are spent
+/// for its life, which no end of a request changes. So a get beside a fill that took the last one does not stand in silence up
+/// to their common deadline. No case can bring a client to its last wire ID, since only the module of the product's client can
+/// set the first one.
 #[test]
-fn a_refusal_for_want_of_room_with_no_request_held_is_a_cut() {
+fn a_refusal_for_want_of_room_with_a_slot_free_is_a_cut() {
     let refusals: [(&dyn Debug, &str); 3] = [
         (&GetRefused::ReceivePressure, "ReceivePressure"),
         (&GetRefused::RequestPressure, "RequestPressure"),
         (&PutRefused::RequestPressure, "RequestPressure"),
     ];
     for (refused, named) in refusals {
-        assert_eq!(waits(refused, true), Ok(()), "{named}");
-        let why = format!("client: a request, {named} with no request held");
-        assert_eq!(waits(refused, false), Err(Cut::new(why)));
+        assert_eq!(waits(refused, (3, 3)), Ok(()), "{named}");
+        for held in [0, 1, 2] {
+            let why = format!("client: a request, {named} with {held} of 3 slots held");
+            assert_eq!(waits(refused, (held, 3)), Err(Cut::new(why)));
+        }
     }
 }
 

@@ -259,30 +259,37 @@ enum Doing {
 }
 
 impl Flight {
-    /// Hands the request to the product's client, once. A client whose slots or whose boxes are taken refuses it, and the
-    /// flight is offered again at the next turn, up to its deadline. `held` says whether the client holds a slot of another
-    /// request, whose end can make room.
+    /// Hands the request to the product's client, once. A client whose slots are taken refuses it, and the flight is offered
+    /// again at the next turn, up to its deadline. `held` and `slots` count the requests that the client holds and those that
+    /// it can. Returns whether the client took the request here.
     ///
     /// # Errors
     ///
     /// The cut names a refusal for another cause than room, as one ahead of the session is, or that of [`waits`].
-    fn offered(&mut self, client: &mut Wire<'_>, now_us: u64, held: bool) -> Result<(), Cut> {
+    fn offered(
+        &mut self,
+        client: &mut Wire<'_>,
+        now_us: u64,
+        (held, slots): (usize, usize),
+    ) -> Result<bool, Cut> {
         if self.id.is_some() || self.end.is_some() || now_us >= self.deadline_us {
-            return Ok(());
+            return Ok(false);
         }
         let key = key_bytes(self.request.key);
         let left_us = self.deadline_us - now_us;
         let taken = match &self.doing {
             Doing::Get { caps, .. } => match client.get(key, caps.0, caps.1, now_us, left_us) {
                 Err(refused @ (GetRefused::ReceivePressure | GetRefused::RequestPressure)) => {
-                    return waits(&refused, held);
+                    return waits(&refused, (held, slots)).map(|()| false);
                 }
                 taken => taken.map_err(|refused| format!("{refused:?}")),
             },
             Doing::Fill { .. } => {
                 let version = CacheVersion(self.request.version);
                 match client.put(key, version, now_us, left_us) {
-                    Err(refused @ PutRefused::RequestPressure) => return waits(&refused, held),
+                    Err(refused @ PutRefused::RequestPressure) => {
+                        return waits(&refused, (held, slots)).map(|()| false);
+                    }
                     taken => taken.map_err(|refused| format!("{refused:?}")),
                 }
             }
@@ -290,7 +297,7 @@ impl Flight {
         let id = taken.map_err(|why| Cut::new(format!("client: a request, {why}")))?;
         // The start that is written moves here from the flight's construction, past the generation of a fill's bytes.
         (self.id, self.start_us) = (Some(id), now_us);
-        Ok(())
+        Ok(true)
     }
 
     /// Moves the request on by what the client's last poll brought, and returns its end once the client reads one. `end_us`
@@ -341,17 +348,18 @@ impl Flight {
 }
 
 /// Whether a flight that the product's client `refused` for want of room waits for a later turn. It does where the client
-/// `held` a slot of another request. The client answers one refusal for taken slots and for wire IDs that are spent for its
-/// life. With no slot held none is taken, so there the refusal is for good.
+/// holds a request in each of its `slots`, by the count `held` of them, since the end of one makes room. The client answers
+/// one refusal for taken slots and for wire IDs that are spent for its life, and each slot has its whole window of receive
+/// boxes. So with a slot free the refusal is for good, whichever other requests stand.
 ///
 /// # Errors
 ///
-/// The cut names the refusal with no slot held, which each later turn would meet again.
-pub(super) fn waits(refused: &dyn Debug, held: bool) -> Result<(), Cut> {
-    if held {
+/// The cut names the refusal with a slot free, which each later turn would meet again.
+pub(super) fn waits(refused: &dyn Debug, (held, slots): (usize, usize)) -> Result<(), Cut> {
+    if held >= slots {
         return Ok(());
     }
-    let why = format!("client: a request, {refused:?} with no request held");
+    let why = format!("client: a request, {refused:?} with {held} of {slots} slots held");
     Err(Cut::new(why))
 }
 
@@ -465,6 +473,8 @@ pub(super) struct TapeClient<'m> {
     /// between two turns ends as failed each request that stands, but for one whose end a turn ahead of it read and a cut
     /// kept from being handed out.
     wait_us: u64,
+    /// The requests that the product's client holds at once.
+    slots: usize,
     /// The seed of the first flight, and so of each later one.
     seed: Option<u64>,
     /// The last reading of the clock.
@@ -497,6 +507,7 @@ impl<'m> TapeClient<'m> {
                 ended: Vec::new(),
                 places: memory.places,
                 wait_us: memory.wait_us,
+                slots: config.caps.slots as usize,
                 seed: None,
                 read_us: 0,
             })
@@ -666,11 +677,11 @@ impl<'m> TapeClient<'m> {
             client.abandon(id);
             !client.retire(id)
         });
-        let mut held =
-            !self.ended.is_empty() || self.flights.iter().any(|flight| flight.id.is_some());
+        let taken = self.flights.iter().filter(|flight| flight.id.is_some());
+        let mut held = self.ended.len() + taken.count();
         for flight in &mut self.flights {
-            flight.offered(client, now_us, held)?;
-            held |= flight.id.is_some();
+            let taken = flight.offered(client, now_us, (held, self.slots))?;
+            held += usize::from(taken);
         }
         let failed = client.poll(now_us).failed;
         let read = self.read(clock);
