@@ -1058,14 +1058,16 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
 /// reading gave, find it owned and connect. A step that read the lock itself only to decide whether it makes
 /// a hold, and made the hold on its first reading, would give those three values as well and let a record
 /// pass with its ownership unjudged where that second reading failed; a step whose entry hold read the lock
-/// would give them too, since both records carry entry 1's key. The case watches the directory's `authority`
-/// file, the lock's local record, around the step's call alone, behind the case's own read of the lock for
-/// the foreign record: the reader gives its record from memory, so a step that reads the local record
-/// through its reader alone leaves the file unopened, and a step that reads the lock itself for any purpose
-/// ahead of its connection opens it. A read that refuses for another reason than an absent record turns the
-/// start down in the refusal's words with no connection, where a step that took each refusal for an absent
-/// record would connect. A read that gives the record once and refuses from then on turns the start down
-/// behind the connection: the hold behind the write takes no earlier reading.
+/// would give them too, since both records carry entry 1's key. A watch on the directory's `authority` file,
+/// which holds the lock's local record, turns both down. The premise holds that the watch sees the lock's
+/// read of that record, here the case's own read that builds the foreign record, so that an unopened file
+/// says that no such read was made. The observation holds that the file stays unopened over the step's call
+/// alone: the reader gives its record from memory, so a step that reads the local record through its reader
+/// alone opens the file at no time, and a step that reads the lock itself for any purpose ahead of its
+/// connection opens it. A read that refuses for another reason than an absent record turns the start down
+/// in the refusal's words with no connection, where a step that took each refusal for an absent record would
+/// connect. A read that gives the record once and refuses from then on turns the start down behind the
+/// connection: the hold behind the write takes no earlier reading.
 #[test]
 fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
     use crate::failover::record::{LocalRecord, RecordError};
@@ -1088,7 +1090,14 @@ fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
         (Ok(()), Some(1), 2),
         "the step's end, its reads at the connection and its reads in all"
     );
+    let authority = setup.state.join("authority");
+    let watch = OpenWatch::on(&authority);
     let mut elsewhere = setup.lock.local().unwrap().binding().clone();
+    assert!(
+        watch.opened(),
+        "premise: the watch sees the lock's read of its local record, so a `false` behind the step's call \
+         says that the step did not read the lock itself"
+    );
     elsewhere.instance = "i-0fffffffffffffff0".into();
     let foreign =
         LocalRecord::fresh(elsewhere, attachment_key(1).unwrap(), || Some([6; 16])).unwrap();
@@ -1102,7 +1111,7 @@ fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
         asked.set(Some(reads.get()));
         Placement
     };
-    let watch = OpenWatch::on(&setup.state.join("authority"));
+    let watch = OpenWatch::on(&authority);
     let ended = recorded_by(&mut setup.lock, &host, 1, connect, other);
     let opened = watch.opened();
     let unowned = "the state directory's assignment does not own its local record: Binding";
