@@ -251,9 +251,9 @@ fn flagged<const N: usize>(
     Line::from(line + &mark).style(t.severity(severity))
 }
 
-/// Plots the finished-attempt count of each history sample, offset by the
-/// window's lowest count. The count is a level, so a record that turns held
-/// lowers it and its recovery raises it again.
+/// Plots the finished-attempt count of each history sample up to the snapshot
+/// shown, offset by the window's lowest count. The count is a level, so a
+/// record that turns held lowers it and its recovery raises it again.
 pub(super) fn attempts_trend(frame: &mut Frame, area: Rect, d: &Derived, t: &Theme) {
     let samples = &d.attempts;
     if samples.len() < 2 {

@@ -1137,6 +1137,34 @@ fn observe_detects_against_the_sample_another_monitor_recorded_during_the_fetch(
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A history holds one finished attempt at hour 2 and two at hour 3, and a
+/// saved file of an earlier hour is opened with it. Rejects a trend that goes
+/// on behind the observation on screen.
+#[test]
+fn the_attempts_trend_of_an_older_saved_file_ends_at_its_observation() {
+    let dir = std::env::temp_dir().join(format!("campaign-monitor-trend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = |hour: u64, finishes: usize| {
+        let jobs: Vec<_> = (0..finishes)
+            .map(|n| {
+                let mut job = settled(n, "p", "pass");
+                job["attempts"][0]["finished_ms"] = json!(9);
+                job
+            })
+            .collect();
+        parsed(json!({"observed_ms": hour * 3_600_000, "jobs": jobs}))
+    };
+    let mut history = History::open(&dir.join("h.jsonl")).unwrap().of_saved();
+    for (hour, finishes) in [(2, 1), (3, 2)] {
+        let sample = crate::history::Sample::of(&at(hour, finishes));
+        history.record(sample).unwrap();
+    }
+    let trends = [1, 2, 3].map(|hour| Derived::observe(at(hour, 0), &mut history).attempts);
+    assert_eq!(trends, [vec![], vec![1], vec![1, 2]]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn two_drill_downs_go_back_through_both_focuses() {
     let stuck = json!({"id": id(9), "profile": "long", "campaign": "c", "run": 0,

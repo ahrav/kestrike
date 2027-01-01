@@ -38,9 +38,9 @@ pub(crate) struct GroupSummary {
 /// holds, per signal, the jobs `signal_jobs` finds it names. `keys`,
 /// `texts` and `drillable` hold, per row of Signals, Profiles and Findings
 /// in [`Tab::index`] order, the row's identity, its lowercase search text
-/// and whether Enter resolves it to jobs. `attempts` holds each history
-/// sample's finished-attempt count, oldest first, after this snapshot's
-/// sample was recorded.
+/// and whether Enter resolves it to jobs. `attempts` holds the
+/// finished-attempt count of each history sample up to this snapshot's own
+/// time, oldest first, after this snapshot's sample was recorded.
 ///
 /// Every string in `snapshot` and `signals` is display text: it passed
 /// [`crate::tui::text::sanitize`], so it holds no control character.
@@ -109,6 +109,7 @@ impl Derived {
         let attempts = history
             .samples()
             .iter()
+            .filter(|sample| sample.observed_ms <= snapshot.observed_ms)
             .map(|sample| sample.attempts)
             .collect();
         let group_keys = snapshot
