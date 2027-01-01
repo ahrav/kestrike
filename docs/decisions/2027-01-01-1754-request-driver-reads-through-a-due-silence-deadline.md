@@ -52,23 +52,26 @@ transport of one queue a batch filed for another endpoint leaves the
 due endpoint's poll with nothing.
 
 What it rests on, as premises of the read-through and none of its
-bound: the transport hands datagrams over in arrival order and keeps
-the owner's; the frames ahead of the owner's datagram at the deadline's
-turn, with that datagram, are no more than the ring holds; and each
-receive call draws the lesser of the hub's batch and what stands ready,
-which takes a transport whose own batch is at least the hub's. Under
-them `k + 1` receive calls draw more frames than the ring holds, the
-owner's datagram among them. The driver reads no batch of its transport
-and refuses none: the program `kestrike-client` sets each client's
-batch no higher than the dataplane's (`Start::hosted` in
+bound: no receive but the hub's one call draws from the transport's
+source between the turn's two reads of the count, so the rise is that
+call's draw; the transport hands datagrams over in arrival order and
+keeps the owner's; the frames ahead of the owner's datagram at the
+deadline's turn, with that datagram, are no more than the ring holds;
+and each receive call draws the lesser of the hub's batch and what
+stands ready, which takes a transport whose own batch is at least the
+hub's. Under them `k + 1` receive calls have room for more frames than
+the ring holds. They need not draw that many: they draw what stands
+ready, the owner's datagram among it. The driver reads no batch of its
+transport and refuses none: the program `kestrike-client` sets each
+client's batch no higher than the dataplane's (`Start::hosted` in
 `crates/kestrike/src/native/hosted.rs`), and the load of a hosted
 configuration compares the two nowhere.
 
 What it costs: an opening behind frames that no poll accepts, and a
 relaunch's HELLO under them, come up to `k` turns later. Each such turn
 returns a time at or before its own, so a caller that turns at each
-returned time makes it at once. A WHO HOLDS that is due leaves in a
-turn that keeps the time back, where the turn would have opened
+returned time makes it at once. A WHO HOLDS that is due is attempted in
+a turn that keeps the time back, where the turn would have opened
 before, since the record still reads up. Each turn reads the
 transport's count twice, around its one receive, and tests each
 endpoint's record once at its last hand-off.
@@ -81,8 +84,7 @@ arrives behind the turn that judges the deadline.
 
 Not shown: the driver's cases run over the simulated link and a test
 transport around it. No run on a device stands behind this decision,
-and it claims no hardware credit. No case holds the silence deadlines
-of two endpoints due in one turn.
+and it claims no hardware credit.
 
 Rejected:
 
