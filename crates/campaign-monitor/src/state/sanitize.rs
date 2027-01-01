@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::parallel;
 use crate::signals::{JOBS_PER_THREAD, Signal};
-use crate::snapshot::{AttemptRow, Finish, Job, Settled, Sim, Snapshot};
+use crate::snapshot::{AttemptRow, Finish, Held, Job, Settled, Sim, Snapshot};
 use crate::tui::text::{clean, is_clean};
 
 /// Calls `$visit` on every string of `$job` the views can show. `$job` is a
@@ -30,6 +30,7 @@ macro_rules! job_texts {
             variant,
             result,
             attempts,
+            attempts_held,
             ..
         } = $job;
         let mut visit = $visit;
@@ -43,6 +44,9 @@ macro_rules! job_texts {
             for text in [class, held].into_iter().flatten() {
                 visit(text);
             }
+        }
+        if let Some(Held { held: Some(text) }) = attempts_held {
+            visit(text);
         }
         for AttemptRow {
             entry,
@@ -245,6 +249,7 @@ mod tests {
             "id": "j", "held": "h", "profile": "p", "campaign": "c", "build": "b", "class": "k",
             "variant": "v", "state": "settled",
             "result": {"attempt": 1, "class": "pass", "held": "rh"},
+            "attempts_held": {"held": "hh"},
             "attempts": [{
                 "number": 1, "entry": "e", "attempt": "a", "finding": "f", "held": "ah",
                 "finished": {"class": "fc", "binding": "fb"},
@@ -260,7 +265,7 @@ mod tests {
     /// its strings clean, with the rewritten form recorded as altered.
     #[test]
     fn the_scan_flags_a_control_character_in_every_display_string_of_a_job() {
-        let paths: [&[&str]; 24] = [
+        let paths: [&[&str]; 25] = [
             &["id"],
             &["held"],
             &["profile"],
@@ -270,6 +275,7 @@ mod tests {
             &["variant"],
             &["result", "class"],
             &["result", "held"],
+            &["attempts_held", "held"],
             &["attempts", "0", "entry"],
             &["attempts", "0", "attempt"],
             &["attempts", "0", "finding"],
