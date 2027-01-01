@@ -3354,13 +3354,17 @@ fn failure_of(name: &str, swept: &Swept) -> String {
 }
 
 /// The blocks of a FILL and of the INVALIDATE behind it both stand whole at each of three cuts. The cut adds the REMOVE
-/// where it landed the INVALIDATE's own block, and not where it landed no block or the FILL's alone.
+/// where it landed the INVALIDATE's own block, and not where it landed no block or the FILL's alone. Where the FILL is the
+/// last change, a cut that landed the FILL's block adds no REMOVE.
 #[test]
 fn a_cut_credits_its_last_invalidate_only_where_it_landed_that_change_s_block() {
     let gained = [Mutation::Fill(1, vec![1]), Mutation::Invalidate(1)];
     let [fill, removal] = [6, 7].map(|lsn| u64::from(crate::storage::warm_sim::block_unit(lsn)));
     let added = [&[][..], &[fill], &[removal]].map(|own| landed_removal(&gained, &[7, 8], own));
     assert_eq!(added, [false, false, true]);
+    let [filled, removed] = gained;
+    let added = landed_removal(&[removed, filled], &[7, 8], &[removal]);
+    assert!(!added, "the last change is a FILL");
 }
 
 #[test]
