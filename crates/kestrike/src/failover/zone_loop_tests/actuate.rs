@@ -41,7 +41,7 @@ use crate::storage::store::{
 use super::config::{bounds, config_of};
 use super::directory::{instance, listing, shard_entry};
 use super::observe::{Fixture, S, START, ZONE, owner_of, volume};
-use super::survey::roomy_fixture;
+use super::survey::made_roomy;
 use super::world::{AttachFault, Event, Recording, World};
 
 pub(super) fn shard(number: u32) -> Shard {
@@ -510,7 +510,18 @@ impl Cell {
     }
 
     pub(super) fn with(hosts: u64, shards: u32, fenced: bool, zone: ZoneBounds) -> Self {
-        let mut fixture = roomy_fixture(hosts, shards);
+        Self::placed_by(hosts, shards, fenced, zone, owner_of)
+    }
+
+    /// [`Cell::with`] with each shard under the owner that `owner_of` gives for it and `hosts`.
+    pub(super) fn placed_by(
+        hosts: u64,
+        shards: u32,
+        fenced: bool,
+        zone: ZoneBounds,
+        owner_of: fn(u32, u64) -> Host,
+    ) -> Self {
+        let mut fixture = made_roomy(hosts, shards, owner_of);
         let mut client = owner(&fixture.store);
         for number in 1..=shards {
             let read = client
