@@ -321,15 +321,68 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
         "{said:?}"
     );
     assert_eq!(failure(&steps("B1w 0<B T<0 A1<5 C2?@10 nxA")), Ok(None));
-    // Another failure of the key stands on no sample. It has the name that the earlier
-    // tenure's reading gives it, which is the definition's.
+    // Another failure of the key stands on no sample.
     let lost = "B1 0<B T<0 A1<5 C2?~@10 nxA";
     assert_eq!(word(&steps(lost)), Ok(Some(LOST)));
-    let twice = steps("A1w?<5 0<A T<0 B2?~@10 A3<5 nxA");
-    let defined = definition(&rows(&twice).expect("a history"), K);
-    let defined = defined.map(|fault| (fault.text, fault.op));
-    assert!(defined.is_some());
-    assert_eq!(failure(&twice), Ok(defined));
+    for history in [
+        // Each reading fails. With the sample the end is a legal one, and the capture
+        // behind it is owed.
+        "B1w 0<B T<0 A1<5 C2?~@10 nxA 1<A T<1",
+        // A was published ahead of a deadline that the sample had reached, so the later
+        // tenure did not read it.
+        "A1w?<5 0<A T<0 B2?~@10 A3<5 nxA",
+        // The earlier tenure's clock stood past the sample ahead of it, so the later one
+        // read it. There it also keeps a later attempt from landing.
+        "B1w 0<B m@11 T<0 A1<5 C2?~@10 nxA",
+        "B1w 0<B m@11 T<0 C2?~@10 A1?<5 nxA",
+    ] {
+        let steps = steps(history);
+        let defined = definition(&rows(&steps).expect(history), K);
+        let defined = defined.map(|fault| (fault.text, fault.op));
+        assert_eq!(failure(&steps), Ok(defined), "{history}");
+    }
+}
+
+/// With the sample in the later tenure only the plain attempt can have landed. It expired
+/// ahead of its capture, and the next tenure lost it. Without the sample the live-only one
+/// landed, and nothing is owed. So the key does not pass. The controls record the sample's
+/// tenure, and let a later second of that tenure refuse it.
+#[test]
+fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
+    let unplaced = "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1";
+    let said = failure(&steps(unplaced));
+    assert!(
+        matches!(said, Err(Inconclusive::UnplacedSample { .. })),
+        "{said:?}"
+    );
+    let account = preserved(&stored(&rows(&steps(unplaced)).expect(unplaced)));
+    assert!(
+        matches!(
+            account,
+            Err(Verdict::Inconclusive(Inconclusive::UnplacedSample { .. }))
+        ),
+        "{account:?}"
+    );
+    let placed = steps("T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1");
+    assert_eq!(word(&placed), Ok(Some(LOST)));
+    let refused = steps("T<0 A1w?<5 A2?<9 m@5 C3?~@10 m@6 nxA 1<A T<1");
+    assert_eq!(failure(&refused), Ok(None));
+}
+
+/// The captures take the joined search past a bound that the key search of the live rows
+/// stays within, and that one rests on a sample of either tenure. What lies behind the stop
+/// is not read, so the bound is the reason.
+#[test]
+fn a_search_that_stops_is_named_ahead_of_a_sample_of_either_tenure() {
+    let history = "B1w 0<B 0<B 0<B 0<B 0<B 0<B 0<B 0<B 0<B 0<B T<0 A1<5 C2?~@10 nxA";
+    let history = stored(&rows(&steps(history)).expect(history));
+    let judged = |limit| check_within(&history, Geometry::GOLDEN, &mut SearchBudget::new(limit));
+    let stopped = Inconclusive::SearchBound { limit: 8 };
+    assert_eq!(judged(8), Verdict::Inconclusive(stopped));
+    assert!(matches!(
+        judged(SEARCH_BOUND),
+        Verdict::Inconclusive(Inconclusive::UnplacedSample { .. })
+    ));
 }
 
 /// Damage of the whole volume behind the first capture still excuses it where a

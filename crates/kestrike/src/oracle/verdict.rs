@@ -162,8 +162,9 @@ pub(crate) enum Inconclusive {
     /// The verdict depends on a landing the history does not record: a
     /// key's search fails with each expiry end judged against the samples
     /// known to precede it, and passes once an effect with an unrecorded
-    /// target may land in that end's clock domain and bound its sample.
-    /// `op` names the failing step of the first search.
+    /// target may land in that end's clock domain and bound its sample; or a
+    /// retained set stands without that sample and a landing that it admits
+    /// loses an entry. `op` names the row that fails in the one reading.
     UnplacedSample {
         op: OpId,
     },
@@ -193,6 +194,19 @@ pub(crate) enum Verdict {
     Pass(Activations),
     Violation(Violation),
     Inconclusive(Inconclusive),
+}
+
+impl Inconclusive {
+    /// Of two reasons, a search that stopped at its bound, since nobody read what
+    /// lies behind it, and otherwise the first.
+    pub(super) fn foremost(first: Option<Self>, second: Option<Self>) -> Option<Self> {
+        let stopped = |of: &Self| matches!(of, Self::SearchBound { .. });
+        first
+            .filter(stopped)
+            .or(second.filter(stopped))
+            .or(first)
+            .or(second)
+    }
 }
 
 impl Verdict {

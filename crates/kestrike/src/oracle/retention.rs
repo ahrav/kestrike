@@ -55,8 +55,8 @@
 //! hold. So where an order that only loses entries gives an entry a landing without
 //! the witness, some order with that landing has to break no rule.
 //!
-//! The search reads the orders twice at the most, and this is one reading: the
-//! second pass reads every order of the same search, and the first is its early end
+//! The search reads the orders twice at the most for each reading of a sample, and the
+//! two are one search: the second pass reads every order, and the first is its early end
 //! at an order that settles the key. Almost every key ends there.
 //!
 //! A failure names the row that breaks the rule in the order that gets furthest; a
@@ -67,15 +67,17 @@
 //! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps. One that
 //! stops there gives that reason, never a pass and no failure of its own, and a
 //! failure of another key stands ahead of it. An end by expiry stands on the latest
-//! second that its tenure is known to have read. Where a sample that two tenures
-//! could hold is the one sign of a later second, and the key fails without it and not
-//! with it, that sample is the reason, as in the key search.
+//! second that its tenure is known to have read. Where a later second rests on a sample
+//! that two tenures could hold, the key is judged without that sample and with it. It
+//! passes or fails where both readings do, and where they part that sample is the reason.
 //!
 //! Two keys are judged apart, each by an order of its own rows. Where a row of one key
 //! is open across a capture of its entry and only a sample of the other key orders the
 //! two, the check can pass wrongly, so a pass says nothing for such a history. An end
 //! by expiry reads the samples that were answered ahead of its request alone, so one
-//! that is open while the other key takes a later sample can fail wrongly.
+//! that is open while the other key takes a later sample can fail or pass wrongly. And an
+//! acknowledged publication is held to its deadline by the samples whose tenure their own
+//! rows record.
 //!
 //! # What a recorder has to keep
 //!
@@ -144,6 +146,7 @@ use super::bounds::SearchBudget;
 use super::candidates::{Derived, key_ops, placements, searched_keys};
 use super::history::History;
 use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
+use super::key_model::expired;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
 use super::retention_order::{Claim, Dropped, Failure, Kept, Member, Orders, orders};
@@ -589,13 +592,13 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
 
 /// What one key's orders keep, or its failure, or the reason of a judgment that gives
 /// neither.
-type Judged<T> = Result<Result<T, Failure>, Inconclusive>;
+type Judged = Result<Result<Kept, Failure>, Inconclusive>;
 
 /// What the orders of each key say that a rule of a retained set reaches.
 pub(super) struct Joined {
     /// Each activation whose own tenure dropped its cut, with the drop's ordinal.
     drops: Vec<(Activation, Ordinal)>,
-    keys: Vec<(KeyId, Judged<Kept>)>,
+    keys: Vec<(KeyId, Judged)>,
 }
 
 impl Joined {
@@ -652,7 +655,7 @@ pub(super) fn judge_retention(
                 }
             }
             Ok(Err(failure)) => failed = failed.or(Some(*failure)),
-            Err(reason) => bound = bound.or(Some(*reason)),
+            Err(reason) => bound = Inconclusive::foremost(bound, Some(*reason)),
         }
     }
     // Of a failed start and a failed key, the one whose row stands first.
@@ -679,13 +682,8 @@ pub(super) fn refusing(
     refuses: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
     let drops = drops(rows, log);
-    let keys = each_key(rows, log, &drops, key, |orders| {
-        orders.refusing(refuses).map(Ok)
-    });
-    let members = keys
-        .into_iter()
-        .filter_map(|(_, members)| members.ok()?.ok());
-    members.flatten().collect()
+    let keys = each_key(rows, log, &drops, key, |orders| orders.refusing(refuses));
+    Joined { drops, keys }.claims().copied().collect()
 }
 
 /// Judges the cut that each activation names, or the cold start where it names
@@ -723,29 +721,60 @@ fn judge_starts(
 /// What `judge` says of the orders of each key that a rule of a retained set
 /// reaches: one with a capture of a label of its own, and each key where a cut
 /// started a tenure, which can use the entry of a live-only landing.
-fn each_key<T>(
+fn each_key(
     rows: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
     of: Option<KeyId>,
-    mut judge: impl FnMut(&mut Orders<'_, '_>) -> Judged<T>,
-) -> Vec<(KeyId, Judged<T>)> {
+    mut judge: impl FnMut(&mut Orders<'_, '_>) -> Judged,
+) -> Vec<(KeyId, Judged)> {
     let live: Vec<&Row> = (rows.iter().copied())
         .filter(|row| !row.evidence.is_recovery())
         .collect();
-    // A sample that the clock of a tenure refuses was not taken there.
+    // Where an effect can have read its sample. A tenure refuses it where a row behind the
+    // effect read an earlier second there, and where one published ahead of a deadline
+    // that the sample had reached. An end that reads a sample from behind a later
+    // activation stands behind that activation too, so there the sample stays open.
     let placed = |effect: &Row, end: &Row| {
-        let places = placements(&live, effect, log.place(effect), log.latest(effect), log);
+        let (began, ended) = effect.interval();
         let sample = effect.sample();
-        places.iter().any(|place| {
-            Some(place.tenure) == log.clock_domain(end)
-                && place.floor <= sample
+        let over = |tenure: Tenure| {
+            let mut later = log.activations().iter().filter(|of| of.tenure > tenure);
+            later.any(|of| of.at.0 < began)
+        };
+        let lapsed = |row: &Row, tenure: Tenure| {
+            matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                && row.outcome == Some(Outcome::Acknowledged)
+                && log.clock_domain(row) == Some(tenure)
+                && row.interval().0 > ended
+                && expired(row.deadline, effect.clock)
+        };
+        let places = placements(&live, effect, log.place(effect), log.latest(effect), log);
+        let fits = places.iter().filter(|place| {
+            place.floor <= sample
                 && place
                     .ceiling
                     .is_none_or(|later| sample <= Some(later.sample))
+                && !live.iter().any(|row| lapsed(row, place.tenure))
+        });
+        fits.fold((false, false), |(inside, outside), place| {
+            let here = Some(place.tenure) == log.clock_domain(end);
+            (inside || here, outside || !here || over(place.tenure))
         })
     };
-    let derived = Derived::branching(&live, log, placed);
+    // Whether `effect` keeps a publication behind it from landing, by its deadline: where
+    // its sample was read in that tenure alone, or is `taken` to have been.
+    let bars = |effect: &Row, row: &Row, taken: bool| {
+        let publishes = matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+        publishes
+            && effect.interval().1 < row.interval().0
+            && expired(row.deadline, effect.clock)
+            && {
+                let (here, elsewhere) = placed(effect, row);
+                here && (taken || !elsewhere)
+            }
+    };
+    let derived = Derived::branching(&live, log, &placed);
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {
@@ -773,15 +802,29 @@ fn each_key<T>(
             row.kind == ActionKind::Captured && row.records_event() && row.key() == Some(key)
         });
         if recovered || captured {
-            // As in the key search, a sample that two tenures could hold is no proof.
-            let mut first = None;
-            let judged = derived.judged(&key_ops(&live, &derived, key), |ops| {
+            // An end can rest on a sample that two tenures could hold. The key is then judged
+            // without that sample and with it, since each reading can admit a landing that
+            // the other refuses. Where the two part, the sample is the reason.
+            let ops = key_ops(&live, &derived, key);
+            let mut judge = |ops: &[&Row], taken: bool| {
                 let read = (&*live, rows, &*restarts);
-                let judged = judge(&mut orders(read, log, key, ops, &claims, &drops))?;
-                Ok(judged.map_err(|failure| first.get_or_insert(failure).1))
+                let mut orders = orders(read, log, key, ops, &claims, &drops);
+                orders.refuse(&|row| live.iter().any(|effect| bars(effect, row, taken)));
+                judge(&mut orders)
+            };
+            let judged = judge(&ops, false).and_then(|without| {
+                let Some(branched) = derived.branched(&ops) else {
+                    return Ok(without);
+                };
+                match (without, judge(&branched, true)?) {
+                    (Ok(_), Err((_, failed))) | (Err((_, failed)), Ok(_)) => {
+                        Err(Inconclusive::UnplacedSample { op: failed.op })
+                    }
+                    (Ok(without), Ok(with)) => Ok(Ok(with.beside(&without))),
+                    (_, with) => Ok(with),
+                }
             });
-            let named = |violation| first.unwrap_or((Ordinal(0), violation));
-            keys.push((key, judged.map(|judged| judged.map_err(named))));
+            keys.push((key, judged));
         }
     }
     keys

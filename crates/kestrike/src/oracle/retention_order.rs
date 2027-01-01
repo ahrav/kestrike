@@ -239,6 +239,17 @@ pub(super) struct Kept {
     pub(super) claims: Vec<Member>,
 }
 
+impl Kept {
+    /// What two readings of the key keep: a member of both is one in every order.
+    pub(super) fn beside(mut self, other: &Self) -> Self {
+        for (member, other) in self.claims.iter_mut().zip(&other.claims) {
+            member.always &= other.always;
+            member.ever |= other.ever;
+        }
+        self
+    }
+}
+
 /// A failure with the ordinal of its row.
 pub(super) type Failure = (Ordinal, Violation);
 
@@ -799,16 +810,22 @@ impl<'r, 'l> Orders<'r, 'l> {
     pub(super) fn refusing(
         &mut self,
         refuses: &dyn Fn(&Row) -> bool,
-    ) -> Result<Vec<Member>, Inconclusive> {
+    ) -> Result<Result<Kept, Failure>, Inconclusive> {
         self.bounded(SEARCH_BOUND)?;
+        self.refuse(refuses);
+        let word = self.word(&mut SearchBudget::per_key())?;
+        let (_, always, ever) = word.members.unwrap_or_default();
+        let claims = self.members(&always, &ever);
+        Ok(Ok(Kept { members: 0, claims }))
+    }
+
+    /// Refuses each effect of unknown outcome that `refuses` picks.
+    pub(super) fn refuse(&mut self, refuses: &dyn Fn(&Row) -> bool) {
         for (row, constraint) in self.ops.iter().zip(&mut self.constraints) {
             if refuses(row) {
                 constraint.landings.clear();
             }
         }
-        let word = self.word(&mut SearchBudget::per_key())?;
-        let (_, always, ever) = word.members.unwrap_or_default();
-        Ok(self.members(&always, &ever))
     }
 
     fn members(&self, always: &[u128], ever: &[u128]) -> Vec<Member> {

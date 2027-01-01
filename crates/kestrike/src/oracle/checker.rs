@@ -253,7 +253,7 @@ fn judge_in(
     if let Some(keep) = keep {
         *keep = Some(joined);
     }
-    match judged.map(|bound| uncertain.or(bound)) {
+    match judged.map(|bound| Inconclusive::foremost(uncertain, bound)) {
         Err(failure) => Verdict::Violation(failure),
         Ok(Some(reason)) => Verdict::Inconclusive(reason),
         Ok(None) => Verdict::Pass(activations),

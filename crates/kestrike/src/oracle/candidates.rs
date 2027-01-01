@@ -172,15 +172,17 @@ pub(crate) struct Derived {
 
 impl Derived {
     pub(crate) fn of(rows: &[&Row], log: &ActivationLog) -> Self {
-        Self::branching(rows, log, |_, _| true)
+        Self::branching(rows, log, |_, _| (true, true))
     }
 
-    /// As [`of`](Self::of), with a branch for the sample of an effect before an end
-    /// where `placed` leaves the effect a place in the end's tenure.
+    /// As [`of`](Self::of), where `placed` says whether the clocks leave an effect that
+    /// may land in several segments a place in the tenure of an end, and whether they
+    /// leave it one elsewhere. A sample with no place elsewhere is known to precede the
+    /// end, and one with no place in its tenure does not.
     pub(super) fn branching(
         rows: &[&Row],
         log: &ActivationLog,
-        placed: impl Fn(&Row, &Row) -> bool,
+        placed: impl Fn(&Row, &Row) -> (bool, bool),
     ) -> Self {
         // The latest sample known to precede `row`, and the latest one a
         // branch may place before it, from one scan.
@@ -194,10 +196,15 @@ impl Derived {
                     continue;
                 }
                 let unplaced = log.branch_samples_before(earlier, row, row.responded);
-                if !unplaced {
+                let (here, elsewhere) = if unplaced {
+                    placed(earlier, row)
+                } else {
+                    (true, false)
+                };
+                if here && !elsewhere {
                     known = known.max(Some(sample));
                 }
-                if !unplaced || placed(earlier, row) {
+                if here {
                     branched = branched.max(Some(sample));
                 }
             }
@@ -688,7 +695,7 @@ pub(crate) fn judge_candidates(
         match judged {
             Ok(Err(violation)) => return Ok(Err(violation)),
             Err(reason) => {
-                uncertain.get_or_insert(reason);
+                uncertain = Inconclusive::foremost(uncertain, Some(reason));
             }
             Ok(Ok(())) => {}
         }
