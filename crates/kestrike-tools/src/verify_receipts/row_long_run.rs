@@ -54,27 +54,27 @@ const RERUN_BUILD: Build = Build {
     lane_variables: |_| {},
 };
 
-/// The one record of the lane whose case starts tools of its own: `quint`, which the lane's script
+/// The one case of the lane that starts tools of its own: `quint`, which the lane's script
 /// installs at its pin and puts first on the search path, and the trace writer, which
-/// `KESTRIKE_REPLAY_TOOLS` can name and that script clears.
-const TOOLED: &str = "grace-other-seed-traces-replay";
+/// `KESTRIKE_REPLAY_TOOLS` can name and that script clears. Any record can cite it.
+const TOOLED: &str = "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words";
 
-/// `declared` is the package and the target of the inventory's `qualified` entry for the lane.
+/// `declared` is the package and the target of the `qualified` entry for the lane in `inventory`,
+/// by which the command judges a record of the job and the admission reads a row's link to one.
 ///
 /// # Errors
 ///
-/// The inventory holds no such entry with a package and a target. The catalog's admission then
-/// takes a record of the job over ordinary tests, whose run no rule of the lane judges.
-fn declared<'a>(run: &Run<'a>) -> Result<(&'a str, &'a str), Fault> {
-    let lane = held(&run.checkout.inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
+/// The inventory holds no such entry with a package and a target, as the sentence returned says.
+/// The catalog's admission then takes a record of the job over ordinary tests, whose run no rule
+/// of the lane judges.
+pub(super) fn declared(inventory: &Value) -> Result<(&str, &str), String> {
+    let lane = held(inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
     let named = |name: &str| match lane.and_then(|lane| held(lane, name)) {
         Some(Value::String(text)) => text.to_str(),
         _ => None,
     };
     (named("crate").zip(named("target"))).ok_or_else(|| {
-        refusal(format!(
-            "{INVENTORY} declares no qualified lane {LONG_RUN} with a crate and a target"
-        ))
+        format!("{INVENTORY} declares no qualified lane {LONG_RUN} with a crate and a target")
     })
 }
 
@@ -87,10 +87,10 @@ fn declared<'a>(run: &Run<'a>) -> Result<(&'a str, &'a str), Fault> {
 /// # Errors
 ///
 /// The refusals of [`declared`] and of [`rerunnable`]; the lane runs an integration test named
-/// [`LIBRARY`], a word that the reproducer takes as the package's library; or the record is
-/// [`TOOLED`].
+/// [`LIBRARY`], a word that the reproducer takes as the package's library; or the record lists
+/// the case [`TOOLED`].
 fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
-    let (package, named) = declared(run)?;
+    let (package, named) = declared(&run.checkout.inventory).map_err(refusal)?;
     let target = match named {
         named if names_library(package, named) => LIBRARY,
         LIBRARY => {
@@ -101,13 +101,14 @@ fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
         named => named,
     };
     let id = run.judge.record().unwrap_or_default();
-    if id == TOOLED {
+    let own = record(&run.checkout.catalog, id)?.and_then(|own| texts(held(own, "tests")));
+    let own = own.unwrap_or_default();
+    if own.contains(&TOOLED) {
         return Err(refusal(format!(
-            "the record {id} takes no mutant run: its case starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
+            "the record {id} takes no mutant run: its case {TOOLED} starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
         )));
     }
-    let own = record(&run.checkout.catalog, id)?.and_then(|own| texts(held(own, "tests")));
-    let own = own.unwrap_or_default().into_iter().map(|test| Rerun {
+    let own = own.into_iter().map(|test| Rerun {
         package,
         target,
         test,
@@ -161,7 +162,7 @@ impl Arm for LongRun {
         run: &Run<'_>,
         mutant: bool,
     ) -> Result<Result<Option<String>, String>, Fault> {
-        declared(run)?;
+        declared(&run.checkout.inventory).map_err(refusal)?;
         if !mutant {
             return Ok(Ok(None));
         }

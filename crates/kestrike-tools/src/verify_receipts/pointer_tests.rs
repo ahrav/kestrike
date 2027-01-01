@@ -2567,21 +2567,39 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
     let catalog = json::parse(CATALOG).unwrap();
     let quint = Runner::new(Starts::own(top));
     let named = [OsString::from(LINE)];
-    let pointed = judgment(
-        top,
-        &Environ::new(),
-        &catalog,
-        &Value::Null,
-        &quint,
-        &named,
-        None,
-    );
-    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
-    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
-    let refused = rows.iter().filter_map(|(id, _, reason)| {
-        reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
-    });
-    assert_eq!(said, refused.collect::<Vec<_>>());
+    let undeclared =
+        "scripts/test-inventory.json declares no qualified lane long-run with a crate and a target";
+    for (inventory, gap) in [
+        (
+            r#"{"qualified": {"long-run": {"crate": "p", "target": "t"}}}"#,
+            None,
+        ),
+        (
+            r#"{"qualified": {"another": {"crate": "p", "target": "t"}}}"#,
+            Some(undeclared),
+        ),
+    ] {
+        let inventory = json::parse(inventory).unwrap();
+        let pointed = judgment(
+            top,
+            &Environ::new(),
+            &catalog,
+            &inventory,
+            &quint,
+            &named,
+            None,
+        );
+        let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+        let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+        let refused = rows.iter().filter_map(|(id, _, reason)| {
+            let reason = match *id {
+                "linked-with-no-module" => gap,
+                _ => *reason,
+            };
+            reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
+        });
+        assert_eq!(said, refused.collect::<Vec<_>>());
+    }
 }
 
 /// A long-run record's items hold what the inventory declares of its cases: a change of a witness

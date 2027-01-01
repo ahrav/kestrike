@@ -178,16 +178,19 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     another expected text it is exit 2.\n\
     For the long-run lane row judges a record of the lane, and exact tests are exit 2. With no\n\
     EVIDENCE row runs the long-run job's two steps, the lane's and its summary's, in a clean\n\
-    copy: the steps are this tool's own, whatever HEAD's workflow states, and its pins and its\n\
-    counts of Cargo's jobs and of test threads are HEAD's, with SPDK_PKG_CONFIG_PATH as the\n\
-    caller names it. An inventory that declares no such lane is exit 2. --mutant reruns the\n\
-    record's cases through reproduce-test, in the record's order and in the one target that\n\
-    HEAD's inventory names for the lane, built by its package alone, with a watchdog of 1800\n\
-    seconds a case. It stops at the first case that fails with the row's expected text in any\n\
-    line it printed, so a rejection says nothing of the cases behind that one. A rerun judges no\n\
-    witness line, so a mutant that changes such a line alone survives. --mutant is exit 2 for\n\
-    the record grace-other-seed-traces-replay, whose case starts tools that the lane puts in\n\
-    place, and for a lane whose target is an integration test named lib.\n\
+    copy and under a home of its own: the lane installs the pinned Quint tools there anew, so\n\
+    the run needs the network, also for a record whose cases start no Quint. The steps are\n\
+    this tool's own, whatever HEAD's workflow states, and its pins and its counts of Cargo's\n\
+    jobs and of test threads are HEAD's, with SPDK_PKG_CONFIG_PATH as the caller names it. An\n\
+    inventory that declares no such lane is exit 2. --mutant reruns the record's tests, and\n\
+    none of its controls, through reproduce-test, in the record's order and in the one target\n\
+    that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\
+    1800 seconds a test. It stops at the first one that fails with the row's expected text in\n\
+    any line it printed, so a rejection says nothing of the tests behind that one. A rerun\n\
+    judges no witness line, so a mutant that changes such a line alone survives. --mutant is\n\
+    exit 2 for a record that lists the test\n\
+    grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words, which starts tools\n\
+    that the lane puts in place, and for a lane whose target is an integration test named lib.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

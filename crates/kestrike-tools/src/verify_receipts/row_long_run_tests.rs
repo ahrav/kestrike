@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::Path;
 
-use super::super::admit::{CATALOG as CATALOG_FILE, Checkout, WORKFLOW};
-use super::super::pointer_links::{Judge, Selection, record};
+use super::super::admit::{Checkout, INVENTORY, WORKFLOW};
+use super::super::pointer_links::{Judge, Selection, held, texts};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
@@ -122,8 +122,8 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 /// lane's own entry, and in no other lane's. A target that the entry names as the crate is the
 /// package's library, as the lane's script selects it, whatever integration test shares the name.
 /// A record whose rerun would show nothing of the lane is refused: one with no case, one whose
-/// case's id holds the row's expected text, one whose case starts tools that the lane's script
-/// puts in place, each record where the lane runs an integration test that the reproducer takes for
+/// case's id holds the row's expected text, each that lists the case which starts tools that the
+/// lane's script puts in place, whatever the record's id and beside whatever other case, each record where the lane runs an integration test that the reproducer takes for
 /// the library, and every record under an inventory that gives the lane no target. A live judgment
 /// asks for that target alone, ahead of a stored run as well, and for nothing that only a rerun
 /// needs.
@@ -135,8 +135,10 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const CATALOG: &str = r#"{"records": [
         {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"], "controls": []},
         {"id": "bare", "job": "long-run", "tests": [], "controls": []},
-        {"id": "grace-other-seed-traces-replay", "job": "long-run", "tests": ["grace::traces"],
-         "controls": []},
+        {"id": "tooled", "job": "long-run", "controls": [], "tests": [
+         "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words"]},
+        {"id": "cites-it-too", "job": "long-run", "controls": [], "tests": ["camp::first",
+         "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words"]},
         {"id": "worded", "job": "long-run", "tests": ["camp::second"], "controls": []}]}"#;
     let scratch = Scratch::new("row-long-run-reruns");
     let top = scratch.0.as_path();
@@ -213,7 +215,12 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         ),
         (
             LANES,
-            TOOLED,
+            "tooled",
+            "starts the Quint and the trace writer that the lane's script puts in place",
+        ),
+        (
+            LANES,
+            "cites-it-too",
             "starts the Quint and the trace writer that the lane's script puts in place",
         ),
         (
@@ -233,8 +240,12 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         let declared = inventory != untargeted;
         assert_eq!(live, if declared { Ok(Ok(None)) } else { Err(refused) });
     }
-    let catalog = json::parse(&own(CATALOG_FILE)).expect("the catalog is JSON");
-    let held = record(&catalog, TOOLED).unwrap_or_else(|fault| panic!("{}", fault.reason()));
-    let job = held.and_then(|held| super::held(held, "job"));
-    assert_eq!(job, Some(&Value::String(LONG_RUN.into())), "{TOOLED}");
+    let inventory = json::parse(&own(INVENTORY)).expect("the inventory is JSON");
+    let lane = held(&inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
+    let Some(Value::Array(rows)) = lane.and_then(|lane| held(lane, "rows")) else {
+        panic!("the lane declares its rows");
+    };
+    let cases = rows.iter().filter_map(|row| texts(held(row, "tests")));
+    // The name is that of a case the lane runs today, so a case renamed there fails here.
+    assert!(cases.flatten().any(|case| case == TOOLED), "{TOOLED}");
 }

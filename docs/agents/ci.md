@@ -6029,7 +6029,8 @@ malformed, names a missing path or drops a line the base's list holds. A
 row links a record of the job `workspace`, `long-run`, `quint`, `loom` or
 `tlc`, and a property a record of the job `quint`; a link to a record of
 another job is
-refused under `ledger-link`. Two notices are lines of the same form that
+refused under `ledger-link`, and so is a link to a `long-run` record where the
+inventory declares no such lane. Two notices are lines of the same form that
 refuse nothing: `ledger-left` names each property with no link and no check
 of the lane form, which the rule leaves to the formal validator, and
 `ledger-word` names an assumption of a row or an `intent.ref` that is a
@@ -6323,7 +6324,9 @@ A row of the `long-run` lane selects one record, whose cases the lane's
 `qualified` entry lists
 ([the test inventory](#the-test-inventory-and-the-obligation-catalog));
 `bash scripts/tool.sh verify-receipts -h` states the row's recipe and its
-rerun.
+rerun. With no stored run that recipe runs the lane under a fresh home, where
+the lane installs the pinned Quint tools, so it needs the network for a record
+whose cases start no Quint as well.
 
 A row of the TLC lane names its profile as its module and selects one
 record of that profile; exact tests, a record of another profile and a

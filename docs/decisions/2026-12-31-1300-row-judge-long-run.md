@@ -18,35 +18,47 @@ way. Reason: records of this lane state claims on seeded histories that no
   such as a condition, a prefix or an input that changes what the step runs.
 - **A lane that the inventory does not declare judges no row.** With no
   `qualified` entry the catalog takes a record of the job over ordinary tests,
-  so `row` asks for the entry ahead of a stored run too.
+  so `row` asks for the entry ahead of a stored run too, and `admit` refuses a
+  row's link to a record of the job for the same gap.
 - **A credit rests on the lane's rule for its own cases.** The admission
   compares the lane's `qualified` entry, with the rows that hold one of the
   record's tests or a test of its controls, beside the record. A change of a
-  witness of such a row under a credit asks for a new judgment. A row that
-  holds none of them is left out, so a case added to the lane reopens no
-  credit.
-- **A mutant run reruns the record's cases** in the target that the
+  witness of such a row under a credit asks for a new judgment, and so does a
+  case that is added to such a row: the ledger's row goes back to `open` ahead
+  of it. A row that holds none of them is left out, so a separate row added to
+  the lane leaves a credit as it stands.
+- **A mutant run reruns the record's tests,** and none of its controls, in the
+  target that the
   inventory's `qualified` entry names, by its package alone, as the lane builds
-  it, and stops at the first case that fails with the row's expected text. It
-  looks for that text in all that the failed case printed, a line of a part
+  it, and stops at the first test that fails with the row's expected text. It
+  looks for that text in all that the failed test printed, a line of a part
   that passed among it, so an expected text must be one that no passing part
   prints. It judges no witness line, so a mutant that changes such a line alone
   counts as survived.
-- **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
-  the record `grace-other-seed-traces-replay`: its case starts `quint` and a
+- **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of a
+  record that lists the test
+  `grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words`,
+  whichever record that is: the test starts `quint` and a
   trace writer, which the lane's script installs or clears the caller's name
   of, and a rerun would start the caller's. The other is of a lane whose
   target is an integration test named `lib`, the word by which the reproducer
   takes a package's library.
+- **A run from a clean tree needs the network.** It runs the lane under a fresh
+  home, and the lane installs the pinned Quint tools there, also for a record
+  whose tests start no Quint. A caller whose own home holds that install gains
+  nothing by it.
 
 The receipt of a `long-run` lane now binds the digest of `commit.txt`, as the
 receipts of `workspace`, `loom` and `tlc` do, since `row` holds a stored run to
 that digest. This narrows the sentence of the entry of 2026-12-28 by which the
 other lanes' receipts keep their form: it holds no more for this lane.
 
-What a caller sees: a receipt of the lane saved ahead of this change differs
+What a caller sees: a receipt of the lane saved ahead of this change, over
+evidence that holds a `commit.txt`, differs
 from the one derived again, so `credit --receipt` and `aggregate` refuse it as
-`unbound-input`; and a receipt step over evidence of another commit is refused
+`unbound-input`. Evidence with no `commit.txt` gives the receipt it gave, which
+`credit` refuses as `unbound-revision` as before. And a receipt step over
+evidence of another commit is refused
 and writes no receipt, where it wrote one that `credit` then refused. A
 `receipt.json` that stood there ahead of the step stays.
 

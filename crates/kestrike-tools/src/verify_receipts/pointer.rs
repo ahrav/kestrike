@@ -29,7 +29,7 @@ use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
 use super::row::{formed, reported, unexpected};
-use super::row_long_run::LONG_RUN;
+use super::row_long_run::{LONG_RUN, declared};
 use super::row_loom::{LOOM, library};
 use super::row_tlc::TLC;
 use super::shared::nonblank;
@@ -244,7 +244,9 @@ pub(super) fn module_gap(named: &Judge, record: Option<&Object>) -> Option<Strin
 /// lane's run reports a target by its executable's name, the judge's word with `_` for each
 /// `-`, which the inventory lists for the judge's package and for no other, by the reading
 /// the command holds its own plan to ([`reported`]); a judge's [`LIBRARY`] is held to a
-/// package the inventory lists, by [`library_gap`]. The rule accepts exact test selections
+/// package the inventory lists, by [`library_gap`]; or its record is one of the job [`LONG_RUN`]
+/// and the inventory declares no such lane, by [`declared`], without which the command judges no
+/// record of it. The rule accepts exact test selections
 /// only for `workspace` and `loom`, and for `loom` only of the package and the library that
 /// [`library`] returns for the judge's module. [`row_gap`] uses [`unexpected`] to check a text
 /// `mutant.expect` against the command's rejection format. It reports a `credited` row over
@@ -301,6 +303,12 @@ fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Optio
             _ if let Some(reason) = module_gap(&named, record) => reason,
             Selection::Record(_) if !LINKED.contains(&job) => {
                 format!("the rule reads no link of a row to a record of the job {job}")
+            }
+            Selection::Record(_)
+                if job == LONG_RUN
+                    && let Err(undeclared) = declared(head.inventory) =>
+            {
+                undeclared
             }
             Selection::Record(linked) => {
                 let Some(record) = record.filter(|_| credited) else {
