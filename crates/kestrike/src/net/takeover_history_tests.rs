@@ -1881,7 +1881,13 @@ impl World {
     /// version of its own publication. It is left out only where the cut already holds that label on the fill's
     /// payload unit, as where the checkpoint captured the fill or a boundary joined it: another capture of the
     /// object, of an earlier label or on another unit, does not stand for this fill.
+    ///
+    /// A damage row behind the cut's last cut record or restore holds the joins back only where it can keep the
+    /// replay from a fill: as the loss of the whole volume, or on a block of the journal, behind whose hole a load
+    /// installs no insert. A damage row on any other unit holds nothing back. The fill's own payload unit is the unit
+    /// of its capture, so the oracle's damage sets excuse a fill whose payload was damaged.
     fn join_durable(&mut self, fills: &[Journaled], durable: u64) {
+        use crate::storage::warm_sim::{block_unit, region};
         let named = self.checkpoint_named();
         let recorded = named.and_then(|named| self.cuts.iter().find(|(of, _)| *of == named));
         let Some(&(_, cut)) = recorded else {
@@ -1889,8 +1895,13 @@ impl World {
         };
         let of_cut = |event: &Event| matches!(event, Event::Cut { cut: of } | Event::Restore { cut: of, .. } if *of == cut);
         let from = self.events.iter().rposition(of_cut).unwrap_or(0);
-        let damaged = |event: &Event| matches!(event, Event::Damaged { .. } | Event::VolumeLost);
-        if self.events[from..].iter().any(damaged) {
+        let journal = u64::from(block_unit(0))..u64::from(block_unit(0)) + region();
+        let kept_from_replay = |event: &Event| match event {
+            Event::Damaged { unit } => journal.contains(&u64::from(*unit)),
+            Event::VolumeLost => true,
+            _ => false,
+        };
+        if self.events[from..].iter().any(kept_from_replay) {
             return;
         }
         for fill in fills.iter().filter(|fill| fill.lsn < durable) {
@@ -2512,6 +2523,68 @@ fn a_crash_joins_a_fill_of_a_later_label_beside_the_seeded_capture_of_its_object
     assert_eq!((successor.members, successor.served), (1, 1));
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(violated(judged(false)), (Obligation::Restart, lost));
+}
+
+/// A damage row holds the crash's join back only where it can keep the replay from the fill. C publishes object 9
+/// through its journal and crashes with the fill below the durable prefix, behind one damage row. Behind damage on a
+/// unit of no journal block the fill joins, so D's miss of it fails as a loss. Behind damage on a journal block, and
+/// behind the loss of the whole volume, it does not join. A join that any damage row holds back writes nothing in
+/// the first history, and D's loss of the fill passes with no member.
+#[test]
+fn a_crash_joins_a_fill_behind_damage_that_its_replay_does_not_meet() {
+    use crate::storage::warm_sim::block_unit;
+    let (c, d) = (Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 });
+    let journal = block_unit(0);
+    let (n, unit, elsewhere) = (9, journal - 1, journal - 2);
+    let crashed = |damage: Event| {
+        let mut world = World::new(4, false);
+        let seeded = |at: u32| {
+            let on = |(row, payload): (u32, u32)| row == at || payload == at;
+            world
+                .objects
+                .iter()
+                .any(|object| object.units.is_some_and(on))
+        };
+        assert!(
+            !seeded(unit) && !seeded(elsewhere),
+            "premise: the two units below the journal hold no seeded entry"
+        );
+        world.objects.push(Object {
+            n,
+            units: None,
+            later: None,
+        });
+        let (cut, label) = (Some(CUT), first(n));
+        world.events.push(Event::Activate { tenure: c, cut });
+        world.events.push(Event::Publish {
+            n,
+            label,
+            tenure: Some(c),
+        });
+        world.events.push(damage);
+        let fill = Journaled {
+            tenure: c,
+            n,
+            label,
+            version: 0,
+            lsn: 0,
+            unit,
+        };
+        let before = world.events.len();
+        world.join_durable(&[fill], 1);
+        let joined = world.events.len() - before;
+        world.events.push(Event::Activate { tenure: d, cut });
+        world.events.push(missed(n, d));
+        (joined, world.judged_group(&[n]))
+    };
+    let (joined, judged) = crashed(Event::Damaged { unit: elsewhere });
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(joined, 1);
+    assert_eq!(violated(judged), (Obligation::Restart, lost));
+    let on_the_journal = Event::Damaged { unit: journal };
+    for damage in [on_the_journal, Event::VolumeLost] {
+        assert_eq!(crashed(damage).0, 0);
+    }
 }
 
 /// The grouped judgment's premise refuses a tenure that reads one object and then meets a damage row: the objects it
