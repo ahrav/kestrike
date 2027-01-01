@@ -4225,7 +4225,7 @@
   {"case": "the_committed_recovery_guide_gives_a_held_load_s_entry_the_tenure_its_bring_up_acquired",
    "document": "crates/kestrike/src/failover/fresh.rs",
    "region": [{"after": "    fn confirm<S: Store, L: WatermarkLog>("}, {"before": "\n    }\n"}],
-   "in": ["if record.checkpoint.is_some() {\n            return Err(refuse(Check::Named));"]},
+   "in": ["if record.checkpoint.is_some() || !record.ancestry.as_slice().is_empty() {\n            return Err(refuse(Check::Named));"]},
   {"case": "the_committed_recovery_guide_tells_a_held_loads_class_from_a_serving_cold_successors",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "load-refused", "cell": 2}],

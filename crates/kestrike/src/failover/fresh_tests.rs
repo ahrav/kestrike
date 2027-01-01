@@ -9,7 +9,7 @@ use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{OperatorRelease, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CoveragePage, ERA, EventKind, Host, RecordedPair, VolumeId, VolumeState,
+    Ancestry, CoveragePage, ERA, EventKind, Host, RecordedPair, Suffix, VolumeId, VolumeState,
 };
 use crate::failover::restart::{self, Restarted};
 use crate::failover::retire::{Retirement, Role, Stale};
@@ -3379,37 +3379,72 @@ fn a_confirm_asks_for_a_flip_on_ten_of_the_fourteen_store_answers() {
     }
 }
 
-/// A checkpoint named after the bump fails the Confirm's condition; the Confirm's read then finds it and refuses
-/// with the own target's flip.
+/// A record that names a checkpoint after the bump, or a suffix of the run's own session under no checkpoint, fails
+/// the Confirm's condition; the Confirm's read then finds it and refuses with the own target's flip. Nothing is
+/// written behind that read: the record stands as the other writer left it and no page is fenced. Both refusals are
+/// retained. The next restart over the checkpoint refuses on the retention and requests the flip again; over the
+/// suffix its record checks, which stand ahead of the local record, refuse with no flip. Neither sends a command.
 #[test]
-fn a_checkpoint_named_after_the_bump_refuses_the_confirm() {
-    let store = store(shard_record(0), volume_record());
-    let log = Log::default();
-    let racing = store.clone();
-    let mut local = Records {
-        after_bump: Some(Box::new(move || {
-            let mut writer = client(&racing);
-            let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-            let next = ShardRecord {
-                checkpoint: Some(crate::failover::records::NamedCheckpoint {
-                    slot: 0,
-                    session: (3 << 32) | 2,
-                    capture: 1,
-                    units: 1,
-                }),
-                ..*read.value()
-            };
-            writer.replace(&read, next).unwrap();
-        })),
-        ..records(&log)
+fn a_checkpoint_or_a_suffix_named_after_the_bump_refuses_the_confirm() {
+    let (session, bumped) = ((3 << 32) | 2, shard_record(1));
+    let checkpoint = ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            slot: 0,
+            session,
+            capture: 1,
+            units: 1,
+        }),
+        ..bumped
     };
-    let refused = run(&store, &mut plane(), &mut local, &mut Card::new(&log)).unwrap_err();
-    assert_eq!(
-        (refused.check, refused.flip),
-        (Check::Named, Some(own_target()))
-    );
-    for page in 0..shard_record(0).pages.get() {
-        assert_eq!(store.0.borrow().commit_count(&Key::Page(shard(), page)), 1);
+    let suffix = ShardRecord {
+        ancestry: Ancestry::new(&[Suffix {
+            session,
+            start: 0,
+            certified: 0,
+            end: 1,
+        }])
+        .unwrap(),
+        ..bumped
+    };
+    let retained = restart::Check::Local(Local::Retained);
+    for (row, moved, next) in [
+        ("a checkpoint", checkpoint, (retained, Some(own_target()))),
+        ("a suffix", suffix, (restart::Check::SuffixOnly, None)),
+    ] {
+        let store = store(shard_record(0), volume_record());
+        let log = Log::default();
+        let racing = store.clone();
+        let mut local = Records {
+            after_bump: Some(Box::new(move || {
+                resume::shard_edit(&racing, |held| {
+                    assert_eq!(held, bumped, "premise: the bump landed");
+                    moved
+                });
+            })),
+            ..records(&log)
+        };
+        let mut card = Card::new(&log);
+        let refused = run(&store, &mut plane(), &mut local, &mut card).expect_err(row);
+        assert_eq!(
+            (refused.check, refused.flip),
+            (Check::Named, Some(own_target())),
+            "{row}"
+        );
+        assert_eq!(shard_now(&store), moved, "{row}");
+        let commits = |key| store.0.borrow().commit_count(&key);
+        assert_eq!(
+            commits(Key::Shard(shard())),
+            3,
+            "{row}: the creation, the bump and the other write"
+        );
+        for page in 0..shard_record(0).pages.get() {
+            assert_eq!(commits(Key::Page(shard(), page)), 1, "{row}: page {page}");
+        }
+        assert!(local.refused, "{row}: the refusal is retained");
+        log.borrow_mut().clear();
+        let again = restart_run(&store, &local, &mut card).expect_err(row);
+        assert_eq!((again.check, again.flip), next, "{row}: the next start");
+        assert!(log.borrow().is_empty(), "{row}: the next start");
     }
 }
 

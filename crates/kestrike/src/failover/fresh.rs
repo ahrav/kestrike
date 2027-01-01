@@ -5,9 +5,9 @@
 //! both durable before the `E: 0 -> 1` compare-and-swap, which must succeed with an acknowledgment; the host ID,
 //! Register, type-2 Acquire and the fresh Report, from which `Fenced::fresh` builds the FB value; the look at the
 //! volume's root slots and signature places under that value ([`Device::look`]); the activation
-//! record's write and read-back at its unit; the Confirm of the tenure's `(g, owner, E)` on a shard record whose
-//! `checkpoint` is `None`, first conditioned on the bump's committed version, so a record unchanged since the bump
-//! confirms on that first write; and the fence of every coverage page.
+//! record's write and read-back at its unit; the Confirm of the tenure's `(g, owner, E)` on a shard record that
+//! names no checkpoint and no suffix, first conditioned on the bump's committed version, so a record unchanged
+//! since the bump confirms on that first write; and the fence of every coverage page.
 //! The tenure starts with an empty index and serves misses until `Fencing::coverage`
 //! answers, so every FILL follows the fence of every page.
 //!
@@ -201,7 +201,8 @@ pub enum Check {
     Confirm(StoreError),
     /// The shard record names another `(g, owner, E)` or another active volume.
     Superseded,
-    /// The shard record names a checkpoint.
+    /// The Confirm's reread found the shard record naming a checkpoint, which this tenure's empty volume does not
+    /// hold, or a suffix under no checkpoint, which no restart or takeover accepts.
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
@@ -834,7 +835,8 @@ impl Fresh {
     }
 
     /// A commit conditioned on `bumped`'s version shows that the record still held the bumped value, so the Confirm
-    /// reads the record only after that condition fails or when `bumped` names a checkpoint.
+    /// reads the record only after that condition fails or when `bumped` names a checkpoint. `bumped` names no suffix:
+    /// no record at `E = 0` decodes with one, and the resume admits none.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -865,7 +867,7 @@ impl Fresh {
                 flip: None,
             });
         }
-        if record.checkpoint.is_some() {
+        if record.checkpoint.is_some() || !record.ancestry.as_slice().is_empty() {
             return Err(refuse(Check::Named));
         }
         client.replace(&read, record).map_err(store_refusal)

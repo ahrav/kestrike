@@ -135,7 +135,7 @@ fn edited<R: Record>(store: &Shared, key: Key, edit: impl FnOnce(R) -> R) {
     raw(store, key, edit(R::decode(&item.value).unwrap()).encode());
 }
 
-fn shard_edit(store: &Shared, edit: impl FnOnce(ShardRecord) -> ShardRecord) {
+pub(super) fn shard_edit(store: &Shared, edit: impl FnOnce(ShardRecord) -> ShardRecord) {
     edited(store, Key::Shard(shard()), edit);
 }
 
@@ -1211,6 +1211,51 @@ fn a_flip_that_commits_between_the_resume_s_bump_and_its_acquire_ends_the_resume
         "the superseded resume fences no page"
     );
     assert!(!ended.local.refused);
+}
+
+/// A suffix of the resume's own session under no checkpoint, stored between the resume's bump and its Acquire, fails
+/// the Confirm's condition, and the Confirm's read refuses it as it refuses a checkpoint: the resume requests the flip
+/// of its bumped tenure, retains the refusal, writes the record no more and fences no page.
+#[test]
+fn a_suffix_under_no_checkpoint_stored_behind_the_resume_s_bump_refuses_the_confirm() {
+    let mut ended = ended(2);
+    let suffix = Suffix {
+        session: session(generation(), 4),
+        start: 0,
+        certified: 0,
+        end: 1,
+    };
+    let moved = ShardRecord {
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..shard_record(2)
+    };
+    let store = ended.store.clone();
+    ended.card.on = Some((
+        "acquire",
+        Box::new(move || {
+            shard_edit(&store, |held| {
+                assert_eq!(held, shard_record(2), "premise: the resume's bump landed");
+                moved
+            });
+        }),
+    ));
+    let named = refused(ended.resume());
+    assert_eq!(
+        (named.check, named.flip),
+        (Check::Named, Some(bumped_target()))
+    );
+    assert!(ended.local.refused, "the refusal is retained");
+    assert_eq!(shard_now(&ended.store), moved);
+    assert_eq!(
+        ended.commits(Key::Shard(shard())),
+        4,
+        "the creation, the two bumps and the other write"
+    );
+    assert_eq!(
+        (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+        (0, 0),
+        "the refused resume fences no page"
+    );
 }
 
 #[test]
