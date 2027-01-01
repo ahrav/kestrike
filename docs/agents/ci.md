@@ -8958,14 +8958,13 @@ pull request that cites a mutation report, follow
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
 - When a test fails in CI, start reproduction on the failing commit as
-  soon as the case is known. Use the workspace lab step described below
-  for a lab case. For a doc test, run `cargo test --locked --doc` on
-  the same packages with the flags, features and environment of the
-  failing lane. The tool cannot repeat a doc test. For other cases run
+  soon as the case is known. For a case of `lab-test` or `lab-doc`, use
+  the workspace lab step described below. For any other doc test, run
+  `cargo test --locked --doc` on the same packages with the original
+  features, filters and lane settings. For other cases run
   `bash scripts/tool.sh reproduce-test`. Use a separate Cargo target
-  directory. Finish the run before
-  the next merge that touches the same Cargo package, with one exception
-  for an unpublished batch.
+  directory. Finish the run before the next merge that touches the same
+  Cargo package, with one exception for an unpublished batch.
 
   The driver may publish an independent batch during a `reproduce-test`
   run only when the original harness reported the named case as failed.
@@ -9002,13 +9001,21 @@ pull request that cites a mutation report, follow
   driver used the exception and the tool reports `not reproduced`, hold
   the package until the driver and reviewer recheck the cause and record
   their conclusion. A crash or watchdog expiry shows no pass or failure.
-  If any of these runs ends without its required result, hold the
-  package until a rerun gives that result or a repair lands. The only
-  change that may proceed under this hold is a repair. The driver and
-  an independent reviewer must record where to find both logs,
-  why the case has no result, the cause and the repair. The full gate
-  must pass on the exact repair and the failing lane must run and pass
-  that case there. This changes no other publication hold.
+  If a run ends without its required result, hold the package until a
+  rerun gives that result or the driver takes one of the two steps below.
+  For either step, the driver and an independent reviewer record where
+  to find both logs, why the case has no result and what caused the
+  failure. Keep every other publication hold.
+
+  - Require a passing full gate on the exact repair or revert.
+  - If the change is withdrawn before publication, exclude it and its
+    dependents. Require a passing full gate on the exact replacement.
+
+  In both cases, also run and pass the affected case in its original
+  lane on that tip. If the withdrawn or fully reverted change introduced
+  the case, record the diff that shows both the new case and its cause
+  are absent. Only then may the full pass stand without that case.
+
   A diagnostic run gives no landing credit.
 
   Start `reproduce-test` at the checkout's top. It records the tree in its working
@@ -9107,15 +9114,13 @@ pull request that cites a mutation report, follow
   `RUST_MIN_STACK=16777216`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
-  `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
-  lane's lab step is a unit test of the binary target `kestrike-owner`
-  that compiles under the lab cfg alone, and `reproduce-test` sets no
-  cfg of its own. The lane removes the step's directory at its end, and
-  with it the test executable that `lab-test` built, the file its
-  `Running` line in `lab-test.txt` names: run the case again by the
-  lane's lab step on the host of the failure, which builds the
-  executable again and sets the cfg and the marker in its own commands.
-  No command typed by hand sets either.
+  `scripts/rust-lane.sh asan` sets them. The workspace lab step runs the
+  `kestrike-owner` unit cases in `lab-test` and the kernel documentation
+  cases in `lab-doc`. Only the lane sets the lab cfg and marker. It
+  removes the step's directory and test executable at the end. Rerun
+  either kind of case through the lane on the host of the failure. Read
+  the result in `lab-test.txt` or `lab-doc.txt`, respectively.
+  Never set the lab cfg or its marker by hand.
   `bash scripts/rust-lane.sh workspace` is the one command that reaches
   the step, and it runs the whole lane ahead of it, the builds and the
   suite among them; where a step ahead of the lab step fails, the lane

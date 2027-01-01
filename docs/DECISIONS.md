@@ -986,7 +986,7 @@ to the end of its section. Do not add a line here for each new file.
 
 - **2027-01-01. Start reproduction on the first failure and let independent full gates proceed under the [lane evidence rules](agents/ci.md#lane-evidence-and-flaky-tests).** A failure caused by a change that never reached `main` can hold every other change in a large Cargo package while a separate worker builds the same test. This narrows the package-wide wait only while that worker runs. Keep the failed change and its dependents out of the queue. The full gate must pass the unchanged case on each replacement tip. A full gate failure after publication still stops publication.
 
-- **2027-01-01. Run a failing doc test through Cargo and keep a repair possible when a test dies before it reports a result.** Neither a doc test nor an aborted process can give the ordinary reproduction verdict. The [lane evidence rules](agents/ci.md#lane-evidence-and-flaky-tests) require independent diagnosis and a full pass of the repair without admitting unrelated changes on that evidence.
+- **2027-01-01. Run a failing doc test through Cargo and keep a repair possible when a test dies before it reports a result.** Neither a doc test nor an aborted process can give the ordinary reproduction verdict. The [lane evidence rules](agents/ci.md#lane-evidence-and-flaky-tests) require independent diagnosis and a full pass of the repair or of a replacement that excludes the withdrawn change.
 
 ## Guidance
 
