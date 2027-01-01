@@ -1178,10 +1178,11 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     protection unproved. Give both parties the reply and its time. Whatever the
     bar's read gave, make the service manager's journal read from the recorded `Started` line through the
     unit's reply. Tell both parties of each later run that can have loaded the changed file, also of one that
-    has ended. Record each later `Started` line with the ending that fits it. Where that stretch is covered and
-    holds no later start, keep the recorded `Started` line; otherwise take the last matched one with the
-    present reply for the disable and for the bar's removal. Report a later run that the unit's reply shows
-    also where its journal line is missing, name each gap as unknown, and use no unmatched run for either act.
+    has ended. For a later run that ended, match its `Started` to its ending. For the run still active, match
+    its `Started` to the current invocation and record both the `InvocationID` and the `MainPID` from that
+    reply; do not require an ending for that run. Keep the last matched `Started` with the reply for the boot
+    record and any later removal. Report a later run shown only by the unit reply, mark the gap unknown and
+    use no unmatched run to clear removal.
     Leave an active run running and a stopped unit stopped, and send no stop, start or restart. If the policy
     read prints `activating`, make the unit read with its `SubState` and `Job` and use its wait. Report an
     automatic retry pending only at a reply that shows `auto-restart` for the matched run. Otherwise report
@@ -1795,8 +1796,10 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     the disk needs no repair. Free space outside `{state_dir}`, and move or remove no entry of it. The line does
     not show whether the write found no room or the sync behind it failed, and freeing space does not show which
     marks reached the disk. So start nothing, also where the conditions below hold, and escalate to
-    `{escalation_owner}` with the line, both readings and the lines of `journalctl -k -n 100`: the start waits
-    for a ruling in `{evidence_store}`.
+    `{escalation_owner}` with the line and both readings. Apply the exit 4 space branch's incident match to
+    `journalctl -k -n 100`: report only lines matching the failure's boot, time and device. On a failed,
+    inaccessible or empty read, or no match, report kernel evidence unavailable for this incident and why.
+    Send the escalation either way; the start waits for a ruling in `{evidence_store}`.
     `Read-only file system (os error 30)`: the kernel made
     that file system read-only; read `findmnt -n -o OPTIONS -T {state_dir}` for `ro` and
     `journalctl -k -n 100` for the errors of its device. `Input/output error (os error 5)`: the disk failed a
