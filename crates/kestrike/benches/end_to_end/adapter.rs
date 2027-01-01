@@ -45,8 +45,8 @@
 //!   begin opens a span of turns at its own count, so the span stands open at the count that
 //!   the opening line states, and the closing line states the count and the longest turn of
 //!   one snapshot, the bound's first. Where that snapshot counts a turn above the opening
-//!   line's count and states no longest turn, the last turn it counts has not returned from
-//!   its call, and the line states the first snapshot within `port_wait_us` whose last
+//!   line's count and states no longest turn, the last turn it counts has not published its
+//!   length, and the line states the first snapshot within `port_wait_us` whose last
 //!   counted turn has; where the wait ends first, the closing line states no longest turn. A
 //!   reading the seam did not give is absent from the answer and never a zero.
 //! - AN OPEN IS ANSWERED OR STOPS: in a run with children the adapter returns from the ask of
@@ -540,10 +540,10 @@ impl<H: Hosted> Client for Adapter<H> {
     /// longest turn. At an end the answer states the count and the longest turn of one
     /// snapshot: the bound's first, or, where that one counts a turn above the opening
     /// answer's count and states no longest turn, since the last turn it counts has not
-    /// returned, the first within the same wait whose last counted turn has. The turns that
-    /// later snapshots of the bound count, which wait for the port alone, are in no phase.
-    /// Where the wait ends ahead of the turn's return, the answer states the last snapshot's
-    /// count and no longest turn.
+    /// published its length, the first within the same wait whose last counted turn has. The
+    /// turns that later snapshots of the bound count, which wait for the port alone, are in no
+    /// phase. Where the wait ends ahead of that publication, the answer states the last
+    /// snapshot's count and no longest turn.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
         if bound == Bound::Begin && phase != Phase::ReadBack {
             self.statuses.push((phase, Statuses::new()));
@@ -557,7 +557,7 @@ impl<H: Hosted> Client for Adapter<H> {
         };
         let stale = |snapshot: &Snapshot| snapshot.port_read_us.is_some_and(|read| read < at_us);
         // The runtime states the longest turn or its absence, a turn stands counted in the
-        // span, and none is stated: the last counted turn is between its report and its return.
+        // span, and none is stated: the last counted turn has not published its length.
         let under_way = |snapshot: &Snapshot| {
             let counted = (snapshot.turns).zip(opened_turns);
             !opens

@@ -1280,9 +1280,9 @@ fn reported(shell: &Shell) {
     shell.report(quiet(), None, 0);
 }
 
-/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
+/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and publish their lengths, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
 ///
-/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not returned: its report counts it, and its length is no part of the maximum until its return. A turn that the opening snapshot counts and that returns behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
+/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not published its length: its report counts it, and its length is no part of the maximum until then. A turn that the opening snapshot counts and that publishes its length behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
 #[test]
 fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened() {
     let shell = shell(1);
@@ -1297,7 +1297,7 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
         (1, None),
         "no span is open, and a life's turn is no reading"
     );
-    // The opening snapshot counts a turn that has reported and not returned: that turn stands ahead of the span.
+    // The opening snapshot counts a turn that has reported and not published its length: that turn stands ahead of the span.
     reported(&shell);
     let opening = handle.counters_opening();
     assert_eq!((opening.poll_turns, opening.poll_longest_us), (2, None));
@@ -1307,7 +1307,11 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
         timed_turn(&shell, us);
     }
     reported(&shell);
-    assert_eq!(read(), (5, None), "the last counted turn has not returned");
+    assert_eq!(
+        read(),
+        (5, None),
+        "the last counted turn has not published its length"
+    );
     shell.turned(1_000, 1_004);
     assert_eq!(read(), (5, Some(9)));
     assert_eq!(read(), (5, Some(9)), "a snapshot empties nothing");

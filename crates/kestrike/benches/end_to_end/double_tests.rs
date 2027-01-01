@@ -93,19 +93,19 @@ pub(super) struct Table {
     /// The count of the reads of the polling thread's clock.
     pub(super) cpu_reads: u64,
     /// The made turns of the polling thread, in the order of their count: each turn's length
-    /// in microseconds, and `None` for a turn that is counted and has not returned from its
-    /// call. A double with `None` here states no longest turn, as a seam that gives none; one
+    /// in microseconds, and `None` for a turn that is counted and has not published its
+    /// length. A double with `None` here states no longest turn, as a seam that gives none; one
     /// with made turns states the longest turn as the hosted handle does: of the span that
     /// the last opening snapshot began, where a turn is counted in it and the last counted
-    /// turn has returned.
+    /// turn has published its length.
     pub(super) made: Option<Vec<Option<u64>>>,
     /// The count of made turns at the last opening snapshot, and `None` while none was taken.
     pub(super) opened: Option<usize>,
-    /// The length of one turn that each snapshot counts and returns ahead of its own read, by
-    /// the snapshot's place among the snapshots.
+    /// The length of one turn that each snapshot counts, with its length published, ahead of
+    /// its own read, by the snapshot's place among the snapshots.
     pub(super) turn_us: Option<fn(u64) -> u64>,
-    /// The place of one snapshot among the snapshots, and the length with which the last made
-    /// turn returns ahead of that snapshot's read.
+    /// The place of one snapshot among the snapshots, and the length that the last made turn
+    /// publishes ahead of that snapshot's read.
     pub(super) returns: Option<(u64, u64)>,
     /// The place of one snapshot among the snapshots, and the reading the clock is set to as
     /// that snapshot is taken.
@@ -158,7 +158,7 @@ impl Table {
             *last = Some(us);
         }
         let span = self.opened.map_or(&[][..], |from| &made[from..]);
-        // The longest turn is stated where the span's last counted turn has returned.
+        // The longest turn is stated where the span's last counted turn has published its length.
         let longest = match span.last() {
             Some(Some(_)) => span.iter().flatten().copied().max(),
             _ => None,

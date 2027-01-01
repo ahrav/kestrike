@@ -456,7 +456,8 @@ fn timed(file: &str) -> Vec<(Option<u64>, Option<u64>)> {
 /// A double that serves the fixture's tape and gives the polling thread's two readings: a
 /// CPU time of 5,000 microseconds at the first read of the thread's clock and 70 more at
 /// each later one, and at each bound one turn of 100 microseconds and one more for each
-/// bound ahead of it, which the bound's snapshot counts and returns ahead of its own read.
+/// bound ahead of it, which the bound's snapshot counts, with its length published, ahead of
+/// its own read.
 fn timing() -> Double {
     let double = serving(&[Some(true)]);
     {

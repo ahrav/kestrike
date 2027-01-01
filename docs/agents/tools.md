@@ -5366,7 +5366,7 @@ span of turns the phase's opening snapshot began. A bound can wait for a read of
 the thread runs in that wait is in no phase: an opening bound takes the count from its last
 snapshot and reads the clock behind it, and a closing bound reads the clock ahead of its first
 snapshot and takes the count and the longest turn from that one, or from the first whose last
-counted turn has returned from its call. The phase lines state them: `poll_turns`
+counted turn has published its length. The phase lines state them: `poll_turns`
 and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each closing line,
 each absent where it was not read and never 0 in its place.
 [The raw measure tools](#the-raw-measure-tools) states

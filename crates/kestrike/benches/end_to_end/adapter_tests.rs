@@ -710,11 +710,11 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
 /// bound takes one snapshot: the read-back's two bounds stand next to each other.
 ///
 /// In this case the first snapshot of the saturation's closing bound counts a
-/// turn that has not returned, and the bound takes one further snapshot, which
-/// states the turn's length once it has returned: 8 here, above the 6 of the
+/// turn that has not published its length, and the bound takes one further snapshot, which
+/// states the turn's length once it has: 8 here, above the 6 of the
 /// turn ahead of it. An adapter that took the first snapshot's word states no longest turn,
 /// and one that opened a span at a closing bound loses the turn. Where the turn does not
-/// return within the bound's wait, the answer states no longest turn and no zero.
+/// publish its length within the bound's wait, the answer states no longest turn and no zero.
 #[test]
 fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
     let (mut adapter, double) = rig(2, 8);
@@ -754,7 +754,8 @@ fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
         "no turn is counted, so none is awaited"
     );
 
-    // The turn of 6 has returned, and the one behind it returns at the bound's second snapshot.
+    // The turn of 6 has published its length, and the one behind it publishes its own at the
+    // bound's second snapshot.
     assert_eq!(longest(Phase::Saturation, Bound::Begin), None);
     counted(&[Some(6), None]);
     let before = snapshots();
@@ -762,7 +763,7 @@ fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
     assert_eq!(longest(Phase::Saturation, Bound::End), Some(8));
     assert_eq!(snapshots(), before + 2, "one further snapshot");
 
-    // A turn that does not return within the wait of 50 microseconds.
+    // A turn that does not publish its length within the wait of 50 microseconds.
     assert_eq!(longest(Phase::Load, Bound::Begin), None);
     counted(&[Some(6), None]);
     let before = snapshots();
@@ -773,7 +774,7 @@ fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
     );
     assert!(
         snapshots() > before + 1,
-        "the bound waited for the turn's return"
+        "the bound waited for the turn's length"
     );
 }
 
