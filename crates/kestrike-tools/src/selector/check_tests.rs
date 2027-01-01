@@ -12602,7 +12602,8 @@ fn a_path_into_another_tree_than_its_file_s_own_is_a_problem() {
 
 /// `report/sha256_tests.rs` of `failover` keeps its tests in the library's target. Mounted from `host/mod.rs`
 /// under another name, its cases read as tests of `host`, which `failover_unit` builds, and neither tree's own
-/// rule reads the mount: the rule on modules refuses it.
+/// rule reads that mount: the rule on modules refuses it. The rule of `host` refuses the file alone, since it
+/// then reads no mount of `host`'s one keeper there.
 #[test]
 fn a_keeper_of_failover_that_host_mounts_is_a_problem() {
     let scratch = Top::new();
@@ -12624,7 +12625,12 @@ fn a_keeper_of_failover_that_host_mounts_is_a_problem() {
         &format!("\n#[cfg(test)]\n#[path = \"../{keeper}\"]\nmod again_tests;\n"),
     );
     let entered = "crates/kestrike/src/host/mod.rs holds a #[path] that leads into failover from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory";
-    assert_eq!(found(), [vec![], vec![], vec![entered.to_owned()]]);
+    let unread = unmounted_in(
+        "host",
+        "link_model.rs",
+        "mod.rs holds a #[path] attribute this check cannot resolve, so it reads no mount of the keeper link",
+    );
+    assert_eq!(found(), [vec![unread], vec![], vec![entered.to_owned()]]);
 }
 
 /// The wrapping macro hands its `mod` to the `unit_test!` in scope, and that to a root macro. The first root's

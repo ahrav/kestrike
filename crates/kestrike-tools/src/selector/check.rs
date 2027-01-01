@@ -3435,8 +3435,6 @@ impl TestPrefixes {
 struct Routing {
     problems: Vec<Text>,
     prefixes: TestPrefixes,
-    /// The prefixes of the keepers that the ordinary build compiles, which the library's lists of the inventory hold.
-    ordinary: TestPrefixes,
     /// The tests the workspace job's records cite, through a record's tests or a control, less
     /// each one that a required target of another ordinary crate lists: the candidates of the
     /// routing to the kernel crate's targets. A member is no test that is known to exist or to
@@ -3452,7 +3450,7 @@ impl Routing {
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
-        self.ordinary.library_lacks(module)
+        self.prefixes.library_lacks(module)
     }
 }
 
@@ -4486,11 +4484,12 @@ impl Split {
         }
     }
 
-    /// `loom_alone` is true where `name` stands in this tree and [`Self::built`] gives no target that
-    /// builds it in a lane outside Loom: the Loom build alone compiles the test `name` or, where
-    /// `exact` is false, each test below the module `name`.
+    /// `loom_alone` is true where `name` stands below this tree's module and [`Self::built`] gives no target
+    /// that builds it in a lane outside Loom: the Loom build alone compiles the test `name` or, where
+    /// `exact` is false, each test below the module `name`. It is false for the tree's own module, which
+    /// holds tests of the tree's own target.
     fn loom_alone(&self, name: &Text, exact: bool) -> bool {
-        if !text!(name, "::").starts_with(&self.prefixes().module) {
+        if !name.starts_with(&self.prefixes().module) {
             return false;
         }
         let built = self.built(name, exact);
@@ -4713,7 +4712,6 @@ impl Split {
         let mut routing = Routing {
             problems,
             prefixes: self.prefixes(),
-            ordinary: self.ordinary(),
             cited: cited(loaded),
             declared: text_list(at(
                 &loaded.committed,
