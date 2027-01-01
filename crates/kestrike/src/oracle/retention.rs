@@ -327,7 +327,7 @@ pub(super) fn damaged_before(
 /// restore that a script leaves open, and it could raise a doubt where a move
 /// follows the restore.
 ///
-/// Five limits keep an excuse that a read behind the damage makes false. A
+/// Six limits keep an excuse that a read behind the damage makes false. A
 /// restore of another entry that the same row unit holds retires nothing. A
 /// read that began again behind the damage on a lease that a refused read
 /// returned retires nothing. Where one cut captured the entry on two payload
@@ -342,9 +342,12 @@ pub(super) fn damaged_before(
 /// [notation](super::retention_notation), the miss is open beside a publication that
 /// was answered ahead of the damage and that nothing took away. So it looked ahead
 /// of both and had shown the loss, and the damage excuses it. The definition excuses it
-/// as well.
+/// as well. Nor does the restore that a hit needs place it. In
+/// `A1 0<A T<0 rA ngA (1hA uA rA )1 T<0`, with the whole entry delivered, the end took A
+/// out, so the hit stands behind the second restore and with it behind the damage. The
+/// lookup only overlaps the two, so its delivery retires nothing.
 ///
-/// A sixth limit is a recorder's. One that writes the lookup of a GET where the
+/// A seventh limit is a recorder's. One that writes the lookup of a GET where the
 /// GET ends, as the takeover histories do, dates a read that began ahead of the
 /// damage behind it. That read then retires an excuse that stands, and a right
 /// recovery can fail. A read that began behind the damage, with its lookup ahead of it,
