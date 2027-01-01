@@ -252,6 +252,7 @@ impl Holder {
     /// This process's descriptor on the `fd` directory of a copy that has
     /// exited and been reaped, with what `exited` does between the two.
     fn left(exited: Exited) -> File {
+        crate::exact_child::child_only();
         let process = Copy::fork();
         let path = format!("/proc/{}/fd", process.id());
         let directory = File::open(&path).unwrap();
