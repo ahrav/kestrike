@@ -58,8 +58,9 @@ fn sys_bind_ending(superblock: &str) -> String {
 /// `rw,hidepid=invisible,subset=pid`. Under the first, each entry below
 /// `proc` is the kernel's own: one the option would hide, one it would
 /// show, and the entries below the bind of `/proc/sys` on itself, through
-/// which the binder reads the instance and boot IDs and the kernel's
-/// release. Under the other two, `Host::shown` refuses each of them with an
+/// which the binder reads the boot ID and the kernel's release; the
+/// instance ID it reads from sysfs, the board's asset tag. Under the
+/// other two, `Host::shown` refuses each of them with an
 /// error of a kind other than `NotFound`, and each reader gives no answer:
 /// the mount on top at `proc` is no whole `proc`, and neither is the mount
 /// the bind is attached to. A fixture's files stand under each table, so
@@ -121,7 +122,8 @@ fn an_entry_below_a_proc_whose_record_names_subset_is_refused_where_the_plain_re
         assert_eq!(
             host.shown_instance_and_boot(),
             shown.then(|| (INSTANCE.to_owned(), BOOT.to_owned())),
-            "the instance and boot IDs under the bind, its parent's record ending {superblock}"
+            "the instance ID of sysfs and the boot ID under the bind, its parent's record ending \
+             {superblock}"
         );
         assert_eq!(
             host.kernel_text(&host.proc.join("sys/kernel/osrelease"))
