@@ -2329,7 +2329,7 @@ fn record(name: &str) -> bool {
         || (name.strip_prefix("volume-")).is_some_and(|id| VolumeId::new(id).is_some())
 }
 
-/// `listed` returns the names of the store's entries. It holds each entry to a record's name and to a regular file of `owner` at mode 0600, and then to no mount point ([`entry_admitted`]): an unlink of a file that is a mount point fails, so a bound record that passed here would stop a removal at its `clear`.
+/// `listed` requires each entry to have a valid record name and to be a regular file owned by `owner` with mode 0600. [`admitted`] rejects mount points because `clear` must unlink every returned name after marker publication and store rename. If [`state::unfollowed`] finds a listed name absent, `listed` returns `soak-store NotFound`.
 fn listed(root: &File, owner: u32, mounted: Mounted<'_>) -> Result<Vec<std::ffi::CString>, Cut> {
     use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
@@ -2349,7 +2349,9 @@ fn listed(root: &File, owner: u32, mounted: Mounted<'_>) -> Result<Vec<std::ffi:
         // A record's name is UTF-8, so the lossy form is the name itself.
         let text = name.to_string_lossy();
         let what = format!("soak-store's record {text}");
-        entry_admitted(Path::new(&listing), &text, &what, mounted)?;
+        let entry = state::unfollowed(Path::new(&listing), &text).map_err(failed)?;
+        let entry = entry.ok_or_else(|| failed(std::io::ErrorKind::NotFound.into()))?;
+        admitted(&entry, &what, mounted)?;
         names.push(std::ffi::CString::new(name.as_bytes()).map_err(|_| Cut::new("soak-store"))?);
     }
     Ok(names)
