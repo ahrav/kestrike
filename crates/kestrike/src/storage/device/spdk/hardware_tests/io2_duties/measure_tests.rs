@@ -866,3 +866,29 @@ fn a_later_reading_of_the_serial_that_names_another_refuses_the_run() {
         "one reading of the serial"
     );
 }
+
+/// The run writes its tenure's host-local record at one name in the state directory, `authority`, which the cell's
+/// input check does not reserve. An input at that name, or below it, is refused by its variable ahead of the bind, by
+/// its spelling and through a second name of the directory. An entry that admits it has the tape's tool read a
+/// workload that the record then replaces ahead of the judge.
+#[test]
+fn an_input_at_the_name_of_the_run_s_host_local_record_is_refused() {
+    let scratch = Dir::new();
+    let whole = admissible(scratch.path());
+    let state = PathBuf::from(&whole["KESTRIKE_CELL_STATE"]);
+    std::fs::create_dir_all(&state).unwrap();
+    let record = state.join("authority");
+    std::fs::copy(&whole["KESTRIKE_CELL_WORKLOAD"], &record).unwrap();
+    let alias = scratch.path().join("alias");
+    std::os::unix::fs::symlink(&state, &alias).unwrap();
+    for path in [record, alias.join("authority")] {
+        let path = path.to_str().unwrap();
+        let mut changed = whole.clone();
+        changed.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.to_owned());
+        let refused = refusal(&|name| changed.get(name).cloned().map(OsString::from));
+        let refused = refused.unwrap_or_default();
+        let named = format!("KESTRIKE_CELL_WORKLOAD: {path}: ");
+        assert!(refused.starts_with(&named), "{path}: {refused}");
+        assert!(refused.contains("host-local record"), "{refused}");
+    }
+}

@@ -53,7 +53,7 @@ use super::super::io2::measure::{
 use super::super::io2::relay::clipped;
 use super::super::io2::stand::{Volume, tenured};
 use super::super::io2::tenure::identity as numbers;
-use super::bound::{Asked, spanned};
+use super::bound::{Asked, LOCAL_RECORD, spanned};
 use super::hit::Left;
 use super::host_form;
 use super::record::{Built, record};
@@ -222,6 +222,7 @@ impl Entry {
         }
         let checked = checked?;
         class_admitted(&checked.inputs.class)?;
+        reserved(&checked.inputs)?;
         let workload = reread(&checked.inputs, &checked.workload, first.as_deref())?;
         if let Some(targets) = &checked.inputs.targets {
             let unread =
@@ -237,6 +238,42 @@ impl Entry {
             workload,
         })
     }
+}
+
+/// Holds the inputs of a run off the one name in the state directory that the module writes beside the cell's own: the
+/// tenure's host-local record. The cell's input check reserves the names that the cell keeps there. An input at this
+/// name, or below it, would be read by the input check and by the tape's tool and then replaced by the record ahead of
+/// the judge. The check compares the path as it is spelled and as the file system resolves it. A hard link and a second
+/// mount of the directory reach the name by a path that neither spelling shows.
+///
+/// # Errors
+///
+/// The refusal by the input's variable.
+pub(super) fn reserved(inputs: &Inputs) -> Result<(), String> {
+    let own = inputs.state.join(LOCAL_RECORD);
+    let real = std::fs::canonicalize(&inputs.state).map(|state| state.join(LOCAL_RECORD));
+    let given = [
+        ("WC_MANIFEST", Some(&inputs.wc_manifest)),
+        ("WORKLOAD", Some(&inputs.workload)),
+        ("TOOLS", Some(&inputs.tools)),
+        ("TOP", Some(&inputs.top)),
+        ("TARGETS", inputs.targets.as_ref()),
+    ];
+    for (name, path) in given {
+        let Some(path) = path else { continue };
+        let resolved = std::fs::canonicalize(path);
+        let aliased = match (&real, &resolved) {
+            (Ok(real), Ok(resolved)) => resolved.starts_with(real),
+            _ => false,
+        };
+        if path.starts_with(&own) || aliased {
+            return Err(format!(
+                "KESTRIKE_CELL_{name}: {}: a path at or below the name of the host-local record that the run writes in the state directory",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The probe of the run's device under the owner lock, held to `serial`, the one that the run's caller named: the cell's

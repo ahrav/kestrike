@@ -48,7 +48,7 @@ use crate::storage::warm_cycle::Rig;
 pub(super) const PACED_UNIT_NS: u64 = 100_000;
 
 /// The name of the host-local record in a state directory. The binder keeps its constant private.
-const LOCAL_RECORD: &str = "authority";
+pub(super) const LOCAL_RECORD: &str = "authority";
 /// The attachment that the host-local record binds. The cell's binder records none, and the tenure compares the record's
 /// with this one alone.
 const ATTACHMENT: &str = "duties-measure";
