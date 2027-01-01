@@ -13,10 +13,12 @@ shard's standby binds (`standby_awaited`).
   (`crates/kestrike/src/failover/reconcile.rs`) decides by the named
   shard's record as `Reconciler::entry_exits` read it in the same call,
   and refuses `Stale` with no write. It adds no read of the store and
-  drops one: with the named shard's record in hand it does not read the
-  asking shard's stored record again, so the `Conflict` or `SingleReach`
-  of that read is not given on such a volume. The census read of the
-  exit's check, the two settled listings and the last listing stand.
+  drops one: where the named shard's record names the volume active, it
+  does not read the asking shard's stored record again, so the
+  `Conflict` or `SingleReach` of that read is not given there. Where the
+  named shard's record names another volume active, that read stands as
+  before. The census read of the exit's check, the two settled listings
+  and the last listing stand on both.
 - The loop's release step (`ZoneLoop::release` in
   `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides by the
   survey's read of that record and waits `Unlisted` ahead of the call.
@@ -62,8 +64,12 @@ on this road:
 
 Limits: on such a volume a lost standby of the named shard, whose live
 entry binds an instance that no listing shows, holds the asking shard's
-gone mark for as long as the named shard's own release does not write
-it. The loop's step reads the named shard's record from the survey and
+gone mark at least until the named shard's own release writes it. The
+hold ends as well where that standby's entry is no longer live, where a
+listing shows its instance again, where the named shard's record names
+another standby or another volume active, and where the named owner
+holds a live attach on the volume (`standby_awaited`, `fence_waits`).
+The loop's step reads the named shard's record from the survey and
 the reconciler from the store; where the two differ, the reconciler's
 refusal reads `Wait(Moved)` and takes one of the tick's writes.
 
