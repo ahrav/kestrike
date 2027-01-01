@@ -5279,7 +5279,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         [7_300, 3_300, 4_800, 5_818]
     );
     page.states(
-        "The plan reckons that one owner's thread seals up to 7,300 blocks a second, from the run below. The \
+        "The plan takes 7,300 blocks a second as the most that one owner's thread seals. The \
          start's line holds a region to that estimate, or to the journal's rate of the volume where that is less: 3,300 on `ebs` with no rate stated, 4,800 on `nvme` and \
          5,818 on `hdd`. So 262,147 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and \
          65,539 blocks up to 3,676,157.",
@@ -5301,8 +5301,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states("On `nvme` 262,147 blocks carry its 4,800 up to 5,749,423 keys.");
     page.states(
-        "On an `io2` volume of 256,000 operations a second one owner carried its thread's 7,300 blocks a second with \
-         PUTs of 1,000 bytes over 4,000,000 objects. Over 12,000,000 objects and 65,539 blocks it did not",
+        "A region of 65,539 blocks bears the thread's rate over few objects, up to the 3,676,157 above. Over many, as \
+         the 12,000,000 of the table, an owner that seals at that rate starts one pass almost directly behind another",
     );
     page.states(
         "In simulation owners of 12,000,000 objects were offered nine tenths of 7,300 blocks a second for ten minutes. \

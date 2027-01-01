@@ -2681,8 +2681,8 @@ operations and 4,194,304,000 bytes a second the plan counts:
 | 14,500,000 | 1,850 | 7,402 |
 | 15,000,000 | 1,789 | 7,156 |
 
-The plan reckons that one owner's thread seals up to 7,300 blocks a second, from
-the run below. The start's line holds a region
+The plan takes 7,300 blocks a second as the most that one owner's thread seals.
+The start's line holds a region
 to that estimate, or to the journal's rate of the volume where that is less: 3,300
 on `ebs` with no rate stated, 4,800 on `nvme` and 5,818 on `hdd`. So 262,147
 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
@@ -2697,10 +2697,9 @@ holds 65,539 blocks carries more only as a new volume. No region is longer than
 262,147 blocks: past its count, divide the keys of an `ebs` or `hdd` owner between two
 owners, or keep its PUTs under the count.
 
-On an `io2` volume of 256,000 operations a second one owner carried its thread's
-7,300 blocks a second with PUTs of 1,000 bytes over 4,000,000 objects. Over
-12,000,000 objects and 65,539 blocks it did not: its passes followed one another
-almost without a pause, and PUTs waited for room.
+A region of 65,539 blocks bears the thread's rate over few objects, up to the
+3,676,157 above. Over many, as the 12,000,000 of the table, an owner that seals at
+that rate starts one pass almost directly behind another, and PUTs wait for room.
 
 <!-- figures: input -->
 In simulation owners of 12,000,000 objects were offered nine tenths of 7,300 blocks
