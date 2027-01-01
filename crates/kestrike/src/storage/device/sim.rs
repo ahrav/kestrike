@@ -3286,7 +3286,7 @@ impl SimControl {
             .unwrap_or_else(|refusal| self.panic(refusal));
     }
 
-    /// Ends pending `token` with the error `status`, as a controller does that refuses or aborts the command ahead of its media step: the command completes with `status` in its own turn and moves no byte, at its execution or at a power cut. A [`Fault::Status`] alone leaves a waiting write to the cut, which can land it.
+    /// Ends pending `token` with the error `status`, as a controller does that refuses or aborts the command ahead of its media step: the command completes with `status` in its own turn and moves no byte, at its execution or at a power cut. On a device that [`set_read_only`](Self::set_read_only) made read-only, a write completes with the device's failure status in the place of `status`. A [`Fault::Status`] alone leaves a waiting write to the cut, which can land it.
     ///
     /// # Errors
     ///
