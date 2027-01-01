@@ -11,7 +11,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant as Reading};
@@ -908,7 +907,9 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     ]
     .map(|record| record.body().unwrap());
     let forgotten = short_body(&entry(foreign, 236, 1), Cause::Evict, suffix.session, None);
-    let bodies = [&bodies[..], &[forgotten]].concat();
+    // The excluded insert stands last: no other record can be why it is in no list of refills.
+    let (ahead, excluded) = bodies.split_at(13);
+    let bodies = [ahead, &[forgotten], excluded].concat();
     cell.journaled(first, &bodies);
     let damage = cell.struck(CheckpointUnit).unwrap().damage.unwrap();
     assert_eq!(damage.takes, taken);
@@ -2415,6 +2416,7 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
         let mut damage = unit.record.damage.clone().unwrap();
         let taken = fills.iter().filter(|(key, _)| Some(**key) != keeps);
         damage.takes = taken.map(|(&key, &version)| (key, version)).collect();
+        damage.refilled = Vec::new();
         (record.word, record.units, record.changed) = (Word::CheckpointUnit, 3, 4);
         record.damage = Some(damage);
         std::fs::write(place("damage"), line(&record)).unwrap();
@@ -2839,36 +2841,34 @@ fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     let place = |name: &str| dir.join(name);
     renewed(&place(crate::soak::STORE_DIR));
     refused(&mut cell, "all but the ledger");
-    let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
-    let marked = std::fs::read_to_string(place("cell-lifecycle.lock")).unwrap();
+    let reaches = |cell: &mut Cell<'_>, what: &str| {
+        let entered = std::cell::Cell::new(false);
+        let device = |_: &Stepping<'_>, _: &mut Sim<'_>| {
+            entered.set(true);
+            Err(Unstruck::Failed("the device".to_owned()))
+        };
+        let (exit, _) = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
+        assert_eq!((exit, entered.get()), (1, true), "{what}");
+    };
     renewed(&place(LEDGER));
-    let reached = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
-    assert_eq!(
-        reached.0, 1,
-        "control: behind a wipe that took the ledger and the store the step reaches the device"
-    );
-    let store = std::fs::metadata(place(crate::soak::STORE_DIR)).unwrap();
-    let born = store
-        .created()
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH);
-    let (inode, born) = (store.ino(), born.unwrap().as_nanos());
-    let own = format!("struck {} {inode} {born}\n", crate::soak::STORE_DIR);
-    let ledger = marked.lines().next().unwrap();
-    std::fs::write(place("cell-lifecycle.lock"), format!("{ledger}\n{own}")).unwrap();
-    refused(&mut cell, "all but the store");
-
+    reaches(&mut cell, "control: the ledger and the store are new");
     for (what, text) in [
         ("no text", vec![0xff; 16]),
         ("longer than a text", vec![b'x'; state::TEXT_LIMIT + 1]),
     ] {
         std::fs::write(place("cell-lifecycle.lock"), &text).unwrap();
-        let reached = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
-        assert_eq!(reached.0, 1, "over a lock file that is {what}");
+        reaches(&mut cell, &format!("a lock file that is {what}"));
     }
+
     cell.damaged(word);
-    let marked = std::fs::read_to_string(place("cell-lifecycle.lock")).unwrap();
-    assert!(marked.contains(&own), "the step's own marks: {marked}");
+    for kind in ["struck", "damage"] {
+        std::fs::remove_file(place(&record_name(kind, 3))).unwrap();
+    }
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    renewed(&place(LEDGER));
+    refused(&mut cell, "all but the store, which the step marked");
+    renewed(&place(crate::soak::STORE_DIR));
+    reaches(&mut cell, "control: both are new again");
 }
 
 /// A client that is asked ahead of its start's open record runs behind that record. The record comes here only once the
@@ -2951,7 +2951,7 @@ fn a_step_whose_decode_behind_its_write_disagrees_leaves_no_record() {
 /// Rejects a step that binds by the cell's binder alone.
 #[test]
 fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let cycle = Cycle::new();
     let place = |name: &str| cycle.dir().with_extension(name);
     let (state, wc, root) = (place("binding"), place("wc"), place("host"));
