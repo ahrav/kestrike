@@ -13,9 +13,12 @@ lost. The poll reports `blocked` and no failure. Each frame from the
 refused call's first on stays due: a GET, an ACK and a CANCEL are put back,
 the fragment of a PUT DATA frame is due again, and a PUT control frame that
 the call carried is handed and due again, each as behind `Ok(0)`. The next
-poll that sends offers those frames again, each under a new send sequence,
-and offers no frame of the prefix that the transport took. The client's
-deadline names that poll one retry interval out at the latest.
+poll that sends offers those frames again, each under a new send sequence.
+Of the prefix that the transport took it offers no frame but the BEGIN of
+an upload whose PREPARE stood behind that prefix: until an AUTHORITY or a
+READY answers that upload, its BEGIN goes again ahead of its PREPARE, since
+the last datagram of a prefix can be one that the device did not send. The
+client's deadline names that poll one retry interval out at the latest.
 
 A call that the transport fails, by `DatagramError::Failed` or
 `DatagramError::Closed`, reads as before: it loses its leading datagram,
