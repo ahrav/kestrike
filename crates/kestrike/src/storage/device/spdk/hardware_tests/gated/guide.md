@@ -3754,10 +3754,11 @@ the device can hold a damage that no record shows. A step that failed behind its
 the cycle with no result: wipe it to its end and begin again.
 
 A wipe takes the entries of the state directory in no known order, so one that did not end can take the attempt and
-leave all that a step asks for. The step therefore marks the cycle ahead of its write a second time, by one line in
-`cell-lifecycle.lock`, a file that a wipe keeps: `struck` and the SHA-256 of `cell-start.1`. It refuses a cycle that
-its mark names, a history that lacks a start below the last, and a store that counts more tenures than the history has
-starts. A mark of an earlier cycle of the directory names another first start and binds none.
+leave all that a step asks for. Ahead of its write the step therefore also marks the cycle's ledger and its store, one
+line each in `cell-lifecycle.lock`, a file that a wipe keeps: `struck`, the entry's name, its inode and its birth in
+nanoseconds since the epoch. A step needs both entries, and while one stands no start and no fill makes it anew. A
+step that finds the ledger or the store of a mark refuses: the strike stays spent until a wipe that ended whole took
+both, whatever a wipe that was cut took and whatever starts came behind it. The mark then binds no later cycle.
 
 **The showing.** Behind its write the step reads the slot and the suffixes once more, and the root pair no second
 time. It ends with a record only where the target reads the damaged bytes, the cache's decode of that one read fails
@@ -3773,9 +3774,9 @@ It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}
 last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a held
 owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a cycle
 with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of the
-gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one that a
-wipe left in part; for a store that names another volume active than the cycle's device; and for a store or a state
-directory that it cannot take. It exits 1 with no record where the units do not list, where the attempt does not
+gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one whose
+ledger or store a step marked; for a store that names another volume active than the cycle's device; and for a store or
+a state directory that it cannot take. It exits 1 with no record where the units do not list, where the attempt does not
 stand and where a step on the device failed. It exits 1 as well where the record or the line cannot be written.
 
 "Nothing written" speaks of the device and of the step's two records. The host can hold other traces of a refused

@@ -11,6 +11,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant as Reading};
 
@@ -2458,11 +2460,33 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     );
 }
 
-/// Gives the first start of `cycle` the record of another launch, as a start behind a whole wipe leaves one.
+/// Gives the first start of `cycle` the record of another launch, and the ledger and the store a file and a directory of
+/// their own, as the start and the fill behind a whole wipe leave them.
 fn relaunched(cycle: &Cycle) {
     let place = cycle.dir().join(record_name("start", 1));
     let text = std::fs::read_to_string(&place).unwrap();
     std::fs::write(place, launching(&text).unwrap()).unwrap();
+    for name in [LEDGER, crate::soak::STORE_DIR] {
+        renewed(&cycle.dir().join(name));
+    }
+}
+
+/// Puts another file or directory with the same content at `place`.
+fn renewed(place: &Path) {
+    let aside = place.with_extension("renewed");
+    if place.is_dir() {
+        std::fs::create_dir(&aside).unwrap();
+        for entry in std::fs::read_dir(place).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), aside.join(entry.file_name())).unwrap();
+        }
+        let mode = std::fs::metadata(place).unwrap().permissions();
+        std::fs::set_permissions(&aside, mode).unwrap();
+        std::fs::remove_dir(place).unwrap();
+    } else {
+        std::fs::copy(place, &aside).unwrap();
+    }
+    std::fs::rename(aside, place).unwrap();
 }
 
 /// The start record `text` as another launch writes it: of a later reading of the clock.
@@ -2475,11 +2499,13 @@ fn launching(text: &str) -> Option<String> {
 
 /// A step that failed behind its write leaves the cycle to no later step also where a wipe did not end: it takes the
 /// entries of the state directory in no known order, so it can take the attempt and leave the accepted start, the
-/// store, the pattern and the ledger. Restarts and refills can then leave another eligible target on the device. The
-/// file of the lifecycle lock keeps the cycle's mark through a wipe, a history that lacks its first start is no cycle's,
-/// and neither is a store that counts more tenures than the history. A mark of another cycle binds none.
+/// store, the pattern and the ledger. Restarts and refills can then leave another eligible target on the device. Starts
+/// behind such a wipe draw the ordinals anew, and one that fails ahead of its tenure draws one as well, so the history
+/// can hold as many starts as the store counts tenures. The file of the lifecycle lock keeps the marks of the ledger and
+/// the store through a wipe, and either of the two bars the step. Behind a wipe that took both, they bind none.
 ///
-/// Rejects a step whose one fence is the attempt.
+/// Rejects a step whose one fence is the attempt, one that knows the struck cycle by the record of its first start, and
+/// one that counts the starts of the history against the tenures of the store.
 #[test]
 fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     let arena = Left::Suffix.arena();
@@ -2512,23 +2538,33 @@ fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     std::fs::remove_file(&first).unwrap();
     refused(&mut cell, "the attempt and the first start");
 
-    std::fs::write(&first, text).unwrap();
-    for kind in ["start", "open"] {
-        std::fs::remove_file(&names(kind)[1]).unwrap();
-    }
-    relaunched(&cell.cycle);
-    let word = Word::JournalCertified;
-    let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
-    let reached = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
-    assert_eq!(
-        reached.0, 1,
-        "control: over a mark of an earlier cycle the step reaches the device"
-    );
+    std::fs::write(&first, launching(&text).unwrap()).unwrap();
     cell.restated(|record| record.attempts = 2);
     refused(
         &mut cell,
-        "the attempt and every start, and a new first start over the store",
+        "the attempt and every start, with as many starts behind it as the store counts tenures",
     );
+    let place = |name: &str| dir.join(name);
+    renewed(&place(crate::soak::STORE_DIR));
+    refused(&mut cell, "all but the ledger");
+    let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
+    let marked = std::fs::read_to_string(place("cell-lifecycle.lock")).unwrap();
+    renewed(&place(LEDGER));
+    let reached = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
+    assert_eq!(
+        reached.0, 1,
+        "control: behind a wipe that took the ledger and the store the step reaches the device"
+    );
+    let store = std::fs::metadata(place(crate::soak::STORE_DIR)).unwrap();
+    let born = store
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH);
+    let (inode, born) = (store.ino(), born.unwrap().as_nanos());
+    let own = format!("struck {} {inode} {born}\n", crate::soak::STORE_DIR);
+    let ledger = marked.lines().next().unwrap();
+    std::fs::write(place("cell-lifecycle.lock"), format!("{ledger}\n{own}")).unwrap();
+    refused(&mut cell, "all but the store");
 }
 
 /// The step's bind takes the admission of a gated start's bind ahead of the binder: beside another holder of it, such as
@@ -2538,7 +2574,7 @@ fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
 /// Rejects a step that binds by the cell's binder alone.
 #[test]
 fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let cycle = Cycle::new();
     let place = |name: &str| cycle.dir().with_extension(name);
     let (state, wc, root) = (place("binding"), place("wc"), place("host"));

@@ -20,8 +20,8 @@
 //! - ONE-DAMAGE: an attempt of the step, `cell-struck.<ordinal>`, stands on disk ahead of its one write and stays
 //!   there. No later step runs in a cycle that holds one, so a device that a step wrote and did not show gives the
 //!   cycle no record. A wipe takes the directory's entries in no order that its reader knows, so one that was cut can
-//!   take the attempt and leave all that a step asks for: the cycle's mark, in the file of the lifecycle lock that no
-//!   wipe takes, stands ahead of the write too.
+//!   take the attempt and leave all that a step asks for. So the step also marks the cycle's ledger and store ahead of
+//!   its write, in the file of the lifecycle lock that no wipe takes, and no later step runs over either of the two.
 //! - NO-VERDICT-UNSHOWN: `check` judges a cycle only by a whole record of the step that names the run, the cycle,
 //!   the start that followed the step and the variable's word.
 //! - READS-ALONE: behind a warm open no request but a read reaches the owner ahead of the verdict.
@@ -32,6 +32,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::ops::{Range, RangeInclusive};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -49,7 +50,7 @@ use super::super::cell::exercise::{
     record_name, started, stoppable,
 };
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::{Book, Ledger};
+use super::super::cell::ledger::{Book, LEDGER, Ledger};
 use super::super::cell::measure::{
     MARK_PAUSE, Stopped, Tenures, Untenured, bind_by, carried, clock_us, concluded, device_started,
     fitted, held_to, kernel_read, mark_written, reused_under, tagged, tenures_by, unrecorded_read,
@@ -1198,7 +1199,7 @@ fn accepted(dir: &Path, base: &Base, ordinal: u64) -> Result<Opening, String> {
 }
 
 /// The ordinal of the start that follows the step, in a cycle whose last start opened as the cache's owner and in which
-/// no step went ahead of a write (ONE-DAMAGE), with the cycle's [`mark`].
+/// no step went ahead of a write (ONE-DAMAGE), with the cycle's [`marks`].
 ///
 /// # Errors
 ///
@@ -1225,35 +1226,43 @@ fn following(exercise: &Exercise) -> Result<(u64, String), String> {
             ));
         }
     }
-    let mark = mark(dir, last)?;
+    let marks = marks(dir)?;
     let held = state::read(dir, commands::LIFECYCLE);
     let held = held.map_err(|error| format!("{}: {:?}", commands::LIFECYCLE, error.kind()))?;
-    if held.as_ref() == Some(&mark) {
+    let held = held.unwrap_or_default();
+    if let Some(own) = marks
+        .lines()
+        .find(|own| held.lines().any(|line| line == *own))
+    {
         return Err(format!(
-            "{} marks this cycle: a step went ahead of its write, and a wipe that did not end took its attempt",
+            "{} holds the line {own:?}: a step of this cycle went ahead of its write, and no wipe ended whole since",
             commands::LIFECYCLE
         ));
     }
-    Ok((next, mark))
+    Ok((next, marks))
 }
 
-/// The step's mark of the cycle whose last start is `last`: the text that it leaves in the file of the lifecycle lock
-/// ahead of its write. It states the SHA-256 of the first start's record, which no start behind a whole wipe leaves
-/// again, so a mark of an earlier cycle of the directory binds none.
+/// The step's marks of the cycle: the text that it leaves in the file of the lifecycle lock ahead of its write, one line
+/// for the ledger and one for the store. A line states the entry's inode and birth, so it is of that very entry. A step
+/// needs both, no start and no fill makes either anew while it stands, and a wipe that ended whole took both. So a cycle
+/// that holds either is the struck one, whatever a wipe that was cut took and whatever starts came behind it.
 ///
 /// # Errors
 ///
-/// The reason, for a history that lacks a start below `last`: a wipe that did not end can leave one, and the first
-/// start's record then tells nothing.
-fn mark(dir: &Path, last: u64) -> Result<String, String> {
-    let starts = ordinals(dir, "start");
-    let starts = starts.map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let first = launched(dir, 1).filter(|_| starts.len() as u64 == last);
-    first
-        .map(|first| format!("struck {first}\n"))
-        .ok_or_else(|| {
-            format!("the history lacks a start below {last}: wipe the directory to its end")
-        })
+/// The entry that is absent or that states no birth.
+fn marks(dir: &Path) -> Result<String, String> {
+    let mark = |name: &str| {
+        let entry = std::fs::symlink_metadata(dir.join(name));
+        let born = entry.and_then(|entry| Ok((entry.ino(), entry.created()?)));
+        let (inode, born) = born.map_err(|error| format!("{name}: {:?}", error.kind()))?;
+        let born = born.duration_since(std::time::UNIX_EPOCH);
+        let born = born.map_err(|_| format!("{name} states a birth ahead of the epoch"))?;
+        Ok(format!("struck {name} {inode} {}\n", born.as_nanos()))
+    };
+    [LEDGER, crate::soak::STORE_DIR]
+        .into_iter()
+        .map(mark)
+        .collect()
 }
 
 /// The rows of the cycle's ledger, which hold every act of `pattern`: a start behind the step that serves the whole
@@ -1319,7 +1328,7 @@ fn subject(exercise: &Exercise, shard: &ShardRecord) -> Result<String, String> {
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with no write to the device and no record for a state directory
 /// that the cell's rule refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that
 /// another holds, an active unit of the cycle, a cycle with no accepted open ahead of the step, with a step's attempt
-/// or record in place or with the mark of one, a history that lacks a start, a ledger that lacks an act of the pattern, a
+/// or record in place or over a ledger or a store that a step marked, a ledger that lacks an act of the pattern, a
 /// store that it cannot read or that names another volume active than the cycle's, and a device with no target.
 /// It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and where the
 /// record or the line cannot be written.
@@ -1363,23 +1372,15 @@ pub(super) fn stepped<U: Units>(
         Ok(live) => return usage(&format!("the unit {} is still active", named(&live))),
         Err(why) => return failed(&why),
     }
-    let ahead = following(&exercise).and_then(|(ordinal, mark)| {
+    let ahead = following(&exercise).and_then(|(ordinal, marks)| {
         let lines = acknowledged(&exercise, &pattern)?;
         let started = launched(dir, ordinal - 1).ok_or("the last start's record does not read")?;
         let lock = OwnerLock::acquire(dir).map_err(|error| unlocked(error.kind()))?;
         let stored = stored(dir, &lock)?;
         let serial = subject(&exercise, &stored.shard)?;
-        // A start takes one attempt of the shard record, so more of them are of starts that this history lacks.
-        let attempts = stored.shard.attempts;
-        if u64::from(attempts) >= ordinal {
-            return Err(format!(
-                "the store counts {attempts} tenures, and the history ends at start {}: wipe the directory to its end",
-                ordinal - 1
-            ));
-        }
-        Ok(((ordinal, mark), (lines, started), (stored, serial), lock))
+        Ok(((ordinal, marks), (lines, started), (stored, serial), lock))
     });
-    let ((ordinal, mark), (lines, started), (stored, serial), lock) = match ahead {
+    let ((ordinal, marks), (lines, started), (stored, serial), lock) = match ahead {
         Ok(ahead) => ahead,
         Err(why) => return usage(&why),
     };
@@ -1403,7 +1404,7 @@ pub(super) fn stepped<U: Units>(
             };
             state::lodged_first(dir, &name, line(&attempt).as_bytes())
                 .map_err(|error| format!("{name}: {:?}", error.kind()))?;
-            state::publish(dir, commands::LIFECYCLE, mark.as_bytes())
+            state::publish(dir, commands::LIFECYCLE, marks.as_bytes())
                 .map_err(|error| format!("{}: {:?}", commands::LIFECYCLE, error.kind()))
         },
     };
