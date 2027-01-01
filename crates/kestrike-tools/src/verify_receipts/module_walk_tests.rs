@@ -308,6 +308,51 @@ mod nested;
     );
 }
 
+/// A `path` whose value is no plain string literal redirects its module to no file that the walk can
+/// name, and the compiler refuses it where it applies. A walk that took it for no redirect would
+/// claim the tests of the default file. An attribute macro under a path that opens with `path` is no
+/// such attribute and leaves the default file.
+#[test]
+fn a_path_that_takes_no_plain_string_literal_is_a_fault_beside_the_default_file() {
+    let root = r#"
+#[path = "a\\b.rs"x]
+mod suffixed;
+#[cfg_attr(unix, path = "a\\b.rs"x)]
+mod gated;
+#[cfg_attr(unix, cfg_attr(unix, path = concat!("other", ".rs")))]
+mod called;
+#[path]
+mod bare;
+#[path::marker]
+mod marked;
+"#;
+    let files = [
+        "suffixed.rs",
+        "gated.rs",
+        "called.rs",
+        "bare.rs",
+        "marked.rs",
+        "other.rs",
+    ];
+    let refused = |item: &str| {
+        format!(
+            "a `path` of `mod {item}` takes no plain string literal, and the walk reads no other value"
+        )
+    };
+    ends(
+        "walk-path-form",
+        root,
+        &files,
+        &[
+            (&["suffixed"], Err(&refused("suffixed"))),
+            (&["gated"], Err(&refused("gated"))),
+            (&["called"], Err(&refused("called"))),
+            (&["bare"], Err(&refused("bare"))),
+            (&["marked"], Ok(&["marked.rs"])),
+        ],
+    );
+}
+
 /// The values that the compiler reads as they are written stay read: a cooked one with no
 /// backslash, and a raw one, in which a backslash is a character of the name. A refusal of every
 /// value with a backslash, or of every cooked value, fails here.

@@ -16,6 +16,12 @@ tokens. A configuration key named `path` in a predicate, and a `path` among
 the data of another attribute, redirect no module, so they give neither a
 fault nor a file, where the walk took each such text for a value.
 
+A `path` attribute whose value is no plain string literal, as one with a
+suffix, ends the walk at its item with a fault of the same class that names
+the file and the item, also where the value holds a backslash. The compiler
+builds no file by it, and a walk that passed over it would claim the tests
+of the default file.
+
 This adds to the entry of 2026-12-06 in [Decisions](../DECISIONS.md) that
 opens "The module walk of `scripts/verify-receipts.py` yields one result for
 each way", which states the places of a `mod` item. It turns two sentences

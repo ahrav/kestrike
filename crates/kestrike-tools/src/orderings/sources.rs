@@ -810,7 +810,21 @@ fn path_value(source: &str, entries: &[(usize, &Entry)]) -> Option<(bool, Range<
     }
 }
 
-fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<PathAttribute> {
+/// Whether `entries`, those of an attribute or of an entry of a `cfg_attr` list, are a `path` attribute
+/// whatever its value is: it opens with `path`, and not with a path such as `path::name`.
+fn is_path(source: &str, entries: &[(usize, &Entry)]) -> bool {
+    let named = entries.first().and_then(|(_, name)| ident(source, name)) == Some("path");
+    named && !matches!(entries.get(1), Some((_, next)) if sign(source, next, "::"))
+}
+
+/// The path attributes of the attribute whose bracket group is `group`, in order, and whether it
+/// applies a `path` that [`path_value`] does not read.
+fn held_paths(
+    source: &str,
+    tokens: &Tokens,
+    hash: &Entry,
+    group: usize,
+) -> (Vec<PathAttribute>, bool) {
     let attribute = |direct: bool, (cooked, content): (bool, Range<usize>)| PathAttribute {
         hash: hash.range().start,
         line: hash.line(),
@@ -820,7 +834,7 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
     };
     let held = direct_entries(tokens, Some(group));
     if let Some(value) = path_value(source, &held) {
-        return vec![attribute(true, value)];
+        return (vec![attribute(true, value)], false);
     }
     let mut lists = match held.as_slice() {
         [(_, name), (list, entry)]
@@ -829,9 +843,9 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
         {
             vec![*list]
         }
-        _ => return Vec::new(),
+        _ => return (Vec::new(), is_path(source, &held)),
     };
-    let mut values = Vec::new();
+    let (mut values, mut unread) = (Vec::new(), false);
     while let Some(list) = lists.pop() {
         let held = direct_entries(tokens, Some(list));
         let Some(comma) = held.iter().position(|(_, entry)| sign(source, entry, ",")) else {
@@ -845,30 +859,34 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
                 && bracket(entry) == Some(Bracket::Parenthesis)
             {
                 lists.push(*nested);
+            } else {
+                unread |= is_path(source, chunk);
             }
         }
     }
     values.sort_by_key(|(_, content)| content.start);
-    values
-        .into_iter()
-        .map(|value| attribute(false, value))
-        .collect()
+    let values = values.into_iter().map(|value| attribute(false, value));
+    (values.collect(), unread)
 }
 
-/// `installed_paths` returns the path attributes that `attribute` gives its item, in order.
-/// `attribute` is the text of one attribute from its `#` to its `]`, with no comment ahead of the
-/// `#`. A `path` in the predicate of a `cfg_attr`, or in the arguments of another attribute, is
-/// none.
+/// `installed_paths` returns the path attributes that `attribute` gives its item, in order, or
+/// `None` where it applies a `path` with a value of another form than one plain string literal: a
+/// literal with a suffix, no value or a macro's call. `attribute` is the text of one attribute from
+/// its `#` to its `]`, with no comment ahead of the `#`. A `path` in the predicate of a `cfg_attr`,
+/// or in the arguments of another attribute, is none.
 ///
 /// # Errors
 ///
 /// `installed_paths` returns the refusal of [`rust_tokens::read`] on `attribute`.
-pub(crate) fn installed_paths(attribute: &str) -> Result<Vec<PathAttribute>, rust_tokens::Refusal> {
+pub(crate) fn installed_paths(
+    attribute: &str,
+) -> Result<Option<Vec<PathAttribute>>, rust_tokens::Refusal> {
     let tokens = rust_tokens::read(attribute)?;
-    Ok(match direct_entries(&tokens, None)[..] {
+    let (paths, unread) = match direct_entries(&tokens, None)[..] {
         [(_, hash), (group, _)] => held_paths(attribute, &tokens, hash, group),
-        _ => Vec::new(),
-    })
+        _ => (Vec::new(), false),
+    };
+    Ok((!unread).then_some(paths))
 }
 
 fn declaration_at(
@@ -923,7 +941,7 @@ fn declaration_at(
     let paths: Vec<PathAttribute> = attributes
         .into_iter()
         .rev()
-        .flat_map(|(hash, group)| held_paths(source, tokens, hash, group))
+        .flat_map(|(hash, group)| held_paths(source, tokens, hash, group).0)
         .collect();
     let held = body.map_or_else(Vec::new, |body| direct_entries(tokens, Some(body)));
     let inner = !paths.iter().any(|path| path.direct)
@@ -1146,7 +1164,7 @@ fn declarations(
             }
             if let Some((inner, index)) = path_attribute(&items, at) {
                 found.attributes += 1;
-                if inner && !held_paths(source, &tokens, items[at].1, index).is_empty() {
+                if inner && !held_paths(source, &tokens, items[at].1, index).0.is_empty() {
                     found.inner.insert(group);
                 }
             }
@@ -2736,7 +2754,7 @@ fn held(text: &str) -> Held {
                 found.declares = true;
                 found.loads.get_or_insert(entry.line());
                 if !judged.contains(&start) {
-                    let targets = held_paths(text, &tokens, entry, at + step);
+                    let (targets, _) = held_paths(text, &tokens, entry, at + step);
                     let read = |path: &PathAttribute| {
                         let target = Path::new(&path.target);
                         path.cooked && named_rs(target) && plain(target).is_ok()

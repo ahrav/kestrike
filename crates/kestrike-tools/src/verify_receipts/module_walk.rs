@@ -538,8 +538,9 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// `path_values` returns the `Unreadable` fault of the first value that is a cooked string with a
 /// backslash, inside `cfg_attr` too. The compiler decodes the escape that the backslash opens and
 /// this walk decodes none, so the value names another file than the one the compiler builds. The
-/// fault names the item's file, the item and the value as written. An attribute whose text gives
-/// no tokens is an `Unreadable` fault that names the file and the item.
+/// fault names the item's file, the item and the value as written. A `path` attribute with a value
+/// of another form, as a string literal with a suffix, is an `Unreadable` fault that names the file
+/// and the item, and so is an attribute whose text gives no tokens.
 fn path_values(read: &Read, item: &Item) -> Result<(Vec<String>, bool), Fault> {
     let lines = item.attributes();
     let named = &read.masked()[item.name()];
@@ -554,6 +555,14 @@ fn path_values(read: &Read, item: &Item) -> Result<(Vec<String>, bool), Fault> {
                 text!(read.source.file, of, named, "`: ", reason),
             )
         })?;
+        let Some(installed) = installed else {
+            let of = ": a `path` of `mod ";
+            let form = "` takes no plain string literal, and the walk reads no other value";
+            return Err(Fault::new(
+                "Unreadable",
+                text!(read.source.file, of, named, form),
+            ));
+        };
         for path in installed {
             if path.cooked && path.target.contains('\\') {
                 return Err(Fault::new(
