@@ -1331,6 +1331,104 @@ fn a_write_in_flight_lands_at_any_request_of_the_next_caller_and_one_generation_
     }
 }
 
+/// Releases the writes in flight and sends the former owner's bump on `held`, the bump first where `ahead`, and
+/// returns whether each act landed. An act that lands commits the version behind the one it names. One that does not
+/// is refused on its condition, the bump with the shard record as it was.
+#[track_caller]
+fn late_acts(
+    store: &Shared,
+    held: &crate::storage::store::Read<ShardRecord>,
+    ahead: bool,
+    case: &str,
+) -> Vec<bool> {
+    let bump = || {
+        let before = stored(store);
+        let sent = client(store).bump_bound(held, binding(b"incarn-7"));
+        let now = stored(store);
+        match sent {
+            Ok(_) => assert_eq!(Some(now.0), held.version().next(), "{case}: a landed bump"),
+            Err(error) => {
+                assert_eq!(error, StoreError::Refused(Refusal::Condition), "{case}");
+                assert_eq!(now, before, "{case}: a refused bump");
+            }
+        }
+        sent.is_ok()
+    };
+    let mut landed = Vec::from_iter(ahead.then(bump));
+    let parked = store.0.borrow().parked().clone();
+    for ((key, write), outcome) in parked.iter().zip(store.release()) {
+        let named = match write {
+            Write::Create(_) => Some(crate::storage::store::Version::FIRST),
+            Write::Exact { expect, .. } => expect.next(),
+        };
+        let lands = outcome != Outcome::NotCommitted(Refusal::Condition);
+        if lands {
+            assert_eq!(
+                Some(outcome),
+                named.map(Outcome::Committed),
+                "{case}: a late write of {key:?} lands on the version it names"
+            );
+        }
+        landed.push(lands);
+    }
+    landed.extend((!ahead).then(bump));
+    assert_eq!(landed.len(), 3, "{case}: two writes and a bump");
+    landed
+}
+
+/// Two callers stop one behind the other, each with its last write in flight, and the former owner's bump on the
+/// record it read ahead of both is late as well. The three acts go out together at each request of a third caller
+/// that moves the shard, and behind its end where it has no request left. One generation follows each run, and no
+/// late act lands on a record that moved since the version it names.
+#[test]
+fn two_writes_in_flight_and_a_late_bump_land_at_any_request_of_a_third_caller_and_one_generation_follows()
+ {
+    let (mut refusals, mut landings) = (0, 0);
+    for (story, first) in STORIES
+        .into_iter()
+        .flat_map(|story| (0..rows(story).len()).map(move |at| (story, at)))
+    {
+        'second: for second in 0.. {
+            for ahead in [true, false] {
+                for at in 0.. {
+                    let case = format!(
+                        "{story:?}, writes {first} and {second} in flight, bump first {ahead}, at request {at}"
+                    );
+                    let told = told(story, Reach::Instance);
+                    let held = client(&told.store).read(Key::Shard(shard())).unwrap();
+                    let stop = |at| cut_at(&told, Some((at, Cut::Parked)));
+                    assert!(stop(first).0.is_err(), "{case}");
+                    let (stopped, written) = stop(second);
+                    if stopped.is_ok() {
+                        assert_eq!(written.len(), second, "{case}: each write was a stop");
+                        break 'second;
+                    }
+                    let (store, read, name) = (told.store.clone(), held.clone(), case.clone());
+                    let sent = Rc::new(RefCell::new(None));
+                    let seen = Rc::clone(&sent);
+                    let evidence = told.evidence();
+                    let (_, ran) = paused(&told, evidence.as_ref(), at, move || {
+                        seen.replace(Some(late_acts(&store, &read, ahead, &name)));
+                    });
+                    let landed = sent.take();
+                    let landed =
+                        landed.unwrap_or_else(|| late_acts(&told.store, &held, ahead, &case));
+                    let late = landed.contains(&true);
+                    assert!(ran || !late, "{case}: behind the third caller's end");
+                    refusals += u32::from(landed.contains(&false));
+                    landings += u32::from(late);
+                    finish(&told.zone(), told.from);
+                    settled(&told.zone(), told.from + 1, &case);
+                    if !ran {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(refusals > 0 && landings > 0, "{refusals}, {landings}");
+}
+
 struct Ends(Result<VolumeId, CreateError>, Option<LayoutRefusal>, usize);
 
 impl Provider for Ends {
