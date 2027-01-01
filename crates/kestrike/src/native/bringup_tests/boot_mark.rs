@@ -251,13 +251,38 @@ fn a_start_that_ends_with_no_stop_proven_keeps_its_mark() {
     assert!(unwound.is_err(), "the body's panic leaves the call");
     later(&state, process, "a body that unwinds");
 
-    let state = State::new();
-    let mut process = state.process();
-    let (ended, _) = process.served(Some(Stage::Environment), None);
-    let probed = StartError::Environment(EnvError::Init(-libc::ENOMEM));
-    assert_eq!(ended.body, Err(probed));
-    assert_eq!(released(ended.release), [ReleaseStage::ArenaRelease]);
-    later(&state, process, "an initialization that failed");
+    // A timers' failure and another core stand behind a native step that returned 0, so they count as probed as a failed step does, and each keeps the mark.
+    let other = EnvError::Core {
+        expected: CORE,
+        found: CORE + 1,
+    };
+    let refusals = [
+        (
+            None,
+            EnvError::Init(-libc::ENOMEM),
+            "an initialization that failed",
+        ),
+        (
+            Some(Plant::TimersFailed),
+            EnvError::Timers(-libc::ENOMEM),
+            "timers that failed behind the probe",
+        ),
+        (
+            Some(Plant::OtherCore),
+            other,
+            "another core behind the probe",
+        ),
+    ];
+    for (plant, refused, what) in refusals {
+        let state = State::new();
+        let mut process = state.process();
+        let (ended, _) = process.served(Some(Stage::Environment), plant);
+        let probed = StartError::Environment(refused);
+        assert_eq!(ended.body, Err(probed), "{what}");
+        let stages = released(ended.release);
+        assert_eq!(stages, [ReleaseStage::ArenaRelease], "{what}");
+        later(&state, process, what);
+    }
 
     let state = State::new();
     let mut process = state.process();

@@ -1265,3 +1265,53 @@ fn an_initialization_that_failed_ahead_of_the_bus_probed_no_device_and_gives_the
         assert!(refused.probed(), "{refused:?} behind {log:?}");
     }
 }
+
+/// The bus's line for its call of the ENA driver on the second allowed function.
+const ENABLED: &str =
+    "PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0001:06:02.1 (socket 0)\n";
+
+/// NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK, at the two ways
+/// out behind an initialization that returned 0: a timers' failure and
+/// another core. The host gives a device frames, this initialization made
+/// the ring, and the log holds the bus's call of a driver for an allowed
+/// function, so that function writes pages of the library whose frames the
+/// ring's pins hold, and the steps show no stop of it. Each way out runs
+/// the finalizers that [`Finalizer`] states give nothing back that a
+/// function writes, the environment's and ahead of it the timers' where
+/// they were initialized, and no other: the ring's end would end those
+/// pins. The refusal counts as probed, by which its caller keeps the ring
+/// and a claim's holder asks the function's stop.
+///
+/// The case rejects a way out that ends the ring its initialization made,
+/// as a finish does behind a stop that is shown.
+#[test]
+fn a_way_out_behind_the_probe_runs_no_finalizer_that_gives_back_a_page_a_function_writes() {
+    let way_out = |change: fn(&mut Script)| {
+        let mut script = Script::healthy(CORE);
+        (script.posture, script.pin, script.log) = (Some(true), Ok(true), ENABLED);
+        change(&mut script);
+        let ended = Environment::initialize_files(&config(&ALLOWED), None, &mut script, None, None);
+        let refused = ended.map(|_| ()).expect_err("the way out refuses");
+        assert!(refused.probed(), "{refused:?}");
+        assert_eq!(script.pinned, 1, "the ring is this initialization's");
+        let finalizer = |step: &Step| match step {
+            Step::Finalize(finalizer) => Some(*finalizer),
+            _ => None,
+        };
+        let ran: Vec<Finalizer> = script.steps.iter().filter_map(finalizer).collect();
+        (refused, ran)
+    };
+    let library = Finalizer::Environment;
+    assert_eq!(
+        way_out(|s| s.timers = -libc::ENOMEM),
+        (EnvError::Timers(-libc::ENOMEM), vec![library])
+    );
+    let other = EnvError::Core {
+        expected: CORE,
+        found: CORE + 1,
+    };
+    assert_eq!(
+        way_out(|s| s.core = CORE + 1),
+        (other, vec![Finalizer::Timers, library])
+    );
+}
