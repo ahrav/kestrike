@@ -11,21 +11,32 @@ warm-up that reads the directory, the census and the shard's own record, the
 clock of such a host's shard runs, whatever the host's last report says,
 while the last survey that could tell read the store table as this zone's.
 The warm-up here is the plan's hold, `holds.warm_up` of `status.json`. One
-of its causes is a store table that no survey has tied to the zone's
-directory: the table can be another fleet's, and the host listed under the
+of its causes is a store table that every answered survey so far has read as
+another fleet's: the table can then be one, and the host listed under the
 owner's number another host than the owner. Where that cause alone holds the
-warm-up, and behind the warm-up where the last survey that could tell read
-the table as another fleet's, a survey whose read of the owner's report was
-answered still counts for the shard, and one whose read failed or was
-refused counts nothing. An answer that no report stands is an answer: the
-clock then counts for an owner of whom no report was ever seen. A survey on
-which the census, or a record that it asks for a shard, stays unanswered
-cannot tell, and the reading ahead of it stands. Where that was this zone's,
-the clock of another fleet's shard runs until a survey can tell. A survey
-that can tell can also be wrong: where no active volume's record that it
-reads holds a live attach entry that binds an instance, it reads the table
-as this zone's. Where this build decodes none of another fleet's volume
-records, that fleet's shard pages as this zone's would.
+warm-up, and behind the warm-up where no survey of the run could tell yet or
+the last that could read the table as another fleet's, a survey whose read
+of the owner's report was answered still counts for the shard, and one whose
+read failed or was refused counts nothing. An answer that no report stands
+is an answer: the clock then counts for an owner of whom no report was ever
+seen. A survey can tell where the store answers every read of it, those of
+its count of unnamed volumes aside, and, of the shards whose records it read
+whole, a live attach entry of an active volume's record binds an instance:
+the table is this zone's where the directory lists one of those instances in
+the zone, and another fleet's where it lists none. On every other survey the
+last such reading stands, and a run starts with none. That is a survey none
+of whose active volumes' records decodes, one whose shards have no record,
+one whose live attach entries bind no instance, and one with such a read
+unanswered. Two limits follow. On the zone's own table too, where the
+owner's report is unread or refused, the clock of a gone host's shard stands
+still until one survey of the run has read the table as this zone's. And
+where the table is another fleet's and the last such reading ahead of a
+shard's listing was as this zone's, that shard counts and can page as this
+zone's would, where every survey from the listing on keeps it listed, reads
+the census and the shard's own record, finds the host listed under its
+owner's number gone and gets no answer for its active volume. A failed read
+of the census names no owner at all, and a failed read of a shard's own
+record names none for that shard, so no clock of the kind runs on it.
 
 Before this, a last report that the loop refused stopped the clock for as
 long as nobody replaced it. A host whose instance has ended writes no later
