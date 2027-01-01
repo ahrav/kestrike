@@ -310,7 +310,9 @@ pub(super) struct Seated {
     pub(super) watcher: Option<usize>,
 }
 
-const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most";
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most and one whole set for the lane, recovery and checks by four at most";
+/// Hits below a page hand no bytes to the checking threads, so the lanes and the checks of four owners may stand on one set.
+const SET_OWNERS: usize = 4;
 const OWNERS_RULE: &str =
     "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
@@ -352,10 +354,14 @@ impl Seated {
         })
     }
 
+    /// The processors that no other owner may name.
+    fn own(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.turn as usize).chain(self.peers.iter().copied())
+    }
+
+    #[cfg(any(test, kestrike_lab))]
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
-        let turn = std::iter::once(self.turn as usize);
-        let others = self.recovery.iter().chain(&self.peers);
-        turn.chain(others.copied())
+        self.own().chain(self.recovery.iter().copied())
     }
 
     /// The threads of this owner over a drive of `kind`, with the run's word for the watcher where its part names none.
@@ -378,6 +384,9 @@ impl Seated {
 }
 
 impl Several {
+    /// Reads the words of a run of several owners, and `None` where one owner runs.
+    ///
+    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. A state directory of another run of the cell is the caller's to keep apart, and so is a path that reaches one of this run's directories under another name: the writer follows a link in the path's parent.
     fn asked(var: Var<'_>) -> Result<Option<Self>, String> {
         let reader = Reader(var);
         let refused = |name: &str, said: &str, rule: &str| Reader::refused(name, said, rule);
@@ -401,11 +410,15 @@ impl Several {
         let mut held = std::collections::BTreeSet::new();
         let seats = seats.filter(|seats| {
             let watched = seats.iter().filter(|seat| seat.watcher.is_some()).count();
+            let mut sets = std::collections::BTreeMap::<&[usize], usize>::new();
+            for seat in seats {
+                *sets.entry(&seat.recovery).or_default() += 1;
+            }
             seats.len() == owners
                 && (watched == 0 || watched == owners)
-                && seats
-                    .iter()
-                    .flat_map(Seated::named)
+                && sets.values().all(|owners| *owners <= SET_OWNERS)
+                && (sets.keys().copied().flatten().copied())
+                    .chain(seats.iter().flat_map(Seated::own))
                     .all(|cpu| held.insert(cpu))
                 && seats.iter().filter_map(|seat| seat.watcher).all(|cpu| {
                     let owners = seats.iter().filter(|seat| seat.watcher == Some(cpu));
@@ -414,8 +427,10 @@ impl Several {
         });
         let absolute = |name: &str| {
             let path = PathBuf::from(reader.text(name)?);
-            let whole = path.is_absolute() && path.file_name().is_some();
-            let rule = "an absolute path that ends in a name";
+            let upward = |part| part == std::path::Component::ParentDir;
+            let named = path.is_absolute() && path.file_name().is_some();
+            let whole = named && !path.components().any(upward);
+            let rule = "an absolute path that ends in a name and holds no .. component";
             whole
                 .then_some(path.clone())
                 .ok_or_else(|| refused(name, &path.display().to_string(), rule))
@@ -427,10 +442,16 @@ impl Several {
                 return Err(refused(WATCH, &watch, WATCHERS_RULE));
             }
         }
+        let (state, record) = (absolute(OWNERS_STATE)?, absolute(OWNERS_RECORD)?);
+        let cell = reader.set("STATE")?;
+        let cell = cell.map(|text| Reader::absolute("STATE", text)).transpose()?;
+        let inside = (cell.iter().chain([&state])).any(|dir| record.starts_with(dir));
+        let rule = "a path neither in nor below that of STATE or of OWNERS_STATE";
+        Reader::held(OWNERS_RECORD, record.display(), rule, !inside)?;
         Ok(Some(Self {
-            state: absolute(OWNERS_STATE)?,
+            state,
             seats,
-            record: absolute(OWNERS_RECORD)?,
+            record,
         }))
     }
 }
@@ -849,9 +870,15 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
+    #[cfg(test)]
+    let seat = loads::turns::another();
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
+            #[cfg(test)]
+            if seat.is_some() {
+                loads::turns::hold(seat);
+            }
             let placed = match seats.peers.is_empty() {
                 true => Ok(()),
                 false => seats.recovery.apply_current(),
@@ -876,6 +903,8 @@ pub(super) fn played<R: Send>(
                 let ran = loads::phased(&mut lives, asks, &waits, &mut gate);
                 let [Running { phases, .. }] = lives;
                 Flags::stop(control);
+                #[cfg(test)]
+                let _ = loads::turns::leave();
                 let _ = telling.recv();
                 let (peer, rounds) = peer.done();
                 let stopped = peer.stop();

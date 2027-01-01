@@ -26,15 +26,26 @@ fn fixture() -> String {
     FIXTURE.replace("\"H\"", &format!("\"{}\"", "ab".repeat(32)))
 }
 
-/// What the two lines of the load of [`counted`] state: a client that reads no port and keeps
-/// no counter.
+/// What the two lines of the load of [`counted`] state of the client's counters: a client that
+/// reads no port and keeps no counter. Behind it each of the two lines states its count of the
+/// poll's turns, as [`LOAD`] gives it.
 const NONE: &str = r#""counters":[null,null,null,null,null,null],"handle_counters":{}"#;
+
+/// The counts of the poll's turns on the load's opening and on its closing line of
+/// [`counted`]: no turn ahead of the load, and five behind it, under the steady phase's seven.
+const LOAD: [u64; 2] = [0, 5];
+
+/// The load's opening line of [`counted`], with its line feed.
+fn load_opening() -> String {
+    let turns = LOAD[0];
+    format!("{{\"phase\":\"load\",\"begin_us\":0,{NONE},\"poll_turns\":{turns}}}\n")
+}
 
 /// What each later phase line of [`counted`] states, in the file's order: the opening and the
 /// closing line of the steady phase, of the read-back and of the saturation. The port's third
 /// count is missing by itself, its fourth falls over the steady phase, the client names
-/// two counters of its own, and each line states the count of the poll's turns, which the
-/// load's two lines do not.
+/// two counters of its own, and each line states the count of the poll's turns, which does not
+/// fall from a phase's opening line to its closing line.
 const COUNTED: [&str; 6] = [
     r#""counters":[0,10,null,3,0,0],"handle_counters":{"fetch.get_retries":1,"fetch.outcomes.complete":1},"poll_turns":7"#,
     r#""counters":[0,25,null,2,0,1],"handle_counters":{"fetch.get_retries":4,"fetch.outcomes.complete":3},"poll_turns":26"#,
@@ -45,7 +56,8 @@ const COUNTED: [&str; 6] = [
 ];
 
 /// The lines of [`fixture`] in the form whose phase lines state the client's counters, the
-/// lines the driver's writer gives the same values: each phase line with its two members
+/// lines the driver's writer gives the same values: each phase line with its two members and
+/// its count of the poll's turns
 /// behind its stamp, and the read-back's two lines between the steady phase and the
 /// saturation.
 fn counted() -> String {
@@ -55,9 +67,16 @@ fn counted() -> String {
          {{\"phase\":\"read_back\",\"end_us\":2000,{closes}}}\n\
          {{\"phase\":\"saturation\",\"begin_us\":2000,{saturation}}}\n"
     );
+    let [ahead, behind] = LOAD;
     let stated = [
-        ("\"begin_us\":0}", format!("\"begin_us\":0,{NONE}}}")),
-        ("\"end_us\":50}", format!("\"end_us\":50,{NONE}}}")),
+        (
+            "\"begin_us\":0}",
+            format!("\"begin_us\":0,{NONE},\"poll_turns\":{ahead}}}"),
+        ),
+        (
+            "\"end_us\":50}",
+            format!("\"end_us\":50,{NONE},\"poll_turns\":{behind}}}"),
+        ),
         ("\"begin_us\":100}", format!("\"begin_us\":100,{steady}}}")),
         ("\"end_us\":2000}", format!("\"end_us\":2000,{closed}}}")),
         ("{\"phase\":\"saturation\",\"begin_us\":2000}\n", pair),
@@ -109,13 +128,17 @@ fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome, order: u64) -> E
 /// The reader takes an instant of the engine's admission or `null` in a row's last place and
 /// keeps neither, so two files that differ there alone read as one.
 ///
-/// The same lines in the form whose phase lines state counters read as the same file with each
+/// The lines in the form whose phase lines state counters read as the file with each
 /// phase's two readings beside it: six counts of the port, a `null` as a missing count and
 /// never as 0, and the client's counters under their names in the line's order. The read-back's
 /// two lines are held to their form and kept for nothing, so the file reads three phases and
 /// the saturation's place among the lines is two further on. A phase line's count of the
-/// poll's turns is held to a whole number and kept for nothing: a file reads the same with the
-/// count on a line, without it and with a count that falls.
+/// poll's turns is held to a whole number and to the kind's rule on a candidate's file, and
+/// kept for the record: the file reads with each
+/// phase's two counts as its lines state them, and the file is refused with the count taken off the steady phase's opening
+/// line, and with the saturation's closing count fallen under its opening one. The same rows
+/// in the earlier form, whose phase lines state a stamp alone, read as that form: no count is
+/// asked of a file that states no counters.
 #[test]
 fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let span = |line, begin_us, end_us, entries| Span {
@@ -124,6 +147,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         end_us,
         entries,
         counters: None,
+        poll: Polled::default(),
     };
     let steady = vec![
         row([100, 100, 100, 160], false, 0, Outcome::Hit, 1),
@@ -188,15 +212,27 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     for (span, counters) in expected.spans.iter_mut().zip(stated) {
         span.counters = Some(counters);
     }
+    expected.spans[0].poll.turns = LOAD.map(Some);
+    expected.spans[1].poll.turns = [Some(7), Some(26)];
+    expected.spans[2].poll.turns = [Some(27), Some(29)];
     expected.spans[2].line = 12;
     assert_eq!(read(counted().as_bytes()).as_ref(), Ok(&expected));
-    for (from, to) in [
-        (",\"poll_turns\":7}", "}"),
-        (",\"poll_turns\":29}", ",\"poll_turns\":1}"),
+    for (from, to, refusal) in [
+        (
+            ",\"poll_turns\":7}",
+            "}",
+            "line 5: is the opening line of the phase steady and states no poll_turns",
+        ),
+        (
+            ",\"poll_turns\":29}",
+            ",\"poll_turns\":1}",
+            "line 14: is the closing line of the phase saturation whose poll_turns, 1, stands under \
+             the 27 of its opening line",
+        ),
     ] {
         assert_eq!(counted().matches(from).count(), 1, "{from}");
         let other = counted().replace(from, to);
-        assert_eq!(read(other.as_bytes()).as_ref(), Ok(&expected), "{to}");
+        assert_eq!(read(other.as_bytes()), Err(refusal.to_owned()), "{to}");
     }
     // A phase line holds the names a client gives, so it is held to the bound of a line that
     // holds an object and not to a row's: a line of 300 counters, past a row's bound, reads
@@ -205,7 +241,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         let named: Vec<String> = (0..count)
             .map(|at| format!("\"counter.{at}\":{at}"))
             .collect();
-        let line = format!("{{\"phase\":\"load\",\"begin_us\":0,{NONE}}}\n");
+        let line = load_opening();
         let wide = line.replace(
             "\"handle_counters\":{}",
             &format!("\"handle_counters\":{{{}}}", named.join(",")),
@@ -235,7 +271,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     // The bound itself: a phase line of exactly 65,536 bytes ahead of its line feed reads, and
     // one of a byte more is refused at its line.
     let edge = |bytes: usize| {
-        let line = format!("{{\"phase\":\"load\",\"begin_us\":0,{NONE}}}\n");
+        let line = load_opening();
         let frame = line.replace("\"handle_counters\":{}", "\"handle_counters\":{\"\":0}");
         // One counter's name fills the line to its length.
         let name = "a".repeat(bytes + 1 - frame.len());
@@ -247,46 +283,46 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     assert!(at_bound.is_ok(), "a line at the bound reads: {at_bound:?}");
     let refusal = "line 2: is longer than 65536 bytes".to_owned();
     assert_eq!(read(edge(65_537).as_bytes()), Err(refusal));
-    let unreported = fixture().replace(",1,1,130]", ",1,1,null]");
-    assert_eq!(fixture().matches(",1,1,130]").count(), 1);
-    assert_eq!(read(unreported.as_bytes()), read(fixture().as_bytes()));
-    let flown = fixture().replace(",2,1,null]", ",2,7,null]");
+    let unreported = counted().replace(",1,1,130]", ",1,1,null]");
+    assert_eq!(counted().matches(",1,1,130]").count(), 1);
+    assert_eq!(read(unreported.as_bytes()), read(counted().as_bytes()));
+    let flown = counted().replace(",2,1,null]", ",2,7,null]");
     let flown = read(flown.as_bytes()).expect("a row beside six others in flight reads");
     assert_eq!(flown.spans[1].entries[1].in_flight, 7);
-    let named = fixture().replace("\"members\":{}", "\"members\":{\"b\":2,\"a\":1}");
+    let named = counted().replace("\"members\":{}", "\"members\":{\"b\":2,\"a\":1}");
     let named = read(named.as_bytes()).expect("a header with members reads");
     assert_eq!(named.members, [("b".to_owned(), 2), ("a".to_owned(), 1)]);
     let long = "m".repeat(LINE_MAX_BYTES);
-    let wide = fixture().replace("\"members\":{}", &format!("\"members\":{{\"{long}\":7}}"));
+    let wide = counted().replace("\"members\":{}", &format!("\"members\":{{\"{long}\":7}}"));
     let wide = read(wide.as_bytes()).expect("a header past a row's bound and inside its own reads");
     assert_eq!(wide.members, [(long, 7)]);
-    let debug = fixture().replace("\"debug_assertions\":false}", "\"debug_assertions\":true}");
+    let debug = counted().replace("\"debug_assertions\":false}", "\"debug_assertions\":true}");
     let debug = read(debug.as_bytes()).expect("a header of a driver with debug assertions reads");
     assert!(debug.debug_assertions);
     // The fixture's header holds no member `caller`; a header that states one reads with its
     // word, whatever the word.
     for word in ["polling", "waiting"] {
         let stated = format!("\"caller\":\"{word}\",\"debug_assertions\":false}}");
-        let stated = fixture().replace("\"debug_assertions\":false}", &stated);
+        let stated = counted().replace("\"debug_assertions\":false}", &stated);
         let stated = read(stated.as_bytes()).expect("a header that states its caller reads");
         assert_eq!(stated.caller.as_deref(), Some(word));
     }
-    let unowned = fixture().replace(",1800,0,3,", ",1800,null,3,");
+    let unowned = counted().replace(",1800,0,3,", ",1800,null,3,");
     let unowned = read(unowned.as_bytes()).expect("a row with no owner reads");
     assert_eq!(unowned.spans[1].entries[2].owner, None);
     let waited = LOAD_ROW
         .replace("[0,0,40,", "[1,1,40,")
         .replace("null,0,0,", "null,1,0,");
-    let waited = fixture().replace(LOAD_ROW, &waited);
+    let waited = counted().replace(LOAD_ROW, &waited);
     let waited = read(waited.as_bytes()).expect("a load row intended at its start reads");
     assert_eq!(waited.spans[0].entries[0].start_us, 1);
-    let spaced = fixture()
+    let spaced = counted()
         .replace(
             LOAD_ROW,
             "[0 , 0,\t40, \"fill\",0,8192,\"acked\",null,0,0,0,1,null ]",
         )
         .replace("\"seed\":", "\"seed\" : ");
-    assert_eq!(read(spaced.as_bytes()), read(fixture().as_bytes()));
+    assert_eq!(read(spaced.as_bytes()), read(counted().as_bytes()));
 }
 
 const LOAD_ROW: &str = "[0,0,40,\"fill\",0,8192,\"acked\",null,0,0,0,1,null]";
@@ -690,7 +726,8 @@ fn the_reader_holds_every_phase_line_to_the_form_of_the_file_s_first_one() {
             ",\"poll_turns\":7,\"spare\":0}".to_owned(),
             format!("line 5: {admits}"),
         ),
-        // A fifth member of another name: `poll_turns` alone stands behind the two.
+        // A fifth member of another name: the polling thread's three readings alone stand behind
+        // the two.
         (
             ",\"poll_turns\":7}".to_owned(),
             ",\"poll_spins\":7}".to_owned(),
@@ -838,4 +875,148 @@ fn the_command_refuses_a_closed_phase_s_row_intended_ahead_of_its_start() {
         assert_eq!(ended.err.len(), 1, "{:?}", ended.err);
         assert!(ended.err[0].ends_with(refusal.as_str()), "{:?}", ended.err);
     }
+}
+
+/// A file whose phase lines state counters is one offered for a candidate, and the kind's rule
+/// refuses a candidate's file that lacks
+/// the count of the poll's turns at either bound of a phase or whose count falls from a phase's
+/// opening line to its closing line. The made file states a count on every phase line and
+/// reads. From it each fault is made alone, for the load, the steady phase and the saturation:
+/// the count taken off the opening line, the count taken off the closing line, and the opening
+/// line's count raised one above the closing line's. Each of the nine files is refused by the
+/// line's number, the phase and the fault, the missing counts at their own lines and the fall
+/// at the closing line, with both counts.
+///
+/// The rule asks no more. A closing count equal to its opening one reads, as the made file's
+/// load with 0 on both lines does; so does a count that falls from the load's closing line to
+/// the steady phase's opening line, since no order is held between two phases; and so does
+/// the read-back's pair with no count on either line, with a count on one line alone and with
+/// a count that falls, since the pair opens no
+/// phase. The same rows in the earlier form, whose phase lines state a stamp alone and no
+/// count, read: that form stands for no candidate, and the rule asks no count of it. Of two
+/// faults the reader names the one that stands first in the file, a missing count ahead of a
+/// fall and a fall ahead of a missing count alike, and a fault of
+/// a line's form is named ahead of a fault of a count that stands before it.
+///
+/// The case rejects a reader that holds the member to a whole number alone, which takes all
+/// nine files, and one that asks the count of every driver's file, which refuses the earlier
+/// form at its line 2.
+#[test]
+fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count_that_falls() {
+    let counted = counted();
+    let whole = read(counted.as_bytes());
+    assert!(
+        whole.is_ok(),
+        "a count on every phase line reads: {whole:?}"
+    );
+    let earlier = fixture();
+    assert!(!earlier.contains("counters") && !earlier.contains("poll_turns"));
+    let earlier = read(earlier.as_bytes());
+    assert!(earlier.is_ok(), "the earlier form reads: {earlier:?}");
+    let lines: Vec<&str> = counted.lines().collect();
+    // The made file with its line `at`, counted from 1, replaced.
+    let with = |changes: &[(usize, String)]| {
+        let mut lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        for (at, line) in changes {
+            lines[at - 1].clone_from(line);
+        }
+        lines.join("\n") + "\n"
+    };
+    // The phase line `at` with `turns` as its count, or with none.
+    let stating = |at: usize, turns: Option<u64>| {
+        let (ahead, _) = lines[at - 1]
+            .split_once(",\"poll_turns\":")
+            .expect("the line states a count");
+        let line = match turns {
+            Some(turns) => format!("{ahead},\"poll_turns\":{turns}}}"),
+            None => format!("{ahead}}}"),
+        };
+        (at, line)
+    };
+    let refused = |changes: &[(usize, String)]| read(with(changes).as_bytes());
+    // The made file's reading with `turns` as the count that the closing line of its phase
+    // `span` states: the reader keeps each phase's two counts for the record.
+    let closing_on = |span: usize, turns: u64| {
+        let mut made = read(counted.as_bytes());
+        if let Ok(made) = &mut made {
+            made.spans[span].poll.turns[1] = Some(turns);
+        }
+        made
+    };
+    // Each phase's opening line and its count, and its closing line and its count.
+    let phases = [
+        ("load", (2, 0), (4, 5)),
+        ("steady", (5, 7), (9, 26)),
+        ("saturation", (12, 27), (14, 29)),
+    ];
+    for (span, (phase, (opening, ahead), (closing, behind))) in phases.into_iter().enumerate() {
+        let stated = |at: usize, edge: &str, turns: u64| {
+            let line = lines[at - 1];
+            let named = format!("{{\"phase\":\"{phase}\",\"{edge}_us\":");
+            line.starts_with(&named) && line.ends_with(&format!(",\"poll_turns\":{turns}}}"))
+        };
+        assert!(stated(opening, "begin", ahead) && stated(closing, "end", behind));
+        assert_eq!(
+            refused(&[stating(opening, None)]),
+            Err(format!(
+                "line {opening}: is the opening line of the phase {phase} and states no poll_turns"
+            ))
+        );
+        assert_eq!(
+            refused(&[stating(closing, None)]),
+            Err(format!(
+                "line {closing}: is the closing line of the phase {phase} and states no poll_turns"
+            ))
+        );
+        let above = behind + 1;
+        assert_eq!(
+            refused(&[stating(opening, Some(above))]),
+            Err(format!(
+                "line {closing}: is the closing line of the phase {phase} whose poll_turns, \
+                 {behind}, stands under the {above} of its opening line"
+            ))
+        );
+        let level = with(&[stating(closing, Some(ahead))]);
+        assert_eq!(
+            read(level.as_bytes()),
+            closing_on(span, ahead),
+            "equal counts of {phase}"
+        );
+    }
+    // No order between two phases, and none on the read-back's two lines, which need no count.
+    let between = with(&[stating(4, Some(100))]);
+    assert_eq!(read(between.as_bytes()), closing_on(0, 100));
+    let (opens, closes) = (10, 11);
+    assert!(lines[opens - 1].starts_with("{\"phase\":\"read_back\",\"begin_us\":"));
+    assert!(lines[closes - 1].starts_with("{\"phase\":\"read_back\",\"end_us\":"));
+    for pair in [
+        [stating(opens, None), stating(closes, None)],
+        [stating(opens, None), stating(closes, Some(27))],
+        [stating(opens, Some(26)), stating(closes, None)],
+        [stating(opens, Some(27)), stating(closes, Some(1))],
+    ] {
+        assert_eq!(read(with(&pair).as_bytes()), whole);
+    }
+    // The first fault in the file's order is the one named, and a line's form ahead of a count.
+    let first = "line 4: is the closing line of the phase load and states no poll_turns";
+    assert_eq!(
+        refused(&[stating(5, None), stating(4, None)]),
+        Err(first.to_owned())
+    );
+    let row = (6, lines[5].replacen("[100,100,160,", "[99,100,160,", 1));
+    assert_ne!(row.1, lines[5]);
+    let formless = "line 6: is no row of the phase steady in form 2";
+    assert_eq!(refused(&[stating(2, None), row]), Err(formless.to_owned()));
+    // A fall ahead of a missing count, and a missing count ahead of a fall, each in two phases.
+    let fall = "line 4: is the closing line of the phase load whose poll_turns, 5, stands under the 6 \
+                of its opening line";
+    assert_eq!(
+        refused(&[stating(2, Some(6)), stating(5, None)]),
+        Err(fall.to_owned())
+    );
+    let missing = "line 2: is the opening line of the phase load and states no poll_turns";
+    assert_eq!(
+        refused(&[stating(2, None), stating(5, Some(27))]),
+        Err(missing.to_owned())
+    );
 }

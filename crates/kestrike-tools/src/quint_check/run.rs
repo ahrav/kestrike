@@ -150,19 +150,22 @@ fn shim(quint: &OsStr, session: bool) -> OsString {
     script.to_os().expect("shell quoting preserves OS text")
 }
 
-fn free_port() -> io::Result<u16> {
+pub(super) fn free_port() -> io::Result<u16> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()
         .map(|addr| addr.port())
 }
 
 #[derive(Debug)]
-enum PortClaim {
+pub(super) enum PortClaim {
     Claimed(u16, UdpSocket),
     Stopped(i32),
 }
 
-fn claim_port(draw: impl Fn() -> io::Result<u16>, interrupt: &Interrupt) -> io::Result<PortClaim> {
+pub(super) fn claim_port(
+    draw: impl Fn() -> io::Result<u16>,
+    interrupt: &Interrupt,
+) -> io::Result<PortClaim> {
     for _ in 0..PORT_DRAWS {
         if let Some(signal) = interrupt.recorded() {
             return Ok(PortClaim::Stopped(signal));
@@ -245,7 +248,7 @@ fn deadline(given: Option<&Integer>, default_seconds: u64) -> Result<Duration, S
     Ok(Duration::from_secs(seconds))
 }
 
-fn plain(name: &str) -> Result<&Path, String> {
+pub(super) fn plain(name: &str) -> Result<&Path, String> {
     if crate::paths::single(OsStr::new(name)) {
         Ok(Path::new(name))
     } else {
@@ -253,18 +256,18 @@ fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
-fn at(path: &Path, error: impl std::fmt::Display) -> String {
+pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
 }
 
-fn mkdir(path: &Path) -> Result<(), String> {
+pub(super) fn mkdir(path: &Path) -> Result<(), String> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(path)
         .map_err(|e| at(path, e))
 }
 
-fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
     let result = (|| {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         let wrote = file.write_all(bytes).and_then(|()| {
@@ -290,6 +293,34 @@ fn replay_environment(
     directory: &Path,
     environ: &Environ,
 ) -> Result<Environ, String> {
+    let mut environ = first_on_path(directory, "quint", &shim(quint, session), environ)?;
+    environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
+    environ::remove(&mut environ, "TMPDIR");
+    Ok(environ)
+}
+
+/// The `java` shim prepends the jar from `TLA_TOOLS_JAR` to each `-cp` argument for `tlc2.TLC`
+/// invocations.
+fn tlc_environment(directory: &Path, environ: &Environ) -> Result<Environ, String> {
+    let jar = crate::tla_check::command::environment_jar(environ)?;
+    let jar = shell::join([&Text::from_os(jar.as_os_str())]);
+    let script = text!(
+        "#!/bin/sh\ncase \" $* \" in *' tlc2.TLC '*) jar=",
+        &jar,
+        ": ;; *) jar= ;; esac\nlast=\nfor word do\n  shift\n  [ \"$last\" != -cp ] || word=$jar$word\n",
+        "  last=$word\n  set -- \"$@\" \"$word\"\ndone\n",
+        "PATH=${PATH#*:}\nexport PATH\nexec java \"$@\"\n"
+    );
+    let script = script.to_os().expect("shell quoting preserves OS text");
+    first_on_path(directory, "java", &script, environ)
+}
+
+fn first_on_path(
+    directory: &Path,
+    name: &str,
+    script: &OsStr,
+    environ: &Environ,
+) -> Result<Environ, String> {
     if directory.as_os_str().as_encoded_bytes().contains(&b':') {
         return Err(at(
             directory,
@@ -298,15 +329,12 @@ fn replay_environment(
     }
     let bin = directory.join("bin");
     mkdir(&bin)?;
-    let script = shim(quint, session);
-    write_new(&bin.join("quint"), script.as_encoded_bytes(), true)?;
+    write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
     let mut path = bin.into_os_string();
     path.push(":");
     path.push(environ::get(environ, "PATH").ok_or("'PATH'")?);
     let mut environ = environ.clone();
     environ::set(&mut environ, "PATH", path);
-    environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
-    environ::remove(&mut environ, "TMPDIR");
     Ok(environ)
 }
 
@@ -454,7 +482,11 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let mut uncolored = self.environ.clone();
+        let mut uncolored = if f.command == Command::Tlc && f.temporal.is_some() {
+            tlc_environment(&directory, self.environ).map_err(|e| format!("{}: {e}", f.name))?
+        } else {
+            self.environ.clone()
+        };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
         let (cwd, environ) = replay
             .as_ref()

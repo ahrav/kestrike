@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i2-ebs-acknowledged-invalidation-misses-after-takeover",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i2-ebs-acknowledged-invalidation-misses-after-takeover",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/warm_sim_tests.rs": "f69a9603d0b32b0e019087b51eeda0e01b77000d8f8b3a876d6cd262cd9356fe"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:18:01Z",
+    "seconds": 23.122,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

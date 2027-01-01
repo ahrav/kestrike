@@ -58,9 +58,10 @@
 // the library's test target: they reach the tree's `unit_test!`, which is
 // the one in scope there. The architecture lanes, the hardware lane, the
 // plant runner, the Quint replay and the tag comparison scan run tests of
-// these modules in the library's target by name. `client`, `owner` and
-// `takeover_history_tests::preserve_replay` keep their tests in that
-// target too, each by a `unit_test!` of its own.
+// these modules in the library's target by name. `body_check`, `client`,
+// `owner`, `takeover_history_tests::preserve_replay` and its sibling
+// `join_replay` keep their tests in that target too, each by a `unit_test!`
+// of its own.
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -225,6 +226,10 @@ mod get_bound_tests;
 mod get_bytes_tests;
 #[cfg(test)]
 mod get_deadline_tests;
+#[cfg(test)]
+mod get_place_wait_tests;
+#[cfg(test)]
+mod get_refusals_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
 mod held;

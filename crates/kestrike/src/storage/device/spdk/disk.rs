@@ -39,7 +39,7 @@ use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, QueueGrant,
     ReadShare, TransferLimits,
 };
-use super::super::parts::Shares;
+use super::super::parts::{Cut, Shares};
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
@@ -421,6 +421,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     slots: Option<Slots>,
     limits: Limits,
     part: u32,
+    read_part: u32,
+    write_part: u32,
     /// Every read and write lands inside this part of the namespace, and `geometry` answers its length.
     slice: Slice,
     reservation_limits: Option<ReservationLimits>,
@@ -1633,6 +1635,8 @@ struct Configured {
     ns: NonNull<sys::spdk_nvme_ns>,
     limits: Limits,
     part: u32,
+    read_part: u32,
+    write_part: u32,
     slice: Slice,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     pci: NonNull<sys::spdk_pci_device>,
@@ -1656,24 +1660,52 @@ fn parts_of(kind: DeviceKind, boundary: u32, limits: &Limits) -> Option<(u32, u3
     Some((part, records))
 }
 
-fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32, Option<Shares>) {
-    let whole = (limits.transfer, limits.depth, None);
+struct Parted {
+    part: u32,
+    read_part: u32,
+    write_part: u32,
+    records: u32,
+    shares: Option<Shares>,
+}
+
+fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> Parted {
+    let whole = Parted {
+        part: limits.transfer,
+        read_part: limits.transfer,
+        write_part: limits.transfer,
+        records: limits.depth,
+        shares: None,
+    };
     let Some((part, records)) = parts_of(kind, boundary, limits) else {
         return whole;
     };
     if records <= limits.commands {
-        return (part, records, None);
+        let read_part = AttachShape::read_part_bytes(kind).unwrap_or(part);
+        let write_part = AttachShape::write_part_bytes(kind).unwrap_or(part);
+        let each = super::super::parts::count(limits.transfer, read_part.min(write_part));
+        return Parted {
+            part,
+            read_part,
+            write_part,
+            records: records.max(limits.depth * each).min(limits.commands),
+            shares: None,
+        };
     }
-    AttachShape::shares(kind, limits.commands)
-        .map_or(whole, |shares| (part, limits.commands, Some(shares)))
+    match AttachShape::shares(kind, limits.commands) {
+        Some(shares) => Parted {
+            part,
+            read_part: part,
+            write_part: part,
+            records: limits.commands,
+            shares: Some(shares),
+        },
+        None => whole,
+    }
 }
 
 fn asked_entries(kind: DeviceKind) -> Option<u32> {
     let row = AttachShape::queue_entries(kind);
-    let parts = AttachShape::part_bytes(kind).and_then(|part| {
-        let each = super::super::parts::count(AttachShape::expected_grant(kind), part);
-        super::super::parts::of_table(AttachShape::asked(kind), each, LONG_PARTS)
-    });
+    let parts = AttachShape::queue_commands(kind);
     match parts {
         Some(parts) => Some(row.unwrap_or(0).max(super::limits::entries_for(parts))),
         None => row,
@@ -1801,6 +1833,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             slots: Some(configured.slots),
             limits: configured.limits,
             part: configured.part,
+            read_part: configured.read_part,
+            write_part: configured.write_part,
             slice: configured.slice,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
@@ -2067,7 +2101,13 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let taken = pairs.len() as u32;
         let limits = limits.over(config.queue_depth, taken);
-        let (part, records, shares) = parted(kind, facts.boundary, &limits);
+        let Parted {
+            part,
+            read_part,
+            write_part,
+            records,
+            shares,
+        } = parted(kind, facts.boundary, &limits);
         attach_facts.identify.share(shares);
         attach_facts.identify.grant(QueueGrant {
             entries: limits.io_queue_size,
@@ -2100,6 +2140,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             ns,
             limits,
             part,
+            read_part,
+            write_part,
             slice,
             pairs: pairs.into_boxed_slice(),
             pci,
@@ -2193,7 +2235,13 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             TransferLimits { boundary, ..kept },
         );
         disk.facts.kind = DeviceKind::Hdd;
-        let (part, records, shares) = parted(DeviceKind::Hdd, boundary, &limits);
+        let Parted {
+            part,
+            read_part,
+            write_part,
+            records,
+            shares,
+        } = parted(DeviceKind::Hdd, boundary, &limits);
         disk.facts.identify.share(shares);
         if records != limits.depth {
             let rings = disk.staging().rings();
@@ -2205,7 +2253,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                 unsafe { first.free() };
             }
         }
-        disk.part = part;
+        (disk.part, disk.read_part, disk.write_part) = (part, read_part, write_part);
         disk
     }
 
@@ -2292,6 +2340,8 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             slots: Some(slots),
             limits,
             part: limits.transfer,
+            read_part: limits.transfer,
+            write_part: limits.transfer,
             slice: Slice::whole(limits.capacity),
             reservation_limits: None,
             own: Some(Pair {
@@ -3137,6 +3187,18 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
+    fn crowded(&mut self) -> bool {
+        let most = AttachShape::whole_beside(self.facts.kind);
+        most.is_some_and(|most| self.staging().standing(true, most) == most)
+    }
+
+    /// The longest part of a long write that finds at most `FewWrites::others` of the kind's row at the device, and `None` beside more: FEW-OPEN of the volume's `write` module, for the kind whose driver cuts its writes.
+    fn few_part(&mut self) -> Option<u32> {
+        let few = AttachShape::facts(self.facts.kind).few_writes?;
+        let standing = self.staging().standing(false, few.others + 1);
+        (standing <= few.others).then(|| self.limits.transfer / few.parts)
+    }
+
     fn long_bytes(&self) -> u32 {
         let boundary = self.facts.identify.transfer().boundary;
         let hdd = self.facts.kind == DeviceKind::Hdd;
@@ -3186,29 +3248,47 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if !within(registered, memory) {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
-        let shares = self.facts.identify.shares();
-        let most = match (data, shares) {
-            _ if device.byte_len() > limits.transfer => limits.transfer,
-            (Data::Read, Some(shares)) => {
-                let standing = self.staging().reading();
-                shares.most(device.byte_len(), self.part, standing)
-            }
-            (Data::Write, Some(_)) => limits.transfer,
-            (_, None) => self.part,
+        let (whole, shares) = (device.byte_len(), self.facts.identify.shares());
+        let part = self.part;
+        let fine = |word| match word < part {
+            true => Cut::fine(whole, word),
+            false => Cut::at_most(whole, part),
         };
-        let one = super::super::parts::share(device.byte_len(), most);
-        let parts = super::super::parts::count(device.byte_len(), most);
-        let Some(pair) = self.staging().long_pair(parts) else {
+        let cut = match (data, shares) {
+            _ if whole > limits.transfer => Some(Cut::at_most(whole, limits.transfer)),
+            (Data::Read, Some(shares)) => {
+                let parts = shares.of_read(self.staging().reading());
+                Some(Cut::within(whole, parts, part))
+            }
+            (Data::Write, Some(shares)) if self.lane.is_some() => {
+                let parts = shares.of_write(self.staging().reading());
+                parts.map(|parts| Cut::within(whole, parts, part))
+            }
+            (Data::Read, None) if self.lane.is_some() => Some(Cut::at_most(whole, part)),
+            (Data::Read, None) if self.crowded() => Some(Cut::at_most(whole, limits.transfer)),
+            // A read's parts are even with the longer ones first, since a part under 32,768 bytes joins its run on an `st1` volume where the run holds that many bytes already.
+            (Data::Read, None) => Some(fine(self.read_part)),
+            (Data::Write, Some(_)) => Some(Cut::at_most(whole, limits.transfer)),
+            (Data::Write, None) => Some(match self.few_part() {
+                // When `few` is 32 KiB, only the final write part can be shorter than 32 KiB. An `st1` volume counts each shorter write as a separate operation.
+                Some(few) => Cut::at_most(whole, few),
+                None => fine(self.write_part),
+            }),
+        };
+        let found = cut.and_then(|cut| Some((cut, self.staging().long_pair(cut.parts)?)));
+        let Some((cut, pair)) = found else {
             return Err(refusal(RefusalReason::QueueFull, None));
         };
-        let (mut taken, mut refused) = (0, None);
+        let parts = cut.parts;
+        let (mut taken, mut refused, mut next) = (0, None, 0);
         for part in 0..parts {
             if self.state != State::Running {
                 refused = Some(self.gone_refusal());
                 break;
             }
-            let offset = part * one;
-            let len = (device.byte_len() - offset).min(one);
+            let offset = next;
+            let len = cut.next(whole - offset, parts - part);
+            next += len;
             let (lba, count) = (
                 (at + u64::from(offset)) >> limits.sector_shift,
                 len >> limits.sector_shift,
@@ -3869,7 +3949,7 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if device.byte_len() > self.part {
+        if device.byte_len() > self.read_part {
             // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop.
             return unsafe { self.submit_long(Data::Read, token, device, memory) };
         }
@@ -3883,7 +3963,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        if device.byte_len() > self.part {
+        let shared = self.lane.is_some() && self.facts.identify.shares().is_some();
+        if shared || device.byte_len() > self.write_part {
             // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop.
             return unsafe { self.submit_long(Data::Write, token, device, memory) };
         }

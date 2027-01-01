@@ -639,7 +639,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 39 modules a lane names in the library's target, which define their own,
+the 42 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -647,8 +647,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client`,
-`owner` and `takeover_history_tests::preserve_replay`, which define
+`net/mod.rs` declares above its `unit_test!` and those of `body_check`,
+`client`, `owner`, `takeover_history_tests::preserve_replay` and its sibling
+`join_replay`, which define
 their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
@@ -790,7 +791,7 @@ not executed with Reservation Conflict. The controls that let such a write land
 clear the script. A command that the device executed ahead of the preempt keeps
 its bytes. Where a test goes on stepping a tenure behind a preempt, it first
 asserts that no command waits on that tenure's device; the Quint guide's section
-names the one exception and the premise that the script supplies there. The
+names the two exceptions and the premise that the script supplies there. The
 held-write histories (`held_write`) kill an owner and never step it again. In
 their held arms a write whose completion has not been posted ends with the drop
 of the owner's device, and the script plays no part in it. Their obligation
@@ -1310,7 +1311,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 39 modules that define their own
+`storage_unit`, but for those of the 42 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which

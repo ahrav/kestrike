@@ -1,12 +1,12 @@
 //! The library's reaping poll leaves a queue pair's submission doorbell as it stands, and the next
 //! ordinary poll rings it.
 //!
-//! The test links the C probe [`PROBE`] with the crate's link plan, over the scripted PCI device of
-//! `doorbell_tests`. The probe attaches SPDK's NVMe driver, makes one I/O queue pair that defers its
-//! submission doorbell (`delay_cmd_submit`), submits one command and acts as that queue pair's
-//! controller between the driver's polls. It reads the queue pair's submission tail doorbell, a
-//! register of the probe's own BAR, behind the submit and behind each poll, and prints what each poll
-//! took and what the doorbell then read.
+//! Each test links the C probe [`PROBE`] with the crate's link plan, over the scripted PCI device of
+//! `doorbell_tests`, and runs the history its argument names. The probe attaches SPDK's NVMe driver,
+//! makes one I/O queue pair that defers its submission doorbell (`delay_cmd_submit`), submits
+//! commands and acts as that queue pair's controller between the driver's polls. It reads the queue
+//! pair's submission tail doorbell, a register of the probe's own BAR, and prints a poll's return at
+//! the steps each history names: not every submit and not every poll is read.
 
 use std::process::Command;
 use std::string::String;
@@ -17,7 +17,10 @@ const WRAPPED: [&str; 1] = ["spdk_nvme_qpair_process_completions"];
 const PROBE: &str = r#"
 static struct spdk_nvme_cmd *iosq;
 static struct spdk_nvme_cpl *iocq;
-static uint32_t io_cq_tail;
+static struct spdk_nvme_qpair *qpair;
+static volatile uint32_t *tail, *head;
+static uint32_t io_cq_tail, io_entries;
+static uint16_t qid;
 static int calls, failed;
 
 int32_t spdk_nvme_qpair_reap_completions(struct spdk_nvme_qpair *qpair, uint32_t max);
@@ -46,7 +49,10 @@ static void answer(const struct spdk_nvme_cmd *cmd)
 		}
 		break;
 	case SPDK_NVME_OPC_CREATE_IO_CQ:
+		/* A queue the controller creates is empty, one it creates again behind a reset among them. */
 		iocq = (void *)(uintptr_t)cmd->dptr.prp.prp1;
+		io_entries = cmd->cdw10_bits.create_io_q.qsize + 1;
+		io_cq_tail = 0;
 		break;
 	case SPDK_NVME_OPC_CREATE_IO_SQ:
 		iosq = (void *)(uintptr_t)cmd->dptr.prp.prp1;
@@ -72,6 +78,11 @@ static void step(void)
 	const struct spdk_nvme_cmd *cmd;
 
 	if (!cc.bits.en) {
+		/*
+		 * Disabling the controller clears every doorbell. Clearing the admin submission tail prevents
+		 * command replay after a reset.
+		 */
+		memset(&bar.bytes[PAGE], 0, PAGE);
 		regs->csts.raw = 0;
 		sq_head = cq_tail = 0;
 		phase = 1;
@@ -115,9 +126,9 @@ static void done(void *context, const struct spdk_nvme_cpl *cpl)
 /*
  * The I/O queue pair's controller answers the command at entry `at` of the submission queue with the
  * status code `sc` of the generic type and DNR clear, and names `head` as its submission queue head.
- * The completion queue holds 256 entries and the probe posts two, so the phase stays 1.
+ * Each history posts fewer entries than its completion queue holds, so the phase stays 1.
  */
-static void complete(uint16_t qid, uint32_t at, uint16_t head, uint8_t sc)
+static void complete(uint32_t at, uint16_t head, uint8_t sc)
 {
 	struct spdk_nvme_cpl *cpl = iocq + io_cq_tail++;
 
@@ -129,7 +140,150 @@ static void complete(uint16_t qid, uint32_t at, uint16_t head, uint8_t sc)
 	cpl->status.p = 1;
 }
 
-int main(void)
+static void submit(void)
+{
+	struct spdk_nvme_cmd cmd = {.opc = SPDK_NVME_OPC_FLUSH, .nsid = 1};
+
+	if (spdk_nvme_ctrlr_cmd_io_raw(attached, qpair, &cmd, NULL, 0, done, NULL) != 0) {
+		stop("the submit");
+	}
+}
+
+static void unlimited(void)
+{
+	uint32_t seen[5], freed[2];
+	int32_t took[5];
+	int retried;
+
+	submit();
+	seen[0] = *tail;
+	took[0] = spdk_nvme_qpair_reap_completions(qpair, 0);
+	seen[1] = *tail;
+	took[1] = __real_spdk_nvme_qpair_process_completions(qpair, 0);
+	seen[2] = *tail;
+	complete(0, 1, SPDK_NVME_SC_NAMESPACE_NOT_READY);
+	took[2] = spdk_nvme_qpair_reap_completions(qpair, 0);
+	seen[3] = *tail;
+	freed[0] = *head;
+	retried = calls;
+	took[3] = __real_spdk_nvme_qpair_process_completions(qpair, 0);
+	seen[4] = *tail;
+	complete(1, 2, SPDK_NVME_SC_SUCCESS);
+	took[4] = spdk_nvme_qpair_reap_completions(qpair, 0);
+	freed[1] = *head;
+	printf("tail %u behind the submit; a reap of %d leaves it at %u and a poll of %d rings it to %u; "
+	       "a reap of %d that the library answers with a retry runs %d callbacks and leaves it at "
+	       "%u, and a poll of %d rings it to %u; a reap of %d runs %d callbacks, %d failed; the two "
+	       "reaps that took an entry leave the head at %u and %u\n",
+	       seen[0], took[0], seen[1], took[1], seen[2], took[2], retried, seen[3], took[3], seen[4],
+	       took[4], calls, failed, freed[0], freed[1]);
+}
+
+static void limited(void)
+{
+	uint32_t seen[7];
+	int32_t took[7];
+	int ran[3];
+
+	submit();
+	seen[0] = *tail;
+	took[0] = __real_spdk_nvme_qpair_process_completions(qpair, 1);
+	seen[1] = *tail;
+	complete(0, 1, SPDK_NVME_SC_SUCCESS);
+	submit();
+	took[1] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	ran[0] = calls;
+	seen[2] = *tail;
+	submit();
+	took[2] = __real_spdk_nvme_qpair_process_completions(qpair, 1);
+	seen[3] = *tail;
+	complete(1, 3, SPDK_NVME_SC_SUCCESS);
+	complete(2, 3, SPDK_NVME_SC_SUCCESS);
+	submit();
+	took[3] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	ran[1] = calls;
+	seen[4] = *tail;
+	took[4] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	ran[2] = calls;
+	seen[5] = *tail;
+	took[5] = __real_spdk_nvme_qpair_process_completions(qpair, 1);
+	seen[6] = *tail;
+	complete(3, 4, SPDK_NVME_SC_SUCCESS);
+	took[6] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	printf("tail %u behind the first submit and a poll of %d rings it to %u; beside a second "
+	       "command a reap of %d brings the callbacks to %d and leaves it at %u, and beside a third "
+	       "a poll of %d rings it to %u; with two completions ready beside a fourth command a reap "
+	       "of %d brings the callbacks to %d and leaves it at %u, the next reap of %d brings them to "
+	       "%d and leaves it at %u, and a poll of %d rings it to %u; a reap of %d ends the fourth "
+	       "command: %d callbacks, %d failed\n",
+	       seen[0], took[0], seen[1], took[1], ran[0], seen[2], took[2], seen[3], took[3], ran[1],
+	       seen[4], took[4], ran[2], seen[5], took[5], seen[6], took[6], calls, failed);
+}
+
+static void queued(void)
+{
+	uint32_t seen[4];
+	int32_t took[3];
+	int at, ran, round;
+
+	for (at = 0; at < 7; at++) {
+		submit();
+	}
+	seen[0] = *tail;
+	took[0] = __real_spdk_nvme_qpair_process_completions(qpair, 1);
+	seen[1] = *tail;
+	complete(0, 6, SPDK_NVME_SC_SUCCESS);
+	took[1] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	ran = calls;
+	seen[2] = *tail;
+	took[2] = __real_spdk_nvme_qpair_process_completions(qpair, 1);
+	seen[3] = *tail;
+	for (at = 1; at < 7; at++) {
+		complete(at, 7, SPDK_NVME_SC_SUCCESS);
+	}
+	for (round = 0; round < ROUNDS && calls < 7; round++) {
+		spdk_nvme_qpair_reap_completions(qpair, 0);
+	}
+	printf("tail %u behind seven submits and a poll of %d rings it to %u, the commands the queue pair "
+	       "holds at a time; a reap of %d brings the callbacks to %d, writes the request the library "
+	       "had queued and leaves it at %u, and a poll of %d rings it to %u; reaps of the six other "
+	       "answers end the rest: %d callbacks, %d failed\n",
+	       seen[0], took[0], seen[1], took[1], ran, seen[2], took[2], seen[3], calls, failed);
+}
+
+static void failed_controller(void)
+{
+	uint32_t seen[2];
+	int32_t took[3];
+
+	spdk_nvme_ctrlr_fail(attached);
+	took[0] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	if (spdk_nvme_ctrlr_reset(attached) != 0) {
+		stop("the reset");
+	}
+	submit();
+	seen[0] = *tail;
+	took[1] = __real_spdk_nvme_qpair_process_completions(qpair, 1);
+	seen[1] = *tail;
+	complete(0, 1, SPDK_NVME_SC_SUCCESS);
+	took[2] = spdk_nvme_qpair_reap_completions(qpair, 1);
+	printf("a reap of %d on the failed controller; behind its reset, tail %u behind the submit and "
+	       "a poll of %d rings it to %u; a reap of %d runs %d callbacks, %d failed\n",
+	       took[0], seen[0], took[1], seen[1], took[2], calls, failed);
+}
+
+static const struct {
+	const char *name;
+	uint32_t entries;
+	void (*run)(void);
+} HISTORIES[] = {
+	{"unlimited", 256, unlimited},
+	{"limited", 256, limited},
+	{"queued", 8, queued},
+	{"failed", 256, failed_controller},
+};
+
+int main(int argc, char **argv)
 {
 	struct spdk_env_opts env = {.opts_size = sizeof(env)};
 	struct spdk_nvme_transport_id trid = {};
@@ -137,16 +291,19 @@ int main(void)
 	struct spdk_nvme_io_qpair_opts queue;
 	struct spdk_nvme_probe_ctx *probe;
 	struct spdk_nvme_detach_ctx *detach = NULL;
-	struct spdk_nvme_qpair *qpair;
-	struct spdk_nvme_cmd cmd = {.opc = SPDK_NVME_OPC_FLUSH, .nsid = 1};
 	union spdk_nvme_cap_register cap = {.raw = 0};
 	union spdk_nvme_vs_register vs = {.raw = 0};
-	volatile uint32_t *tail;
-	uint32_t seen[5];
-	int32_t took[5];
-	int rc = -EAGAIN, round, retried;
-	uint16_t qid;
+	const char *name = argc == 2 ? argv[1] : "";
+	size_t history = 0;
+	int rc = -EAGAIN, round;
 
+	while (history < sizeof(HISTORIES) / sizeof(*HISTORIES) &&
+	       strcmp(name, HISTORIES[history].name) != 0) {
+		history++;
+	}
+	if (history == sizeof(HISTORIES) / sizeof(*HISTORIES)) {
+		stop("its argument");
+	}
 	spdk_env_opts_init(&env);
 	env.name = "spdk-sys-reap";
 	env.no_pci = true;
@@ -188,34 +345,16 @@ int main(void)
 	}
 	spdk_nvme_ctrlr_get_default_io_qpair_opts(attached, &queue, sizeof(queue));
 	queue.delay_cmd_submit = true;
+	queue.io_queue_size = HISTORIES[history].entries;
 	qpair = spdk_nvme_ctrlr_alloc_io_qpair(attached, &queue, sizeof(queue));
-	if (qpair == NULL || iosq == NULL || iocq == NULL || queue.io_queue_size != 256) {
+	if (qpair == NULL || iosq == NULL || iocq == NULL || io_entries != queue.io_queue_size) {
 		stop("the queue pair");
 	}
 	qid = spdk_nvme_qpair_get_id(qpair);
 	/* CAP.DSTRD is 0, so a queue's two doorbells stand 8 bytes behind the queue before it. */
 	tail = (volatile uint32_t *)(void *)&bar.bytes[0x1000 + 8 * qid];
-	if (spdk_nvme_ctrlr_cmd_io_raw(attached, qpair, &cmd, NULL, 0, done, NULL) != 0) {
-		stop("the submit");
-	}
-	seen[0] = *tail;
-	took[0] = spdk_nvme_qpair_reap_completions(qpair, 0);
-	seen[1] = *tail;
-	took[1] = __real_spdk_nvme_qpair_process_completions(qpair, 0);
-	seen[2] = *tail;
-	complete(qid, 0, 1, SPDK_NVME_SC_NAMESPACE_NOT_READY);
-	took[2] = spdk_nvme_qpair_reap_completions(qpair, 0);
-	seen[3] = *tail;
-	retried = calls;
-	took[3] = __real_spdk_nvme_qpair_process_completions(qpair, 0);
-	seen[4] = *tail;
-	complete(qid, 1, 2, SPDK_NVME_SC_SUCCESS);
-	took[4] = spdk_nvme_qpair_reap_completions(qpair, 0);
-	printf("tail %u behind the submit; a reap of %d leaves it at %u and a poll of %d rings it to %u; "
-	       "a reap of %d that the library answers with a retry runs %d callbacks and leaves it at "
-	       "%u, and a poll of %d rings it to %u; a reap of %d runs %d callbacks, %d failed\n",
-	       seen[0], took[0], seen[1], took[1], seen[2], took[2], retried, seen[3], took[3], seen[4],
-	       took[4], calls, failed);
+	head = tail + 1;
+	HISTORIES[history].run();
 	if (spdk_nvme_ctrlr_free_io_qpair(qpair) != 0) {
 		stop("the queue pair's end");
 	}
@@ -234,27 +373,65 @@ int main(void)
 }
 "#;
 
-fn ran() -> String {
-    let dir = crate::generators_tests::scratch("reap");
-    let files =
-        ["reap_probe.c", "reap_probe.o", "reap_probe", "stub.rs"].map(|name| dir.join(name));
-    let flags = crate::generated_tests::install_answers().cflags;
+pub(crate) fn controller() -> &'static str {
+    PROBE
+        .split_once("/*\n * The I/O queue pair's controller")
+        .unwrap()
+        .0
+}
+
+/// The statements of the probe's `main` from the environment's start to the made queue pair, for a probe
+/// that runs no history of this file. Its queue pair takes the library's default size, and the probe stops
+/// unless that size is 256 entries: the line that asks for a history's queue size is left out, and the test
+/// of the made queue against the size asked gives way to that stop.
+pub(crate) fn attached() -> String {
+    let (_, from) = PROBE
+        .split_once("\t\tstop(\"its argument\");\n\t}\n")
+        .unwrap();
+    let (attach, _) = from
+        .split_once("\tqid = spdk_nvme_qpair_get_id(qpair);\n")
+        .unwrap();
+    let asked = "\tqueue.io_queue_size = HISTORIES[history].entries;\n";
+    let made = "io_entries != queue.io_queue_size";
+    for part in [asked, made] {
+        assert_eq!(attach.matches(part).count(), 1, "{part}");
+    }
+    attach
+        .replace(asked, "")
+        .replace(made, "queue.io_queue_size != 256")
+}
+
+fn ran(history: &str) -> String {
     let source = std::format!("{}{PROBE}", crate::doorbell_tests::device());
+    run("reap_probe", &source, &[history])
+}
+
+pub(crate) fn printed(stem: &str, source: &str) -> String {
+    run(stem, source, &[])
+}
+
+/// Builds the probe `source` under the name `stem`, runs it with `arguments` and returns what it printed.
+fn run(stem: &str, source: &str, arguments: &[&str]) -> String {
+    let dir = crate::generators_tests::scratch(stem);
+    let files = ["c", "o"].map(|kind| dir.join(stem).with_extension(kind));
+    let files = files
+        .into_iter()
+        .chain([dir.join(stem), dir.join("stub.rs")]);
+    let flags = crate::generated_tests::install_answers().cflags;
     let wrapped: Vec<&str> = crate::doorbell_tests::WRAPPED
         .into_iter()
         .chain(WRAPPED)
         .collect();
-    let binary =
-        crate::registry_tests::compiled_probe(&dir, "reap_probe", &source, &flags, &wrapped);
+    let binary = crate::registry_tests::compiled_probe(&dir, stem, source, &flags, &wrapped);
     let (status, stdout, stderr) =
-        crate::doorbell_tests::contained(&dir, &mut Command::new(&binary));
-    for file in &files {
+        crate::doorbell_tests::contained(&dir, Command::new(&binary).args(arguments));
+    for file in files {
         std::fs::remove_file(file).unwrap();
     }
     std::fs::remove_dir(&dir).unwrap();
     assert!(
         status.is_some_and(|status| status.success()),
-        "the probe ended {status:?} within {:?}:\n{stdout}\n{stderr}",
+        "the probe {stem} with {arguments:?} ended {status:?} within {:?}:\n{stdout}\n{stderr}",
         crate::sigbus_tests::BOUND
     );
     stdout
@@ -270,9 +447,63 @@ fn ran() -> String {
 #[test]
 fn a_reaping_poll_rings_no_submission_doorbell_and_the_next_ordinary_poll_rings() {
     assert_eq!(
-        ran(),
+        ran("unlimited"),
         "tail 0 behind the submit; a reap of 0 leaves it at 0 and a poll of 0 rings it to 1; a reap \
          of 1 that the library answers with a retry runs 0 callbacks and leaves it at 1, and a poll \
-         of 0 rings it to 2; a reap of 1 runs 1 callbacks, 0 failed\n"
+         of 0 rings it to 2; a reap of 1 runs 1 callbacks, 0 failed; the two reaps that took an entry \
+         leave the head at 1 and 2\n"
+    );
+}
+
+/// Each poll uses a completion limit of 1. `nvme_pcie_ctrlr_create_io_qpair` uses `spdk_zmalloc`, so
+/// `reap_only` starts clear. Before any reap, the first ordinary poll advances the doorbell to 1. The
+/// controller completes the first command. The probe writes a second command before the first
+/// reaping poll. That poll takes the completion, runs its callback and leaves the doorbell at 1 with
+/// the second command pending. The probe writes a third command, and the ordinary poll advances the
+/// doorbell to 3. The controller completes the second and third commands, and the probe writes a
+/// fourth. Each of the next two reaping polls takes one completion and leaves the doorbell at 3. The
+/// ordinary poll advances the doorbell to 4. The final reaping poll takes the fourth completion. All
+/// four callbacks report success.
+#[test]
+fn a_reaping_poll_at_limit_one_takes_one_completion_and_rings_no_command_written_beside_it() {
+    assert_eq!(
+        ran("limited"),
+        "tail 0 behind the first submit and a poll of 0 rings it to 1; beside a second command a \
+         reap of 1 brings the callbacks to 1 and leaves it at 1, and beside a third a poll of 0 \
+         rings it to 3; with two completions ready beside a fourth command a reap of 1 brings the \
+         callbacks to 2 and leaves it at 3, the next reap of 1 brings them to 3 and leaves it at \
+         3, and a poll of 0 rings it to 4; a reap of 1 ends the fourth command: 4 callbacks, 0 \
+         failed\n"
+    );
+}
+
+/// A reaping poll that writes a request from the library's own queue leaves it unrung. A queue pair of 8
+/// entries holds 6 commands at a time, so the library writes six of seven submits and queues the seventh, and
+/// the ordinary poll rings the doorbell to 6. The controller answers the first command. A reaping poll at
+/// limit 1 takes that completion, runs its callback and writes the queued request with the doorbell left at
+/// 6, and the ordinary poll behind it rings it to 7. Reaping polls of the six other answers end the rest.
+#[test]
+fn a_reaping_poll_leaves_a_queued_request_it_writes_unrung() {
+    assert_eq!(
+        ran("queued"),
+        "tail 0 behind seven submits and a poll of 0 rings it to 6, the commands the queue pair \
+         holds at a time; a reap of 1 brings the callbacks to 1, writes the request the library \
+         had queued and leaves it at 6, and a poll of 0 rings it to 7; reaps of the six other \
+         answers end the rest: 7 callbacks, 0 failed\n"
+    );
+}
+
+/// Behind a reaping poll that returned an error, the ordinary poll rings a command written since. The probe
+/// fails the controller, and a reaping poll at limit 1 of its queue pair returns `-ENXIO`, -6. The probe
+/// resets the controller and submits a command on the same queue pair: the doorbell reads 0, the ordinary
+/// poll rings it to 1, and a reaping poll takes the command's completion and runs its callback, with no error.
+/// The reset stands between the failed reaping poll and the ordinary poll, so the case does not tell a library
+/// that clears `reap_only` at the reset from one that clears it where the poll fails.
+#[test]
+fn an_ordinary_poll_rings_behind_a_reaping_poll_that_returned_an_error() {
+    assert_eq!(
+        ran("failed"),
+        "a reap of -6 on the failed controller; behind its reset, tail 0 behind the submit and a \
+         poll of 0 rings it to 1; a reap of 1 runs 1 callbacks, 0 failed\n"
     );
 }

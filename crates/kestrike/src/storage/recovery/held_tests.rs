@@ -6,7 +6,7 @@ use super::checkpoint_tests::{canonical, checkpoint, loaded, no_suffix, routing}
 use super::delta::*;
 use super::delta_replay::{Fate, Fold, PLANT, Plant, Seek};
 use super::delta_replay_oracle::{Report, bytes, judged, oracle_patch};
-use super::delta_tests::{SESSION, block, packed_at, packed_in, remove, wide};
+use super::delta_tests::{SESSION, block, packed_at, packed_in, push, remove, short_body, wide};
 use super::held::{Bound, Placed, Table};
 use super::load_guard::LoadLimits;
 use super::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
@@ -638,6 +638,7 @@ struct Mix {
     checkpoint: usize,
     live_only: u64,
     scattered: bool,
+    short: bool,
     acts: [Act; 4],
 }
 
@@ -762,7 +763,52 @@ impl Owner {
         }
     }
 
+    fn fills_short(&mut self, level: Suffix, replay: &mut Replay) {
+        let (mut packer, mut lsn, mut seq) = (Packer::default(), level.start, 0);
+        for turn in 0.. {
+            let acts = self.mix.acts;
+            let chosen = self.chooses(acts[turn % acts.len()], lsn);
+            if chosen == (None, None) {
+                packer.seal();
+                replay.lands(&mut packer, &mut lsn, level.session);
+                continue;
+            }
+            let record = self.record(chosen, level.session);
+            let (new, body) = match &record {
+                Record::Insert(new) => (Some(new), record.body().expect("a shaped entry")),
+                Record::Replace { old, new, .. } => {
+                    (Some(new), short_name(old, level.session, Some(new)))
+                }
+                Record::Remove { identity, .. } => {
+                    (None, short_name(identity, level.session, None))
+                }
+                _ => unreachable!("an owner's record"),
+            };
+            let planned = Packer::plan(BlockWrite::Atomic, packer.open.len(), body.1.len());
+            let ends = lsn + planned.expect("a body of a few parts").0 as u64;
+            if ends >= level.end {
+                break;
+            }
+            push(&mut packer, seq, (body.0, &body.1));
+            seq += 1;
+            if let Some(slot) = chosen.0 {
+                self.leaves(slot, ends + 1);
+            }
+            if let Some(new) = new {
+                self.free.pop_front();
+                self.joins(new, true);
+            }
+            replay.lands(&mut packer, &mut lsn, level.session);
+        }
+        packer.seal();
+        replay.lands(&mut packer, &mut lsn, level.session);
+        assert_eq!(lsn, level.end, "{:?}", self.mix);
+    }
+
     fn fills(&mut self, level: Suffix, layout: &Layout, replay: &mut Replay) {
+        if self.mix.short {
+            return self.fills_short(level, replay);
+        }
         let mut log = SuffixLog::default();
         let (shard, crc) = (block(0).shard, Crc32c::detect());
         let own = Suffix {
@@ -799,6 +845,15 @@ impl Owner {
     }
 }
 
+fn short_name(old: &Identity, own: u64, new: Option<&CaptureEntry>) -> (u8, Vec<u8>) {
+    let old = CaptureEntry {
+        allocation: old.allocation,
+        session: old.session,
+        ..CaptureEntry::default()
+    };
+    short_body(&old, Cause::Evict, own, new.map(|new| (new, None)))
+}
+
 type Short = (&'static str, fn(Bound) -> Bound);
 
 struct Replay {
@@ -810,7 +865,7 @@ struct Replay {
 impl Replay {
     fn takes(&mut self, record: &Record) {
         let (kind, body) = record.body().expect("the owner's record is well formed");
-        let (removed, inserted) = halves(kind, &body).expect("the body decodes");
+        let (removed, inserted) = halves(kind, &body, 0).expect("the body decodes");
         for (_, short) in &mut self.short {
             let fits = short.as_mut().is_none_or(|table| {
                 removed.is_none_or(|(gone, _)| table.exclude(&gone, &mut 0))
@@ -819,6 +874,18 @@ impl Replay {
             if !fits {
                 *short = None;
             }
+        }
+    }
+
+    fn lands(&mut self, packer: &mut Packer, lsn: &mut u64, session: u64) {
+        for payload in packer.sealed.drain(..) {
+            let block = Block {
+                session,
+                ..block(*lsn)
+            };
+            seal_into(Crc32c::detect(), block, &payload, &mut self.unit);
+            self.fold.take(*lsn, 1, &mut self.unit[..]);
+            *lsn += 1;
         }
     }
 
@@ -915,6 +982,7 @@ const FILL: Mix = Mix {
     checkpoint: 0,
     live_only: 0,
     scattered: false,
+    short: false,
     acts: [Act::Insert; 4],
 };
 
@@ -965,6 +1033,62 @@ fn the_dearest_logs_an_owner_can_write_stay_below_the_bound_and_pass_one_that_is
     }
 }
 
+#[test]
+fn an_owner_s_logs_of_short_removals_stay_below_the_bound() {
+    let removes = Mix {
+        blocks: 4_096,
+        acts: [Act::Remove; 4],
+        ..replaced(660_000)
+    };
+    let churned = Mix {
+        levels: 4,
+        live_only: 50,
+        scattered: true,
+        acts: [Act::Remove, Act::Replace, Act::Insert, Act::Insert],
+        ..replaced(94_000)
+    };
+    for mix in [replaced(625_000), replaced(300_000), removes, churned] {
+        crowded(Mix { short: true, ..mix }, 0x695, &[]);
+    }
+}
+
+/// `records` counts how many records of `len` bytes, part header included, fit in `blocks` blocks.
+fn records(blocks: u64, len: usize) -> usize {
+    blocks as usize * room() / len
+}
+
+#[test]
+fn a_full_region_of_short_removals_stays_below_the_bound_at_65_536_and_at_262_144_blocks() {
+    for blocks in [16_384, 65_536, 262_144] {
+        for entries in [120_000, 1_000_000, 1_834_944, 6_000_000, 12_000_000] {
+            for tails in [false, true] {
+                let bound = Bound {
+                    blocks,
+                    levels: 1,
+                    slots: entries,
+                    entries,
+                    extents: 1,
+                    tails,
+                };
+                let what = format!("{blocks} blocks, {entries} entries, tails {tails}");
+                let fills = records(blocks, 105).min(entries);
+                assert!(Table::admits(&bound, fills, fills), "{what}: fills");
+                let gone = records(blocks, 25).min(entries);
+                assert!(Table::admits(&bound, 0, gone), "{what}: removals alone");
+                for filled in (0..=8).map(|part| entries * part / 8) {
+                    let left = (blocks as usize * room()).checked_sub(filled * 105);
+                    let Some(left) = left else { continue };
+                    let gone = (filled + left / 25).min(entries);
+                    assert!(
+                        Table::admits(&bound, filled, gone),
+                        "{what}: {filled} fills"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn mixed(seed: u64) -> Mix {
     let mut rng = SplitMix64::new(seed);
     let (levels, blocks) = (1 + rng.below(4), 8_192 + rng.below(16_384));
@@ -979,6 +1103,7 @@ fn mixed(seed: u64) -> Mix {
         checkpoint: (slots - SPARE) / (1 + rng.below(3) as usize),
         live_only: [0, 50, 100][rng.below(3) as usize],
         scattered: rng.below(2) == 0,
+        short: false,
         acts: [(); 4]
             .map(|()| [Act::Insert, Act::Insert, Act::Replace, Act::Remove][rng.below(4) as usize]),
     }
@@ -989,9 +1114,11 @@ fn random_logs_of_an_owner_stay_below_the_bound_and_some_pass_one_that_is_short_
     let short = [NO_LIVE, NO_LATER, NO_GONE, ONE_EXTENT];
     let mut passed = BTreeMap::new();
     for seed in 10..22 {
-        for name in crowded(mixed(seed), seed, &short) {
+        let mix = mixed(seed);
+        for name in crowded(mix, seed, &short) {
             *passed.entry(name).or_insert(0) += 1;
         }
+        crowded(Mix { short: true, ..mix }, seed, &[]);
     }
     assert_eq!(passed.len(), short.len(), "{passed:?}");
 }
