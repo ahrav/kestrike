@@ -42,6 +42,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/authority_tests.rs
   - crates/kestrike/src/storage/volume/lifecycle_tests.rs
   - crates/kestrike/src/storage/volume/suffix_sim_tests.rs
+  - crates/kestrike/src/storage/volume/tick.rs
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_tests.rs
   - crates/kestrike/src/storage/writable_tests.rs

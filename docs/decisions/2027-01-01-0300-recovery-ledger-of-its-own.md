@@ -14,8 +14,11 @@ for the two paths in its `judge`, and each reads `open`.
 Reason: the admission reads one list of `frozen_paths` for a whole ledger, and a
 change of a file under it sets each credited row of that ledger to `open`. With
 41 rows in one ledger, a change of a file needed only by the 33 would end the
-credit of the other eight. The list of the older contract is again the one that
-stood before the 33 rows came, 24 paths.
+credit of the other eight. The list of the older contract is the one that stood
+before the 33 rows came, with one path more, 25 in all:
+`crates/kestrike/src/storage/volume/tick.rs`, on which its row
+`d-closed-release-recovers-intact` leans. A row that leans on a file opens again
+when that file changes.
 
 The new contract freezes 143 paths. Fifteen belong to no one row: the row judge
 with its launcher and its lane, the tool `reproduce-test` by which it runs a
@@ -59,15 +62,16 @@ row are those of the `judge` of the ledger that holds it: a grader takes them
 from there, and not from the command that the entry on the statement ledgers
 gives for the older one.
 
-Limit: 16 paths stand in both lists. Eight are the judge's and the toolchain's:
+Limit: 17 paths stand in both lists. Eight are the judge's and the toolchain's:
 `.cargo/`, `.github/workflows/agent-checks.yml`, `Cargo.lock`, `Cargo.toml`,
 `crates/kestrike-tools/src/tools/verify_receipts.rs`,
 `crates/kestrike-tools/src/verify_receipts/`, `scripts/rust-lane.sh` and
-`scripts/tool.sh`. Eight are under `crates/kestrike/src/`: `net/put.rs`,
+`scripts/tool.sh`. Nine are under `crates/kestrike/src/`: `net/put.rs`,
 `net/put_tests.rs`, `storage/publication_tests.rs`, `storage/record/header.rs`,
 `storage/release.rs`, `storage/volume/authority_tests.rs`,
-`storage/volume/suffix_sim_tests.rs` and `storage/writable_tests.rs`. A change
-of one of the 16 still ends the credits of both ledgers.
+`storage/volume/suffix_sim_tests.rs`, `storage/volume/tick.rs` and
+`storage/writable_tests.rs`. A change of one of the 17 still ends the credits of
+both ledgers.
 
 Limit: no check holds the table to the code. The list holds the files that two
 readings and a program found, so a file that a row rests on can be missing. Such
