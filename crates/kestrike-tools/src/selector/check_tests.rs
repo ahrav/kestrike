@@ -10754,9 +10754,8 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
 }
 
 /// Behind the command's `--`, an option of the test executable that takes a value takes the next
-/// word as that value, so a path in that place is no name that the command selects. The reader
-/// takes no command in which such an option other than `--skip` stands directly ahead of a word
-/// that holds `::`. With the registry's rows of the keeper of [`CHURN_CASE`] gone, that name as
+/// word as that value, so a path in that place is no name that the command selects. With the
+/// registry's rows of the keeper of [`CHURN_CASE`] gone, that name as
 /// the value of `--logfile` is refused as a path that no command explains and leaves the keeper
 /// its problem that no lane names a test of it, where the same name as a filter of the command
 /// answers for the keeper and leaves no problem. An option that takes a value as the command's last
@@ -10785,14 +10784,22 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
     assert_eq!(found, rows);
 }
 
-/// Behind the command's `--`, `--skip` leaves out each test whose name holds its value. A
-/// command whose `--skip` takes a name of the same command, or a text that such a name holds,
-/// runs no test of that name, and the reader takes no such command. With the registry's rows of
+/// Behind the command's `--`, `--skip` leaves out each test that it names: under `--exact` the test
+/// whose name equals its value, and else each test whose name holds it. The reader judges each name of
+/// a command by the command's own skips. With the registry's rows of
 /// the keeper of [`CHURN_CASE`] gone, the keeper's name beside a `--skip` of another name is the
 /// one name a lane holds of it and leaves no problem. Beside a `--skip` of the same name, ahead
-/// of it or behind it, and beside a `--skip` of a text that the name holds, the keeper keeps its
-/// problem that no lane names a test of it, and each path of the line is refused as one that no
-/// command explains. The test executable reads a skip from one word `--skip=VALUE` as well, and
+/// of it or behind it, also behind a skip of another name, and with no `--exact` beside a `--skip` of a
+/// text that the name holds, the command runs no test of it: the keeper keeps its
+/// problem that no lane names a test of it, and the line names nothing that is refused.
+/// - A skip takes nothing from another name of its command, in either order of the two names.
+/// - Under `--exact` a text that the name holds and does not equal leaves nothing out.
+/// - The word behind another option that takes a value is that option's own and takes nothing from the
+///   name behind it.
+/// - A filter with no `--exact` beside a skip is refused where the skip does not hold it, since the
+///   skip can leave out each test that the filter opens.
+///
+/// The test executable reads a skip from one word `--skip=VALUE` as well, and
 /// the reader compares no such value: it takes no command in which a word behind the `--` opens
 /// with `--skip=`. Beside such a word of a text that the name holds, and beside one of the name
 /// whole under `--exact`, the keeper keeps its problem and each path of the line is refused,
@@ -10813,15 +10820,11 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
         ),
         (
             "-p kestrike --lib -- storage::churn_tests --skip storage::churn_tests::".to_owned(),
-            vec![
-                unnamed.clone(),
-                unread_of("storage::churn_tests"),
-                unread_of("storage::churn_tests::"),
-            ],
+            vec![unnamed.clone()],
         ),
         (
             "-p kestrike --lib -- storage::churn_tests --skip churn_tests::".to_owned(),
-            vec![unnamed.clone(), unread_of("storage::churn_tests")],
+            vec![unnamed.clone()],
         ),
         (
             "-p kestrike --lib -- storage::churn_tests::pins_return --skip reader_records"
@@ -10833,15 +10836,37 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
         ),
         (
             format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip {CHURN_CASE}"),
-            vec![unnamed.clone(), unread.clone(), unread.clone()],
+            vec![unnamed.clone()],
         ),
         (
             format!("-p kestrike --lib -- --skip {CHURN_CASE} --exact {CHURN_CASE}"),
-            vec![unnamed.clone(), unread.clone(), unread.clone()],
+            vec![unnamed.clone()],
         ),
         (
             format!("-p kestrike --lib -- {CHURN_CASE} --skip churn_tests"),
-            vec![unnamed.clone(), unread.clone()],
+            vec![unnamed.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} {GATE_CASE} --skip {GATE_CASE}"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {GATE_CASE} {CHURN_CASE} --skip {CHURN_CASE}"),
+            vec![unnamed.clone()],
+        ),
+        (
+            format!(
+                "-p kestrike --lib -- --exact {CHURN_CASE} --skip {GATE_CASE} --skip {CHURN_CASE}"
+            ),
+            vec![unnamed.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip churn_tests"),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- --logfile a::b {CHURN_CASE}"),
+            vec![],
         ),
         (format!("-p kestrike --lib -- {CHURN_CASE}"), vec![]),
         (
@@ -11795,8 +11820,9 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
 /// for an expansion or a quote. With the registry's rows of
 /// the keeper of [`CHURN_CASE`] gone, a command that stands behind such a `#`, and a name that stands
 /// behind it on a command ahead of it, answer for no keeper and are refused. A command and its name
-/// ahead of the `#` answer for the keeper, but not where the `#` is text and Bash hands on the
-/// `--skip` behind it.
+/// ahead of the `#` answer for the keeper, but not where the `#` is text, as behind an escaped blank,
+/// and Bash hands on a word behind it, `--skip` or `--ignored`, by which the command runs no test of
+/// the name.
 #[test]
 fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
     const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
@@ -11832,6 +11858,10 @@ fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
         (
             format!("{COMMAND} {CHURN_CASE} $'a\\'b # ' --skip {CHURN_CASE}\n"),
             [&refused[..], &refused[1..]].concat(),
+        ),
+        (
+            format!("{COMMAND} {CHURN_CASE} \\ # --ignored\n"),
+            refused.clone(),
         ),
         (
             format!("seen[0]=1; {COMMAND} {GATE_CASE} # {CHURN_CASE}\n"),

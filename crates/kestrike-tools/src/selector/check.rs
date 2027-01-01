@@ -6213,7 +6213,7 @@ fn shell_words(code: &str) -> Vec<Word> {
 }
 
 /// `Reach` is what the script readers take of the command that a name stands in.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Reach {
     /// A command of another package than the kernel crate's, which places no test of that crate.
     Elsewhere,
@@ -6494,15 +6494,36 @@ fn declared(lines: &[LaneLine<'_>], place: usize) -> Option<Listing> {
 
 /// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the
 /// first word behind the command's `--`, and the count of the line's words where it holds none.
+#[derive(PartialEq)]
 struct CargoTest {
     reach: Reach,
     exact: bool,
     names: usize,
+    /// The values of the command's `--skip` options.
+    skips: Vec<String>,
     /// Which tests the command runs of the ones its names select, by the sources' `#[ignore]`
     /// attributes: `Some(false)` for the tests without one, where the command holds neither
     /// `--ignored` nor `--include-ignored`, `Some(true)` for the tests with one, behind
     /// `--ignored`, and `None` for both, behind `--include-ignored`.
     ignored: Option<bool>,
+}
+
+impl CargoTest {
+    /// `leaves_out` is true where a `--skip` of the command leaves out what `name`, a name of the
+    /// command, selects: under `--exact` the test whose name equals the skip's value, and else each
+    /// test whose name holds it. A module's filter answers for its keeper with and without the
+    /// closing `::`, so a name with no `--exact` is asked closed with `::`.
+    fn leaves_out(&self, name: &str) -> bool {
+        let closed = format!("{name}::");
+        let left = |skip: &String| {
+            if self.exact {
+                skip == name
+            } else {
+                closed.contains(skip.as_str())
+            }
+        };
+        self.skips.iter().any(left)
+    }
 }
 
 /// `JOINED` lists the long options of `cargo test` that take a value, which one word can hold behind
@@ -6567,15 +6588,9 @@ const VALUED: [&str; 6] = [
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option is the last word, where the test executable
 /// ends with an error, or stands directly ahead of a word that
-/// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
-/// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
-/// reads no option's value as a name of the command. A `--skip` leaves out each test whose name
-/// holds its value, which is its next word: the reader takes no command in which that value
-/// equals a name of the same command or is held in one, or, where the command has no `--exact`,
-/// in the name closed with `::`, by which a module's filter answers for its keeper; a name is a
-/// word behind the `--`
-/// that opens with no `-` and is no option's value, and such a command runs no test of that
-/// name. The names of a command of the kernel package with a `--skip` and no `--exact` are
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. Each other name keeps
+/// its own judgment, which [`script_names`] makes. The names of a command of the kernel package with
+/// a `--skip` and no `--exact` are
 /// [`Reach::Unread`]: the skip can leave out each test that such a name opens.
 /// The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
 /// compares no such value with a name: it takes no command in which a word behind the `--`
@@ -6680,26 +6695,14 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     let valued = |word: &Word| VALUED.contains(&word.text.as_str());
-    let taken = |pair: &[Word]| {
-        let path = pair[0].text != "--skip" && pair[1].text.contains("::");
-        valued(&pair[0]) && (pair[1].text.starts_with('-') || path)
-    };
+    let taken = |pair: &[Word]| valued(&pair[0]) && pair[1].text.starts_with('-');
     if words[names..].windows(2).any(taken) || words[names..].last().is_some_and(valued) {
         return None;
     }
     let exact = words[names..].iter().any(|word| word.text == "--exact");
-    let named = |at: usize| !words[at].text.starts_with('-') && !valued(&words[at - 1]);
-    let left_out = |pair: &[Word]| {
-        let skipped = |name: &str| {
-            name.contains(&pair[1].text) || (!exact && format!("{name}::").contains(&pair[1].text))
-        };
-        pair[0].text == "--skip"
-            && (names..words.len()).any(|at| named(at) && skipped(&words[at].text))
-    };
-    if words[names..].windows(2).any(left_out) {
-        return None;
-    }
-    let skips = words[names..].iter().any(|word| word.text == "--skip");
+    let skips = words[names..].windows(2);
+    let skips = skips.filter(|pair| pair[0].text == "--skip");
+    let skips: Vec<String> = skips.map(|pair| pair[1].text.clone()).collect();
     let joined = |word: &Word| {
         let option = word.text.split_once('=').map(|(option, _)| option);
         option.is_some_and(|option| {
@@ -6715,7 +6718,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         (alone, false) => Some(alone),
         (false, true) => None,
     };
-    let reach = if package == "kestrike" && skips && !exact {
+    let reach = if package == "kestrike" && !skips.is_empty() && !exact {
         Reach::Unread
     } else if package == "kestrike" {
         let library = library || every || (tests.is_empty() && !others && !documentation);
@@ -6731,6 +6734,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         reach,
         exact,
         names,
+        skips,
         ignored,
     })
 }
@@ -6768,9 +6772,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
 /// the command's `--`. A row gives its command to an element's [`first_field`] alone, and any other
 /// path of its declaration is [`Reach::Unread`], one in the form of a documentation case's entry
-/// among them: the lane hands on the element's text, which is no test's name. A whole word directly
-/// behind `--skip` is a name
-/// the command leaves out, and the reader returns no path for it. A string of the keyops driver
+/// among them: the lane hands on the element's text, which is no test's name. Each name of a command
+/// is judged by its own place: a whole word directly behind `--skip` is a name
+/// the command leaves out, and the reader returns no path for it, nor for a name that a `--skip` of its
+/// command leaves out ([`CargoTest::leaves_out`]); a whole word directly behind another option of
+/// [`VALUED`] is that option's value and [`Reach::Unread`]. A string of the keyops driver
 /// takes its command where it is the value of the constant [`REPLAY`], written
 /// `const REPLAY_TEST: &str =` at the file's top level with a `;` behind the string, and where the
 /// path is the string's whole content: the executable finds no test by a text that holds more than
@@ -6838,14 +6844,15 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                 }
             }
         }
-        // Bash can take a `#` that [`shell_code`] keeps for a comment's start, so a command and its
-        // names are taken ahead of it alone, and the words behind it are no reason to take one. Bash
-        // runs no line of a list ahead of the one that closes it.
+        // Bash can take a `#` that [`shell_code`] keeps for a comment's start or for text, so a
+        // command and its names are taken ahead of it alone, and only where the words behind it
+        // change nothing of the command, as a `--skip` among them would. Bash runs no line of a
+        // list ahead of the one that closes it.
         let ahead = words.partition_point(|word| word.range.end <= *kept);
         let open = |found: &Listing| found.close.is_none_or(|close| place < close);
         let inside = listing.as_ref().is_some_and(open);
-        let command = cargo_test(words).filter(|_| !inside);
-        let command = command.and_then(|_| cargo_test(&words[..ahead]));
+        let command = cargo_test(&words[..ahead]).filter(|_| !inside);
+        let command = command.filter(|command| cargo_test(words).as_ref() == Some(command));
         let written: Vec<_> = placed_tests(code).collect();
         for (at, word) in words.iter().enumerate() {
             let spot = (place, word.range.end);
@@ -6868,14 +6875,20 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                     .filter(same)
                     .any(|case| documented(&shell, code, words, case));
                 let named = command.as_ref().filter(|command| {
-                    (command.names..ahead).contains(&at) && word.text == path.as_str()
+                    let whole = (command.names..ahead).contains(&at) && word.text == path.as_str();
+                    let option = |before: &str| before != "--skip" && VALUED.contains(&before);
+                    whole && !option(&words[at - 1].text)
                 });
                 let (reach, exact, ignored) = match (listed, named) {
                     (None, _) if case => continue,
                     (Some(found), _) if found.kept && first_field(&found.row, word, &path) => {
                         (Reach::library(found.row.1), found.row.2, None)
                     }
-                    (_, Some(_)) if words[at - 1].text == "--skip" => continue,
+                    (_, Some(command))
+                        if words[at - 1].text == "--skip" || command.leaves_out(path.as_str()) =>
+                    {
+                        continue;
+                    }
                     (_, Some(command)) => (command.reach.clone(), command.exact, command.ignored),
                     _ => (Reach::Unread, false, None),
                 };

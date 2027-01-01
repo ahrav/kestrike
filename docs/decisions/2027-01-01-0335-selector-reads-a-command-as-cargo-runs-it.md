@@ -41,3 +41,37 @@ One limit stands. A test executable that a nightly toolchain built takes
 `-Z unstable-options` and runs its tests. The reader keeps no toolchain word
 of a command and refuses `-Z` on every line, so the author of such a line
 sees a refusal.
+
+**Each name of a command is judged by its own place.** The reader dropped a
+whole command for one of its words. Now `cargo_test` carries the command's
+skips, and `script_names` decides each name:
+
+- a word behind `--skip` is no name, as before;
+- a word behind another option that takes a value is that option's value, and
+  a path there is one that no command explains;
+- a name that a skip of the same command leaves out gives no credit and no
+  refusal: under `--exact` a name that equals the skip's value, and else one
+  that holds it, also closed with `::`;
+- every other name keeps the reach of its command.
+
+This ends three reasons of the entry to take no command: "such an option
+other than `--skip` directly ahead of a word that holds `::`", "a `--skip`
+whose value equals a name of the same command or is held in one", and, "where
+the command has no `--exact`, is held in the name closed with `::`". Reason:
+of `--exact A B --skip B` the test executable runs `A`, of
+`--exact A --skip TEXT` it runs `A` where `TEXT` is a part of that name, and
+`--logfile FILE A` runs `A`; each such line was refused.
+
+Two refusals stay. A word that opens with `--skip=` leaves the command
+untaken, in the entry's words. A filter beside a `--skip` and no `--exact` is
+one that no command explains, by the decision of 2026-12-31 that
+[refuses what it cannot place](2026-12-31-1600-selector-refuses-what-it-cannot-place.md),
+where no skip holds it.
+
+That decision also takes a command and its names ahead of a `#` that Bash can
+take for a comment's start. Bash hands on the words behind a `#` that is
+text: of `NAME \ # --skip NAME` the escaped blank and the `#` are one word,
+and the test executable gets the skip. So the reader takes the command ahead
+of such a `#` only where the words behind it change nothing of its reading.
+A comment there that holds the word `--skip` or `--ignored` is refused with
+the line's names.
