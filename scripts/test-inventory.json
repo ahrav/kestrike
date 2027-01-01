@@ -549,6 +549,8 @@
             "failover::rollout::tests::rules::decided::no_gate_behind_one_that_used_a_start_decision_starts_a_wave_by_it",
             "failover::rollout::tests::rules::decided::a_successor_renews_the_recorded_wave_by_its_decision_unless_its_predecessor_is_unread",
             "failover::rollout::tests::rules::decided::a_wave_whose_decision_the_directory_dropped_is_held_until_its_command_is_given_anew",
+            "failover::rollout::tests::rules::decided::a_view_without_the_wave_s_decision_delivers_no_restart_ahead_of_its_tick",
+            "failover::rollout::tests::rules::decided::a_resumed_restart_is_retried_behind_a_dropped_decision_only_once_its_command_is_given_anew",
             "failover::rollout::tests::rules::decided::a_settled_color_stays_done_without_its_decision",
             "failover::rollout::tests::decision_file::the_committed_examples_read_under_the_digests_that_sha256sum_gives",
             "failover::rollout::tests::decision_file::a_decision_file_reads_in_its_one_form_alone",

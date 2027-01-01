@@ -434,11 +434,23 @@ fn no_gate_behind_one_that_used_a_start_decision_starts_a_wave_by_it() {
 
 /// A successor that takes the record of a wave goes on with it under the wave's own decision. Where its predecessor is
 /// unread the record can be older than that gate's last install, so the wave takes a decision issued behind the open.
+/// In the very second in which the phase starts the wave's own decision renews it, and another one starts nothing.
 #[test]
 fn a_successor_renews_the_recorded_wave_by_its_decision_unless_its_predecessor_is_unread() {
     let toward = release(1, NEW);
-    let start = file(Kind::Start, &toward, ISSUED_S);
-    for unread in [false, true] {
+    let spent = refused(Undecided::Spent);
+    let rows = [
+        (false, ISSUED_S, ACCEPTED),
+        (true, ISSUED_S, spent),
+        (true, u64::from(NEXT_S), ACCEPTED),
+    ];
+    for (unread, issued_s, own) in rows {
+        let start = file(Kind::Start, &toward, issued_s);
+        let another = Statement {
+            receipt: [0x63; 32],
+            ..Statement::of(Kind::Start, &toward, WAVE, issued_s)
+        };
+        let another = another.to_string();
         let (mut world, mut gate) = (held(), gate());
         world.decisions = [Some(sha(&start)), None];
         let first = under(Kind::Start, &toward, &start);
@@ -451,17 +463,44 @@ fn a_successor_renews_the_recorded_wave_by_its_decision_unless_its_predecessor_i
         if unread {
             next = resumed_behind(next, &mut world);
         }
-        let again = at(Order::of(NEXT_S, 2), under(Kind::Start, &toward, &start));
-        let expected = if unread {
-            refused(Undecided::Spent)
-        } else {
-            ACCEPTED
-        };
-        assert_eq!(
-            decided(&mut next, &mut world, again),
-            expected,
-            "unread {unread}"
-        );
+        for (counter, given, expected) in [(2, &another, spent), (3, &start, own)] {
+            world.decisions[0] = Some(sha(given));
+            let order = Order::of(NEXT_S, counter);
+            let again = at(order, under(Kind::Start, &toward, given));
+            assert_eq!(
+                decided(&mut next, &mut world, again),
+                expected,
+                "unread {unread}, issued at {issued_s}, order {counter}"
+            );
+        }
+    }
+}
+
+/// A delivery reads the name on the view that it is given. Behind the admission, and ahead of any tick on that view, one
+/// that differs in the name of the wave's own decision alone delivers nothing.
+#[test]
+fn a_view_without_the_wave_s_decision_delivers_no_restart_ahead_of_its_tick() {
+    let toward = release(1, NEW);
+    for (kind, own) in [(Kind::Start, 0), (Kind::Rollback, 1)] {
+        let given = file(kind, &toward, ISSUED_S);
+        let mut world = Named::over(solo());
+        let mut gate = gate();
+        world.decisions[own] = Some(sha(&given));
+        let first = tick(&mut gate, &mut world, vec![under(kind, &toward, &given)]);
+        let id = first.admitted[0].id;
+        let mut another = world.decisions;
+        another[own] = Some([0x77; 32]);
+        let refused = Err(Reason::Authorization);
+        for (decisions, expected) in [
+            ([None; 2], refused),
+            (another, refused),
+            (world.decisions, Ok(())),
+        ] {
+            let mut observation = world.world.observation();
+            [observation.start_decision, observation.rollback_decision] = decisions;
+            let verdict = gate.deliverable(id, &observation);
+            assert_eq!(verdict, expected, "{kind:?} {decisions:?}");
+        }
     }
 }
 
@@ -471,7 +510,7 @@ enum Between {
     Named,
     /// The directory does not name the wave's decision.
     Dropped,
-    /// The directory names no decision of the other kind.
+    /// The directory names no decision of the other kind. For a start that is the rollback decision it states.
     OtherDropped,
     /// The tick reads no directory.
     Unread,
@@ -481,8 +520,9 @@ enum Between {
 
 /// Host 1 owns shards 1 and 5 and is alone in color A. Behind the finished restart of shard 1 one tick reads the
 /// directory as `between` states, and the next reads the decision named again. The wave goes on by itself unless a tick
-/// read its own decision dropped; then it holds until the command is given anew. The kind of the decision, and not
-/// whether the gate reads the release as a way back, tells which name counts.
+/// read its own decision dropped; then no restart is admitted until the command is given anew. The kind of the decision,
+/// and not whether the gate reads the release as a way back, tells which name counts. The tick between reads the cause
+/// that comes first, the operator's hold or the refusal at the bound, and the next one reads `Authorization`.
 #[test]
 fn a_wave_whose_decision_the_directory_dropped_is_held_until_its_command_is_given_anew() {
     let held = (State::Held, Some(Reason::Authorization));
@@ -493,7 +533,12 @@ fn a_wave_whose_decision_the_directory_dropped_is_held_until_its_command_is_give
             Kind::Start => (0, 1, Kind::Rollback),
             Kind::Rollback => (1, 0, Kind::Start),
         };
-        let given = file(kind, &toward, ISSUED_S);
+        let stated = sha(&file(beside, &release(2, OLD), ISSUED_S));
+        let given = Statement {
+            rollback: (kind == Kind::Start).then_some(stated),
+            ..Statement::of(kind, &toward, WAVE, ISSUED_S)
+        };
+        let given = given.to_string();
         for between in [
             Between::Named,
             Between::Dropped,
@@ -513,8 +558,8 @@ fn a_wave_whose_decision_the_directory_dropped_is_held_until_its_command_is_give
                 world.inputs.operator = false;
                 world.later(20);
             }
-            world.decisions = [Some([0x77; 32]); 2];
             world.decisions[own] = Some(sha(&given));
+            world.decisions[other] = Some(stated);
             let named = world.decisions;
             let first = tick(&mut gate, &mut world, vec![under(kind, &toward, &given)]);
             assert_eq!(admitted_pairs(&first), [(1, 1)], "{kind:?} {between:?}");
@@ -529,10 +574,17 @@ fn a_wave_whose_decision_the_directory_dropped_is_held_until_its_command_is_give
             if between == Between::DroppedOverBound {
                 world.omitted.clone_from(&extra);
             }
-            match between {
+            let outcome = match between {
                 Between::Unread => gate.unobserved(world.now_us),
                 _ => tick(&mut gate, &mut world, Vec::new()),
             };
+            let cause = match between {
+                Between::Unread => Reason::Store,
+                Between::DroppedOverBound => Reason::Inventory,
+                _ => Reason::OperatorHold,
+            };
+            let read = (outcome.state, outcome.reason);
+            assert_eq!(read, (State::Held, Some(cause)), "{kind:?} {between:?}");
             world.omitted.clear();
             world.decisions = named;
             world.inputs.operator = false;
@@ -553,39 +605,85 @@ fn a_wave_whose_decision_the_directory_dropped_is_held_until_its_command_is_give
     }
 }
 
+/// A restart that its owner resumed in place is proposed again once its backoff has passed. Where a tick between read the
+/// wave's decision dropped, no retry is admitted until the command is given anew, also with the name back.
+#[test]
+fn a_resumed_restart_is_retried_behind_a_dropped_decision_only_once_its_command_is_given_anew() {
+    let toward = release(1, NEW);
+    let given = file(Kind::Start, &toward, ISSUED_S);
+    let named = [Some(sha(&given)), None];
+    for dropped in [false, true] {
+        let (mut world, mut gate) = (Named::over(solo()), gate());
+        world.decisions = named;
+        let start = under(Kind::Start, &toward, &given);
+        let first = tick(&mut gate, &mut world, vec![start]);
+        world.later(1);
+        world.entry(1).exit = exit(first.admitted[0].id, resumed());
+        if dropped {
+            world.decisions = [None; 2];
+        }
+        tick(&mut gate, &mut world, Vec::new());
+        world.decisions = named;
+        world.later(100);
+        let mut retried = tick(&mut gate, &mut world, Vec::new());
+        if dropped {
+            let held = (State::Held, Some(Reason::Authorization));
+            assert_eq!((retried.state, retried.reason), held);
+            assert_eq!(retried.admitted, []);
+            let anew = under(Kind::Start, &toward, &given);
+            retried = tick(&mut gate, &mut world, vec![anew]);
+        }
+        assert_eq!(admitted_pairs(&retried), [(1, 1)], "dropped {dropped}");
+        assert_eq!(retried.admitted[0].retry, 1);
+    }
+}
+
 /// A color that read done stays done where the directory names its decision no more. Its wave has not lapsed: a
-/// handoff in flight holds a repeat of its start, which it would not hold behind a lapse.
+/// handoff in flight holds a repeat of its start, which it would not hold behind a lapse. Where the name goes ahead of
+/// the tick that grades the color's last restart (`late`), that tick reads done all the same.
 #[test]
 fn a_settled_color_stays_done_without_its_decision() {
-    let mut world = Named::over(World::new());
-    world.records.remove(&shard(5));
     let only = Release {
         colors: vec![A],
         ..release(1, NEW)
     };
     let given = file(Kind::Start, &only, ISSUED_S);
     let named = [Some(sha(&given)), None];
-    let mut gate = gate_with(2, 2);
-    world.decisions = named;
-    let mut commands = vec![under(Kind::Start, &only, &given)];
-    let mut pending = Vec::new();
-    let done = (0..20).any(|_| {
+    for late in [false, true] {
+        let mut world = Named::over(World::new());
+        world.records.remove(&shard(5));
+        let mut gate = gate_with(2, 2);
+        world.decisions = named;
+        let mut commands = vec![under(Kind::Start, &only, &given)];
+        let mut pending = Vec::new();
+        let (mut restarts, mut unnamed) = (0, 0);
+        let done = (0..20).any(|_| {
+            unnamed += u32::from(world.decisions == [None; 2]);
+            world.later(20);
+            pending.drain(..).for_each(|action| world.complete(&action));
+            let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
+            restarts += outcome.admitted.len();
+            pending.extend(outcome.admitted);
+            if late && restarts == 2 {
+                world.decisions = [None; 2];
+            }
+            outcome.state == State::Done
+        });
+        assert!(done, "the color reads done, late {late}");
+        assert_eq!((restarts, unnamed), (2, u32::from(late)));
+        if late {
+            continue;
+        }
         world.later(20);
-        pending.drain(..).for_each(|action| world.complete(&action));
-        let outcome = tick(&mut gate, &mut world, std::mem::take(&mut commands));
-        pending.extend(outcome.admitted);
-        outcome.state == State::Done
-    });
-    assert!(done, "the color reads done");
-    world.later(20);
-    let command = handoff(&world, 2, 9);
-    let moved = tick(&mut gate, &mut world, vec![command]);
-    assert_eq!(moved.admitted.len(), 1, "{:?}", moved.decisions);
-    world.decisions = [None; 2];
-    world.later(1);
-    let after = tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(after.state, State::Done);
-    world.decisions = named;
-    let again = decided(&mut gate, &mut world, under(Kind::Start, &only, &given));
-    assert_eq!(again, (Decision::Refused(Reason::Busy), None));
+        let command = handoff(&world, 2, 9);
+        let moved = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(moved.admitted.len(), 1, "{:?}", moved.decisions);
+        world.decisions = [None; 2];
+        world.later(1);
+        let after = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(after.state, State::Done);
+        world.decisions = named;
+        let again = decided(&mut gate, &mut world, under(Kind::Start, &only, &given));
+        assert_eq!(again, (Decision::Refused(Reason::Busy), None));
+    }
 }

@@ -162,23 +162,33 @@
 //! - ORDERED: [`Gate::ordered`] compares the order that `Command::order` returns with the gate's highest decided order.
 //!   At the gate's highest decided order, [`Gate::ordered`] replays the recorded answer for a matching command.
 //!   [`Gate::ordered`] returns [`Reason::Overtaken`] for every other command at or below the gate's highest decided order.
-//! - DECIDED: the gate installs a wave, and admits or delivers a restart of an unsettled wave, only under a decision
-//!   whose SHA-256 the tick's fleet directory names for that kind of command ([`Observation::start_decision`],
-//!   [`Observation::rollback_decision`]) and which names that zone, color and release. It installs at most one wave by
-//!   one start decision. [`Gate::undecided`] is the last check of [`Gate::start_head`], and an install alone uses a
-//!   decision, so a command that another check refuses, ahead of it or behind it, uses none. A start also needs the
-//!   directory to name the rollback decision it states, unless it states none.
+//! - DECIDED: the gate installs a wave, and admits a restart of an unsettled wave, only under a decision whose SHA-256
+//!   the tick's fleet directory names for that kind of command ([`Observation::start_decision`],
+//!   [`Observation::rollback_decision`]) and which names that zone, color and release. [`Gate::deliverable`] asks the
+//!   same name of the view it is given, so a view without it delivers no restart, also ahead of that view's tick. A
+//!   restart that a rebuild restored is delivered under the decision of the installed wave where that wave is of its
+//!   release, also for a host of another color of that release.
+//!   The gate installs at most one wave by one start decision. [`Gate::undecided`] is the last check of
+//!   [`Gate::start_head`], and an install alone uses a decision, so a command that another check refuses, ahead of it or
+//!   behind it, uses none. A start also needs the directory to name the rollback decision it states, unless it states
+//!   none; behind the install its wave stands under the start's name alone.
 //!   [`Gate::begin`] lapses an unsettled wave on each tick whose directory does not name the wave's decision, a
-//!   refused tick included. The lapse stays when the name comes back, so the wave goes on only behind the command given
-//!   anew. Until then the gate admits, retries and delivers no restart of it, and grades those already sent. A tick that
-//!   read no directory ([`Gate::unobserved`]) lapses nothing and admits nothing.
+//!   refused tick included. From that tick on the gate admits, retries and delivers no restart of the wave until its
+//!   command is given anew, also once the name is back, and it grades those already sent. Each such tick reads
+//!   [`State::Held`] with [`Reason::Authorization`] where no other cause comes first: a halt, a zone hold, the bound of
+//!   the kept baselines and a resumed row's retry each keep their own reading, and a color whose last restart that tick
+//!   grades can read [`State::Done`]. A tick that read no directory ([`Gate::unobserved`]) lapses nothing and admits
+//!   nothing. So does a version of the directory on which no tick acted: where the loop discards each survey that read
+//!   a version without the name, nothing leaves, and the wave goes on once a later version names the decision.
 //!   [`Gate::spent_s`] holds the time of issue of the newest start decision that the gate used. The gate refuses a
 //!   start decision issued below it, and one issued at it that is not the installed wave's own. An install raises it to
 //!   the decision's issue, and [`Gate::floor`] to the start time of the phase. The gate of a reopen keeps its
-//!   predecessor's, and a successor takes the larger of its own and the record's (HANDED). So behind a successor that
-//!   took no record every start decision issued ahead of it is refused, used or not. A rollback decision names one
-//!   release for the whole zone and stays usable until its end: a second use goes on with the same return. Halt,
-//!   abandon and stop take no decision.
+//!   predecessor's, and a successor takes the larger of its own and the record's (HANDED). So a successor that took no
+//!   record, or whose predecessor is unread, refuses every start decision issued below the start of its phase, used or
+//!   not, and every one issued in that second but the recorded wave's own, which renews that wave and starts no second
+//!   one. A rollback decision names one release for the whole zone and is not used up: while it is named and its end
+//!   lies ahead, and no other check refuses the command, a second use goes on with the same return. Halt, abandon and
+//!   stop take no decision.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -4995,13 +5005,14 @@ impl Gate {
     /// Whether the unreleased action `id` may be delivered on this tick: the gate is rebuilt, not halted, within
     /// both bounds of its kept baselines on the last tick and on `observation` (KEPT), not held
     /// by a zone input, the record still stands at the admitted tenure (a transfer's still naming its target as
-    /// standby), a restart's release is installed under a current authorization with the restart's own host and
-    /// every nonexempt zone host ([`Gate::unknown_build`]) reporting its build, and the admission checks pass against
-    /// the flight and the gate's other actions. The action's own slot counts for none of these checks, so its host
-    /// reports its build as it did at the admission. The deploy phase sends a first copy, a resend and a
-    /// rebuilt row only while this holds, so a request reaches its owner under the evidence a fresh admission needs;
-    /// a copy already in transit stays outside the gate's reach. The authorization binds the release and its expiry;
-    /// its color selects the wave's new candidates only. A rebuilt gate starts with every restored row unverified, so
+    /// standby), a restart's release is installed under a current authorization whose decision `observation` names
+    /// (DECIDED), with the restart's own host and every nonexempt zone host ([`Gate::unknown_build`]) reporting its
+    /// build, and the admission checks pass against the flight and the gate's other actions. The action's own slot
+    /// counts for none of these checks, so its host reports its build as it did at the admission. The deploy phase
+    /// sends a first copy, a resend and a rebuilt row only while this holds, so a request reaches its owner under the
+    /// evidence a fresh admission needs; a copy already in transit stays outside the gate's reach. The authorization
+    /// binds the release and its expiry; its color selects the wave's new candidates only. A rebuilt gate starts with
+    /// every restored row unverified, so
     /// it accepts a `Start` of a later color only after the earlier colors read done again; a restored restart of a
     /// later color is deliverable under the release's earlier color, where the release's first restored row stands as
     /// the canary ahead of every new candidate.
@@ -5101,7 +5112,9 @@ impl Gate {
         }
         if let Some(release) = action.release() {
             let authorized = (self.wave.as_ref()).is_some_and(|started| {
-                started.release.id == release && started.current(observation.now_us)
+                started.release.id == release
+                    && started.current(observation.now_us)
+                    && observation.names(&started.authorization)
             });
             if !authorized {
                 return Err(Reason::Authorization);

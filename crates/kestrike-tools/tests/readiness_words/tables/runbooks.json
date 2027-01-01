@@ -5840,7 +5840,7 @@
           "a person therefore reads the disk blank on its host and binds it there",
           "the loop's `Replace` step of a shard whose disk is lost takes the disk it gives",
           "the loop finds a lost disk whose retirement an earlier loop left by that entry",
-          "It installs no wave under a decision that the file does not name, and a file that drops the decision of a standing wave stops the wave's further restarts at the tick that admits it.",
+          "It installs no wave under a decision that the file does not name, and a file that drops the decision of a standing wave stops the wave's further restarts from the first tick whose deploy phase runs on it: `start_decision` stops a start's wave and `rollback_decision` a rollback's.",
           "`start_decision` in a file of format 3: raise `format` to 4 once every loop of the zone runs a build that reads format 4",
           "`start_decision`: expected 64 lowercase hexadecimal digits",
           "So every loop of the zone runs a build that reads format 4 ahead of the first edit that writes it",

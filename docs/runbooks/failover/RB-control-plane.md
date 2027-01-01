@@ -1427,7 +1427,8 @@
         candidate check names the other field. The change
         is a removal alone: take out the field that the line names, each time it stands, and leave `format` as it is.
         A line on a file below format 4 names one field: take the other out as well where the file holds it. The
-        removal changes no shard. It stops each further restart of a wave that stands under the field's decision
+        removal changes no shard. From the first tick whose deploy phase runs on it, it stops each further restart of a
+        wave that stands under the field's decision
         ([the zone's two decisions](../../agents/reconciler.md#the-zones-two-decisions)): the wave goes on only once a
         later version names its decision again and the controller gives the wave's command anew. The service itself opens
         no wave. Record decision-field names, not values, since a malformed value can

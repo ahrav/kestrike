@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use super::*;
 use crate::failover::rollout::decision::{Kind, Statement};
 use crate::failover::rollout::{Authorization, Release, Undecided, Wave};
+use crate::failover::zone_loop::actuate::Discard;
 
 /// The start of [`start_of`] under the decision file `file`, read 1,000 seconds behind 1970.
 fn started_under(color: Color, file: &str, now_us: u64) -> Command {
@@ -131,6 +132,9 @@ fn files() -> [String; 2] {
     [start.to_string(), back]
 }
 
+/// A request as the loop handed it on: the host it went to, its owner, its shard and the tenure it is bound to.
+type Sent = (u64, u64, u32, (u64, u32));
+
 /// A wave of [`two_colors`] under way. Each owner whose request leaves restarts on `build` ahead of the next tick, and
 /// three ticks later its record names a checkpoint. The owners of `stuck` take no request.
 struct Drill {
@@ -190,13 +194,14 @@ impl Drill {
 
     fn run(&mut self, ticks: usize) {
         for _ in 0..ticks {
-            let before = decoded(&self.cell.fixture).len();
+            let before = self.sent().len();
             turn_as(&mut self.cell, self.edit);
-            for request in decoded(&self.cell.fixture).split_off(before) {
-                let number = request.shard.get();
+            for request in self.sent().split_off(before) {
+                let (_, owner, number, _) = request;
+                assert_eq!(request, self.due(number));
                 if !self.stuck.contains(&number) {
                     restart_in_place(&mut self.cell, number);
-                    (self.cell.fixture.digests).insert(request.owner.get(), self.build);
+                    (self.cell.fixture.digests).insert(owner, self.build);
                     self.restarted.push((self.ticks, number));
                 }
             }
@@ -224,8 +229,46 @@ impl Drill {
 
     /// The host that each request was handed to, in order.
     fn hosts(&self) -> Vec<u64> {
-        let requests = &self.cell.fixture.world.requests;
-        requests.iter().map(|(to, _)| to.get()).collect()
+        self.sent().into_iter().map(|(to, ..)| to).collect()
+    }
+
+    /// What a restart of shard `number` at its record's tenure sends to the shard's owner.
+    fn due(&self, number: u32) -> Sent {
+        let record = self.cell.shard(number);
+        let (owner, tenure) = (
+            record.owner.get(),
+            (record.generation.get(), record.attempts),
+        );
+        (owner, owner, number, tenure)
+    }
+
+    /// Every request of the loop, in order. Each asks a restart.
+    fn sent(&self) -> Vec<Sent> {
+        let fixture = &self.cell.fixture;
+        (fixture.world.requests.iter().zip(decoded(fixture)))
+            .map(|((to, _), request)| {
+                assert_eq!(request.kind, crate::failover::planned::Kind::Restart);
+                let tenure = (request.generation.get(), request.attempts);
+                (to.get(), request.owner.get(), request.shard.get(), tenure)
+            })
+            .collect()
+    }
+
+    /// One tick whose survey admits the directory's last version and is then discarded, since its actuation comes one
+    /// tick late.
+    fn overrun(&mut self) {
+        let survey = surveyed_as(&mut self.cell, self.edit);
+        let view = survey.observation().zone.as_ref().unwrap();
+        assert_eq!(
+            view.directory.version(),
+            self.cell.fixture.listing.as_ref().unwrap().version
+        );
+        self.cell.lag_us = 10 * S;
+        let discarded = self.cell.try_actuate(&survey).err();
+        assert_eq!(discarded, Some(Discard::Overrun));
+        self.cell.lag_us = 0;
+        self.cell.now_us += 10 * S;
+        self.ticks += 1;
     }
 }
 
@@ -235,31 +278,31 @@ impl Drill {
 fn a_wave_under_a_named_decision_sends_one_restart_to_each_owner_of_its_color_and_none_elsewhere() {
     let [start, back] = files();
     let mut drill = Drill::of([Some(&start), Some(&back)]);
-    let [first, second, third] = [1, 2, 3].map(|number| {
-        let record = drill.cell.shard(number);
-        (record.generation.get(), record.attempts)
-    });
+    let due = [1, 2, 3].map(|number| drill.due(number));
     drill.give(Kind::Start, toward(1, NEW), &start);
     drill.run(60);
-    let mut sent: Vec<_> = (drill.hosts().into_iter().zip(decoded(&drill.cell.fixture)))
-        .map(|(to, request)| {
-            assert_eq!(request.kind, crate::failover::planned::Kind::Restart);
-            let tenure = (request.generation.get(), request.attempts);
-            (to, request.owner.get(), request.shard.get(), tenure)
-        })
-        .collect();
+    let mut sent = drill.sent();
     sent.sort_unstable();
-    assert_eq!(
-        sent,
-        [(2, 2, 1, first), (3, 3, 2, second), (4, 4, 3, third)]
-    );
+    assert_eq!(sent, due);
+    assert_eq!(due.map(|(to, ..)| to), [2, 3, 4]);
     assert_eq!(drill.cell.zone.deployed().unwrap().state, State::Done);
+}
+
+/// Which tick reads a directory without the start's digest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    Never,
+    /// One whose survey the loop discards, and the next version names the decision again.
+    Discarded,
+    /// Each of six that act.
+    Read,
 }
 
 /// The canary is done, the restart of shard 2 was sent and its owner has not restarted, and the restart of shard 3 is
 /// admitted with no copy out. Then the directory drops the start's digest: neither a second copy for host 3 nor the
 /// first one for host 4 leaves, also once the digest is back, until the start is given anew. Under a directory that
-/// keeps the digest both leave.
+/// keeps the digest both leave. Where the one tick without the digest is discarded, nothing leaves on it and the wave
+/// goes on behind it.
 #[test]
 fn a_dropped_start_decision_lets_no_further_request_of_its_wave_leave() {
     let [start, back] = files();
@@ -268,20 +311,26 @@ fn a_dropped_start_decision_lets_no_further_request_of_its_wave_leave() {
         let later = drill.hosts().split_off(2);
         assert!(later.contains(&3) && later.contains(&4), "{later:?}");
     };
-    for dropped in [false, true] {
+    for loss in [Loss::Never, Loss::Discarded, Loss::Read] {
         let mut drill = Drill::of(named);
         drill.give(Kind::Start, toward(1, NEW), &start);
         drill.run_to_admission(2);
         drill.stuck = &[2, 3];
         drill.run_to_admission(3);
         assert_eq!(drill.hosts(), [2, 3]);
-        if !dropped {
-            drill.run(6);
+        if loss != Loss::Never {
+            drill.name([None, Some(&back)]);
+        }
+        if loss == Loss::Discarded {
+            drill.overrun();
+            assert_eq!(drill.hosts(), [2, 3], "on the discarded tick");
+            drill.name(named);
+        }
+        drill.run(6);
+        if loss != Loss::Read {
             onward(&drill);
             continue;
         }
-        drill.name([None, Some(&back)]);
-        drill.run(6);
         assert_eq!(drill.hosts(), [2, 3], "while the digest is gone");
         drill.name(named);
         drill.run(6);
@@ -293,8 +342,9 @@ fn a_dropped_start_decision_lets_no_further_request_of_its_wave_leave() {
 }
 
 /// Hosts 2 and 3 run the new build, whose tenure of shard 2 counts a read defect, so the gate halts ahead of host 4.
-/// The directory drops the start's digest and keeps the rollback's. The rollback restarts both hosts onto the build
-/// they left, and the start's decision installs nothing any more.
+/// The directory drops the start's digest and keeps the rollback's. The rollback sends one restart to each owner of its
+/// color at its tenure of then: hosts 2 and 3 go back onto the build they left, and host 4, which the start never
+/// restarted, restarts on it. The start's decision installs nothing any more.
 #[test]
 fn a_rollback_restarts_the_restarted_hosts_while_the_start_s_decision_is_dropped() {
     let [start, back] = files();
@@ -314,15 +364,16 @@ fn a_rollback_restarts_the_restarted_hosts_while_the_start_s_decision_is_dropped
     let forth = drill.hosts();
     assert_eq!(forth, [2, 3]);
 
+    let due = [1, 2, 3].map(|number| drill.due(number));
     drill.name([None, Some(&back)]);
     drill.edit = |_| {};
     drill.stuck = &[];
     drill.build = OLD;
     drill.give(Kind::Rollback, toward(2, OLD), &back);
     drill.run(40);
-    let mut returned = drill.hosts().split_off(forth.len());
+    let mut returned = drill.sent().split_off(forth.len());
     returned.sort_unstable();
-    assert_eq!(returned, [2, 3, 4]);
+    assert_eq!(returned, due);
     let builds = [2, 3, 4].map(|number| drill.cell.fixture.digests[&number]);
     assert_eq!(builds, [OLD; 3]);
     drill.give(Kind::Start, toward(1, NEW), &start);

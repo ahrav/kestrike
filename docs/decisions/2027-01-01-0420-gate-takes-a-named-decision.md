@@ -23,8 +23,8 @@ What the gate refuses, each with `authorization` and its cause in the decision's
 - a decision that the directory does not name for that kind, and a start whose
   rollback decision it does not name. A start that states `rollback=none` needs
   none;
-- a start decision that the gate used, or one issued ahead of a later one that
-  it used.
+- a start decision that the gate used, one issued ahead of a later one that it
+  used, or another one of that second.
 
 Reason for the digest in the directory and for no key: the entry of this day on
 the directory's format 4 gives it. The comparison stands inside the gate, on the
@@ -39,8 +39,9 @@ number travels where the gate's own state does:
 - a reopen keeps it, and a successor that takes the record takes the larger of
   the two;
 - a gate that takes no record, and one whose predecessor is unread, set it to
-  the start of their phase. Each start decision issued ahead of that is refused,
-  used or not.
+  the start of their phase. Each start decision issued below that is refused,
+  used or not, and so is each one issued in that second but the recorded wave's
+  own. That one renews its wave and starts no second one.
 
 The cost: a loop that starts again in a new process with no stored record needs
 a new start decision to go on with its wave. So does a wave behind an open that
@@ -51,15 +52,27 @@ under its own decision.
 
 **A rollback decision is made with the start's and is not spent.** It names one
 former release for the whole zone, so a second use goes on with the same return.
+It is usable while it is named, its end lies ahead and nothing else of the gate
+refuses the rollback.
 A start's evidence has to be fresh, and an incident ends that evidence: a
 rollback that asked the same would be refused when it is needed.
 
-**A dropped name stops a wave at the next tick.** `Gate::begin` marks an
-unsettled wave lapsed on each tick whose directory does not name its decision.
-The gate then admits, retries and sends no restart of it and grades those already
-sent. The mark stays when the name comes back: the command is given anew, so each
-return to a wave is an act of somebody. A tick that read no directory marks
-nothing, and admits nothing either.
+**A dropped name stops a wave at the first tick that acts on it.** `Gate::begin`
+marks an unsettled wave lapsed on each tick whose directory does not name its
+decision. From that tick on the gate admits, retries and sends no restart of it
+and grades those already sent. It reads `Held` with `authorization` where no
+other cause comes first: a halt, a zone hold or the refusal at the bound of the
+kept baselines keeps its own reading. The mark stays when the name comes back:
+the command is given anew, so each return to a wave is an act of somebody. A tick
+that read no directory marks nothing, and admits nothing either.
+
+**A version on which no tick acted stops nothing.** A survey can admit a version
+without the name and be discarded for its overrun, and the next version can name
+the decision again. No restart leaves in that time, since a discarded tick sends
+nothing, and the directory that stands names the decision when the wave goes on.
+So the loop puts no mark on the wave at the admission. An operator who stops a
+wave by its name reads the gate held, or no wave under way, ahead of naming a
+decision again.
 
 **The wall clock counts once,** when the file is read, beside the gate's own
 clock. A later step of the wall clock moves no end.
@@ -70,7 +83,8 @@ Limits:
   party already holds the key of each host's restart requests.
 - A request on its way when the name goes is not called back.
 - Every edit of the directory during a wave carries both digests on. One that
-  leaves a digest out stops the wave.
+  leaves `start_decision` out stops a start's wave. One that leaves
+  `rollback_decision` out takes a start's way back and stops a rollback's wave.
 - The start of each later phase has to lie above the issue of every decision that
   an earlier phase used. A wall clock set back between the two breaks that, and
   nothing in the loop compares them.

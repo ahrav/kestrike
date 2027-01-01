@@ -4052,9 +4052,15 @@ The deploy gate reads both at each tick of an open deploy phase
 ([the decision of a wave](deploy-controller.md#17-each-start-and-each-rollback-carries-a-named-decision)).
 It installs no wave under a decision that the file does not name, and a file
 that drops the decision of a standing wave stops the wave's further restarts
-at the tick that admits it. A named digest starts nothing by itself. The
+from the first tick whose deploy phase runs on it: `start_decision` stops a
+start's wave and `rollback_decision` a rollback's. A tick whose survey the loop
+discards for its overrun admits the file and runs no deploy phase, and no
+restart leaves on it. A named digest starts nothing by itself. The
 service opens no deploy phase, so in the shipped service no gate reads the two.
-No program checks that a digest belongs to a decision. Step 3 of
+`kestrike-reconciler check` and `install` hold each digest to its form and open
+no decision file, so they do not show that it belongs to a decision. The gate
+compares it with the SHA-256 of the decision file that a command carries, and a
+match shows no approval. Step 3 of
 RB-control-plane names the fields for removal; it does not ask for a decision
 digest. An edit of another field during a wave keeps both as they stand. The
 loop admits the two with the file, and its
@@ -4080,7 +4086,9 @@ absent field: it reads `a value of the wrong type`.
 An edit that names, drops or replaces a decision takes a higher `version`, as
 every edit does. The loop holds a later version to neither digest. A digest
 that comes back does not set a stopped wave going again: the controller gives
-the wave's command anew.
+the wave's command anew. A wave has stopped once a deploy phase ran on the
+version without the digest, so read the gate `Held` with `authorization`, or no
+wave under way, ahead of an edit that names a decision again.
 
 A build reporting `family=directory reads=2-3` refuses a file of format 4
 whole, whether or not it names a decision. A running loop of that build prints

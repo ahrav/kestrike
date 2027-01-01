@@ -124,7 +124,8 @@
 //! - DECIDED: `ZoneLoop::view_of` gives the gate the start decision and the rollback decision that the survey's
 //!   directory names, so each tick holds the installed wave and each command to the version of the file that the loop
 //!   admitted last. A survey whose zone view failed runs no deploy phase, so a directory that does not read admits
-//!   nothing, sends nothing and lapses no wave.
+//!   nothing, sends nothing and lapses no wave. Nor does a survey that `ZoneLoop::actuate` refuses, so a version that
+//!   the loop admitted on a tick it then discarded reaches no gate.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
