@@ -23,8 +23,11 @@ use core::slice;
 use serde_json::Value;
 
 use super::controls::{self, STEP, Step};
-use super::{Deltas, Fired, Input, accepted, catalog, evaluate, row, row_at, validate, with_value};
-use crate::failover::report::VolumeEntry;
+use super::{
+    Deltas, Fired, Input, accepted, catalog, evaluate, firing_times, report, row, row_at, validate,
+    with_value,
+};
+use crate::failover::report::{Recovery, RecoveryNext, VolumeEntry};
 use crate::net::ownership::ActivatedEpoch;
 
 /// What a row fires once for, over a condition that starts, ends and starts again.
@@ -424,11 +427,29 @@ fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
 
 /// A clear record outside the row's `where` filter ends a firing at once, whatever the `again` count, and no shipped
 /// row has both: `hold-device` with an `again` of three reports, whose clean twin holds nothing, fires at each flip.
+/// An entry leaves that filter in two ways, and each alone between two held refusals lets the second one fire: its
+/// next step is absent, as a completed restart's is, or it is present and is another one, as a refusal's that stops.
 #[test]
 fn a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_count() {
-    let (line, refusals) = walk(&edited("hold-device", "again", 3));
+    let row = edited("hold-device", "again", 3);
+    let (line, refusals) = walk(&row);
     assert_eq!(refusals, [""; 0]);
     assert!(line.ends_with("Flipping 6 of 6"), "{line}");
+    let held = controls::hold_device().fault;
+    let stopped = Recovery {
+        next: Some(RecoveryNext::Stop),
+        ..held
+    };
+    for between in [controls::completed(), stopped] {
+        let steps = [held, between, held].map(|recovery| {
+            report(VolumeEntry {
+                recovery,
+                ..controls::owner()
+            })
+        });
+        let (on, at) = firing_times(&row, &steps);
+        assert_eq!(on, [at[0], at[2]], "{:?} between two holds", between.next);
+    }
 }
 
 /// The judge refuses a standing series that fires twice: `load-refused` over a hold that one clean record cuts.
