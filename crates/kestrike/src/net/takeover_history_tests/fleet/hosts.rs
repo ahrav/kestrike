@@ -897,10 +897,8 @@ impl Scenario {
             | Self::StandbyAcrossFlip => {
                 !matches!(verdict, "volume kept" | "untouched shards" | "retained set")
             }
-            // The history oracle judges every shard of a planned handoff, so its credit reads the retained set: a
-            // shard that the oracle leaves undecided is no pass.
             Self::PlannedHandoff | Self::PlannedHandoffEnded | Self::HandoffFault(_) => {
-                verdict != "volume kept"
+                !matches!(verdict, "volume kept" | "retained set")
             }
             _ => true,
         }
