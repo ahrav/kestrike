@@ -5,11 +5,13 @@
 //! Every fixture is made by the case. A stand-in install holds made headers, the ones that
 //! `native/bindings.h` names, each empty but `rte_build_config.h`, which names the install's prefix
 //! on the line the installed header names it on. For `record` it also holds two archives of one
-//! compiled object, its metadata, its build inputs, and a build record: the `Source` line of the two
-//! commits that the crate's `src/lib.rs` names as the pinned install, and what the copy's `measure`
-//! prints for the install. The install record is one the case writes in the generator's form, with
-//! no lineage. Every digest a case expects is one the digest script prints in its call without
-//! `--prefixes`, for headers whose bytes the case wrote, so no case states a digest of its own.
+//! compiled object, its metadata, its build inputs and its build record. The build inputs are the
+//! rows of the command block under "Prerequisite install" in the crate's `src/lib.rs`. The build
+//! record is the `Source` line of the two commits that the same file names as the pinned install,
+//! and what the copy's `measure` prints for the install. The install record is one the case writes
+//! in the generator's form, with no lineage. Every digest a case expects is one the digest script
+//! prints in its call without `--prefixes`, for headers whose bytes the case wrote, so no case
+//! states a digest of its own.
 //!
 //! `record` writes the install record it selects. The cases that start it therefore run a copy of
 //! the crate's `native` directory in a scratch tree, and no case writes a file of the checkout. The
@@ -321,15 +323,21 @@ fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
 }
 
 /// The lines that `record` requires of an install's `build-inputs.txt`: one for each configure
-/// option but the prefix and one for each make variable of the command block under "Prerequisite
-/// install" in the crate's `src/lib.rs`.
+/// option but the prefix and one for each make variable of the command block under the heading
+/// "Prerequisite install" in the crate's `src/lib.rs`, the first block of that section. The block
+/// ends at its closing line and gives a `./configure` row and a `make` row.
 fn build_inputs() -> String {
     let root = fs::read_to_string(spdk_sys().join("src/lib.rs")).expect("the crate's root reads");
-    let block = root
-        .split("//! ```text\n")
-        .nth(1)
-        .and_then(|rest| rest.split("//! ```\n").next())
-        .expect("the crate's root holds the command block");
+    let (_, behind) = root
+        .split_once("//! # Prerequisite install\n")
+        .expect("the crate's root holds the heading \"Prerequisite install\"");
+    let section = behind.split("\n//! # ").next().unwrap_or(behind);
+    let (_, opened) = section
+        .split_once("//! ```text\n")
+        .expect("a command block stands under the heading");
+    let (block, _) = opened
+        .split_once("//! ```\n")
+        .expect("the command block has a closing line");
     let mut inputs = String::new();
     for command in block.replace("//!", "").replace("\\\n", "").lines() {
         let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -350,6 +358,12 @@ fn build_inputs() -> String {
                 inputs.push_str(&format!("make {}\n", variable.replace('"', "")));
             }
         }
+    }
+    for row in ["configure ", "make "] {
+        assert!(
+            inputs.lines().any(|line| line.starts_with(row)),
+            "the command block gives no row of {row:?}: {block}"
+        );
     }
     inputs
 }
