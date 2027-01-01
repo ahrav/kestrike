@@ -11,9 +11,9 @@
 use core::num::NonZeroU64;
 
 use crate::failover::arbiter::{ArbiterBounds, Clock};
-use crate::failover::detect::DetectBounds;
-use crate::failover::detect::beat::{self, BeatKey};
-use crate::failover::detect::host::{Revalidated, WatchBounds};
+use crate::failover::detect::beat::{self, BeatError, BeatKey};
+use crate::failover::detect::host::{Revalidated, WatchBounds, WatchRefusal};
+use crate::failover::detect::{DetectBounds, Failure, Liveness};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{CoveragePage, ERA, Host, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::alarm_tests::fired_on_parts;
@@ -148,11 +148,13 @@ struct Walk {
     waits: Vec<Option<u32>>,
     refused: Option<(Host, u64)>,
     fell: Vec<Option<u64>>,
+    /// Each nomination that [`Walk::attempt`] takes: the time, the nominating host, and whether its agent took a heartbeat
+    /// of the owner and the sync in that turn and read the owner's host as declared unhealthy.
     nominated: Vec<(u64, Host, bool)>,
     /// Each nomination that an agent sends, whatever it names: the time, the agent's host and the target it names.
     sent: Vec<(u64, Host, Target)>,
-    /// The turn at which the agents first read each record of another owner or attempt.
-    synced: Vec<(u64, Target)>,
+    /// Each target that an agent's sync takes in place of its last: the turn, the agent's host and the target.
+    synced: Vec<(u64, Host, Target)>,
     /// Each heartbeat of the owner to the standby its record names: the time it left, its sequence and its health bit.
     beats: Vec<(u64, u64, bool)>,
     /// Each heartbeat of that standby to the owner: the time it left, and whether it acknowledges the last of `beats` that
@@ -315,9 +317,6 @@ impl Walk {
         let statuses = self.published();
         let records = [self.cell.shard(1)];
         let target = Target::of(&records[0]);
-        if self.synced.last().is_none_or(|&(_, read)| read != target) {
-            self.synced.push((now, target));
-        }
         let beat_key = |host: Host| Some(BeatKey::derive(&host_key(host.get())));
         let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominations: Vec<(Host, VolumeId, Revalidated, bool)> = Vec::new();
@@ -353,6 +352,19 @@ impl Walk {
                 attempts: &[],
             };
             let out = agent.turn(now, inputs);
+            // An agent refuses the heartbeat of a host that it does not track. A turn that refuses nothing else took its
+            // sync and each heartbeat of a tracked host.
+            let untracked = WatchRefusal::Beat(BeatError::Sender);
+            let took = out.refused.iter().all(|refusal| *refusal == untracked);
+            let last = self.synced.iter().rfind(|&&(_, by, _)| by == own);
+            if took && last.is_none_or(|&(.., read)| read != target) {
+                self.synced.push((now, own, target));
+            }
+            let declared = matches!(
+                agent.watch().liveness(records[0].owner),
+                Some(Liveness::Dead(suspicion)) if suspicion.failure == Failure::Declared
+            );
+            let heard = heard && took && declared;
             if out.report.is_some() {
                 self.sealed[at] = out.report;
             }
@@ -523,7 +535,8 @@ fn one_move(load_us: u64) -> Moved1 {
 }
 
 /// The agent of `moved.from`, which starts from `start` on and never serves, turns its host unhealthy at the eleventh
-/// start. `moved.to` nominates 3 to 10 windows behind that, in a turn that hears the owner, and then takes over.
+/// start. `moved.to` nominates 3 to 10 windows behind that, in a turn in which its own detector took a heartbeat of the
+/// owner and reads the declared fall, and then takes over.
 fn declared(walk: &Walk, start: u64, moved: Move) {
     let fall = start_at(start, 11);
     assert_eq!(fall, start + 68 * S);
@@ -534,7 +547,7 @@ fn declared(walk: &Walk, start: u64, moved: Move) {
     assert_eq!(by, moved.to);
     assert!(
         heard,
-        "the first nomination follows a heartbeat of the owner"
+        "the first nomination follows an admitted heartbeat of the owner and its declared fall"
     );
     let windows = fall + 3 * WINDOW..=fall + 10 * WINDOW;
     assert!(windows.contains(&nominated), "nominated at {nominated}");
@@ -888,14 +901,16 @@ fn taken_back() -> TakenBack {
     assert_eq!((handed.from, handed.to), (first, second));
     assert_eq!((back.from, back.to), (second, first));
     declared(&walk, handed.at + TURN, back);
-    let &(_, by, target) = walk.sent.last().unwrap();
+    let (&(sent, by, target), &(taken, taker, _)) =
+        (walk.sent.last().unwrap(), walk.nominated.last().unwrap());
+    assert_eq!([(sent, by), (taken, taker)], [(back.at, first); 2]);
     let read = Target {
         owner: first,
         attempts: target.attempts + 1,
         ..target
     };
-    let synced = walk.synced.last();
-    assert_eq!((by, synced), (first, Some(&(back.at + TURN, read))));
+    let synced = walk.synced.iter().rfind(|&&(_, own, _)| own == first);
+    assert_eq!(synced, Some(&(back.at + TURN, first, read)));
     walk.cell.list(other, DirectoryState::Active);
     let last_us = walk.now;
     TakenBack {
