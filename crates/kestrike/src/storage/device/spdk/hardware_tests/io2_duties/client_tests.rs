@@ -811,7 +811,8 @@ fn an_end_with_no_reading_behind_its_poll_is_an_error() {
 /// ends its sample stands at the deadline. The product's client expires a get by the reading that opens the turn alone, and
 /// what it completed there was whole and in time. A client that held a get's end to the deadline, as it holds a fill's,
 /// would lose such a hit. The end that the caller is handed is that of the get, at the deadline and not at the reading that
-/// opened the turn, and the get's last frame stood in the link ahead of that turn and stands there no more behind it.
+/// opened the turn, and the get's last frame stood in the link ahead of that turn and stands there no more behind it. The
+/// fill ahead of the get is sent again behind a refusal that the client hands over, and behind no other end.
 #[test]
 fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends_at_it() {
     let sized = mixed(1);
@@ -819,12 +820,13 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
         seed: SEED,
         classes: &sized.0.classes,
     };
-    let (mut op, mut begun_us, mut asked) = (Op::Fill, 0, None);
+    let (mut next, mut begun_us, mut asked) = (Some(Op::Fill), 0, None);
     let mut ends = Vec::new();
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let mut readings = [now_us(); 2];
         if client.ready() && client.in_flight() == 0 {
+            let op = next.take().expect("a request that left with no end");
             begun_us = readings[0];
             let begin = (begun_us, begun_us);
             client.start(begin, request(op, 0), objects).unwrap();
@@ -834,17 +836,18 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
             let whole = frame.kind != Kind::Data || frame.index + 1 == frame.count;
             frame.kind == host_form::hit_end() && whole && Some(frame.request) == asked
         };
-        let stood = op == Op::Get && frames(&client.net, 0).iter().any(last);
+        let stood = frames(&client.net, 0).iter().any(last);
         if stood {
             let deadline = begun_us + WAIT_US;
             readings = [deadline - 1, deadline];
         }
         let mut ended = Vec::new();
         let end = &mut |flight: Flight, outcome, end_us: u64| {
-            match (op, outcome) {
-                (Op::Fill, Outcome::Acked) => op = Op::Get,
-                (Op::Fill, other) => assert_eq!(other, Outcome::Refused, "the case's fill"),
-                _ => ended.push((flight.request.op, outcome, end_us - begun_us)),
+            match (flight.request.op, outcome) {
+                (Op::Fill, Outcome::Acked) => next = Some(Op::Get),
+                (Op::Fill, Outcome::Refused) => next = Some(Op::Fill),
+                (Op::Fill, other) => panic!("the case's fill ended {other:?}"),
+                (op, outcome) => ended.push((op, outcome, end_us - begun_us)),
             }
             Ok(())
         };
@@ -921,7 +924,8 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
 }
 
 /// A tenure whose watch stops it while a get's data stands in the link, and turns the client no more, still drains and
-/// ends clean: the link gives the owner's buffers back at the teardown. [`watched`] asserts the end.
+/// ends clean: the link gives the owner's buffers back at the teardown. [`watched`] asserts the end. The fill ahead of the
+/// get is sent again behind a refusal that the client hands over, and behind no other end.
 #[test]
 fn a_tenure_that_stops_with_a_get_s_data_in_the_link_ends_clean() {
     let sized = mixed(4);
@@ -929,7 +933,7 @@ fn a_tenure_that_stops_with_a_get_s_data_in_the_link_ends_clean() {
         seed: SEED,
         classes: &sized.0.classes,
     };
-    let mut op = Op::Fill;
+    let mut next = Some(Op::Fill);
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let arrived = frames(&client.net, 0);
@@ -939,13 +943,15 @@ fn a_tenure_that_stops_with_a_get_s_data_in_the_link_ends_clean() {
         }
         let now = now_us();
         if client.ready() && client.in_flight() == 0 {
+            let op = next.take().expect("a request that left with no end");
             client.start((now, now), request(op, 2), objects).unwrap();
         }
         let end = &mut |flight: Flight, outcome, _| {
-            match (flight.request.op, outcome) {
-                (Op::Fill, Outcome::Acked) => op = Op::Get,
-                other => assert_eq!(other, (Op::Fill, Outcome::Refused), "ahead of the data"),
-            }
+            next = match (flight.request.op, outcome) {
+                (Op::Fill, Outcome::Acked) => Some(Op::Get),
+                (Op::Fill, Outcome::Refused) => Some(Op::Fill),
+                other => panic!("{other:?} ahead of the data"),
+            };
             Ok(())
         };
         client.turn(&mut || Some(now), end).unwrap();
