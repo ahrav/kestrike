@@ -3442,7 +3442,11 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
                             && let Some(change) = change.take()
                         {
                             match case {
-                                "inside the last look" => PINNED.set(Some(Box::new(change))),
+                                // The reload's look at the name ahead of the owner pins the path first, and the
+                                // change waits for the pin of the last look.
+                                "inside the last look" => PINNED.set(Some(Box::new(move || {
+                                    PINNED.set(Some(Box::new(change)));
+                                }))),
                                 _ => change(),
                             }
                         }
@@ -3487,6 +3491,62 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
         "the source's format, the place and the bytes added there: whether the reload returns the marks, or its \
          error's kind, reading and cause; whether a later load does; whether a load behind the log's next raise reads \
          the raise"
+    );
+}
+
+/// A reload looks at the log's name ahead of the owner, the mode and the links of the file it published. A
+/// published file that another writer renames aside and links a second time, here at the directory's open behind
+/// the reload's exchange, has lost the log's name and keeps two others: the reload of either format answers
+/// `NotFound`, a lost log, and no refusal of a second name. The control links the published file a second time
+/// and leaves it the log's name, and the reload answers `PermissionDenied`.
+#[test]
+fn a_reload_answers_not_found_for_a_published_file_that_lost_the_log_s_name_and_keeps_two_others() {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-reload-name", 0o700);
+    let [path, aside, second] = ["mark", "aside", "second"].map(|name| directory.join(name));
+    let mut seen = Vec::new();
+    for (format, source) in [("format 2", V2), ("format 3", V3)] {
+        for renamed in [true, false] {
+            put(&path, source);
+            let (at, moved, linked) = (path.clone(), aside.clone(), second.clone());
+            // A converting reload opens the directory once ahead of its new file's create as well.
+            let (mut created, mut changed) = (false, false);
+            let observe = move |step| {
+                created |= step == RecordStep::Create;
+                if created && step == RecordStep::DirectoryOpen && !changed {
+                    changed = true;
+                    if renamed {
+                        std::fs::rename(&at, &moved).unwrap();
+                    }
+                    let named = if renamed { &moved } else { &at };
+                    std::fs::hard_link(named, &linked).unwrap();
+                }
+            };
+            let mut log = FileLog::new(path.clone()).unwrap();
+            let (reloaded, _) = scripted_run(&[], observe, || log.reload());
+            let reloaded = reloaded.map(drop).map_err(|error| error.kind());
+            let links = std::fs::metadata(&second).map(|meta| meta.nlink()).ok();
+            seen.push((format, renamed, reloaded, links, stands(&path)));
+            for name in [&path, &aside, &second] {
+                std::fs::remove_file(name).ok();
+            }
+        }
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+    let of = |format| {
+        [
+            (format, true, Err(NotFound), Some(2), false),
+            (format, false, Err(PermissionDenied), Some(2), true),
+        ]
+    };
+    assert_eq!(
+        seen,
+        [of("format 2"), of("format 3")].concat(),
+        "the source's format, whether the published file was renamed aside ahead of its second link: the reload's \
+         kind, the published file's link count, and whether the path names a file"
     );
 }
 
