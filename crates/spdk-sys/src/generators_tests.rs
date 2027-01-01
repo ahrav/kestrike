@@ -255,8 +255,8 @@ fn overflow_id() -> Result<u32, String> {
 /// # Errors
 ///
 /// The text, with which [`judgment`] refuses, names `path` and the cause: the system's error where
-/// the file does not open or read, and else that it is no regular file, stands on another file
-/// system than procfs or holds a text that states no id.
+/// the file does not open or read or its file system is not told, and else that it is no regular
+/// file, stands on another file system than procfs or holds a text that states no id.
 fn overflow_id_at(path: &Path) -> Result<u32, String> {
     use std::io::Read;
     // The largest id is one below `u32::MAX`, ten digits and a line feed.
@@ -271,7 +271,7 @@ fn overflow_id_at(path: &Path) -> Result<u32, String> {
     };
     let file = crate::select::regular(path).map_err(|error| unread(&error))?;
     let file = file.ok_or_else(|| unread(&"it is no regular file"))?;
-    if !on_procfs(&file) {
+    if !on_procfs(&file).map_err(|error| unread(&error))? {
         return Err(unread(&"it stands on another file system than procfs"));
     }
     let mut text = String::new();
@@ -293,7 +293,11 @@ fn overflow_text(text: &str) -> Option<u32> {
 
 /// `on_procfs` holds where the open `file` stands on a procfs, by the type that `fstatfs` gives
 /// for its descriptor.
-fn on_procfs(file: &fs::File) -> bool {
+///
+/// # Errors
+///
+/// The system's error of a failed `fstatfs`, which tells no file system.
+fn on_procfs(file: &fs::File) -> io::Result<bool> {
     const PROC_SUPER_MAGIC: i64 = 0x9fa0;
     unsafe extern "C" {
         fn fstatfs(file: c_int, status: *mut [i64; 16]) -> c_int;
@@ -304,7 +308,10 @@ fn on_procfs(file: &fs::File) -> bool {
     // targets outside which `native/macro_closure.rs` stops every test build of this crate, that
     // record is 120 bytes and its first word is the file system's type.
     let read = unsafe { fstatfs(file.as_raw_fd(), &mut status) };
-    read == 0 && status[0] == PROC_SUPER_MAGIC
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(status[0] == PROC_SUPER_MAGIC)
 }
 
 /// [`overflow_id`] takes no id from a file of another file system, so [`on_procfs`] tells one from
@@ -312,7 +319,7 @@ fn on_procfs(file: &fs::File) -> bool {
 /// directory does not.
 #[test]
 fn a_file_of_procfs_stands_on_procfs_and_the_crate_s_directory_does_not() {
-    let on = |path: &Path| on_procfs(&fs::File::open(path).unwrap());
+    let on = |path: &Path| on_procfs(&fs::File::open(path).unwrap()).unwrap();
     assert!(on(Path::new("/proc/self/maps")));
     assert!(!on(crate_dir()));
 }
@@ -339,22 +346,30 @@ fn an_overflow_id_is_one_plain_decimal_number_and_one_line_feed() {
 }
 
 /// A private lineage passes the judgment under the host's overflow id. It is refused by the
-/// file's path and the cause where that file gives no id, ahead of the first directory: one that
-/// is absent, a directory, a regular file off procfs whose text states an id, a file of procfs
+/// file's path and the cause where that file gives no id, ahead of the first directory, and so is
+/// a root that is gone: a file that is absent, one behind a link that names itself, one below a
+/// regular file, a directory, a regular file off procfs whose text states an id, a file of procfs
 /// with another text, and a FIFO with no writer, at which an open that waits would not return. The
 /// text of procfs is the name that the case gives the thread of the read.
 #[test]
 fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
+    const ENOTDIR: i32 = 20;
+    const ELOOP: i32 = 40;
     let dir = scratch("overflow");
     assert_eq!(judgment(&dir).as_ref(), Ok(&dir), "under the host's id");
     let [absent, off, fifo] = ["absent", "overflowuid", "fifo"].map(|name| dir.join(name));
     fs::write(&off, "65534\n").unwrap();
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success(), "mkfifo {}", fifo.display());
+    let looped = dir.join("looped");
+    symlink(&looped, &looped).unwrap();
     let named = PathBuf::from("/proc/thread-self/comm");
-    let missing = io::Error::from_raw_os_error(ENOENT).to_string();
+    let [missing, no_directory, no_loop] =
+        [ENOENT, ENOTDIR, ELOOP].map(|code| io::Error::from_raw_os_error(code).to_string());
     for (file, cause) in [
         (absent, missing.as_str()),
+        (looped, &no_loop),
+        (off.join("below"), &no_directory),
         (dir.clone(), "it is no regular file"),
         (off, "it stands on another file system than procfs"),
         (named, r#"it opens with "no id\n", which states no id"#),
@@ -366,12 +381,14 @@ fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
             let read = thread.spawn(move || overflow_id_at(&file));
             read.unwrap().join().unwrap()
         });
-        let mut judged = Vec::new();
-        let walked = judgment_between(&dir, real_user(), read, &mut |member| {
-            judged.push(member.to_path_buf());
-        });
-        assert_eq!(walked, Err(refusal));
-        assert_eq!(judged, Vec::<PathBuf>::new(), "the directories judged");
+        for root in [&dir, &dir.join("gone")] {
+            let mut judged = Vec::new();
+            let walked = judgment_between(root, real_user(), read.clone(), &mut |member| {
+                judged.push(member.to_path_buf());
+            });
+            assert_eq!(walked, Err(refusal.clone()), "{}", root.display());
+            assert_eq!(judged, Vec::<PathBuf>::new(), "the directories judged");
+        }
     }
     fs::remove_dir_all(&dir).unwrap();
 }
@@ -389,7 +406,7 @@ fn unread_refusal(file: &Path, cause: &str) -> String {
 /// with `overflow` in the place of what [`overflow_id`] gives and with `between` called behind
 /// each directory that passes, ahead of the read of the one below it. A directory that is refused,
 /// or whose status cannot be read, ends the walk with no call, and an error in `overflow` ends the
-/// judgment ahead of the walk.
+/// judgment ahead of the root's first lookup.
 fn judgment_between(
     root: &Path,
     user: u32,
@@ -400,8 +417,8 @@ fn judgment_between(
         fs::canonicalize(path)
             .map_err(|error| format!("the scratch root {}: {error}", path.display()))
     };
-    let resolved = resolve(root)?;
     let overflow = overflow?;
+    let resolved = resolve(root)?;
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         let status =

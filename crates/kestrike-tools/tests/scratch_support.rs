@@ -191,9 +191,10 @@ fn overflow_id() -> Result<Option<u32>, String> {
 ///
 /// # Errors
 ///
-/// The text, with which [`private`] refuses, names `path` and the cause: the system's error where
-/// the file does not open or read, and else that it is absent, is no regular file, stands on
-/// another file system than procfs or holds a text that states no id.
+/// The text, with which [`private`] refuses, names `path` and the cause: that it is absent where no
+/// entry stands there, the system's error for another failed lookup and for a failed open or read,
+/// and else that it is no regular file, stands on another file system than procfs or holds a text
+/// that states no id.
 #[cfg(target_os = "linux")]
 fn overflow_id_at(path: &Path) -> Result<u32, String> {
     use std::io::Read;
@@ -209,7 +210,11 @@ fn overflow_id_at(path: &Path) -> Result<u32, String> {
     };
     let file = match open_regular(path).map_err(|error| unread(error.error()))? {
         Opened::File(file) => file,
-        Opened::Absent => return Err(unread(&"it is absent")),
+        // `open_regular` names no error for a path that it takes as absent, a loop among them.
+        Opened::Absent => match fs::metadata(path) {
+            Err(error) if error.raw_os_error() != Some(libc::ENOENT) => return Err(unread(&error)),
+            _ => return Err(unread(&"it is absent")),
+        },
         Opened::Other => return Err(unread(&"it is no regular file")),
     };
     let system = rustix::fs::fstatfs(&file).map_err(|error| unread(&error))?;
@@ -312,14 +317,15 @@ pub fn judgment(root: &Path) -> Result<PathBuf, String> {
 /// ahead of the read of the member below it. Each member is a directory of a path that resolved, so
 /// it has to stand at its turn: behind [`private`], which passes over an absent one, [`read_once`]
 /// refuses it and judges the owner, the mode and the overflow id of a standing one on one status.
-/// A directory that takes a member's name behind that read is not judged.
+/// A directory that takes a member's name behind that read is not judged. An error of
+/// [`overflow_id`] comes ahead of the walk and of the error of a root that does not resolve.
 fn judgment_between(root: &Path, between: &mut dyn FnMut(&Path)) -> Result<PathBuf, String> {
     let resolve = |path: &Path| {
         fs::canonicalize(path)
             .map_err(|error| format!("the scratch root {}: {error}", path.display()))
     };
-    let resolved = resolve(root)?;
     let (user, overflow) = (rustix::process::getuid().as_raw(), overflow_id()?);
+    let resolved = resolve(root)?;
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         private(member)?;
@@ -903,11 +909,12 @@ fn an_owner_that_reads_as_the_overflow_id_is_unmapped_and_no_other_owner_is() {
 /// refuses it by itself where its owner reads as the id.
 ///
 /// [`private`] and [`judgment`] then run where [`OVERFLOW_FILE`] names a file that gives no id:
-/// each refuses the same directory by that file's path and the cause, and the walk judges no
-/// member. The file is one that is absent, a directory, a regular file off procfs whose text
-/// states an id, a file of procfs with another text, and a FIFO with no writer. The text of
-/// procfs is the name that the case gives the thread of the calls. An open that waits at the FIFO
-/// would not return, so each row has a limit.
+/// each refuses the same directory by that file's path and the cause, the walk judges no member,
+/// and a root that is gone is refused by the file too. The file is one that is absent, one behind
+/// a link that names itself, one below a regular file, a directory, a regular file off procfs
+/// whose text states an id, a file of procfs with another text, and a FIFO with no writer. The
+/// text of procfs is the name that the case gives the thread of the calls. An open that waits at
+/// the FIFO would not return, so each row has a limit.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
@@ -937,9 +944,15 @@ fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
     fs::write(&off, "65534\n").expect("the file is written");
     let made = Command::new("mkfifo").arg(&fifo).status();
     assert!(made.expect("mkfifo starts").success(), "mkfifo");
+    let looped = own.0.join("looped");
+    symlink(&looped, &looped).expect("the link is made");
+    let [no_loop, no_directory] =
+        [libc::ELOOP, libc::ENOTDIR].map(|code| io::Error::from_raw_os_error(code).to_string());
     let named = PathBuf::from("/proc/thread-self/comm");
     for (file, cause) in [
         (absent, "it is absent"),
+        (looped, &no_loop),
+        (off.join("below"), &no_directory),
         (own.0.clone(), "it is no regular file"),
         (off, "it stands on another file system than procfs"),
         (named, r#"it opens with "no id\n", which states no id"#),
@@ -952,12 +965,12 @@ fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
             file.display()
         );
         let (sender, receiver) = std::sync::mpsc::channel();
-        let root = own.0.clone();
+        let (root, gone) = (own.0.clone(), own.0.join("gone"));
         let calls = move || {
             OVERFLOW_FILE.set(file);
             let mut judged = Vec::new();
             let walked = judgment_between(&root, &mut |member| judged.push(member.to_path_buf()));
-            let roots = [walked, judgment(&root)];
+            let roots = [walked, judgment(&root), judgment(&gone)];
             drop(sender.send((private(&root), roots, judged)));
         };
         let thread = std::thread::Builder::new().name("no id".into());
@@ -965,7 +978,7 @@ fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
         let answers = receiver.recv_timeout(std::time::Duration::from_secs(20));
         let (directory, roots, judged) = answers.expect("the calls return inside their limit");
         assert_eq!(directory, Err(unread.clone()), "the directory");
-        assert_eq!(roots, [(); 2].map(|()| Err(unread.clone())), "the roots");
+        assert_eq!(roots, [(); 3].map(|()| Err(unread.clone())), "the roots");
         assert_eq!(judged, Vec::<PathBuf>::new(), "the members judged");
     }
 }
