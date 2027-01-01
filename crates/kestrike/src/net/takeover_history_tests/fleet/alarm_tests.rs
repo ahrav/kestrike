@@ -424,13 +424,14 @@ fn stated(config: &Config) -> Verdict {
 
 /// Whether `report`'s credit ([`Report::credit`]) is the one its scenario states on root 1. The credit reads what
 /// [`member`] leaves out: a serving-duty exit the scenario does not script, every named verdict, and each verdict
-/// the scenario judges that is still open. A scenario's credit passes, but for eight: the foreign registrant and
-/// the foreign attachment fail by the flip request with no volume lost, which their withdrawal makes, the host loss
-/// that ends the lost host's registrations fails by [`oracles::UNSETTLED`], and the five
-/// scenarios whose store read returns a record regressed or under another namespace run under the store-kill
-/// profile, which earns none. A failed credit is the first failed verdict and reads none behind it, so the credit
-/// of these three scenarios counts only as their run's one failure: every failed verdict the credit reads
-/// ([`Report::failures`]) fails by the scenario's rule. The verdicts such a run leaves open are not compared here.
+/// the scenario judges that is still open. A scenario's credit passes, but for nine: the handoff fault
+/// `UnreadTakeover` earns none for its missing witness ([`stated`]), the foreign registrant and the foreign
+/// attachment fail by the flip request with no volume lost, which their withdrawal makes, the host loss that ends
+/// the lost host's registrations fails by [`oracles::UNSETTLED`], and the five scenarios whose store read returns a
+/// record regressed or under another namespace run under the store-kill profile, which earns none. A failed credit
+/// is the first failed verdict and reads none behind it, so the credit of these three scenarios counts only as their
+/// run's one failure: every failed verdict the credit reads ([`Report::failures`]) fails by the scenario's rule. The
+/// verdicts such a run leaves open are not compared here.
 fn credited(report: &Report) -> bool {
     let credit = report.credit();
     let alone = |rule| {
