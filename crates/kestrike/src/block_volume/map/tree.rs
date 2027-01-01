@@ -51,7 +51,7 @@ const fn span(level: u8) -> u64 {
 #[derive(Clone, Copy)]
 pub struct Tree {
     codec: Codec,
-    blocks: u64,
+    pub(super) blocks: u64,
     level: u8,
 }
 
@@ -66,8 +66,8 @@ impl Tree {
         })
     }
 
-    fn check_run(&self, first: u64, len: usize) -> Result<(), Refused> {
-        if (1..=LEAF).contains(&len)
+    pub(super) fn check_run(&self, first: u64, len: usize, most: usize) -> Result<(), Refused> {
+        if (1..=most).contains(&len)
             && first
                 .checked_add(len as u64)
                 .is_some_and(|end| end <= self.blocks)
@@ -127,7 +127,7 @@ impl Tree {
         first: u64,
         out: &mut [Option<Mapping>],
     ) -> Result<(), Error<P::Fault>> {
-        self.check_run(first, out.len())?;
+        self.check_run(first, out.len(), LEAF)?;
         let mut done = 0;
         while done < out.len() {
             let address = first + done as u64;
@@ -155,7 +155,7 @@ impl Tree {
         first: u64,
         entries: &[Option<Mapping>],
     ) -> Result<(Option<PageId>, ChangedPages), Error<P::Fault>> {
-        self.check_run(first, entries.len())?;
+        self.check_run(first, entries.len(), LEAF)?;
         // Checked ahead of the first page write, so a refusal leaves the store as it was.
         if !entries.iter().flatten().all(fits) {
             return Err(Refused::Entry.into());

@@ -64,8 +64,10 @@ first three published.
 `verify` makes one measure run of the workload.json and the shape.json of the directory --inputs names,
 a path of plain names from the root of the checkout. It starts the measure's word `measure` for a
 workload of kind ebs, and `kinds-measure` with the disk's serial and a constant cache name for one of
+kind nvme. For one of kind hdd it starts `kinds-measure` with the volume's ID and no serial where the
+serial is `vol` and hexadecimal digits, as an st1 volume's is, and with any other serial as it does for
 kind nvme. A run of kind nvme takes the measure's compare `edges`, and with --compare whole the compare
-`whole`, which every run of kind ebs takes. The run stands on the volume or the disk CAMPAIGN_PERF_DEVICE names and overwrites its
+`whole`, which every run of kind ebs or hdd takes. The run stands on the volume or the disk CAMPAIGN_PERF_DEVICE names and overwrites its
 metadata units and the workload's objects inside --bytes: name a disposable one of this cell alone,
 with its serial as /sys/block/<name>/device/serial states it in CAMPAIGN_PERF_VOLUME. It reads
 CAMPAIGN_PERF_WC_MANIFEST and CAMPAIGN_PERF_STATE_ROOT too. It waits up to 120 seconds, or up to
