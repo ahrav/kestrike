@@ -17,6 +17,7 @@ use super::key_model::{KeyState, Transition};
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
+use super::retention::excused;
 use super::row::Row;
 use super::search::{Constraint, Mapping, REGRESSED, explore};
 use super::tenure::{ActivationLog, Place};
@@ -31,7 +32,7 @@ pub(super) struct Claim<'r> {
     pub(super) activation: usize,
     pub(super) entry: &'r Row,
     /// Whether the activated tenure restored the entry from the cut, and whether
-    /// recorded damage accounts for its loss.
+    /// recorded damage accounts for its loss beside every capture of the cut.
     pub(super) restored: bool,
     pub(super) excused: bool,
 }
@@ -211,6 +212,7 @@ struct Bounds<'r> {
 
 /// One key's operations and captures with what each activation reads of them.
 pub(super) struct Orders<'r, 'l> {
+    rows: &'l [&'r Row],
     ops: Vec<&'r Row>,
     constraints: Vec<Constraint>,
     log: &'l ActivationLog,
@@ -476,8 +478,8 @@ impl<'r, 'l> Orders<'r, 'l> {
         let claims = self.bounds[index].claims.iter().filter(move |of| {
             held & (1 << of.capture) != 0
                 && !of.claim.restored
-                && !of.claim.excused
                 && !self.taken(state, of)
+                && !self.excused(index, of, held)
         });
         claims.map(move |of| {
             let rule = if state.refused[of.label] == Some(true) {
@@ -487,6 +489,19 @@ impl<'r, 'l> Orders<'r, 'l> {
             };
             (of, (at, of.capture as u8, rule))
         })
+    }
+
+    /// Whether damage accounts for the loss of a claim in an order that holds its
+    /// activation to the captures `held`.
+    fn excused(&self, index: usize, of: &Placed<'_>, held: u128) -> bool {
+        let claims = self.bounds[index].claims.iter();
+        let (held, out): (Vec<&Placed<'_>>, Vec<_>) = (claims
+            .filter(|other| other.label == of.label))
+        .partition(|other| held & (1 << other.capture) != 0);
+        let held: Vec<&Row> = held.iter().map(|of| of.claim.entry).collect();
+        let activation = &self.log.activations()[index];
+        of.claim.excused
+            || (!out.is_empty() && excused(self.rows, self.log, activation, of.claim.entry, &held))
     }
 
     /// Whether an invalidation covers the entry of a claim whose tenure restored it
@@ -819,7 +834,7 @@ impl<'r, 'l> Orders<'r, 'l> {
 /// The orders of `key` over `rows`, whose live rows are `live`, with the `claims`
 /// of every key and the `drops` of the history.
 pub(super) fn orders<'r, 'l>(
-    (rows, live, derived): (&[&'r Row], &[&'r Row], &'r Derived),
+    (rows, live, derived): (&'l [&'r Row], &[&'r Row], &'r Derived),
     log: &'l ActivationLog,
     key: KeyId,
     claims: &[Claim<'r>],
@@ -940,6 +955,7 @@ pub(super) fn orders<'r, 'l>(
     });
     let bounds = bounds.collect();
     Orders {
+        rows,
         ops,
         constraints,
         log,

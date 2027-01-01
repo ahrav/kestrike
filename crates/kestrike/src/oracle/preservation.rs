@@ -213,7 +213,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         };
         let refused = refusals(&rows, &log, activation);
         let mut counted = HashSet::new();
-        for entry in members {
+        for &entry in &members {
             // A further capture row of a counted entry is judged and counts nothing.
             let first = counted.insert((entry.key(), entry.label));
             account.members += u32::from(first);
@@ -224,7 +224,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     account.served += 1;
                     account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
                 }
-            } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
+            } else if excused_by_damage(&rows, &log, activation, &refused, (entry, &members)) {
                 if first {
                     account.excused.push(named);
                 }
@@ -399,7 +399,7 @@ fn excused_by_damage(
     log: &ActivationLog,
     activation: &Activation,
     refused: &[&Row],
-    entry: &Row,
+    (entry, members): (&Row, &[&Row]),
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
     let first = |of_key: bool| {
@@ -419,6 +419,6 @@ fn excused_by_damage(
         activation,
         entry.responded,
         serving,
-        |row, all| damages(rows, log, activation, refused, row, all, entry),
+        |row, all| damages(rows, log, activation, refused, row, all, (entry, members)),
     )
 }

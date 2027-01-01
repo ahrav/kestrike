@@ -104,9 +104,10 @@
 //! tell which unit either read. A row unit is a unit of its cut's checkpoint:
 //! a restore from another cut read another unit, whatever its number. A cut
 //! that captured the entry on two units leaves open which of them was read.
-//! Of two row units or more the restore read one, so the captures are judged
-//! together: it retires nothing where it may have read one whose captures
-//! all stay excused. Of two payload units a delivery retires nothing.
+//! Of two row units or more the restore read one, so the captures that the
+//! judged order holds the activation to are judged together: it retires nothing
+//! where it may have read one whose captures all stay excused. Of two payload
+//! units a delivery retires nothing.
 //!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
@@ -248,10 +249,10 @@ fn damaged_before_serving(
 /// the payload unit with no delivery to retire it. Where every capture on one
 /// of the row units stays excused so, the restore may have read that unit, and
 /// it retires nothing. Where each of the row units has a capture that loses
-/// its excuse, the entry is lost whichever the restore read. Each capture of
-/// the entry by the cut ahead of the judged activation is asked, also one that
-/// an eviction ended ahead of the restore, since that restore put the entry
-/// back.
+/// its excuse, the entry is lost whichever the restore read. The captures that
+/// are asked are `held`, those that the judged order holds the activation to. One
+/// that an eviction ended ahead of the restore is among them, since that restore
+/// put the entry back, and one that an eviction ended behind it is not.
 ///
 /// Two copies can have supplied an answer. The restored copy can have unless
 /// the lookup comes before each restore of the entry in its tenure; the
@@ -288,12 +289,6 @@ fn damaged_before_serving(
 /// units, its captures are not judged together against a delivery, though it
 /// read one of the two whole: one cut names two only if the entry moved.
 ///
-/// For row-unit damage, the judge counts every matching capture of the judged
-/// cut as a witness, including one the activation no longer owes after ends
-/// and restores are placed in tenure order. If those extra witnesses rule out
-/// the last possible restore source that would leave the omission excused, the
-/// judge can wrongly report it as lost; no history passes by this limit.
-///
 /// Evidence from after the activation, in a later tenure, judges only later
 /// activations.
 pub(super) fn damages(
@@ -303,7 +298,7 @@ pub(super) fn damages(
     refused: &[&Row],
     damage: &Row,
     bounded: &[&Row],
-    entry: &Row,
+    (entry, held): (&Row, &[&Row]),
 ) -> bool {
     let Some(((row_unit, payload), unit)) = entry.captured_units.zip(damage.damaged_unit) else {
         return false;
@@ -397,11 +392,11 @@ pub(super) fn damages(
     };
     let row_unit_of = |capture: &Row| capture.captured_units.map(|(row_unit, _)| row_unit);
     let row_read = || {
-        let judged = captures_at(activation);
+        let judged = held.iter().filter(|row| of_entry(row));
         rows.iter().any(|row| {
             let read = || read_by(row).into_iter().map(row_unit_of);
             let unexcused = |of: Option<u32>| {
-                let mut on_it = judged.iter().filter(|capture| row_unit_of(capture) == of);
+                let mut on_it = judged.clone().filter(|capture| row_unit_of(capture) == of);
                 on_it.any(|capture| !stays(capture, row))
             };
             restored(row)
@@ -759,8 +754,8 @@ fn claims<'r>(
         let Some(cut) = activation.cut.filter(|_| !dropped) else {
             continue;
         };
-        let refused = refusals(rows, log, activation);
-        for entry in captured_in(rows, activation, cut) {
+        let captured = captured_in(rows, activation, cut);
+        for &entry in &captured {
             let restored = rows.iter().any(|row| {
                 row.kind == ActionKind::Restore
                     && row.records_event()
@@ -769,20 +764,32 @@ fn claims<'r>(
                     && row.key() == entry.key()
                     && row.label == entry.label
             });
-            let excused =
-                damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
-                    row.damaged_unit.is_none()
-                        || damages(rows, log, activation, &refused, row, all, entry)
-                });
             claims.push(Claim {
                 activation: index,
                 entry,
                 restored,
-                excused,
+                excused: excused(rows, log, activation, entry, &captured),
             });
         }
     }
     claims
+}
+
+/// Whether damage accounts for the loss of `entry` where `activation` is held to the
+/// captures `held` of its cut. Fewer captures witness for fewer reads, so what is
+/// excused beside some captures is excused beside a part of them.
+pub(super) fn excused(
+    rows: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+    held: &[&Row],
+) -> bool {
+    let refused = refusals(rows, log, activation);
+    damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
+        row.damaged_unit.is_none()
+            || damages(rows, log, activation, &refused, row, all, (entry, held))
+    })
 }
 
 /// After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record. Whole-volume damage recorded at or below `activation`'s tenure, after the latest capture before `activation` and before the first lookup `activation`'s tenure answers, admits either case. For `activation.cut == None`, [`behind_drop`] can also admit the cold start.

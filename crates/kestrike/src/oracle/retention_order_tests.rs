@@ -113,6 +113,27 @@ fn a_hit_in_a_tenure_that_no_cut_started_restores_no_live_only_entry() {
     }
 }
 
+/// A restore retires damage of a unit only where each unit that it may have read has
+/// a capture that the later activation is held to. The first restored tenure answers
+/// behind the second one's eviction and restores ahead of it in every order, so that
+/// eviction takes the two earlier captures out, and the restore may have read a unit
+/// that no capture left asks for. The control leaves the eviction out: both units are
+/// asked, and the damage is retired.
+#[test]
+fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation() {
+    for (history, due) in [
+        ("A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", None),
+        (
+            "A1 0<A 0<A+ 1<A+ T<0 T<1 0<A+ qA+ 1'rA T<0",
+            Some((LOST, 2)),
+        ),
+    ] {
+        let steps = steps(history);
+        let said = failure(&steps).map(|said| said.map(|(text, op)| (text, step_of(&steps, op))));
+        assert_eq!(said, Ok(due), "{history}");
+    }
+}
+
 /// What the preservation account says of a history in which no delivery serves an
 /// entry: a count of members, each excused by damage, the capture of a member that
 /// nothing served, or the capture of an unknown exclusion. A capture is named by
