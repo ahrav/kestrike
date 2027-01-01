@@ -40,9 +40,12 @@ pub(super) fn cause(app: &App) -> Option<&str> {
     Some(error.strip_prefix(&command).unwrap_or(error))
 }
 
-/// The summary bar in `room` columns, and whether it shows the fetch
-/// error.
-pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool) {
+/// The spans that the summary bar always keeps: the severity counts, the
+/// snapshot age and PAUSED. `short` leaves out the words that the markers and
+/// the place of the age stand for, and `note` says whether PAUSED names a
+/// newer snapshot held.
+fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>> {
+    let word = |word: &'static str| if short { "" } else { word };
     let mut kept: Vec<Span<'static>> = Vec::new();
     if let Some(d) = app.derived() {
         let count = |severity: Severity, n: usize, name: &str| {
@@ -51,26 +54,51 @@ pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool
             } else {
                 t.severity(severity)
             };
-            Span::styled(format!("{} {n} {name}", marker(severity)), style)
+            Span::styled(format!("{} {n}{name}", marker(severity)), style)
         };
-        kept.push(count(Severity::Critical, d.critical, "critical"));
-        kept.push(count(Severity::Warning, d.warnings, "warning"));
+        kept.push(count(Severity::Critical, d.critical, word(" critical")));
+        kept.push(count(Severity::Warning, d.warnings, word(" warning")));
     }
     if let Some((age, stale)) = app.age(std::time::Instant::now()) {
-        let (style, note) = if stale {
+        let (style, mark) = if stale {
             (t.error, " STALE")
         } else {
             (t.text, "")
         };
         kept.push(Span::styled(
-            format!("snapshot {} old{note}", age_text(age)),
+            format!("{}{} old{mark}", word("snapshot "), age_text(age)),
             style,
         ));
     }
     if app.paused {
-        let held = if app.holding() { " newer held" } else { "" };
+        let held = if note && app.holding() {
+            " newer held"
+        } else {
+            ""
+        };
         kept.push(Span::styled(format!("PAUSED{held}"), t.warning));
     }
+    kept
+}
+
+/// The summary bar in `room` columns, and whether it shows the fetch
+/// error.
+pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool) {
+    let joined = |spans: &[Span]| {
+        spans
+            .iter()
+            .map(|span| width(&span.content) + 3)
+            .sum::<usize>()
+    };
+    // The bar takes one column less than `joined`, and `room` is two less
+    // than the border has. The border cuts a longer bar at its end, where
+    // PAUSED stands.
+    let forms = [(false, true), (true, true), (true, false)];
+    let mut kept = forms
+        .into_iter()
+        .map(|(short, note)| required(app, t, short, note))
+        .find(|kept| joined(kept) <= room + 3)
+        .unwrap_or_else(|| required(app, t, true, false));
     let mut optional: Vec<(Span<'static>, bool)> = Vec::new();
     if let Some(d) = app.derived() {
         let state = |state: JobState| d.totals.by_state.get(&state).copied().unwrap_or(0);
@@ -104,12 +132,6 @@ pub(super) fn summary(app: &App, t: &Theme, room: usize) -> (Line<'static>, bool
             optional.push((span, false));
         }
     }
-    let joined = |spans: &[Span]| {
-        spans
-            .iter()
-            .map(|span| width(&span.content) + 3)
-            .sum::<usize>()
-    };
     let mut error_shown = false;
     for (span, is_error) in optional {
         if joined(&kept) + width(&span.content) + 3 <= room {

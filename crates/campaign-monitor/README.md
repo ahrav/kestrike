@@ -37,7 +37,9 @@ snapshot and not in that wait. The header shows the snapshot age and turns
 and from the first one where a source gives the same observation again,
 also while the monitor is paused. For a saved snapshot it counts from the
 observation where that is longer ago, so an old file reads as old, and
-`STALE`, at the first frame. Below 60x16 the monitor shows only the
+`STALE`, at the first frame. Where the terminal is narrow, the header leaves
+out words and keeps the counts behind their marks (`!!` critical, `!`
+warning), the age, `STALE` and `PAUSED`. Below 60x16 the monitor shows only the
 severity counts and the worst signal, and ahead of the first snapshot that
 it waits, or why the fetch failed.
 
@@ -146,7 +148,7 @@ Press `?` for the full list on the current tab.
 | `h` `l` | Profiles: older, newer runs |
 | `y` | copy to the clipboard (see below) |
 | `r` | fetch a snapshot now |
-| `p` | pause; snapshots are still fetched and shown on resume |
+| `p` | pause; snapshots are still fetched and shown on resume. `newer held` in the header says that another observation waits |
 | `q` | quit |
 
 `y` copies with OSC 52, so it works over ssh in terminals that support it.

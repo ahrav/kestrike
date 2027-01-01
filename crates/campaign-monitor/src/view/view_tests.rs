@@ -1805,6 +1805,37 @@ fn the_header_summary_keeps_counts_and_age_and_adds_the_error_when_it_fits() {
     );
 }
 
+/// The screen stands paused for an hour while another snapshot waits. At 60
+/// columns the long words take all 58 inside the border ahead of `PAUSED`.
+/// Rejects a bar that cuts the word which says that the screen stands still,
+/// one that shortens its words with room left, and one that keeps the note
+/// on the held snapshot in the place of `PAUSED`.
+#[test]
+fn stale_paused_snapshot_keeps_its_pause_label_at_minimum_width() {
+    let mut app = app(vec![job(0, "get", "pass")], json!({}));
+    app.fetched_at = std::time::Instant::now().checked_sub(Duration::from_secs(3_630));
+    key(&mut app, KeyCode::Char('p').into());
+    let mut next = app.shown();
+    next.observed_ms += 1;
+    app.feed(next, Duration::ZERO);
+    let top = |app: &App, width| screen(app, width, 24).lines().next().unwrap().to_owned();
+    for (width, bar) in [
+        (
+            80,
+            " !! 0 critical · ! 0 warning · snapshot 1h00m old STALE · PAUSED newer held ",
+        ),
+        (60, " !! 0 · ! 0 · 1h00m old STALE · PAUSED newer held "),
+    ] {
+        let shown = top(&app, width);
+        assert!(shown.contains(bar), "{width} lacks {bar:?}: {shown}");
+    }
+    (app.data_mut().critical, app.data_mut().warnings) = (100_000, 100_000);
+    let crowded = top(&app, 60);
+    let bar = " !! 100000 · ! 100000 · 1h00m old STALE · PAUSED ";
+    assert!(crowded.contains(bar), "{crowded}");
+    assert!(!crowded.contains("newer"), "{crowded}");
+}
+
 /// An observation is 90 s old when the monitor is paused. Its source gives
 /// the same one again, and the poll behind that fails. Rejects `newer held`
 /// for a repeat, which a resume would not make newer, and its absence for an
