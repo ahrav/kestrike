@@ -1,8 +1,12 @@
 //! The count of a span's time with no pass in flight: against duties that the case runs itself, and over views worked by
 //! hand.
 
+use std::cell::Cell;
+
+use super::super::gated::owner::boot_ticks;
 use super::client_tests::{mixed, now_us, watched};
 use super::gaps::{Idle, Views};
+use super::tenure::TICKS;
 
 const MS: u64 = 1_000;
 const VIEW_US: u64 = 50 * MS;
@@ -406,36 +410,96 @@ fn a_naming_counts_where_a_view_stands_between_the_opening_and_it() {
     }
 }
 
-/// Over a tenure of the simulated rig the last view's age falls in each turn whose report names another capture, and it
-/// falls once for each view: the instants that it counts from lie a view period apart. The case reads each of them as the
-/// least that the readings up to the next fall give, so a turn that the host held back moves none. It reads behind the
-/// duties' turn until the report has named eight captures.
+thread_local! {
+    /// The turn clock that a case of this thread holds, in microseconds, and none ahead of its first step.
+    static HELD_US: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn held_ticks() -> Option<u64> {
+    let held_us = HELD_US.get();
+    held_us.map_or_else(boot_ticks, |held_us| Some(held_us * 1_000))
+}
+
+/// The clock of this thread's tenures while it lives: the boot clock up to the first step, and from then on one that the
+/// case alone moves. So a duty that the turn clock makes due falls due where the case says so, and the time that the host
+/// takes moves none.
+pub(super) struct Stepped;
+
+impl Stepped {
+    pub(super) fn held() -> Self {
+        TICKS.set(held_ticks);
+        Self
+    }
+
+    /// Holds the clock from the first call on, and moves it by `us`.
+    pub(super) fn step(&self, us: u64) {
+        HELD_US.set(Some(HELD_US.get().unwrap_or_else(now_us) + us));
+    }
+}
+
+impl Drop for Stepped {
+    fn drop(&mut self) {
+        TICKS.set(boot_ticks);
+        HELD_US.set(None);
+    }
+}
+
+/// What a case knows of the instant that a view was sent at, from the ages that the turns since its adoption showed.
+#[derive(Debug, Clone, Copy)]
+struct Sent {
+    least_us: u64,
+    most_us: u64,
+}
+
+/// Over a tenure of the simulated rig the last view's age counts from the sending of that view, whether the view names
+/// another capture or the one before. The case holds the turn clock, and one view falls due at each step of it. Behind a
+/// step the age comes to count from a later instant once, which is none ahead of the step. While the clock stands, every
+/// reading gives one and the same instant.
+///
+/// A reading bounds that instant from both sides, since the age was taken behind the watch's last call of the turn before
+/// and ahead of the present one. So no stretch in which the host keeps the thread off its processor moves the verdict. The
+/// case ends behind three namings and three views or more that named no other capture.
 #[test]
-fn a_view_s_age_falls_in_the_turn_that_adopts_the_view_and_in_no_other() {
-    let (mut named, mut namings) = (None, 0);
-    let (mut last, mut sent): (Option<u64>, Vec<u64>) = (None, Vec::new());
+fn a_view_s_age_counts_from_its_own_sending_whether_or_not_it_names_another_capture() {
+    let clock = Stepped::held();
+    let (mut named, mut namings, mut views) = (None, 0, 0);
+    let (mut last_us, mut stepped_us, mut still) = (0, None, 0);
+    let mut sent: Option<Sent> = None;
     watched(&mixed(24), &mut |turn| {
-        if !turn.behind {
+        let Some(age_us) = turn.view_age_us.filter(|_| turn.behind) else {
             return false;
-        }
-        let fell = (turn.view_age_us.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
-        last = turn.view_age_us;
-        if let Some(age_us) = last {
-            let sent_us = now_us() - age_us;
-            match sent.last_mut().filter(|_| !fell) {
-                Some(least_us) => *least_us = sent_us.min(*least_us),
-                None => sent.push(sent_us),
-            }
-        }
+        };
+        let reads = Sent {
+            least_us: last_us.max(age_us) - age_us,
+            most_us: now_us() - age_us,
+        };
+        let held = sent.get_or_insert(reads);
         let checkpoint = turn.checkpoint();
         if checkpoint != std::mem::replace(&mut named, checkpoint) {
             namings += 1;
-            assert!(fell, "naming {namings}: an age of {last:?} us");
+            let stepped_us = stepped_us.expect("a naming while no view was due");
+            assert!(reads.most_us >= stepped_us, "naming {namings}: {reads:?}");
             // This tree's duties start no pass over a tenure that changed nothing unless one is owed.
             turn.owed.set(true);
         }
-        namings == 8
+        if reads.least_us > held.most_us {
+            *held = reads;
+            // The first step can find a view in the lane that was sent ahead of it.
+            if views > 0 || stepped_us.is_some_and(|stepped_us| reads.most_us >= stepped_us) {
+                let due_us = stepped_us.take().expect("a view that no step made due");
+                assert!(reads.most_us >= due_us, "view {views}: {reads:?}, {due_us}");
+                (views, still) = (views + 1, 0);
+            }
+        }
+        held.least_us = held.least_us.max(reads.least_us);
+        held.most_us = held.most_us.min(reads.most_us);
+        assert!(held.least_us <= held.most_us, "view {views}: {held:?}");
+        still += 1;
+        if stepped_us.is_none() && still >= 4 {
+            clock.step(VIEW_US);
+            stepped_us = Some(now_us());
+        }
+        last_us = now_us();
+        namings >= 3 && views >= namings + 3
     });
-    let least = sent.windows(2).map(|pair| pair[1] - pair[0]).min();
-    assert!(least >= Some(45 * MS), "{sent:?}");
 }
