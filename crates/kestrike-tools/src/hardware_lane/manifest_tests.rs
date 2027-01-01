@@ -1,5 +1,6 @@
 //! The manifest check over a base manifest and its changed copies, and the reader over the committed
-//! manifest, over a document's own rules, and over bytes that are no UTF-8 JSON document.
+//! manifest, over a document's own rules, and over bytes that are no UTF-8 JSON document. The last
+//! cases hold the check of a kill role's case to its table.
 //!
 //! Each copy of `copies.json` lists its edits of the base, the sentence of its refusal (`lane`), the
 //! sentence the module gives where it differs (`tool`), and the names of its platform rows where it passes.
@@ -1025,4 +1026,148 @@ fn a_case_with_both_selectors_keeps_its_sentence_where_its_role_s_env_holds_a_ch
         ),
         "{edits}"
     );
+}
+
+/// The case of the committed manifest's one role with `kill`, which the table of the kill roles'
+/// cases names in its one row.
+const SERVES: &str = "net::host_pair_tests::the_owner_serves_the_volume";
+
+/// The path of the `id` of the one case of the base's role `victim` of the profile `kill`, the
+/// base's one role that declares `kill`.
+const VICTIM: &str = r#"["profiles", "kill", "roles", "victim", "cases", 0, "id"]"#;
+
+/// The sentence of the refusal of the role `role` of the profile `profile`, which declares `kill`
+/// over `case`, a case the table names in no row: it names the three and says what a row needs.
+fn unnamed(profile: &str, role: &str, case: &str) -> String {
+    format!(
+        "malformed hardware manifest: role {profile}/{role} declares kill over the case {case}, \
+         which no row of KILL_PARKS of crates/kestrike-tools/src/hardware_lane/manifest.rs names: \
+         a row needs the case's full name and one sentence, from a read of the case's source, \
+         that says through what its process parks behind a stop that is not shown, and a row \
+         stands only for a case whose every such park goes through hold or hold_once of \
+         crates/kestrike/src/storage/device/spdk/connect.rs, which write the custody notice the \
+         kill point reads; a case that parks otherwise is admitted by no row, and the change \
+         that moves its profile adds its kind of park to this check with the condition that \
+         makes its kill safe"
+    )
+}
+
+fn members(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+/// Each role of the manifest `document` that declares `kill`: its profile, its name and the ids
+/// of its cases, in document order.
+fn kill_roles(document: &Value) -> Vec<(String, String, Vec<String>)> {
+    let profiles = members(members(document).get("profiles").expect("the profiles"));
+    let mut found = Vec::new();
+    for (profile, entry) in profiles.iter() {
+        let roles = members(members(entry).get("roles").expect("a profile's roles"));
+        for (name, role) in roles.iter() {
+            let role = members(role);
+            if role.get("kill").is_none() {
+                continue;
+            }
+            let Some(Value::Array(cases)) = role.get("cases") else {
+                panic!("{profile}/{name}: the cases are an array")
+            };
+            let ids = cases
+                .iter()
+                .map(|case| text(members(case).get("id").expect("a case's id")).to_string())
+                .collect();
+            found.push((profile.to_string(), name.to_string(), ids));
+        }
+    }
+    found
+}
+
+/// At a role's kill point the lane kills a case whose two streams it read and found no custody
+/// notice in, and a park of the cache crate that goes through neither `hold` nor `hold_once`
+/// writes none. So a role that declares `kill` over a case the table names in no row is refused,
+/// with a sentence that names the profile, the role and the case and says what a row needs: the
+/// base's role `victim` over a case of no crate, `k`, and over a case of the cache crate that
+/// the table does not name. The same role over the case the table names passes. A check that
+/// asks a kill role for a readiness line and for one case alone passes the first two copies, and
+/// a check that refuses every role with `kill` refuses the third.
+#[test]
+fn a_role_that_declares_kill_over_a_case_the_table_names_in_no_row_is_refused() {
+    let over = |case: &str| checked(&format!(r#"[["set", {VICTIM}, "{case}"]]"#));
+    let fetches = "net::host_pair_tests::the_client_fetches_the_volume";
+    assert_eq!(
+        [over("k"), over(fetches), over(SERVES)],
+        [
+            Some(unnamed("kill", "victim", "k")),
+            Some(unnamed("kill", "victim", fetches)),
+            None
+        ],
+        "(a case of no crate, a case of the cache crate with no row, the case the table names)"
+    );
+}
+
+/// The committed manifest declares `kill` for one role, `owner-a` of the profile
+/// `host-pair-two-owners-sigkill`, over one case, the case the table names, and passes the check.
+/// A table whose row names another case, and a check that refuses every role with `kill`, refuse
+/// the committed manifest.
+#[test]
+fn the_committed_manifest_s_one_kill_role_runs_the_case_the_table_names_and_passes() {
+    let read = fs::read_to_string(manifest_path(&top())).expect("the committed manifest is read");
+    let document = json::parse(&read).expect("the committed manifest is JSON");
+    assert_eq!(
+        kill_roles(&document),
+        [(
+            "host-pair-two-owners-sigkill".to_owned(),
+            "owner-a".to_owned(),
+            vec![SERVES.to_owned()]
+        )]
+    );
+    check_manifest(&document).expect("the committed manifest passes");
+}
+
+/// The committed role's `kill`, moved to the role `client-a` of its profile, stands over
+/// `net::host_pair_tests::the_client_fetches_from_two_owners`, a case the table names in no row,
+/// and the manifest is refused with the sentence that names that profile, role and case. The copy
+/// gives `client-a` a readiness line, which a role with `kill` needs, and leaves the profile one
+/// role with `kill`, one case under it and its evidence gate, so it passes each other check of a
+/// kill role. A check that holds the committed case by its profile, or that passes each case of
+/// the committed manifest, passes the copy.
+#[test]
+fn the_committed_kill_moved_to_another_case_of_its_profile_is_refused() {
+    let read = fs::read_to_string(manifest_path(&top())).expect("the committed manifest is read");
+    let mut document = json::parse(&read).expect("the committed manifest is JSON");
+    let profile = "host-pair-two-owners-sigkill";
+    let mut roles = &mut document;
+    for key in ["profiles", profile, "roles"] {
+        roles = step(roles, &Value::String(Text::from(key)));
+    }
+    let Value::Object(roles) = roles else {
+        panic!("the roles are an object")
+    };
+    let Some(Value::Object(first)) = roles.get_mut("owner-a") else {
+        panic!("owner-a is a role")
+    };
+    let kill = first.remove("kill").expect("owner-a declares kill");
+    let Some(Value::Object(client)) = roles.get_mut("client-a") else {
+        panic!("client-a is a role")
+    };
+    client.insert("kill", kill);
+    client.insert(
+        "ready",
+        Value::String(Text::from("observe: failure owner ")),
+    );
+    let fetches = "net::host_pair_tests::the_client_fetches_from_two_owners";
+    assert_eq!(
+        kill_roles(&document),
+        [(
+            profile.to_owned(),
+            "client-a".to_owned(),
+            vec![fetches.to_owned()]
+        )]
+    );
+    let Err(Error::Refused(sentence)) = check_manifest(&document) else {
+        panic!("the moved kill passes")
+    };
+    assert_eq!(sentence, Text::from(unnamed(profile, "client-a", fetches)));
 }

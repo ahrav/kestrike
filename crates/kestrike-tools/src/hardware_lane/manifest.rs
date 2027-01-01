@@ -444,7 +444,38 @@ fn conjunction(profile: &Object, roles: &Object) -> bool {
     })
 }
 
+/// The cases a role may declare `kill` over, each with the sentence, from a read of the case's
+/// source, of what its process parks through behind a stop that is not shown. At a role's kill
+/// point the lane reads the case's output for a custody notice, a line that ends with the words
+/// of `NOTICE_END` of `crates/kestrike-tools/src/hardware_run/supervise.rs`: it kills where
+/// both streams gave their text and neither holds one, and withholds the kill otherwise. A park
+/// through `hold` or `hold_once` of `crates/kestrike/src/storage/device/spdk/connect.rs` writes
+/// the notice, and a park through neither writes none, so the lane would kill such a case while
+/// a device may still write the memory its process holds. A row therefore stands only for a
+/// case whose every such park goes through one of the two, and [`check_role`] refuses a role
+/// with `kill` over a case that no row names.
+///
+/// The table holds that one kind of park. Two more kinds have no row and no condition here, so
+/// a case of either is refused as every case without a row is: a wait that asks for the kill
+/// and must write no notice, which is safe only where an IOMMU bounds the device, and a device
+/// holder outside the case's process group, whose lines the lane does not read. The change that
+/// moves a profile with such a case adds its kind of park to the check with the condition that
+/// makes the kill safe.
+///
+/// The check compares a case's name with the rows' names and reads no sentence: a sentence is a
+/// person's reading of the case's source.
+const KILL_PARKS: [(&str, &str); 1] = [(
+    "net::host_pair_tests::the_owner_serves_the_volume",
+    "every wait for good of its process behind a stop that is not shown is the park of its \
+     runner, `stopped_or_held` of `crates/kestrike/src/net/ena_hardware_tests.rs`, through \
+     `hold`: the case starts under that runner through `served`, and the supervisor it hands the \
+     start, `Unexpected`, panics where it is asked to contain, so a request to contain parks no \
+     thread and each end of the start comes to the runner's reading of the stops",
+)];
+
 /// `check_role` validates the role and its cases in order and returns `env.KESTRIKE_CLIENT` if present.
+/// Its last check holds a role that declares `kill` to [`KILL_PARKS`]: behind the checks of the
+/// role's one case, it refuses the role where no row names that case.
 fn check_role<'a>(
     name: &Text,
     role_name: &Text,
@@ -529,8 +560,28 @@ fn check_role<'a>(
     need(distinct(ids).map_err(fault)? == read.len(), || {
         text!(at, " names a case twice")
     })?;
-    for case in read {
+    for case in &read {
         check_case(case, env)?;
+    }
+    if let (Some(_), [case]) = (killed, read.as_slice()) {
+        let id = member(case, "id");
+        let named = matches!(id, Value::String(id)
+            if KILL_PARKS.iter().any(|(case, _)| id == case));
+        need(named, || {
+            text!(
+                at,
+                " declares kill over the case ",
+                str_of(id),
+                ", which no row of KILL_PARKS of crates/kestrike-tools/src/hardware_lane/manifest.rs \
+                 names: a row needs the case's full name and one sentence, from a read of the \
+                 case's source, that says through what its process parks behind a stop that is \
+                 not shown, and a row stands only for a case whose every such park goes through \
+                 hold or hold_once of crates/kestrike/src/storage/device/spdk/connect.rs, which \
+                 write the custody notice the kill point reads; a case that parks otherwise is \
+                 admitted by no row, and the change that moves its profile adds its kind of park \
+                 to this check with the condition that makes its kill safe"
+            )
+        })?;
     }
     Ok(env
         .and_then(|env| env.get("KESTRIKE_CLIENT"))
