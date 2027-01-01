@@ -2530,7 +2530,7 @@ fn store_admitted(
     Ok((staged, live, marker.is_some()))
 }
 
-/// `staging_admitted` refuses every entry at the staging name of the marker `name`, a regular file among them, also an empty one. The record writer refuses a publish of that marker over an entry there, or removes the entry where it judges it the empty stage of a cut publish. This admission holds no copy of that judgment, so no entry that it passes stops a removal at its marker's publish.
+/// `staging_admitted` refuses every entry at the staging name of the marker `name`, a regular file among them, also an empty one. The record writer refuses a publish of that marker over an entry there, or removes the entry where it judges it the empty stage of a cut publish. This admission holds no copy of that judgment, so no entry that it passes stops a removal at its marker's publish. A marker's writer that is killed between its link and its rename leaves the marker's whole file at this name. Every later command that runs this admission for the marker refuses that file. The hand that runs the cell's commands removes it once no command of the cell holds the owner lock.
 fn staging_admitted(dir: &Path, name: &str, what: &str) -> Result<(), Cut> {
     match std::fs::symlink_metadata(dir.join(format!("{name}.tmp"))) {
         Ok(_) => Err(Cut::new(format!(

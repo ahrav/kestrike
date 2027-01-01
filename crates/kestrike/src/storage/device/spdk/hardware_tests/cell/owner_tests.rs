@@ -6994,6 +6994,62 @@ fn a_keep_and_a_recovery_refuse_a_regular_file_at_the_keep_marker_s_staging_name
     assert_eq!(standing(dir), before, "a recovery");
 }
 
+/// A writer killed between link and rename leaves a complete marker file at its staging name. Either marker's staging file blocks `recover_store` until an operator removes the file. The retirement marker's staging file also blocks `zero` before its first gate read. Each refusal preserves all directory entries.
+#[test]
+fn a_whole_marker_file_a_killed_writer_left_at_a_staging_name_refuses_a_zeroing_and_a_recovery_until_it_is_removed()
+ {
+    let (live, kept) = (crate::soak::STORE_DIR, owner::KEPT);
+    let mark = |dir: &std::path::Path| std::fs::read(dir.join(live).join("watermark")).unwrap();
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, b"the kept store");
+    let staging = dir.join(format!("{RETIRING}.tmp"));
+    put(&staging, identity_of(&dir.join(kept)).as_bytes()).unwrap();
+    let refused = "the retirement marker's staging name holds an entry";
+    let before = standing(dir);
+    let recovered = owner::recover_store(dir);
+    assert_eq!(recovered, Err(Cut::new(refused)), "row 1: a recovery");
+    assert_eq!(standing(dir), before, "row 1: a recovery");
+    refused_ahead(&scratch, (false, true), refused, "row 1");
+    std::fs::remove_file(&staging).unwrap();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    assert_eq!(zero(&mut rig, dir, &shape()), Ok(()), "row 1: a zeroing");
+    let zero = |&byte: &u8| byte == 0;
+    assert!(rig.media.borrow()[..prefix].iter().all(zero), "row 1");
+    let left = Stores {
+        live: None,
+        staged: None,
+        kept: Some(b"the kept store".to_vec()),
+        marker: true,
+    };
+    assert_eq!(stores(dir), left, "row 1: behind the zeroing");
+    assert_eq!(named(dir), [owner::KEEPING, kept], "row 1: the owner file");
+    assert_eq!(owner::recover_store(dir), Ok(()), "row 1: a recovery");
+    assert_eq!(named(dir), [live], "row 1: behind the recovery");
+    assert_eq!(mark(dir), b"the kept store", "row 1: the installed store");
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, b"the kept store");
+    store_at(&dir.join(live), b"the live store");
+    let staging = dir.join(format!("{}.tmp", owner::KEEPING));
+    let lines = [live, kept].map(|name| identity_of(&dir.join(name)));
+    put(&staging, lines.concat().as_bytes()).unwrap();
+    let refused = format!("{KEPT_REFUSED}: the keep marker's staging name holds an entry");
+    let before = standing(dir);
+    let recovered = owner::recover_store(dir);
+    assert_eq!(recovered, Err(Cut::new(&refused)), "row 2: a recovery");
+    assert_eq!(standing(dir), before, "row 2: a recovery");
+    std::fs::remove_file(&staging).unwrap();
+    assert_eq!(owner::recover_store(dir), Ok(()), "row 2: a recovery");
+    assert_eq!(named(dir), [live], "row 2: behind the recovery");
+    assert_eq!(mark(dir), b"the kept store", "row 2: the installed store");
+}
+
 #[test]
 fn a_preparation_of_a_class_outside_the_seams_keeps_the_owner_file() {
     let scratch = Scratch::new();
