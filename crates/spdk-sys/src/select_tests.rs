@@ -7882,8 +7882,9 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// The library has one link line. In a build that hands the digest on, it names the library's copy
 /// by the library's own name and the SHA-256 of its archive, as `sha256sum` gives it, and that copy
 /// alone carries the library's name beside the plan's copies. In the other build it names the
-/// library itself, and no copy carries the name. The case reads no copy of another library that
-/// the host's install names bare.
+/// library itself, and nothing stands beside the plan's copies, so no bare name has a copy there.
+/// Each copy that a link line of the plan names stands in both. In the build that hands the digest
+/// on, the case reads no copy of another library that the host's install names bare.
 ///
 /// The two builds under 022 run under the library [`ASKED`]: the script asks for mode 0700 at the
 /// one creation of `archives.staged` and, in the build that hands the digest on, of
@@ -7933,7 +7934,12 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         let of_the_library = |name: &str| name.contains("kestrike_open_row");
         let lines = script.libs.iter().filter(|lib| of_the_library(lib));
         assert_eq!(Vec::from_iter(lines), [&line]);
-        let beside = beside_the_plan(&script).into_iter();
+        let mut missing = script.planned();
+        missing.retain(|(_, copy)| !copy.is_file());
+        assert!(missing.is_empty(), "{mask:o}, {measure:?}: {missing:?}");
+        let beside = beside_the_plan(&script);
+        assert!(measure.is_none() || beside.is_empty(), "{beside:?}");
+        let beside = beside.into_iter();
         let beside = beside.filter(|copy| of_the_library(copy.to_str().unwrap()));
         assert_eq!(Vec::from_iter(beside), Vec::from_iter(bare.clone()));
         let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o755)];
