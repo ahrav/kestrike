@@ -27,10 +27,10 @@ use crate::storage::warm_sim::{RETAIN_ABSENT, tenure_a_unpaired, tenure_a_untrus
 /// The objects tenure A publishes.
 const COUNT: u8 = 4;
 /// The object A publishes last, under the untrusted reading.
-const LIVE_ONLY: u8 = COUNT;
+pub(super) const LIVE_ONLY: u8 = COUNT;
 
 /// What one run of the history saw behind tenure A.
-struct Seen {
+pub(super) struct Seen {
     /// The entries the successor's load installed and the entries it omitted, by its owner's report.
     load: (u64, u64),
     /// The objects the successor restored, ascending.
@@ -41,6 +41,8 @@ struct Seen {
     missed: bool,
     /// The oracle's verdict on the history.
     judged: Result<Vec<Preserved>, Verdict>,
+    /// The world behind the successor's end, for the cycles' judgment of the same history.
+    pub(super) world: World,
 }
 
 /// The objects A published under the trusted reading, each with the bytes its label names.
@@ -66,7 +68,7 @@ impl Drop for Disarm {
 /// When A's checkpoint does not hold the absent pair in the row of [`LIVE_ONLY`] and a present pair in every other
 /// row, when A's volume counted other than one publication with no pair, and when the successor's load does not
 /// open: each is a premise of every arm.
-fn run(witness: bool, plant: bool) -> Seen {
+pub(super) fn run(witness: bool, plant: bool) -> Seen {
     let a = tenure_a_untrusted(COUNT, LIVE_ONLY, |n| content(n, first(n)));
     assert_eq!(
         a.absent, 1,
@@ -138,6 +140,7 @@ fn run(witness: bool, plant: bool) -> Seen {
         hits,
         missed: world.missed(LIVE_ONLY),
         judged: world.judged(),
+        world,
     }
 }
 

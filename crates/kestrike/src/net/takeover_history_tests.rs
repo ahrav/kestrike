@@ -66,6 +66,7 @@ mod hold_order;
 mod live_only;
 #[cfg(test)]
 test_module! { mod pair_histories; }
+mod join_replay;
 mod preserve_replay;
 #[cfg(test)]
 test_module! { mod purge_above; }
@@ -923,6 +924,16 @@ impl World {
         later: impl Fn(u8) -> Option<(Label, u32)>,
     ) -> Self {
         fence_page_zero(&records);
+        Self::over_fenced(a, records, with_b, later)
+    }
+
+    /// [`over`](Self::over) with the coverage pages as they stand in `records`, whose page 0 the caller fenced for A.
+    fn over_fenced(
+        a: TenureA,
+        records: Shared,
+        with_b: bool,
+        later: impl Fn(u8) -> Option<(Label, u32)>,
+    ) -> Self {
         let reservation = a_holds_c_registered();
         if with_b {
             let b = crate::failover::fresh::tests::registrant(b_pair(), 3, false);
@@ -1914,6 +1925,8 @@ impl World {
     ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and, behind the
     ///   lies, a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
     ///   witness ahead of that `Publish`.
+    /// - Behind the client judgment, which returns first where it fails, and ahead of every group's verdict: when
+    ///   the world lists one object number more than once ([`World::key_groups`]).
     /// - Behind the client judgment and every group's verdict, each of which returns first where it fails: when
     ///   two groups' accounts of one activation name different tenures, as [`World::judged_history`] sums the
     ///   groups' accounts.
@@ -1942,10 +1955,21 @@ impl World {
     /// [`World::judged_history`] judges one history for each. The group of no key gives a world of no object its
     /// one history, of the rows that name no key: the activations, the drop rows, the refusal rows, the damage rows
     /// and the cut records. The retention rules that need no key are judged there.
+    ///
+    /// # Panics
+    ///
+    /// When the world lists one object number more than once: a number that stands in two groups would be judged in
+    /// both, and its accounts would be summed twice.
     fn key_groups(&self) -> Vec<Vec<u8>> {
         let numbers: Vec<u8> = self.objects.iter().map(|object| object.n).collect();
         if numbers.is_empty() {
             return vec![Vec::new()];
+        }
+        for (at, n) in numbers.iter().enumerate() {
+            assert!(
+                !numbers[..at].contains(n),
+                "a history is judged with object {n} listed more than once"
+            );
         }
         numbers.chunks(MAX_KEYS).map(<[u8]>::to_vec).collect()
     }
@@ -1996,7 +2020,8 @@ impl World {
     /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
     /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
     /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
-    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). Behind
+    /// the client judgment, when the world lists one object number more than once ([`World::key_groups`]). When
     /// two groups' accounts of one activation name different tenures ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
@@ -3016,7 +3041,8 @@ impl<'w> Serving<'w> {
     /// with it: the emptied capture then agrees with the device's own counts, and the tenure's count is the one
     /// the rebase does not reset. [`report_match::Load::noted`] takes the capture of such a device as not whole.
     /// A rebase behind which the device accepts, ahead of the tenure's next read of the count, as many commands
-    /// as the tenure had read of it leaves no lower count to read.
+    /// as the tenure had read of it leaves no lower count to read. The note reads that rebase from the count of
+    /// the commands the device accepted since it was built (`SimControl::accepted_since_built`).
     fn rebased(&self) -> bool {
         self.fell || accepted_by(&self.control) < self.accepted
     }
@@ -4219,14 +4245,10 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         _ => false,
     };
     let cut = (serving.restores.filter(|_| warm && !inactive)).map(|named| world.cut_of(named));
-    // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
-    // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
-    // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
-    let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
-    let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
+    let note = report_match::Load::noted(serving, cut, rows, seeded);
     if let Some(cut) = cut
         && lied.is_empty()
         && let Some(units) = note.unread_on(outcome)
@@ -6347,6 +6369,111 @@ fn activate_stops_an_attach_that_opened_with_no_write_under_no_source() {
     activate(&mut world, &mut serving, Source::Cold);
 }
 
+/// A key that a client's GET hits behind a warm load was acknowledged by no `Owner::invalidate` of the load. C's
+/// load installs 50 objects over several rounds, publishes them into the index behind the last install and commits.
+/// The owner is asked to invalidate every object in each round of the load, ahead of the first installed slot as
+/// well, and again at `Loaded`, at `Replaying` and once live with C's suffix log still closed.
+///
+/// - While the readiness reads `Detached` or `Loading`, each call answers `Contended` and changes no resident slot,
+///   also behind the publication, where the storage alone would answer `History`.
+/// - From the load's commit until the log opens, each call answers `History`, and each GET hits.
+/// - With the log open, the call removes each object and its GET answers missing.
+///
+/// The case holds the owner's answers to the client's outcomes. It asks no verdict of the oracle.
+#[test]
+fn an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit() {
+    use crate::storage::InvalidateError;
+    let objects = 50;
+    let ask = |serving: &mut Serving<'_>| {
+        let state = serving.owner.readiness();
+        let invalidate = |n| {
+            let mut budget = WorkBudget::new(1 << 20);
+            let answer = serving.owner.invalidate(&object_key(n), 4, &mut budget);
+            answer.map(|invalidation| invalidation.removed.is_some())
+        };
+        let answers: Vec<Result<bool, InvalidateError>> = (1..=objects).map(invalidate).collect();
+        (state, answers)
+    };
+    let mut world = World::new(objects, false);
+    let (taken, _) = world.takeover(c_host());
+    let (mut installed, mut asked) = (Vec::new(), Vec::new());
+    let round = |_: &mut World, serving: &mut Serving<'_>| {
+        let held = serving.resident();
+        asked.push(ask(serving));
+        assert_eq!(serving.resident(), held, "a call of the load's rounds");
+        installed.push(held.len());
+        serving.step();
+        if serving.owner.readiness().initializing() {
+            return;
+        }
+        // The round that ends the load replays it, as the production bring-up does, so `activate` finds it live.
+        asked.push(ask(serving));
+        let feed = serving.storage.feed_contract();
+        let begun = serving.owner.begin_replay(feed, 0);
+        assert_eq!(begun, Ok(Readiness::Replaying), "premise: a replay");
+        asked.push(ask(serving));
+        assert_eq!(serving.owner.complete_replay(), Ok(Readiness::Live));
+        serving.risen = Some(crate::host::serve::Rising::Live);
+    };
+    let live = |world: &mut World, serving: &mut Serving<'_>, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C's load opens");
+        let unopened = ask(serving);
+        let hits = serving.read_all(world);
+        let opened = serving.open_suffix(&world.records);
+        assert!(opened, "premise: C's suffix log opens");
+        let removed = ask(serving);
+        let sweep = world.events.len();
+        serving.read_all(world);
+        (unopened, hits, removed, sweep)
+    };
+    let taken = taken.expect("premise: C's takeover");
+    let (unopened, hits, removed, sweep) =
+        serve_rounds(&mut world, taken, Source::Named, round, live);
+    asked.push(unopened);
+    let acknowledged = |n: &&u8| {
+        let at = usize::from(**n) - 1;
+        asked.iter().any(|(_, answers)| answers[at].is_ok())
+    };
+    let undone: Vec<&u8> = hits.iter().filter(acknowledged).collect();
+    assert!(
+        undone.is_empty(),
+        "objects that hit behind an acknowledged invalidation: {undone:?}"
+    );
+    let whole = usize::from(objects);
+    assert_eq!(hits.len(), whole, "premise: each restored object hits");
+    let partly = |held: &usize| (1..whole).contains(held);
+    assert!(
+        installed.first() == Some(&0)
+            && installed.iter().any(partly)
+            && installed.last() == Some(&whole),
+        "premise: rounds ahead of the first install, between two and behind the last: {installed:?}"
+    );
+    use Readiness::{Detached, Live, Loaded, Loading, Replaying};
+    let mut states: Vec<Readiness> = asked.iter().map(|(state, _)| *state).collect();
+    states.dedup();
+    assert_eq!(states, [Detached, Loading, Loaded, Replaying, Live]);
+    for (state, answers) in &asked {
+        let refusal = match state.initializing() {
+            true => InvalidateError::Contended,
+            false => InvalidateError::History,
+        };
+        assert_eq!(answers, &vec![Err(refusal); whole], "{state:?}");
+    }
+    assert_eq!(removed, (Live, vec![Ok(true); whole]), "the log open");
+    let missing = |event: &Event| match event {
+        Event::Read {
+            n,
+            answer: Answer::Missing,
+            ..
+        } => Some(*n),
+        _ => None,
+    };
+    let mut missed: Vec<Option<u8>> = world.events[sweep..].iter().map(missing).collect();
+    missed.sort_unstable();
+    let each: Vec<Option<u8>> = (1..=objects).map(Some).collect();
+    assert_eq!(missed, each, "the GETs behind the removals");
+}
+
 /// The control "shrink coverage". A acknowledges an INVALIDATE of one object and then of another on the same
 /// coverage page, each page value computed by `page_coverage::merged` through `merge`, the rule every coverage
 /// write runs, `Fencing::cover_page` included. Both objects miss after the takeover and the history passes. With
@@ -8004,13 +8131,13 @@ fn a_listed_lie_stops_the_history_where_the_bootstrap_armed_another_lie_of_its_u
     assert!(stopped.contains(&unarmed), "{stopped}");
 }
 
-/// A world that still lists a lie is not judged, whichever driver ran it: the same world is judged before the lie
-/// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
-/// read as an honest run.
+/// A world that still lists a lie is not judged, whichever driver ran it: the same world passes before the lie is
+/// listed, with no account since it holds no activation, and behind the listing its judgment stops, since no
+/// bootstrap armed the lie and the history would read as an honest run.
 #[test]
 fn a_world_that_still_lists_a_lie_is_not_judged() {
     let mut world = World::new(4, false);
-    let _ = world.judged_history();
+    assert_eq!(world.judged_history(), Ok(Vec::new()), "no lie listed");
     let (_, payload) = world.units(1);
     world.lies.push((payload, Lie::Corrupt));
     let stopped = refusal(|| {
@@ -8021,12 +8148,12 @@ fn a_world_that_still_lists_a_lie_is_not_judged() {
 }
 
 /// A world that holds an armed lie which no activation checked spent is not judged: the history holds no damage
-/// row for the lie. The same world is judged before it holds the arming's witness, and behind it the judgment
-/// stops and names the lie's unit and the ordinal of its read.
+/// row for the lie. The same world passes before it holds the arming's witness, with no account since it holds no
+/// activation, and behind it the judgment stops and names the lie's unit and the ordinal of its read.
 #[test]
 fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
     let mut world = World::new(4, false);
-    let _ = world.judged_history();
+    assert_eq!(world.judged_history(), Ok(Vec::new()), "no lie armed");
     let unit = row_unit(world.a.named, 0);
     let corrupt = (unit, Lie::Corrupt);
     world

@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i3-nvme-mint-requires-own-ack",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i3-nvme-mint-requires-own-ack",
+      "--job",
+      "quint",
+      "--record",
+      "mint-single-reach-tenure-model"
+    ],
+    "inputs": {
+      "quint/mint.qnt": "582ec3478b27329eb5048cf71932bfc3e12ef76ce2f87ff1f27217ce7420f4bf"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "mint-single-reach-tenure-model: quint credited at a131ec793089df6a134441aae75a8d140e292ae5; mint-safety: ok safety; mint-holds-NoEpochReuse: ok NoEpochReuse; mint-holds-MintAfterBump: ok MintAfterBump; mint-holds-EndedMintsNothing: ok EndedMintsNothing; mint-holds-CrossBehindMint: ok CrossBehindMint; mint-holds-InDomain: ok InDomain; mint-bound: ok BoundCutsNoHistory; mint-reach-witnessFreshThenRestart: violation unreached; mint-reach-witnessThreeCrossingsFresh: violation unreached; mint-reach-witnessThreeCrossingsRestarts: violation unreached; mint-reach-witnessWriteRefuses: violation unreached; mint-reach-witnessWriteRefusesRestart: violation unreached; mint-reach-witnessDeliveriesSpent: violation unreached; mint-reach-witnessStopOutsideIssue: violation unreached; mint-reach-witnessStaleRefused: violation unreached; mint-reach-witnessLostCommit: violation unreached; mint-run-three-runs: ok runSafety; mint-run-three-runs-reached: violation runWitness; mint-run-three-runs-fresh: ok runSafety; mint-run-three-runs-fresh-reached: violation runWitness; mint-run-stray-then-second-delivery: ok runSafety; mint-run-stray-then-second-delivery-reached: violation runWitness; control mint-mutant-mint-from-the-read-phase: violation MintAfterBump; control mint-mutant-lost-reply-adopts-the-record: violation NoEpochReuse; control mint-mutant-late-reply-acknowledges: violation EndedMintsNothing; control mint-mutant-late-reply-acknowledges-outside-the-flight: violation MintAfterBump; control mint-mutant-stopped-slot-mints: violation EndedMintsNothing; control mint-mutant-reply-to-another-slot-acknowledges: violation MintAfterBump; control mint-mutant-second-copy-acknowledges: violation MintAfterBump; control mint-mutant-refusal-acknowledges: violation MintAfterBump; control mint-mutant-store-ignores-the-version: violation NoEpochReuse; control mint-mutant-commit-keeps-the-binding: violation InDomain; control mint-mutant-commit-keeps-the-first-binding: violation InDomain; control mint-mutant-commit-keeps-the-value: violation InDomain; control mint-mutant-write-skips-a-version: violation InDomain; control mint-mutant-write-skips-a-version-at-the-write: violation InDomain; control mint-mutant-write-moves-the-binding: violation InDomain; control mint-mutant-write-moves-the-fresh-binding: violation InDomain; control mint-mutant-epoch-off-the-rule: violation InDomain; control mint-mutant-crossing-ahead-of-the-mint: violation CrossBehindMint; control mint-mutant-crossing-under-the-record: violation CrossBehindMint; control mint-mutant-sender-adopts-the-committed-value: violation MintAfterBump; control mint-mutant-acknowledgment-names-the-next-value: violation MintAfterBump; control mint-mutant-write-replaces-the-initial-value: violation InDomain; control mint-mutant-issue-skips-a-value: violation InDomain; control mint-mutant-write-keeps-the-version: violation InDomain; control mint-mutant-write-clears-the-binding: violation InDomain; control mint-mutant-write-binds-the-slot-nobody-numbers: violation InDomain; control mint-mutant-mint-under-the-earlier-session: violation InDomain; control mint-mutant-crossing-under-the-earlier-session: violation InDomain; control mint-mutant-crossing-under-another-slots-session: violation CrossBehindMint; control mint-mutant-fresh-bumps-commit-behind-the-write: violation NoEpochReuse; control mint-mutant-restart-bumps-commit-behind-the-write: violation NoEpochReuse"
+  },
+  "run": {
+    "started": "2026-12-31T20:58:00Z",
+    "seconds": 27.21,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4219f591420a7bc07ee9197c55c28137d73ce7fe2129dd7961dc330583e7c2b9"
+  }
+}

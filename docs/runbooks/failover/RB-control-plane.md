@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 113 |
+| Revision | 114 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1196,10 +1196,12 @@
       service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, apart
       from the one of a file cut short that is stated below, and a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
       with the line. A file of another format takes no change of a field and has a repair of its own. Its
-      line reads `format N, expected M`, where M is the one format that the installed executable reads
+      line names M, the one format that the installed executable reads
       (`kestrike-reconciler --version`, run from the installed file, prints it on the line
-      `family=configuration`), and behind `format 1, expected 2` the line goes on
-      `` , which states no `replacement` ``. The line says that `{config}` holds the file of another build
+      `family=configuration`): from this build on it reads `a format other than M`, with the file's number
+      left out, or over a file of format 1
+      `` format 1, expected 2, which states no `replacement` ``, and a line that an earlier build wrote reads
+      `format N, expected M`, with the file's number N. The line says that `{config}` holds the file of another build
       than the installed one: an install or a return of the executable left the other build's file in place,
       or the file was changed under the unit that ran. A changed `format` alone leads to errors that each
       name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
@@ -1255,16 +1257,18 @@
       on `{reconciler_host}` can read it (`systemd-journal`, or `adm` where the host grants it): no record,
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
-      `not a regular file`, `larger than 65536 bytes`, `format N, expected 2` with the words on `replacement`
-      behind it, the lines on the file's owner
+      `not a regular file`, `larger than 65536 bytes`, `a format other than 2`,
+      `` format 1, expected 2, which states no `replacement` ``,
+      the lines on the file's owner
       and write permission, the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
-      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)`
-      it holds the nested refusal, behind `owner`. `Zero(<field>)`, `FreshPeriods`,
+      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(Zero(...))`
+      and `Bounds(Overflow)` it holds the nested refusal, behind `owner`, and behind `Bounds(WindowTooShort)`
+      the relation that the owners' `window` fails. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `ReportPeriod`, `EnrollStuck`, `CreateAttempts`, `HostHold`, `PopulationCap` and
       `PairCap` each name one field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
@@ -1286,9 +1290,11 @@
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
       `WindowSettle` (the owners' `window` times 1,226,000 at or above `detach_settle_us` times 774,000),
-      `Bounds(WindowTooShort { ... })` (the owners' `window` at or below the line's `needed_above`, which is
-      the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
-      `window` that an earlier executable admitted can read so),
+      `Bounds(WindowTooShort)` (the owners' `window` at or below the larger of `report_period` and
+      `report_deadline`, plus `report_deadline` plus `clock_error`; a
+      `window` that an earlier executable admitted can read so; a line that an earlier build wrote names the
+      two as `WindowSettle { ... }` and `Bounds(WindowTooShort { ... })`, with numbers of the refused
+      configuration between the braces),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
       `Overflow` and every other `Bounds(...)`. The line states the relation, or the nested
       refusal, and neither it nor this host
