@@ -5439,7 +5439,7 @@ fn a_start_the_signal_guard_refuses_gives_its_locks_back() {
 }
 
 /// `handler_of` reads only `sa_sigaction` through a raw pointer, so no byte the call left unwritten is moved.
-fn handler_of(signal: libc::c_int) -> libc::sighandler_t {
+pub(super) fn handler_of(signal: libc::c_int) -> libc::sighandler_t {
     let mut found = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
     // SAFETY: a null new action changes nothing, and `found` is writable storage for the one action the call writes.
     let read = unsafe { libc::sigaction(signal, std::ptr::null(), found.as_mut_ptr()) };

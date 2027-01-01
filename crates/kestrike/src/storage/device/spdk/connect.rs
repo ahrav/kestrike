@@ -768,8 +768,11 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     }
 }
 
-/// Whether a park set the terminal's signals ignored for good. Who installs or restores the action of SIGINT or SIGHUP
-/// holds the lock over it, and leaves the action as it is while the value is `true`.
+/// Whether a containment set the terminal's signals ignored for good: a thread ahead of its park, or a controller
+/// supervisor ahead of its exchange. Behind an exchange that the controller acknowledged the value reads `true` and no
+/// thread is parked; no program of this repository that installs the guard starts a controller supervisor. Who installs
+/// or restores the action of SIGINT or SIGHUP holds the lock over it, and leaves the action as it is while the value is
+/// `true`.
 static PARKED: Mutex<bool> = Mutex::new(false);
 
 /// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
@@ -778,8 +781,10 @@ pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
     PARKED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. SIGINT and SIGHUP stay so, since each caller
-/// of [`signals_ignored`] leaves their actions alone behind it.
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park or of a controller supervisor's exchange.
+/// SIGINT and SIGHUP stay so, since each caller of [`signals_ignored`] leaves their actions alone behind it. The call
+/// allocates nothing: it takes the lock of [`PARKED`], a static's, makes three `signal` calls and returns the lock, so a
+/// caller that takes a lock of its own behind the call holds neither under the other.
 pub(crate) fn ignore_terminal_signals() {
     let mut parked = signals_ignored();
     *parked = true;

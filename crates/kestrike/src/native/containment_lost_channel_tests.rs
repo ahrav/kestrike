@@ -15,6 +15,10 @@
 //! request. A last test drops a watchdog before its deadline and observes that its supervisor was never
 //! called.
 //!
+//! One case runs in a process of its own and reads the actions of SIGINT, SIGHUP and SIGQUIT by
+//! `sigaction`, from their default actions: ignored once the request is out and nothing is acknowledged,
+//! still ignored behind the acknowledgement and, from the default actions again, behind a lost channel.
+//!
 //! "For the life of the process" is observed for the 300 ms of unparks only. A caller left parked at the
 //! end of a test stays parked until the test process exits.
 //!
@@ -28,6 +32,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::containment::ControllerSupervisor;
+use super::hosted_tests::handler_of;
 use super::watchdog::{Supervisor, Watchdog};
 
 const ENDPOINT: &str = "endpoint-0";
@@ -416,4 +421,78 @@ fn a_watchdog_dropped_before_its_deadline_never_calls_its_supervisor() {
         !requested && lines.is_empty(),
         "a disarmed watchdog sends no request: {lines:?}"
     );
+}
+
+/// The case below by its whole name, which its child runs alone.
+const IGNORED: &str = "native::containment_lost_channel_tests::a_containment_ignores_the_terminal_s_signals_from_ahead_of_its_exchange_and_nothing_sets_them_back";
+
+/// NO TERMINAL SIGNAL ENDS A CONTAINMENT, read by `sigaction` in a process of its own, where the three
+/// signals start at their default actions. SIGINT, SIGHUP and SIGQUIT read ignored once the request is out
+/// and no acknowledgement was sent, and still behind the acknowledgement, with the caller returned. From
+/// their default actions again, they read ignored behind a channel that ended with no acknowledgement,
+/// with both callers parked.
+///
+/// The case rejects a supervisor that sets the three ignored only behind a lost channel: a terminal's
+/// interrupt, hangup or quit ends its process while it waits on its controller, with its device not shown
+/// stopped. It also rejects one that sets them back behind the acknowledgement.
+#[test]
+fn a_containment_ignores_the_terminal_s_signals_from_ahead_of_its_exchange_and_nothing_sets_them_back()
+ {
+    crate::exact_child::run(IGNORED, 4 * PATIENCE, || {
+        let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+        let actions = || terminal.map(handler_of);
+        let defaults = || {
+            for signal in terminal {
+                crate::exact_child::default_action(signal);
+            }
+            actions()
+        };
+        let (returned, returns) = mpsc::channel();
+
+        let open = defaults();
+        let (supervisor, _wire, feed) = supervised(false);
+        let first = caller(&supervisor, &returned, "the first caller");
+        let sent = reaches(|| supervisor.requested());
+        let waiting = actions();
+        feed.send(Ok(format!("contained {ENDPOINT}\n").into_bytes()))
+            .unwrap();
+        let back = returns.recv_timeout(PATIENCE).ok();
+        let acknowledged = (supervisor.acknowledged(), actions());
+        drop(first);
+
+        let open_again = defaults();
+        let (lost, _wire, feed) = supervised(false);
+        let first = caller(&lost, &returned, "the first caller");
+        let sent_again = reaches(|| lost.requested());
+        let second = caller(&lost, &returned, "the second caller");
+        drop(feed);
+        // Two counted calls mean the exchange ended, as in the cases of a lost channel above.
+        let entered = reaches(|| lost.calls() == 2);
+        let watched = watch(&lost, [&first, &second], &returns);
+        let parked = actions();
+
+        let (default, ignored) = ([libc::SIG_DFL; 3], [libc::SIG_IGN; 3]);
+        assert_eq!(open, default, "the premise: the three start at default");
+        assert!(sent, "the first call sends the request");
+        assert_eq!(
+            waiting, ignored,
+            "with the request out and no acknowledgement sent"
+        );
+        assert_eq!(back, Some("the first caller"), "the caller returns");
+        assert_eq!(acknowledged, (true, ignored), "behind the acknowledgement");
+        assert_eq!(open_again, default, "the premise of the lost channel");
+        assert!(
+            sent_again && entered,
+            "the exchange of the lost channel ran"
+        );
+        assert_eq!(
+            watched,
+            Watched {
+                returned: None,
+                acknowledged: false
+            },
+            "both callers stay parked over the lost channel"
+        );
+        assert_eq!(parked, ignored, "behind the lost channel");
+    });
 }
