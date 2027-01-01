@@ -199,8 +199,10 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1w? A2? 0<A T<0 rA x2", unserved(3)),
         ("A1w? A2? 0<A T<0 x2", members(0)),
         // A binding speaks of its own entry. That a cut which no load took up captured another
-        // one with no publication on record leaves it standing.
+        // one with no publication on record leaves it standing. A capture of its own ahead of
+        // each landing does not.
         ("A1 0<A 1<B x1? bA T<0 m", unserved(2)),
+        ("A1? 0<A A1 1<A x1? bA T<1 m", unknown(4)),
         ("A1 0<A 1<B x1? T<0 m", unknown(2)),
         // An acknowledged cover had taken A out, so no order keeps it, whatever the range that
         // B's end shows did. That one covers nothing new, and the binding stands beside it.
