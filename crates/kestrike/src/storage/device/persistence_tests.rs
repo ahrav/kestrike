@@ -1172,9 +1172,9 @@ fn a_whole_landing_between_the_two_reads_fails_as_a_late_landing() {
     assert_eq!(violation.label(), "qualified-late-landing");
 }
 
-/// Bytes a previous run under another nonce left on a completed unit match
-/// no pattern of this run, so a lost completed write cannot pass on reused
-/// media.
+/// The bytes that a run under another nonce left of a completed unit in its
+/// new version differ from this run's new pattern of that unit, so a
+/// completed write lost over them fails as a lost completed write.
 #[test]
 fn a_previous_run_s_bytes_fail_as_a_lost_completed_write() {
     let run = leg(

@@ -1178,14 +1178,17 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
 /// of every rewrite, with success or with a failure; a completion that pick
 /// missed leaves its write outstanding in the contract's bookkeeping, so a
 /// pass shows the landing checks ran, with the in-flight status of each
-/// write at the disable known only to the device. That check comes last,
-/// behind the successor's stop and teardown, so an inconclusive run prints
-/// every line and leaves no device attached.
+/// write at the disable known only to the device. The successor's stop and
+/// teardown come right behind the second half, ahead of its verdict and of
+/// the three lines behind that, so neither a violation nor one of those
+/// lines, which standard error can refuse or hold, leaves the successor
+/// attached. The inconclusive check comes last, so an inconclusive run
+/// prints every line.
 /// Each `observe:` line prints after the assertion it follows passed. The
 /// lines on the initial pairs and the rewrites go out behind the first half
 /// through [`diagnose`], so a run that fails later has them too, and a
-/// standard error that takes nothing neither ends the run ahead of its
-/// readback nor holds it there past the bound of one line.
+/// standard error that takes nothing neither ends the run at these lines
+/// nor holds it at them past the bound of one line.
 #[test]
 #[ignore = "needs a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
 fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
@@ -1233,6 +1236,8 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         )
     };
     drop(guard);
+    stop(&mut disk);
+    teardown(registration, disk);
     let landed = landed.unwrap_or_else(|violation| panic!("{}: {violation:?}", violation.label()));
     let landings: Vec<String> = landed
         .landings
@@ -1254,8 +1259,6 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         landed.landings.len()
     );
     eprintln!("observe: late-landing none within {}", window.as_millis());
-    stop(&mut disk);
-    teardown(registration, disk);
     assert!(
         expectation.leaves_one_unreturned(),
         "inconclusive: the pick ahead of the disable returned all three rewrites"
