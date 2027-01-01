@@ -40,8 +40,10 @@
 //! restore of an entry that the cut captured on another unit, as another label of the object may be, shows nothing
 //! of the unit. A restore from another cut read a unit of that cut's own checkpoint, and an entry that the cut
 //! captured on two units leaves open which of them the restore read: neither shows the unit whole. One of the two was
-//! whole all the same. So where both would count, the last damage row of each ahead of the restore, one of them counts.
-//! The oracle's rule
+//! whole all the same. So two limits stand. Where both units are damaged ahead of the restore the leg counts 2 and one
+//! failed: a right report of one unit fails, and a report of two passes. And where two restores of two such entries can
+//! have read one unit of three, all damaged, the leg counts 3, and two failed, or one where they read two units. One cut
+//! names two units for an entry only where the entry moved, and no product code moves one. The oracle's rule
 //! for row-unit damage (`oracle::retention`, `damages`) does not ask for a capture on one unit alone. It judges an
 //! entry and no unit, so it takes the restore of an entry captured on two units for a read of one of the two and
 //! judges the captures together.
@@ -626,26 +628,21 @@ impl Load {
             let own = events[..row].iter().rposition(activated);
             &events[..own.unwrap_or(row).min(at)]
         };
-        // Each restore that can show a unit whole, by its row, with the row units that its entry was captured on.
-        let restores = events
-            .iter()
-            .enumerate()
-            .filter_map(|(row, event)| match event {
+        let whole = |unit: u32, since: usize| {
+            events.iter().enumerate().any(|(row, event)| match event {
                 Event::Restore {
                     n,
                     label,
                     tenure,
                     cut: from,
-                } if *from == cut && (row < at || *tenure == self.tenure) => {
-                    Some((row, row_units(opened(*tenure, row), (*n, *label, cut))))
+                } => {
+                    row > since
+                        && (row < at || *tenure == self.tenure)
+                        && *from == cut
+                        && captured_on_alone(opened(*tenure, row), (*n, *label, cut), unit)
                 }
-                _ => None,
-            });
-        let restores: Vec<(usize, BTreeSet<u32>)> = restores.collect();
-        let whole = |unit: u32, since: usize| {
-            let read =
-                |(row, units): &(usize, BTreeSet<u32>)| *row > since && units.iter().eq([&unit]);
-            restores.iter().any(read)
+                _ => false,
+            })
         };
         // A noted repair left a unit with the bytes the capturing tenure wrote, which are those of the seeded
         // checkpoint, so it shows the unit whole to a load of that checkpoint alone, whatever number its cut has.
@@ -660,26 +657,14 @@ impl Load {
             self.seeded && self.repairs.iter().any(behind)
         };
         let failed = |(unit, since): (&u32, &usize)| !(whole(*unit, *since) || repaired(*unit));
-        let failed = damaged.iter().filter(|unit| failed(*unit));
-        let mut failed: BTreeMap<u32, usize> = failed.map(|(unit, row)| (*unit, *row)).collect();
-        // A restore read one unit of its entry whole. Where each of them would count, one does not.
-        for (row, units) in &restores {
-            let lost = |unit: &u32| {
-                taken.contains(unit) || failed.get(unit).is_some_and(|since| since < row)
-            };
-            if units.iter().all(lost)
-                && let Some(unit) = units.iter().find(|unit| failed.contains_key(unit))
-            {
-                failed.remove(unit);
-            }
-        }
-        Ok(Some((taken.len() + failed.len()) as u64))
+        let failed = damaged.iter().filter(|unit| failed(*unit)).count();
+        Ok(Some((taken.len() + failed) as u64))
     }
 }
 
-/// The row units that the `Captured` rows of `cut` for object `n` under `label` name.
-fn row_units(events: &[Event], (n, label, cut): (u8, Label, CutId)) -> BTreeSet<u32> {
-    let units = events.iter().filter_map(|event| match event {
+/// Whether the `Captured` rows of `cut` for object `n` under `label` name `unit`, and no other, as their row unit.
+fn captured_on_alone(events: &[Event], (n, label, cut): (u8, Label, CutId), unit: u32) -> bool {
+    let mut units = events.iter().filter_map(|event| match event {
         Event::Captured {
             n: of,
             label: under,
@@ -689,7 +674,7 @@ fn row_units(events: &[Event], (n, label, cut): (u8, Label, CutId)) -> BTreeSet<
         } if (*of, *under, *from) == (n, label, cut) => Some(*row),
         _ => None,
     });
-    units.collect()
+    units.next() == Some(unit) && units.all(|of| of == unit)
 }
 
 /// A `Restart` violation of `rule` whose op is `at`, the index of a load's `Activate` row in the world's events.
@@ -2172,24 +2157,6 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
                 own(first(1), CUT),
             ],
             1,
-        ),
-        (
-            "the same, with damage on the two",
-            [
-                vec![captured(first(1), elsewhere, CUT)],
-                vec![damaged(unit), damaged(elsewhere)],
-                own(first(1), CUT),
-            ],
-            1,
-        ),
-        (
-            "the same, with the restore ahead of the second unit's damage row",
-            [
-                vec![captured(first(1), elsewhere, CUT)],
-                vec![damaged(unit), whole(), damaged(elsewhere)],
-                vec![],
-            ],
-            2,
         ),
         (
             "a second unit captured between another activation and that of the tenure that restored",

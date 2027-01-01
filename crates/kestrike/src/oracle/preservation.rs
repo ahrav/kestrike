@@ -45,8 +45,8 @@
 //! an unknown exclusion. An entry that
 //! unknown outcomes alone remove stays inconclusive with no such row, with a
 //! binding that leaves an unknown removal of it standing, and with both
-//! rows, the binding behind such an invalidation, where no row of the tenure shows
-//! that its load held the entry. Whoever records an exclusion has read the page behind
+//! rows, the binding behind such an invalidation, where no such revival stands. Whoever
+//! records an exclusion has read the page behind
 //! the activated tenure's fence of it or the media of a tenure that is
 //! fenced. Whoever records a binding has read both: the page behind the fence
 //! of the first tenure activated behind the row, and the media of every

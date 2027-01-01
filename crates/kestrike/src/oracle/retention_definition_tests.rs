@@ -267,7 +267,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_968,
+        histories: 7_011,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -782,6 +782,11 @@ const NAMED: &[Named] = &[
     ("A1 0<A J T<0 L0 m", LOST, 2),
     ("A1 0<A J T<0 L0 T<0", LOST, 2),
     ("A1 0<A J T<0 L0 T<0 L0", PASS, 0),
+    // Damage of the block behind both captures excuses both. Ahead of them it excuses neither,
+    // also not where the earlier restore's unit is asked: each unit has a capture that nothing
+    // excuses, so the restore retires the damage of the first one's row unit.
+    ("A1 0<A 0<A+ qA J T<0 rA T<0 L0", PASS, 0),
+    ("A1 J 0<A 0<A+ qA T<0 rA T<0 L0", LOST, 3),
 ];
 
 /// How many memberships the account and the definition part on, over the histories that
@@ -989,11 +994,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_238,
+        histories: 2_251,
         parted: 0,
         bound: 561,
         bound_parted: 0,
-        told: 5_632,
+        told: 5_671,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

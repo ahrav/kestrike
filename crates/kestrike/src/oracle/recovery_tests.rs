@@ -1892,17 +1892,6 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             lost(),
         ),
         (
-            "control: a restore that may have read the journal's record of a fill or a row unit, with damage on the row unit alone",
-            &[
-                Captured(cut, (7, 7)),
-                Captured(cut, (0, 1)),
-                Damaged(0),
-                Activated(cut),
-                Restored(cut),
-            ],
-            lost(),
-        ),
-        (
             "control: a restore from a row unit that the cut captured again behind the damage on the payload unit",
             &[
                 Captured(cut, (0, 1)),

@@ -581,16 +581,25 @@ fn a_reply_ahead_of_the_record_of_a_damage_bounds_it_whenever_its_request_went_o
 /// A capture that bears one number twice is that of a fill in the journal, and the number is its
 /// payload unit's. So damage of that unit between two such captures excuses the first one,
 /// and no restore retires it. The second one is lost. With a row unit of its own in each, the
-/// restore read that unit whole behind the damage, and the first one is lost as well.
+/// restore read that unit whole behind the damage, and the first one is lost as well. So is the
+/// first of two where it has a row unit and the other one is such a fill's: the restore read
+/// that unit whole, or the journal's record.
 #[test]
 fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
-    let history = "A1 0<A uA 0<A T<0 rA T<0";
-    for (units, due) in [((7, 7), 4), ((7, 8), 2)] {
+    let (between, behind) = ("A1 0<A uA 0<A T<0 rA T<0", "A1 0<A 0<A uA T<0 rA T<0");
+    for (history, units, damaged, due) in [
+        (between, [(7, 7), (7, 7)], 7, 4),
+        (between, [(7, 8), (7, 8)], 7, 2),
+        (behind, [(0, 1), (7, 7)], 0, 2),
+    ] {
         let steps = steps(history);
         let mut rows = rows(&steps).expect(history);
+        let captures = rows.iter_mut().filter(|row| row.captured_units.is_some());
+        for (row, units) in captures.zip(units) {
+            row.captured_units = Some(units);
+        }
         for row in &mut rows {
-            row.captured_units = row.captured_units.map(|_| units);
-            row.damaged_unit = row.damaged_unit.map(|_| 7);
+            row.damaged_unit = row.damaged_unit.map(|_| damaged);
         }
         let defined = definition(&rows, K).map(|fault| (fault.text, step_of(&steps, fault.op)));
         assert_eq!(defined, Some((LOST, due)), "{units:?}");

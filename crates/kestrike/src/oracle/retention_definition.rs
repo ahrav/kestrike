@@ -1258,6 +1258,9 @@ pub(super) fn memberships(
 /// is the rule of a loss with another bound. "The bound is the member's own key's lookup", a
 /// live one at or above the tenure behind its activation, or that of any key "when that one
 /// was never looked up". And "a damage row that names no unit" excuses nothing.
+///
+/// It is written from the same sentences as the account's own rule, so a comparison of the
+/// two does not hold that rule by itself. The cases of the account with a due word do.
 pub(super) fn excuses(
     rows: &[Row],
     key: KeyId,
