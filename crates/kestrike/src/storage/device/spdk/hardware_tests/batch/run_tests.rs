@@ -1866,28 +1866,31 @@ fn a_refused_reservation_cuts_the_run_ahead_of_its_stretch_s_open() {
     }
 }
 
-/// Two private directories of a case, each furnished as a cell's state directory: `state`, whose owner lock the case takes, and another. [`Swapped::swap`] renames the state directory aside and the other one to its path. The drop puts both back under their own names, where each is removed.
+/// Two private directories of a case, each furnished as a cell's state directory: `state`, whose owner lock the case takes, and another. [`Swapped::swap`] renames the state directory aside and the other one to its path. The three names stand in one directory of mode 0700 of the case's own, so no other account can take the state directory's name while the swap leaves it free, also where the scratch base is a sticky directory that others can write. The drop of that directory removes what stands in it, by whatever name.
 pub(super) struct Swapped {
     pub(super) state: Scratch,
-    other: Scratch,
+    other: PathBuf,
     aside: PathBuf,
     before: Vec<Entry>,
     swapped: Cell<bool>,
+    _outer: Scratch,
 }
 
 impl Swapped {
     pub(super) fn new() -> Self {
-        let (state, other) = (Scratch::new(), Scratch::new());
+        let outer = Scratch::new();
+        let made = |name| crate::scratch::own_dir(outer.path(), name, 0o700);
+        let (state, other) = (Scratch(made("state")), made("other"));
         furnished(state.path(), "the locked cell");
-        furnished(other.path(), "another cell");
-        let aside = PathBuf::from(format!("{}.aside", state.path().display()));
-        let before = entries(other.path());
+        furnished(&other, "another cell");
+        let before = entries(&other);
         Self {
             state,
             other,
-            aside,
+            aside: outer.path().join("aside"),
             before,
             swapped: Cell::new(false),
+            _outer: outer,
         }
     }
 
@@ -1895,7 +1898,7 @@ impl Swapped {
     pub(super) fn swap(&self) {
         assert!(!self.swapped.replace(true), "one swap");
         std::fs::rename(self.state.path(), &self.aside).unwrap();
-        std::fs::rename(self.other.path(), self.state.path()).unwrap();
+        std::fs::rename(&self.other, self.state.path()).unwrap();
     }
 
     /// Where the directory the lock holds stands now.
@@ -1910,22 +1913,13 @@ impl Swapped {
     pub(super) fn another(&self) -> &Path {
         match self.swapped.get() {
             true => self.state.path(),
-            false => self.other.path(),
+            false => &self.other,
         }
     }
 
     /// The other directory's entries as the case made them, and as they stand now.
     pub(super) fn other(&self) -> (&[Entry], Vec<Entry>) {
         (&self.before, entries(self.another()))
-    }
-}
-
-impl Drop for Swapped {
-    fn drop(&mut self) {
-        if self.swapped.get() {
-            let _ = std::fs::rename(self.state.path(), self.other.path());
-            let _ = std::fs::rename(&self.aside, self.state.path());
-        }
     }
 }
 
