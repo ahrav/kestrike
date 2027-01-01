@@ -723,6 +723,8 @@ struct Core {
     refused: [usize; 2],
     /// Commands accepted over the device's life, the next command's ordinal.
     ordinals: u64,
+    /// Commands accepted since the device was built, which [`SimControl::rebase`] does not restart.
+    since_built: u64,
     /// The device clock, which only the control moves, and only forward.
     now: u64,
     /// Reserved at construction for a misdirected command's snapshot of the intended media, the maximum transfer long; shared with the guard that restores it.
@@ -1174,6 +1176,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         delivered_injections: 0,
         refused: [0; 2],
         ordinals: 0,
+        since_built: 0,
         now: 0,
         scratch: Rc::new(RefCell::new(vec![0; scratch])),
         damage: Vec::with_capacity(config.script.damage as usize),
@@ -1649,6 +1652,7 @@ impl Core {
             ordinal: self.ordinals,
         });
         self.ordinals += 1;
+        self.since_built += 1;
         self.accepted[slot(op)] += 1;
         if std::mem::take(&mut self.latch) {
             self.turn_gone();
@@ -2862,7 +2866,7 @@ impl SimControl {
         core.lost_at = None;
     }
 
-    /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock continues.
+    /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock and the count of [`accepted_since_built`](Self::accepted_since_built) continue.
     ///
     /// # Panics
     ///
@@ -2906,6 +2910,11 @@ impl SimControl {
     /// Commands of `op` the device accepted, over its life.
     pub(crate) fn accepted(&self, op: Operation) -> usize {
         self.0.borrow().accepted[slot(op)]
+    }
+
+    /// Commands the device accepted since it was built, those ahead of a [`rebase`](Self::rebase) among them. A capture that holds fewer submits lost some.
+    pub(crate) fn accepted_since_built(&self) -> u64 {
+        self.0.borrow().since_built
     }
 
     /// The count of accepted writes at each doorbell ring, in ring order.

@@ -1497,6 +1497,10 @@ pub(crate) fn writes(control: &SimControl) -> usize {
     control.accepted(Operation::Write)
 }
 
+/// The rounds a command of a [`Device`]'s volume may take.
+#[cfg(test)]
+const COMMAND_ROUNDS: usize = 256;
+
 /// A storage's volume over a simulated disk and the disk's control handle.
 #[cfg(test)]
 pub(crate) struct Device<'s, 'a> {
@@ -1649,6 +1653,44 @@ impl<'s, 'a> Device<'s, 'a> {
     pub(crate) fn fill(&mut self, fill: &mut WritableFill<'s, 'a, TestPlatform>, payload: &[u8]) {
         receive_all(fill, &mut self.volume, &self.control, payload, 4096);
         settle(&mut self.volume, &self.control);
+    }
+
+    /// Ticks the volume until `done` answers, at most [`COMMAND_ROUNDS`] times.
+    pub(crate) fn ticked<T>(&mut self, mut done: impl FnMut(&mut Self) -> Option<T>) -> Option<T> {
+        let mut out = Vec::with_capacity(16);
+        (0..COMMAND_ROUNDS).find_map(|_| {
+            step(&mut self.volume, &self.control, &mut out);
+            out.clear();
+            done(self)
+        })
+    }
+
+    /// Polls the volume until its device holds one write to execute, and moves that write's bytes. Its completion is
+    /// never posted, so the tenure dies with the write outstanding. Which write it is shows in the bytes alone. A read
+    /// that waits alone is refused and stays as it stands.
+    pub(crate) fn land_waiting(&mut self) -> Result<(), String> {
+        use super::device::sim::Stage;
+        let (mut out, control) = (Vec::with_capacity(16), &self.control);
+        let command = |token| control.held().into_iter().find(|held| held.token == token);
+        for _ in 0..COMMAND_ROUNDS {
+            let _ = self.volume.poll_storage(0, &mut out);
+            match control.ready(Stage::Execute)[..] {
+                [] => {}
+                [write] => {
+                    if command(write).is_none_or(|held| held.operation != Operation::Write) {
+                        return Err("land: another command than a write waits".into());
+                    }
+                    control.hold(write);
+                    control.execute(write);
+                    let waits = command(write)
+                        .is_some_and(|held| !held.posted)
+                        .then_some(());
+                    return waits.ok_or_else(|| "land: no write waits for its completion".into());
+                }
+                ref waiting => return Err(format!("land: {} commands wait", waiting.len())),
+            }
+        }
+        Err("land: no write waits".into())
     }
 
     /// [`tick_journal`] over this device.

@@ -6666,6 +6666,251 @@ fn a_held_refused_bump_entry_decodes_only_in_the_unsent_hold_s_shape() {
     );
 }
 
+/// HELD-SHAPE for the lineage arm: the decoder takes the diagnostic entry of a restart that the arm refused at a full
+/// registrant table, at the tenure `(3, 4)` of the fixture's record, and the same entry with no tenure. It refuses
+/// each entry below, one field off that shape, that keeps the tenure, the phase and the refusal and matches no other
+/// held shape. The rule reads a refusal whose next step is `hold` and no kind by itself: a completed part of kind
+/// `lineage` decodes under phase held beside a tenure, in the shape of a held load's final entry and in no held
+/// shape at all.
+#[test]
+fn a_held_lineage_refusal_decodes_only_in_the_arm_s_shape() {
+    use crate::failover::restart::{Check, Lineage};
+    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let held = crate::host::agent::tests::refused_final(&read, run, Check::Lineage(Lineage::Full))
+        .entry
+        .expect("the lineage refusal's entry");
+    let part = Recovery {
+        kind: Some(RecoveryKind::Lineage),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::RecordedHolder),
+        next: Some(RecoveryNext::Hold),
+        store: None,
+        attempts: Some(1),
+        age_us: Some(5),
+    };
+    assert_eq!(held.recovery, part);
+    let (generation, epoch) = held.tenure.expect("the entry's tenure");
+    assert_eq!((generation.get(), epoch.get()), (3, 4));
+    assert_eq!(held.held_shape(), Some(HeldShape::Lineage));
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&held)), Ok(held));
+    let untenured = VolumeEntry {
+        tenure: None,
+        ..held
+    };
+    assert_eq!(untenured.held_shape(), None);
+    assert_eq!(
+        VolumeEntry::decode(&entry_bytes(&untenured)),
+        Ok(untenured),
+        "an entry with no tenure joins no tenure and decodes"
+    );
+    let operation = ExitOperation::new([7; 16]).unwrap();
+    let beside = |recovery: Recovery| VolumeEntry { recovery, ..held };
+    let departures = [
+        (
+            "served",
+            VolumeEntry {
+                served: Some(0),
+                ..held
+            },
+        ),
+        (
+            "read defects",
+            VolumeEntry {
+                read_defects: Some(0),
+                ..held
+            },
+        ),
+        (
+            "absent pairs",
+            VolumeEntry {
+                absent_pairs: Some(0),
+                ..held
+            },
+        ),
+        (
+            "report age",
+            VolumeEntry {
+                report_age_us: Some(0),
+                ..held
+            },
+        ),
+        (
+            "exit request",
+            VolumeEntry {
+                exit: Some(Exit {
+                    operation,
+                    status: ExitStatus::Received,
+                }),
+                ..held
+            },
+        ),
+        (
+            "role",
+            VolumeEntry {
+                role: Some(RecordedRole::Standby),
+                ..held
+            },
+        ),
+        (
+            "no exit label",
+            VolumeEntry {
+                ended: None,
+                ..held
+            },
+        ),
+        (
+            "a metadata outcome",
+            VolumeEntry {
+                metadata: Some(Metadata::Open),
+                ..held
+            },
+        ),
+        (
+            "check bump",
+            beside(Recovery {
+                check: Some(RecoveryCheck::Bump),
+                ..part
+            }),
+        ),
+        (
+            "no check",
+            beside(Recovery {
+                check: None,
+                ..part
+            }),
+        ),
+        (
+            "kind takeover",
+            beside(Recovery {
+                kind: Some(RecoveryKind::Takeover),
+                ..part
+            }),
+        ),
+        (
+            "kind fresh",
+            beside(Recovery {
+                kind: Some(RecoveryKind::Fresh),
+                ..part
+            }),
+        ),
+    ];
+    for (name, departed) in departures {
+        assert_eq!(departed.held_shape(), None, "{name}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&departed)),
+            Err(ReportError::Field),
+            "{name}"
+        );
+        assert_eq!(departed.encode(), Err(ReportError::Field), "{name}");
+    }
+    let load = crate::host::agent::tests::held_load_final(&read, run)
+        .entry
+        .expect("the held load's entry");
+    let completed = VolumeEntry {
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Lineage),
+            outcome: Some(RecoveryOutcome::Completed),
+            check: None,
+            next: None,
+            store: None,
+            attempts: Some(1),
+            age_us: None,
+        },
+        ..load
+    };
+    assert_eq!(completed.held_shape(), Some(HeldShape::Load));
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&completed)), Ok(completed));
+    let unloaded = VolumeEntry {
+        recovery: completed.recovery,
+        ..held
+    };
+    assert_eq!(unloaded.held_shape(), None, "a completed part and no load");
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&unloaded)), Ok(unloaded));
+}
+
+/// A held load's final entry carries the recovery of the sequence that acquired its tenure, which completed, so a held
+/// load's shape never carries a refused recovery. An entry of metadata `unloadable` with the load's
+/// refusal has no held shape beside a part refused at a named check, by the lineage arm or by a plain restart, and
+/// neither the codec nor a seal takes it. Beside a completed part of either kind, or one that still runs, the same
+/// entry is a held load's: the predicate leaves out a refusal and asks for no completion.
+/// Beside a refused part whose next step is a rerun it has no held shape either, and it decodes, since the decoder
+/// reserves a refusal whose next step is `hold` alone.
+#[test]
+fn a_held_load_s_shape_carries_no_refused_recovery() {
+    let wrote = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
+    let run = crate::host::link::tests::run(7);
+    let load = crate::host::agent::tests::held_load_final(&wrote, run)
+        .entry
+        .expect("the held load's entry");
+    let part = |kind, outcome, check: Option<RecoveryCheck>| Recovery {
+        kind: Some(kind),
+        outcome: Some(outcome),
+        check,
+        next: check.map(|_| RecoveryNext::Hold),
+        store: None,
+        attempts: Some(1),
+        age_us: None,
+    };
+    for (kind, check) in [
+        (RecoveryKind::Lineage, RecoveryCheck::RecordedHolder),
+        (RecoveryKind::Restart, RecoveryCheck::FirstReport),
+    ] {
+        let completed = VolumeEntry {
+            recovery: part(kind, RecoveryOutcome::Completed, None),
+            ..load
+        };
+        assert_eq!(completed.held_shape(), Some(HeldShape::Load), "{kind:?}");
+        assert_eq!(
+            completed
+                .encode()
+                .and_then(|bytes| VolumeEntry::decode(&bytes)),
+            Ok(completed),
+            "{kind:?}"
+        );
+        let both = VolumeEntry {
+            recovery: part(kind, RecoveryOutcome::Refused, Some(check)),
+            ..load
+        };
+        assert_eq!(both.held_shape(), None, "{kind:?}");
+        assert!(!both.held_load(), "{kind:?}");
+        assert_eq!(
+            VolumeEntry::decode(&entry_bytes(&both)),
+            Err(ReportError::Field),
+            "{kind:?}"
+        );
+        assert_eq!(both.encode(), Err(ReportError::Field), "{kind:?}");
+        let state = owner_serving().0;
+        assert_eq!(
+            writer(1).seal(&state, &[both], SEALED, 0),
+            Err(SealError::Field(ReportError::Field)),
+            "{kind:?}"
+        );
+        assert!(writer(1).seal(&state, &[completed], SEALED, 0).is_ok());
+    }
+    let rerun = VolumeEntry {
+        recovery: Recovery {
+            next: Some(RecoveryNext::Restart),
+            ..part(
+                RecoveryKind::Restart,
+                RecoveryOutcome::Refused,
+                Some(RecoveryCheck::FirstReport),
+            )
+        },
+        ..load
+    };
+    assert_eq!(rerun.held_shape(), None, "a refusal that reruns");
+    assert!(!rerun.held_load(), "a refusal that reruns");
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&rerun)), Ok(rerun));
+    let running = VolumeEntry {
+        recovery: part(RecoveryKind::Restart, RecoveryOutcome::Running, None),
+        ..load
+    };
+    assert!(running.held_load(), "a recovery that runs is not refused");
+    assert_eq!(running.held_shape(), Some(HeldShape::Load));
+    assert_eq!(VolumeEntry::decode(&entry_bytes(&running)), Ok(running));
+}
+
 #[test]
 fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
@@ -6755,8 +7000,9 @@ fn a_waiting_entry_carries_its_takeovers_target_as_its_tenure_and_decodes() {
 
 /// HELD-LOAD: the final entry of a bring-up held on a refused warm load is role owner at an activated tenure, phase
 /// and exit label held, metadata unloadable with the load's refusal, a served count of zero, the retention account
-/// when the load's stage recorded one, and a recovery part other than the unknown-bump hold, with every other field
-/// absent or unavailable. The codec carries it, with and without an account. Each departure from the shape fails the
+/// when the load's stage recorded one, and a recovery part that reads no refusal, with every other field
+/// absent or unavailable but the recovery's age and the exit that an earlier incarnation ended with. The codec
+/// carries it, with and without an account. Each departure from the shape fails the
 /// predicate, and the held restart's diagnostic entry is none.
 #[test]
 fn a_held_load_entry_is_one_closed_shape_the_codec_carries() {
