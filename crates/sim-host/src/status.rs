@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 use crate::health::{Health, Phase};
 
 pub const SHARE_FLOOR: f64 = 0.9;
+/// The reason of a record whose current root has an alarm. The watch opens an alert for it.
+pub const ALARM: &str = "alarm";
 /// The most bytes of a record's text one reason quotes.
 pub const CAUSE_MAX: usize = 256;
 
@@ -137,7 +139,7 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         critical.push("format unknown".to_owned());
     }
     match (health.alarm, health.root.is_some()) {
-        (Some(true), _) => critical.push("alarm".to_owned()),
+        (Some(true), _) => critical.push(ALARM.to_owned()),
         (None, true) => critical.push("alarm unknown".to_owned()),
         _ => {}
     }

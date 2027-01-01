@@ -589,7 +589,7 @@ describes. That exit sets `alarm` in the host record as it does for
 `unreached`. `report` flags the root `no_window`, with each listed
 profile's windows in the flag's detail, and exits 2 for it whatever the
 host's state, as [`report`](#report) describes. `watch` counts that flag
-in its daily summary, and its alert opens for the `unhealthy` state of a
+in its daily summary, and its `alarm` alert opens for a
 running host, whose reasons name the alarm, as [Host events](#host-events)
 describes. The entries stand under `sweep_status.no_window` of the root's
 `status.json`. Classify each entry as `docs/agents/simulation.md`
@@ -2134,8 +2134,11 @@ reads the revision from the fetched archive.
 
 ### Host events
 
-An alert is a host state of `unhealthy`, `silent` or `missing` and an
-instance. It opens in the first cycle whose document shows it and closes
+An alert is an instance and a flag: a host state of `unhealthy`, `silent`
+or `missing`, or `alarm` for a host in one of those states whose `reasons`
+name its current root's alarm. The second opens also where the state
+already stood for another cause, as behind an earlier root that is held.
+An alert opens in the first cycle whose document shows it and closes
 in the first that omits it. `events/hosts-<unix seconds>.json` holds
 `format`, `written` and `alerts`, each alert that opened in the cycle with
 its `flag`, `instance` and the host row's `reasons`, so an event names
@@ -2160,8 +2163,11 @@ of the saved state took. A put whose call fails after the bucket stored its even
 lost reply or a stop, leaves the alerts unsaved, so a later cycle stores
 them again under its own second. An alert still shown in the next cycle
 is therefore stored at least once. An alarmed current
-root reaches a person through its host's `unhealthy` state, whose reasons
-name the alarm.
+root reaches a person through the `alarm` alert of its host, whose reasons
+name it. A host that turns unhealthy by the alarm lists both alerts in one
+event. Another critical reason that joins a standing one opens no alert,
+and neither does a new cause of an alarm that already stands: the
+report shows both.
 
 ### The daily summary
 

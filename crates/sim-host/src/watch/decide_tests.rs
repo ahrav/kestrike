@@ -388,6 +388,48 @@ fn an_alert_opens_once_and_again_only_after_it_closed_or_its_state_was_lost() {
     assert_eq!(writes.open.len(), 3);
 }
 
+/// A current root's alarm reaches an event where its host was unhealthy before for another cause. The
+/// host's row is the one of a host that holds an earlier root, and then of the same host once a sweep of
+/// its current root has set the alarm: its state stays, and its reasons gain the word. The event behind
+/// the alarm names it, the same row a cycle later gives none, and an alarm that cleared and came back
+/// under the standing hold gives one more.
+#[test]
+fn an_alarm_on_a_host_that_is_already_unhealthy_reaches_an_event() {
+    let host =
+        |reasons: &[&str]| document(json!({}), json!({"i-0000000a": row("unhealthy", reasons)}));
+    let (held, alarmed) = (
+        host(&["earlier root held"]),
+        host(&["alarm", "earlier root held"]),
+    );
+    let mut open = BTreeSet::new();
+    let mut now = NOW;
+    let mut cycle = |document: &Value| {
+        now += 300;
+        let writes = decided(document, &BTreeSet::new(), &open, None, now);
+        open = writes.open;
+        writes.hosts.map(|(_, event)| event["alerts"].clone())
+    };
+    let names = |alerts: Option<Value>| {
+        let alerts = alerts.expect("an event");
+        let first = &alerts.as_array().expect("alerts")[0];
+        assert_eq!(first["instance"], "i-0000000a", "{alerts}");
+        first["reasons"].clone()
+    };
+    assert_eq!(names(cycle(&held)), json!(["earlier root held"]));
+    assert_eq!(
+        names(cycle(&alarmed)),
+        json!(["alarm", "earlier root held"]),
+        "an event that names the alarm"
+    );
+    assert_eq!(cycle(&alarmed), None, "one event for one alarm");
+    assert_eq!(cycle(&held), None, "an alarm that cleared");
+    assert_eq!(
+        names(cycle(&alarmed)),
+        json!(["alarm", "earlier root held"]),
+        "an alarm that came back"
+    );
+}
+
 #[test]
 fn the_summary_is_due_once_per_day_of_the_clock_input() {
     let mut document = document(
