@@ -116,9 +116,9 @@ fn failed(rule: &str) -> Option<(bool, String)> {
 #[test]
 fn check_judges_a_cycle_that_no_fill_could_run_in_by_its_open_and_sends_no_fill() {
     let rows = [
-        (Opened::Cold, false, passed(OPENED_COLD)),
+        (Opened::Cold, false, passed("opened cold")),
         (Opened::Cold, true, failed("3")),
-        (Opened::Warm, true, passed(OPENED_WARM)),
+        (Opened::Warm, true, passed("opened warm")),
     ];
     for (open, named, verdict) in rows {
         let row = format!("{open:?}, named {named}");
@@ -164,7 +164,7 @@ fn check_judges_a_cycle_that_no_fill_could_run_in_by_its_open_and_sends_no_fill(
 #[test]
 fn a_hit_in_a_cycle_that_sent_no_act_reads_check_1_also_at_the_pattern_s_first_act() {
     let rows = [
-        (0, passed(OPENED_COLD), failed("1")),
+        (0, passed("opened cold"), failed("1")),
         (5, failed("1"), failed("1")),
     ];
     // One cell stands at a time: a cell holds the spawn guard of its process.
