@@ -1,17 +1,24 @@
 use std::ffi::{OsStr, OsString};
 
+use super::declared::{quint_archives_of, quint_prefix_of, quint_registry};
 use super::{USAGE, answer};
-use crate::tools::json_field::document::Stop;
+use crate::tools::json_field::document::{Stop, load};
 use crate::tools::json_field::replay_support::replay;
 
 /// Each recorded row holds what an inline program of the lane script printed under Python
 /// 3.9.25 for an inventory, a registry or a build's messages, and the tool's word for the same
-/// read gives the same bytes and the same exit code.
+/// read gives the same bytes and the same exit code. The registries of the two words on the Quint
+/// archives hold no host's pin, so those rows are read behind [`quint_registry`]'s look.
 #[test]
 fn each_recorded_read_gives_the_program_s_output_and_exit_code() {
     replay(include_str!("recorded.json"), |row| {
         let inventory = row.dir.join("scripts/test-inventory.json");
-        answer(&row.words(), inventory.as_os_str())
+        let words = row.words();
+        match words[0].to_str() {
+            Some("quint-archives") => quint_archives_of(&load(&words[1])?),
+            Some("quint-prefix") => quint_prefix_of(&load(&words[1])?),
+            _ => answer(&words, inventory.as_os_str()),
+        }
     });
 }
 
@@ -159,69 +166,96 @@ fn a_first_argument_that_is_no_utf_8_is_refused_with_the_usage() {
     }
 }
 
-/// On an AArch64 host the lane installs the Node.js archive of the registry's member `node.aarch64`, and a
-/// registry without that member is refused ahead of the first fetch, with the archive's name.
+/// Both words read the pin of the host's architecture, and each refuses a registry that holds no whole pin for
+/// it: the name of the cache entry with the archives' lines, so no cached tree of another architecture is taken.
 #[test]
-fn a_host_installs_the_node_archive_of_its_own_architecture_and_refuses_another_s() {
-    use super::declared::{quint_archives_of, quint_prefix_of};
-
+fn a_host_reads_one_whole_node_pin_of_its_own_architecture_ahead_of_the_cache_and_the_fetch() {
     let scratch = crate::paths::tests::Scratch::new("lane-read-machine");
     let registry = scratch.0.join("expected.json");
-    let node = |name: &str, digit: &str| {
+    let pin = |name: &str, digit: &str| {
         let digest = digit.repeat(64);
-        format!(r#""url": "https://host/node-v1-linux-{name}.tar.xz", "sha256": "{digest}""#)
+        format!(
+            r#""url": "https://host/linux-x64./node-v1-linux-{name}.tar.xz", "sha256": "{digest}", "install": "{digest}""#
+        )
     };
-    let written = |node: &str| {
-        let tool = |digit: &str| {
-            format!(
-                r#"{{"url": "https://host/{digit}", "sha256": "{0}", "install": "{0}"}}"#,
-                digit.repeat(64)
-            )
-        };
-        let (java, apalache, quint) = (tool("a"), tool("c"), tool("d"));
+    let read = |node: &str, machine: &str| {
+        let [java, apalache, quint] = ["a", "c", "d"].map(|digit| pin(digit, digit));
         let text = format!(
-            r#"{{"java": {java}, "node": {{{node}}}, "apalache": {apalache}, "quint": {quint}}}"#
+            r#"{{"java": {{{java}}}, "node": {{{node}}}, "apalache": {{{apalache}}}, "quint": {{{quint}}}}}"#
         );
         std::fs::write(&registry, text).expect("the registry stands");
+        let registry = quint_registry(registry.as_os_str(), machine)?;
+        Ok::<_, Stop>((quint_archives_of(&registry)?, quint_prefix_of(&registry)?))
     };
-    let archive = |machine: &str| {
-        let lines = quint_archives_of(registry.as_os_str(), machine)?;
-        let line = lines.lines().nth(1).expect("the second archive is Node.js");
-        Ok::<_, Stop>(line.to_owned())
-    };
-    let prefix = |machine: &str| quint_prefix_of(registry.as_os_str(), machine);
-    let (own, other) = (node("x64", "1"), node("arm64", "2"));
+    let (x64, arm64) = (pin("x64", "1"), pin("arm64", "2"));
 
-    written(&format!(r#"{own}, "aarch64": {{{other}}}"#));
+    let both = format!(r#"{x64}, "aarch64": {{{arm64}}}"#);
     for (machine, name, digit) in [("x86_64", "x64", "1"), ("aarch64", "arm64", "2")] {
+        let (archives, prefix) = read(&both, machine).expect(machine);
         let digest = digit.repeat(64);
-        let line = format!("node.tar.xz {digest} https://host/node-v1-linux-{name}.tar.xz");
-        assert_eq!(archive(machine), Ok(line), "{machine}");
+        let line =
+            format!("node.tar.xz {digest} https://host/linux-x64./node-v1-linux-{name}.tar.xz");
+        assert_eq!(archives.lines().nth(1), Some(line.as_str()), "{machine}");
         let entry = ["a", digit, "c", "d", "d"].map(|part| part.repeat(12));
-        assert_eq!(prefix(machine), Ok(format!("{}\n", entry.join("-"))));
+        assert_eq!(prefix, format!("{}\n", entry.join("-")), "{machine}");
     }
+    assert!(read(&x64, "x86_64").is_ok(), "no second pin");
 
-    written(&own);
-    assert!(archive("x86_64").is_ok());
-    let refused = Stop::refused(String::from(
-        "the Node.js archive https://host/node-v1-linux-x64.tar.xz runs on x86_64, and this host is aarch64",
-    ));
-    assert_eq!(archive("aarch64"), Err(refused));
-    written(&format!(r#"{own}, "aarch64": {{{own}}}"#));
-    assert!(
-        archive("aarch64").is_err(),
-        "a member that names x86-64's archive"
-    );
+    let url = |pin: &str| pin.split_once(", ").expect("a URL leads").0.to_owned();
+    let s390x = pin("s390x", "3");
+    for (row, node, machine) in [
+        ("x86-64's pin alone", x64.clone(), "aarch64"),
+        (
+            "x86-64's pin again",
+            format!(r#"{x64}, "aarch64": {{{x64}}}"#),
+            "aarch64",
+        ),
+        (
+            "a URL with no digest",
+            format!(r#"{x64}, "aarch64": {{{}}}"#, url(&arm64)),
+            "aarch64",
+        ),
+        (
+            "no digest of the tree",
+            format!(
+                r#"{x64}, "aarch64": {{{}}}"#,
+                arm64.rsplit_once(", ").expect("the tree's digest ends").0
+            ),
+            "aarch64",
+        ),
+        (
+            "a third architecture's archive",
+            format!(r#"{x64}, "aarch64": {{{s390x}}}"#),
+            "aarch64",
+        ),
+        ("a third architecture's archive", s390x.clone(), "x86_64"),
+        ("AArch64's archive", arm64.clone(), "x86_64"),
+        (
+            "a host of a third architecture",
+            format!(r#"{x64}, "s390x": {{{s390x}}}"#),
+            "s390x",
+        ),
+    ] {
+        let refused = read(&node, machine).expect_err(row);
+        let told = format!("{refused:?}");
+        let named = format!("whose architecture is {machine}: under node");
+        assert!(told.contains(&named), "{row}: {told}");
+    }
 }
 
-/// The registry declares an archive for each architecture that runs a lane with the pinned Quint.
+/// The registry declares a whole pin for each architecture that runs a lane with the pinned Quint, and the two
+/// are of one release.
 #[test]
-fn the_declaration_holds_a_node_archive_for_each_architecture() {
-    use super::declared::quint_archives_of;
-
-    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+fn the_declaration_holds_a_node_pin_for_each_architecture() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../verification/quint/expected.json");
-    for machine in ["x86_64", "aarch64"] {
-        quint_archives_of(registry.as_os_str(), machine).expect(machine);
-    }
+    let archives = ["x86_64", "aarch64"].map(|machine| {
+        let registry = quint_registry(path.as_os_str(), machine).expect(machine);
+        let archives = quint_archives_of(&registry).expect(machine);
+        let line = archives.lines().nth(1).expect("Node.js is the second");
+        let (_, url) = line.rsplit_once(' ').expect("a URL ends the line");
+        url.replace("-linux-x64.", "-")
+            .replace("-linux-arm64.", "-")
+    });
+    assert_eq!(archives[0], archives[1]);
 }
