@@ -39,7 +39,9 @@ filesystem items on an aarch64 instance and image of its own.
   pins the host's program interpreter by digest, so a host of another
   image cannot run an archive built on the publisher.
 - AWS CLI version 2 with `put-object --if-none-match`, and GNU `tar`, on
-  `PATH`. The publisher also needs `git` and the Rust toolchain. The
+  `PATH`. The publisher also needs `git`, the Rust toolchain and the
+  native SPDK that step 3 of [Prepare the publisher](#prepare-the-publisher)
+  installs. The
   watch's unit sets no `PATH`, so `aws` sits in a directory of systemd's
   default `PATH`, such as `/usr/local/bin` or `/usr/bin`.
 - An instance role with the [access](#access) its kind needs.
@@ -198,9 +200,52 @@ directory.
    repository. If the checkout needs credentials, give `sim` read access
    to this repository alone.
 
-3. Install `crates/sim-host/sim-host-publish.service` with the bucket's
+3. Install the native SPDK, which the worker of each archive links:
+   `campaign sim archive` builds it, while `sim-host` and `campaign` build
+   without it, so its absence shows first as a refused head. Build it from
+   a second checkout, in a directory of its own that `sim` owns, at the
+   commit that `verified` names:
+   `crates/spdk-sys/native/install.sh build PREFIX`, as the
+   [root README](../../README.md) describes with what the host needs for
+   it. The command ends by writing the install's lineage into a tracked
+   file of the checkout it ran from, and the publisher refuses a dirty
+   checkout, so it is not run from `/data/sim-publish/checkout`. `PREFIX`
+   is absent or an empty directory, which `/usr/local` is not. For such a
+   prefix add a drop-in to `sim-host-publish.service`, whose unit file sets
+   `PATH` alone, with
+   `Environment=SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`; the build reads
+   `/usr/local/lib/pkgconfig` where the variable is unset. Keep the second
+   checkout's commit id with the host's records as the install's.
+
+4. Install `crates/sim-host/sim-host-publish.service` with the bucket's
    name in place of `SIM_BUCKET`, run `systemctl daemon-reload`, and
    enable and start it with `systemctl enable --now sim-host-publish.service`.
+
+The publisher builds each new head by itself, with the install of step 3
+and the toolchain that is the default of `sim`, and compares neither with
+what the head asks for. A head can change the patches of
+`crates/spdk-sys/native/patches`, or `STABLE` in
+`.github/workflows/agent-checks.yml`, the compiler that the gate builds
+with. An install that lacks one of eight of the patches refuses each head
+from then on. One that lacks one of the other four, `0008` to `0011`, is
+linked with a warning that no log of the publisher holds, since the
+archive build is a debug build and the publisher passes on what a build
+step wrote only where the step failed. A worker that another compiler
+built is published as any other. So run this comparison behind each merge
+to `main` that touches either path, and when a head is refused, with the
+commit id kept in step 3 in place of `BUILT`:
+
+```sh
+git -C /data/sim-publish/checkout diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/native/patches .github/workflows/agent-checks.yml
+```
+
+Exit 0 means that neither changed since the install. On exit 1 read
+which did: stop the unit, build the install again under a new prefix from
+the second checkout at that head, or install the toolchain that `STABLE`
+names and make it the default of `sim`, and start the unit. Any other exit
+means that Git could not compare the two. Builds that were published in
+between keep their commit records, and a later head is built with the new
+install.
 
 The publisher fetches [the verified branch](ci.md#the-verified-branch)
 into `refs/remotes/origin/verified` at the start of each pass. It relies

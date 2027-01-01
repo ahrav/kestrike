@@ -2,7 +2,8 @@
 //! workflow `.github/workflows/agent-checks.yml`, to `verification/asan/measurement.json`, to
 //! `scripts/test-inventory.json`, to `crates/kestrike/src/native/chain_tests/real.rs` and to the guide
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow, to the build documented in
-//! `crates/spdk-sys/src/lib.rs` and to the fuzz host's patch comparison in `docs/agents/sim-hosts.md`;
+//! `crates/spdk-sys/src/lib.rs`, to the fuzz host's patch comparison in `docs/agents/sim-hosts.md` and to
+//! the publisher's there;
 //! the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
 //! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
@@ -517,6 +518,47 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
         flat(rest).contains(following),
         "the fuzz host's paragraph on following `main` holds no {following}"
     );
+}
+
+/// The publisher builds the archive of each head by itself and links the native SPDK into it, by the
+/// compiler that its user has as the default. Its section of the guide has a step that installs the
+/// native SPDK ahead of the unit's start, and one comparison of the two things that a later head can ask
+/// for anew: the patches of the install, in the directory that the install script lists, and the file of
+/// the compiler's pin.
+#[test]
+fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
+    let script = read("crates/spdk-sys/native/install.sh");
+    let root = &matched(
+        r#"(?m)^  applied=\$\("\$\{TOOL\[@\]\}" apply (\S+) "#,
+        &script,
+    )[1];
+    let pin = ".github/workflows/agent-checks.yml";
+    assert!(read(pin).contains("\n  STABLE: \""), "{pin} holds the pin");
+    let guide = read("docs/agents/sim-hosts.md");
+    let (_, section) = guide
+        .split_once("\n### Prepare the publisher\n")
+        .expect("the guide holds the publisher's section");
+    let section = section
+        .split_once("\n### ")
+        .map_or(section, |(section, _)| section);
+    let place = |mark: &str| {
+        section
+            .find(mark)
+            .unwrap_or_else(|| panic!("the publisher's section holds no `{mark}`"))
+    };
+    let install = place("native SPDK");
+    let unit = place("systemctl enable --now sim-host-publish.service");
+    assert!(
+        install < unit,
+        "the install stands ahead of the unit's start"
+    );
+    place("`STABLE`");
+    place("SPDK_PKG_CONFIG_PATH");
+    let compared = format!(
+        "git -C /data/sim-publish/checkout diff --quiet BUILT refs/remotes/origin/verified -- \
+         crates/spdk-sys/{root}/patches {pin}\n"
+    );
+    place(&compared);
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive
