@@ -1006,32 +1006,10 @@ fn a_statx_answer_whose_mask_reports_no_mount_id_is_unread() {
 /// Answers each later `statx` system call of this thread that asks for the mount ID alone, as [`mount_of`]
 /// asks, with `errno`, where 0 makes the call return 0 and leaves its record unwritten. Every other call
 /// reaches the kernel, the standard library's `statx` for a level's metadata among them, which asks for
-/// other fields.
+/// other fields. `statx` takes its mask as its argument at index 3.
 fn refuse_mount_reads(errno: libc::c_int) {
-    let statement = |code: u32, jf: u8, k: u32| libc::sock_filter {
-        code: u16::try_from(code).expect("a BPF code fits 16 bits"),
-        jt: 0,
-        jf,
-        k,
-    };
-    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
-    let unless = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
-    // The system call's number is the first word of `seccomp_data`. `statx` takes its mask as the fourth
-    // argument, the 64-bit field at byte 40, and a load reads the 32 bits at its offset in native order.
-    let mask = if cfg!(target_endian = "big") { 44 } else { 40 };
-    let statx = u32::try_from(libc::SYS_statx).expect("a system call number");
-    let refused = crate::bind::tool_tests::errno_action(errno);
-    crate::seccomp::install(
-        &[
-            statement(load, 0, 0),
-            statement(unless, 3, statx),
-            statement(load, 0, mask),
-            statement(unless, 1, libc::STATX_MNT_ID),
-            statement(libc::BPF_RET, 0, refused),
-            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        ],
-        0,
-    );
+    let mask = (3, libc::STATX_MNT_ID);
+    crate::bind::tool_tests::refuse_argument(libc::SYS_statx, mask, errno);
 }
 
 /// [`checked`] and [`select`] hand the walk the kernel's own mount reader, so where `statx` gives that
