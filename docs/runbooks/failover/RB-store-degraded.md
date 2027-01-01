@@ -3,12 +3,12 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
 | Entry conditions | One of the entry points below. |
-| Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table while a process that opened it runs. |
+| Global abort | A step would write a store record, delete or reset a watermark, start the reconciler over a watermark older than its last raise, start a host owner's client over a watermark log that was deleted, reset or replaced by an older copy, or bind `{store_table}` to another table. |
 | Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; for the journal lines step 1 routes by, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it); a shell on `{reconciler_host}` (steps 1 and H1); `{store_read_role}`; control of the unit `kestrike-reconciler` on each `{reconciler_host}` whose configuration names the table, for the restore section, with a shell on that host for step R1's `sync`, which takes no further right, and with write access to `{hold_file}` there, the lock and the record of step R1's holds; for the running-file record that step R1's rollback takes behind a start, the access of the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares), as that entry states; control of the owner and standby processes for step R2 (`TBD - BLOCKS EXECUTION`); access to the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
@@ -655,10 +655,11 @@ first such record it reads. A process that holds no mark above a regressed recor
 and one started later opens the same `TableId`.
 
 So the fleet is closed on a restored table only while no process that opened the name before the restore runs, and
-this section keeps one rule: `{store_table}` stays bound to one table while any process that opened it runs. A
-planned restore writes to a new table name and leaves `{store_table}` as it is; pointing the fleet at the new table
-is the reopen step, which this runbook does not have. Where the name must be reused, step R2 comes before the
-rebind. On a detected entry step R2 comes at once when the store is shown to have changed under the running
+this section keeps one rule: a restore goes to a new table name alone, with no exception, and `{store_table}` is
+never bound to another table, also where its own table is gone. Each write that was acknowledged between the backup
+and the restore is lost: the restored table does not hold it. A planned restore leaves `{store_table}` as it is;
+pointing the fleet at the new table is the reopen step, which this runbook does not have. On a detected entry step
+R2 comes at once when the store is shown to have changed under the running
 processes, by the observations its precondition lists. One client's `Regression` or `Checkpoint` shows only that
 this client's watermark and one record disagree, which a watermark file from another source also produces (see
 [a lost watermark file](#a-lost-watermark-file)), and so does the reconciler's own watermark behind a run whose
@@ -1119,7 +1120,6 @@ them.
 
 - **Effect:** IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** step R1, `{approver}`, not the requester, agrees, and one of these observations holds:
-  - a planned restore must reuse the name `{store_table}`: this step comes before the rebind;
   - a client whose configuration names `{store_table}` withdrew under `Namespace`;
   - the `CreationDateTime` of step R1 is later than the start of a process that opened the name: a reconciler run
     the journal shows admitted on `{store_table}`, or an owner or standby process (`TBD - BLOCKS EXECUTION`: no
@@ -1128,31 +1128,31 @@ them.
     reads below two independent floors. Reading a host's alarm: `TBD - BLOCKS EXECUTION` on this tree.
 
   A `RestoreSummary` goes into the escalation as evidence and meets no precondition: it stays on a table that a
-  restore made, whenever that was. A restore to a new table name skips this step.
+  restore made, whenever that was. A planned restore skips this step, since it goes to a new table name.
 - **Target proof:** the list of owner and standby processes to stop, each with its host, incarnation and start
-  time. Before a planned reuse, and where the table went back in place: every one that has the name open. Where a
-  rebind is shown: those that started before `CreationDateTime`. DynamoDB binds a table name when it creates the
+  time. Where the table went back in place: every one that has the name open. Where a rebind is shown: those that
+  started before `CreationDateTime`. DynamoDB binds a table name when it creates the
   table under it, so that time is the time of the rebind, and a process that started later opened the new table.
   `TBD - BLOCKS EXECUTION` (no owner process, host agent or host report ships on this tree; see
   [RB-activation](RB-activation.md)).
 - **Action:** stop each listed process and hold it stopped until the reopen step: `TBD - BLOCKS EXECUTION`. The
   change that ships the owner process and its supervisor names the command, the order of standbys and owners, the
   hold that keeps the supervisor from running a stopped incarnation again, and the wait after the last stop that
-  covers a write still in flight, whose outcome is unknown (`Outcome::Unknown`, `storage/store/contract.rs`). For
-  a planned reuse, bind the name only after that wait. It is two minutes at the least. The kernel of
+  covers a write still in flight, whose outcome is unknown (`Outcome::Unknown`, `storage/store/contract.rs`).
+  That wait is two minutes at the least. The kernel of
   a stopped process goes on sending what the process had written to its connection, so a small write that a broken
   path held back can arrive once the path is whole, and the restored table takes it where the record's version
   still matches. With `net.ipv4.tcp_orphan_retries` at 0, its default, Linux 6.12 repeats such bytes for 102
   seconds at the most (`tcp_write_timeout` in its `net/ipv4/tcp_timer.c`); a trial saw them arrive 55 seconds after
   the SIGKILL of their writer. No figure here bounds the time between the store's receipt of a request and its
-  effect. A restore to a new table name needs no such wait.
+  effect.
 - **Expected invariant:** from the last stop on, no listed process runs. After a rebind, a process started later
   opens the restored table's `TableId` and withdraws under `Namespace` at its first shard-record read. After a
   table went back in place a later process opens the same `TableId`, so there the hold is the only closure. This
   step starts no process: every start belongs to the reopen step.
 - **Timeout:** fixed with the stop command: `TBD - BLOCKS EXECUTION`.
-- **Deviation:** a listed process still runs, or the list cannot be shown complete: do not bind the name. Where the
-  name is already rebound, escalate at once to `{escalation_store}` and `{escalation_owner}` with the processes
+- **Deviation:** a listed process still runs, or the list cannot be shown complete: escalate at once to
+  `{escalation_store}` and `{escalation_owner}` with the processes
   that still run.
 - **Retry or reconcile:** read the list again, then repeat the stop for a process that still runs.
 - **Rollback or roll-forward:** none. The stopped owners serve nothing until the reopen step. A write that a
@@ -1160,8 +1160,7 @@ them.
   hands over or restarts, planned or not, drops every INVALIDATE it still holds, up to 4,096, with no page write
   and no reply (`Owner::drain` and `Owner::close` in `net/owner.rs`); the hosted client sends each INVALIDATE
   once, so each of those purges ends without an answer and its service submits it again.
-- **Evidence:** the approver, the observation that met the precondition, the list, each stop's time and, for a
-  planned reuse, the time of the rebind.
+- **Evidence:** the approver, the observation that met the precondition, the list and each stop's time.
 
 ### Step R3: State whether the fleet is closed, and escalate
 
