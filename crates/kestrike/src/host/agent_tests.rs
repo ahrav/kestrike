@@ -11635,6 +11635,39 @@ fn a_serving_successor_stands_in_each_report_of_a_long_period_ahead_of_a_kept_st
     assert_reports("a long period", 70, &received, &expected, &fired);
 }
 
+/// A start ends held short of service with a final status that encodes, and the next one with a final status that
+/// does not. Or a tenure ends with a count in a status that encodes, and the next one in a status that does not. The
+/// report holds the first one, since the second has no entry to give in its place. Where the second states a store
+/// alarm, the alarm's own entry encodes and stands in the report behind.
+#[test]
+fn a_kept_status_that_does_not_encode_leaves_the_one_ahead_to_its_report() {
+    let over = |entry: &mut VolumeEntry| {
+        entry.pressure = overfull_status(1).entry.unwrap().pressure;
+        assert!(entry.encode().is_err());
+    };
+    let [.., (first, _)] = counting(serving(2));
+    let [.., (second, _)] = counting(serving(3));
+    let [.., (alarmed, _)] = counting(regressed(3));
+    for (first, second, alarm) in [
+        (ended_short(2), ended_short(3), None),
+        (first, second, None),
+        (first, alarmed, Some(kept_alarm(&alarmed))),
+    ] {
+        let received = [
+            (2, serving(1)),
+            (3, starting(2)),
+            (4, first),
+            (5, starting(3)),
+            (6, changed(second, over)),
+            (7, starting(4)),
+        ];
+        let reports = sealed_reports((10, 2), &received);
+        assert_eq!(reports[0], [reported(&first)], "{second:?}");
+        let alarms = (reports[1].iter()).filter(|entry| entry.tenure.is_some());
+        assert!(alarms.eq(&alarm), "{:?}", reports[1]);
+    }
+}
+
 /// The entry in which a report holds the store alarm that an agent kept of the tenure that `read` names, which a
 /// store regression ended. The next start's first status took its row ahead of the seal.
 pub(crate) fn kept_store_alarm(read: &ShardRecord) -> VolumeEntry {

@@ -1923,11 +1923,12 @@ impl Agent {
     }
 
     /// The next sealed report uses `last` in place of the volume's row. In `left`, `last` replaces any final status
-    /// or earlier tenure's last status for that volume.
+    /// or earlier tenure's last status for that volume. A status whose entry does not encode is not kept and replaces
+    /// none of them.
     fn keep_last(&mut self, last: Status, now: u64) {
-        (self.left).retain(|left| !(left.volume == last.volume && left.last().is_some()));
         let own = Self::own_entry(&last);
         if own.is_some_and(|entry| Self::stamped(&last, entry).encode().is_ok()) {
+            (self.left).retain(|left| !(left.volume == last.volume && left.last().is_some()));
             self.left.push(Left {
                 volume: last.volume,
                 shard: last.shard,
@@ -2000,8 +2001,8 @@ impl Agent {
         let held =
             |left: &Left| left.volume == status.volume && matches!(left.kept, Stays::Final(..));
         if Self::held_short(status) {
-            (self.left).retain(|left| !held(left));
             if own.is_some_and(|entry| Self::stamped(status, entry).encode().is_ok()) {
+                (self.left).retain(|left| !held(left));
                 self.left.push(Left {
                     volume: status.volume,
                     shard: status.shard,
