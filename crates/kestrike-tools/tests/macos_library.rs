@@ -20,29 +20,35 @@ const TARGET: &str = "aarch64-apple-darwin";
 const LIMIT: Duration = Duration::from_secs(900);
 
 /// `pinned` gives the whole paths of Cargo and of `rustc` in the toolchain `stable`, as `rustup` names
-/// them, or the reason why the host has neither: no `rustup` on the search path, or no such toolchain.
-/// A `cargo` or a `rustc` of the search path can be another release, or a stand-in.
+/// them, or the reason why the host has neither: no `rustup` on the search path, or no such toolchain in
+/// its list. A `cargo` or a `rustc` of the search path can be another release, or a stand-in. The first
+/// `rustup` there is trusted, with the toolchains that it holds.
 ///
 /// # Panics
 ///
-/// `rustup` ends in another way, or what it names is no file.
+/// `rustup` fails, or what it names for a toolchain of its list is no file.
 fn pinned(stable: &str) -> Result<[PathBuf; 2], String> {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let rustup = std::env::split_paths(&path)
         .map(|directory| directory.join("rustup"))
         .find(|found| found.is_file() && executable_by_user(found))
         .ok_or("no rustup on PATH")?;
-    let mut which = Command::new(rustup);
-    which
-        .args(["which", "--toolchain", stable, "cargo"])
-        .env("RUSTUP_AUTO_INSTALL", "0");
-    let named = bounded(which, LIMIT);
-    let said = String::from_utf8_lossy(&named.stderr);
-    if !named.status.success() && said.contains(" is not installed") {
-        return Err(format!("the toolchain {stable} is not installed"));
+    let asked = |words: &[&str]| {
+        let mut command = Command::new(&rustup);
+        command.args(words).env("RUSTUP_AUTO_INSTALL", "0");
+        let ended = bounded(command, LIMIT);
+        assert!(ended.status.success(), "rustup {words:?}: {ended:?}");
+        String::from_utf8(ended.stdout).expect("rustup prints text")
+    };
+    let of_the_pin = |line: &str| {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        let host = name.strip_prefix(stable);
+        host.is_some_and(|host| host.is_empty() || host.starts_with('-'))
+    };
+    if !asked(&["toolchain", "list"]).lines().any(of_the_pin) {
+        return Err(format!("rustup lists no toolchain {stable}"));
     }
-    assert!(named.status.success(), "{named:?}");
-    let cargo = String::from_utf8(named.stdout).expect("a path of the toolchain");
+    let cargo = asked(&["which", "--toolchain", stable, "cargo"]);
     let cargo = PathBuf::from(cargo.trim_end());
     let pair = [cargo.clone(), cargo.with_file_name("rustc")];
     for program in &pair {
@@ -53,9 +59,9 @@ fn pinned(stable: &str) -> Result<[PathBuf; 2], String> {
 
 /// The case needs the target's `core` library in the workflow's pinned stable toolchain, which
 /// `rustup target add --toolchain <STABLE> aarch64-apple-darwin` installs. Where the toolchain or that
-/// library is not there the case says so and passes, and it fails where `KESTRIKE_REQUIRE_BODY` requires
-/// its body. Every other end of a program that it starts fails it. The check compiles the library and
-/// runs nothing of it.
+/// library is not there the case tries to say so and passes, and it fails where `KESTRIKE_REQUIRE_BODY`
+/// requires its body: a pass under that variable alone shows that the check ran. Every other end of a
+/// program that it starts fails it. The check compiles the library and runs nothing of it.
 #[test]
 fn the_library_checks_for_macos_where_the_target_s_standard_library_is_installed() {
     let stable = pinned_stable();
@@ -70,15 +76,15 @@ fn the_library_checks_for_macos_where_the_target_s_standard_library_is_installed
     let place = String::from_utf8(printed.stdout).expect("a path of the toolchain");
     let place = Path::new(place.trim_end());
     assert!(place.is_absolute(), "{place:?}");
-    let names = match fs::read_dir(place) {
+    let held: Vec<PathBuf> = match fs::read_dir(place) {
         Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
         listed => listed
-            .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect())
+            .and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect())
             .unwrap_or_else(|error| panic!("{place:?}: {error}")),
     };
-    let core = names.iter().any(|name| {
-        let name = name.to_string_lossy();
-        name.starts_with("libcore-") && name.ends_with(".rlib")
+    let core = held.iter().any(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("libcore-") && name.ends_with(".rlib") && path.is_file()
     });
     if !core {
         return unrun(&format!(

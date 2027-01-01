@@ -854,9 +854,10 @@ pub(crate) fn namespaced(probe: &Run) -> bool {
     false
 }
 
-/// `unrun` says on standard error that a case did not run its body, for `reason`. The line passes the
-/// capture of libtest, which takes the output of a print macro and shows none of a case that passes. A
-/// standard error that takes no line fails no case.
+/// `unrun` tries to say on standard error that a case did not run its body, for `reason`. The line passes
+/// the capture of libtest, which takes the output of a print macro and shows none of a case that passes. A
+/// write that fails is passed over, so a log without the line does not show that the body ran: a pass
+/// under `KESTRIKE_REQUIRE_BODY` does.
 ///
 /// # Panics
 ///

@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 
 use crate::genmc::input::contains;
 use crate::json::{self, Value};
+#[cfg(target_os = "linux")]
 use crate::judge_quint::hosted;
 use crate::python::{sorted, str_3_9, truthy, type_name};
 use crate::text::Text;
@@ -264,6 +265,7 @@ const NODE_ARCHIVES: [(&str, &str); 2] = [("x86_64", "-linux-x64."), ("aarch64",
 /// `quint_registry` refuses a registry without one whole Node.js pin for `machine`: the URL of an archive
 /// named for that architecture, the archive's SHA-256 and the digest of its installed tree, all in the one
 /// member that [`hosted`] takes: `node.<machine>`, or `node` itself on x86-64 where that one is absent.
+#[cfg(target_os = "linux")]
 pub(super) fn quint_registry(registry: &OsStr, machine: &str) -> Result<Value, Stop> {
     let mut registry = load(registry)?;
     let keys = ["node", machine];
@@ -293,6 +295,14 @@ pub(super) fn quint_registry(registry: &OsStr, machine: &str) -> Result<Value, S
         hosted(registry, machine);
     }
     Ok(registry)
+}
+
+/// The registry declares archives for Linux alone, so a host of another system has none to install.
+#[cfg(not(target_os = "linux"))]
+fn quint_registry(_registry: &OsStr, _machine: &str) -> Result<Value, Stop> {
+    Err(Stop::refused(
+        "the words quint-archives and quint-prefix need Linux",
+    ))
 }
 
 /// One line for each archive of the Quint tools that this host installs, the JDK, Node.js, Apalache and
