@@ -4546,6 +4546,10 @@ fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     delay.raise(true);
+    // The get reads its object by 13 commands, one behind the other, each held for 300 ms, so it has little to spare
+    // of the wait of 5 s that the wire gives every act. A wait bounds a hang and measures nothing, so this get has
+    // one of its own, of 20 s.
+    PLANT.with(|plant| plant.borrow_mut().wait_us = Some(20_000_000));
     let next = started(2, Some(NEXT_BOOT));
     let (second, (met, got)) = tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
         // The record behind the open states what the start's own commands met: the delay.
