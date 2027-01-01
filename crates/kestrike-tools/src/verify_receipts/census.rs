@@ -6,11 +6,11 @@
 //! and releases after attempting to remove the directory. It makes that directory under the
 //! root its caller gives it, and reads no temporary directory of its own.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::num::NonZeroU32;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -21,7 +21,6 @@ use super::placement::{LIBRARY_CRATE, Required};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
 use super::records::records_of;
-use super::register::DESCRIPTORS;
 use super::report::Refusal;
 use super::shapes::check_shape;
 use super::starts::{Ended, Limit, Starts};
@@ -30,6 +29,7 @@ use super::values::{member, said};
 use crate::classify_atomics::{Cited, Witness};
 use crate::json::{self, Object, Text, Value};
 use crate::plants::remove_made;
+use crate::plants_due::file_at;
 use crate::selector::{Lanes, qualified_lanes};
 use crate::temp_dir::make_temp_dir;
 use crate::text::text;
@@ -148,9 +148,10 @@ fn refusals_match(document: &Object, code: u8) -> bool {
 /// `staged` writes `catalog` and `inventory` as JSON into the new files `catalog.json` and
 /// `inventory.json` of `directory` and starts `classify-atomics check --catalog=FILE
 /// --inventory=FILE` through `starts` under [`CENSUS`]. The files are made below `held`, the open
-/// `directory`, where they are removed, and the classifier reads them by the directory's path. Each
-/// path stands in its option's own word, so the classifier reads a path that begins with `-` as the
-/// option's value. Each file that it creates goes to `made`, also where the write behind it fails.
+/// `directory`, where they are removed. The classifier opens them by the directory's path, so its
+/// answer asks for a path that stays, and the removal does not. Each path stands in its option's own
+/// word, so the classifier reads a path that begins with `-` as the option's value. Each file that
+/// it creates goes to `made`, also where the write behind it fails.
 pub(super) fn staged(
     starts: &Starts,
     directory: &Path,
@@ -159,15 +160,11 @@ pub(super) fn staged(
     inventory: &Value,
     made: &mut Made,
 ) -> Result<Ended, Fault> {
-    let below = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
     let mut words = vec![OsString::from("check")];
     for (name, value) in INPUTS.into_iter().zip([catalog, inventory]) {
         let file_name = format!("{name}.json");
         let path = directory.join(&file_name);
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(below.join(&file_name))
+        let file = file_at(held.as_fd(), OsStr::new(&file_name))
             .map_err(|error| Fault::system(&path, &error))?;
         made.push((file_name, file));
         let (_, file) = made.last_mut().expect("the file was just pushed");

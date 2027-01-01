@@ -5,7 +5,7 @@
 a row's link to a record of that job. The two entries of 2026-12-23 in
 [Decisions](../DECISIONS.md) brought the arms of `loom` and `tlc` in the same
 way. Reason: records of this lane state claims on seeded histories that no
-`workspace` case makes, and no row could name one.
+`workspace` case makes, and no row could select one as its judge's record.
 
 - **The recipe is typed, as in the arms of `workspace`, `loom` and `tlc`.** The
   steps are those of the checkout's workflow; a row judged at an older commit
@@ -33,11 +33,14 @@ way. Reason: records of this lane state claims on seeded histories that no
   adds none. The target is the one that the
   inventory's `qualified` entry names, selected by its package alone, as the lane
   selects it. The rerun takes the three values of the dev profile that each arm's
-  rerun takes, and this lane's script sets two of them: the third is the debug
-  information of build scripts and procedural macros, and changes nothing else.
+  rerun takes, and this lane's script sets two of them: the third is one more debug
+  setting for host builds, of build scripts and procedural macros. It is no debug
+  setting of the selected target, and no promise that the two builds have the same
+  commands, bytes or behavior.
   The run stops at the first test that fails with the row's
-  expected text. The first line of the failed test's output that still holds the text
-  with the scratch copy's path taken out has to be one that the report can carry, and it can be a line of a part
+  expected text. The line that counts is the first eligible unframed one of the failed
+  test's standard output, else of its standard error, that still holds the text with
+  the scratch copy's path taken out. It has to be one that the report can carry, and it can be a line of a part
   that passed, so an expected text must be one that no passing part
   prints. It judges no witness line, so a mutant that changes such a line alone
   counts as survived.

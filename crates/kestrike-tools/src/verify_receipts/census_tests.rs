@@ -139,7 +139,7 @@ fn the_census_removes_no_entry_that_it_did_not_stage() {
         (renamed.to_owned(), &["catalog.json"]),
     ] {
         let scratch = Scratch::new("census-replaced");
-        let place = "d=$(dirname \"${9#--catalog=}\")\necho \"$d\" > \"$0.place\"\n";
+        let place = "d=$(dirname \"${9#--catalog=}\")\nprintf '%s\\n' \"$d\" > \"$0.place\"\n";
         let starts = stand_in(&scratch, &format!("{place}{replaced}{EMPTY}"));
         assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));
         let place = fs::read_to_string(scratch.0.join("supervisor.place")).expect("the place");
@@ -165,7 +165,7 @@ fn the_census_takes_its_files_away_below_the_directory_it_holds_and_follows_no_l
     let [moved, other] =
         ["moved", "other"].map(|name| scratch.0.join(format!("supervisor.{name}")));
     fs::create_dir(&other).expect("the other directory is made");
-    let exchanged = "d=$(dirname \"${9#--catalog=}\")\necho \"$d\" > \"$0.place\"\n\
+    let exchanged = "d=$(dirname \"${9#--catalog=}\")\nprintf '%s\\n' \"$d\" > \"$0.place\"\n\
          ln \"$d/catalog.json\" \"$0.other/catalog.json\"\nmv \"$d\" \"$0.moved\"\nln -s \"$0.other\" \"$d\"\n";
     let starts = stand_in(&scratch, &format!("{exchanged}{EMPTY}"));
     assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));

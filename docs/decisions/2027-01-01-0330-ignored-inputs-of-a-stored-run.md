@@ -2,12 +2,12 @@
 
 A stored run of the `workspace`, the `long-run`, the `loom` or the `tlc` lane
 credits a row for the commit that its `commit.txt` names.
-The lane wrote that record with any file under `crates/` that Git ignores in
+The lane could write that record with a file under `crates/` that Git ignores in
 place, and `verify-receipts row` asked for untracked entries under
 `crates/<name>/src` alone. Cargo builds a package from more than `src`.
 
-From now on a lane that writes the record has found no untracked entry there
-among the names that Git lists. A record that an older lane wrote looks the same
+From now on a lane that writes the record has found no untracked entry among
+those that Git lists at four names of each package. A record that an older lane wrote looks the same
 and says less, so a run of before this entry that is to credit a row runs again.
 No row of a ledger read `credited` when this was written.
 
@@ -16,8 +16,8 @@ Both sides hold a package to four names of its directory `crates/<name>`: `src`,
 default. The two agree in these names and in no more: the lane also refuses a
 file under `crates/` that nobody ignores, which `row` passes beside the four. An entry at or under one of them that Git
 does not track, an ignored one among them, keeps the lane from writing
-`commit.txt`, fails a lane where it is present at a later check, and is exit 2 of
-`row`. The names stand in `INPUTS` of
+`commit.txt`, fails a lane where it is present at a later check and takes back the
+record that the lane wrote, and is exit 2 of `row`. The names stand in `INPUTS` of
 `crates/kestrike-tools/src/verify_receipts/row.rs` and in the array
 `package_inputs` of `commit_changes` in `scripts/rust-lane.sh`, and one case
 holds the two equal.
@@ -42,20 +42,23 @@ own manifest and build script. No record says whether an ignored manifest or
 build script of another package stood beside those runs.
 
 What a caller sees: a lane whose checkout holds such an ignored file writes no
-`commit.txt` and names the file, where it wrote the record before. An ignored
+`commit.txt`, where it wrote the record before, and prints the first status or
+mark that disqualifies the checkout. An ignored
 file beside the four names, a package's `target` directory among them, changes
 nothing, but for a separately listed `.cargo`, `.gitattributes` or `.gitignore`,
-as before; a folded directory hides what stands in it. A build cache is not
-walked, but for the one of a package with a stale `.git`, or of each package
-where `crates` holds one: Git walks that directory whole, and a walk past 60
-seconds costs the record.
+as before; a folded directory hides what stands in it. The listing of the four
+names, the last of the lane's, walks no ordinary build cache beside them, but for
+the one of a package with a stale `.git`, or of each package where `crates` holds
+one: Git walks that directory whole. The listings ahead of it follow the ignore
+rules, so they walk a build directory that no rule ignores. A walk past 60 seconds
+costs the record.
 
 The lane checks the names that Git lists. `row` also refuses a warning of Git's
 listing and, at or under the four names, three kinds of entry, in its own
 checkout: one that is no regular file, no directory and no link, one named
 `.git`, and a link to a directory, tracked or not, below whose path Git lists
-nothing. It refuses such a link at a package's name and at `crates` too. An empty
-directory counts for neither side. The repository tracks no link.
+nothing. It refuses such a link at a package's name and at `crates` too. An ordinary
+directory disqualifies neither side by being empty. The repository tracks no link.
 
 Limit: a file that no commit holds still reaches a stored run unseen by other
 paths. They include the source of a target that a manifest places outside

@@ -121,10 +121,10 @@ fn release_gap(project: &str, tool: &str, release: &str) -> Option<String> {
     (named != [due.as_str()]).then(|| format!("{named:?} under tools, and {due:?} alone is due"))
 }
 
-/// The formal project file copies the releases that the hosted lanes declare, and no lane reads the copy. Of
-/// `trusted_base` the case holds the one item whose first word is Quint, the pin of Quint and Apalache. Two more items
-/// there state a release: of the Quint that made the two texts, which is history, and of the Apalache whose modules
-/// the texts extend. The case holds neither, and not the item on Kani.
+/// The formal project file copies the releases that the hosted lanes declare, and no lane reads the copy. The case holds
+/// three things: the `kani` item and the `quint` item of `tools`, and the one item of `trusted_base` whose first word is
+/// Quint, the pin of Quint and Apalache. Every other item of the file is outside this case, those that state a release
+/// among them.
 #[test]
 fn the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare() {
     let project = fs::read_to_string(checkout().join("formal/project.yaml"));

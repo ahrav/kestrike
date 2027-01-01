@@ -170,7 +170,7 @@ fn directory_at(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
 
 /// `file_at` creates the regular file `name` in `parent`, open for writing, and fails where the name
 /// is taken.
-fn file_at(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<File> {
+pub(crate) fn file_at(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<File> {
     let name = CString::new(name.as_bytes())?;
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `name` is NUL-terminated and outlives the call, `parent` is open for its borrow, and

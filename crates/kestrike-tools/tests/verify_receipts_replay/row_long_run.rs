@@ -4,9 +4,10 @@
 //! the lane's own run in the place of the recorded one. The texts below name the first job, and the
 //! second's checkout and evidence are the same with its name in that place.
 //!
-//! The lane's target is the package's integration test, whose one case is ignored, as the
-//! repository's own lane has it: a rerun that builds another target, builds over the workspace's
-//! packages or leaves `--ignored` out ends with no verdict on the mutant.
+//! The lane's target is the package's integration test, whose two cases are ignored, as the
+//! repository's own lane has its cases: a rerun that builds another target or builds over the workspace's
+//! packages ends with no verdict on the mutant. For one that leaves `--ignored` out the stand-in
+//! reports a pass, so the mutant would read as survived.
 
 use std::fs;
 use std::path::Path;
@@ -230,6 +231,10 @@ const CASES: &[Case] = &[
         shows: "no credit without the lane's own rule: each case is ok and one witness line does not match, so the selection's judge blocks that row and the lane credits no record; exit 2",
         evidence: &[("e/run.txt", "endured 9 rounds\n", "endured 0 rounds\n")], judged: true,
         row: ROW, standin: LANE, said: "selection-refused", ..REFUSED },
+    Case { name: "the same run beside the report of a credited one",
+        shows: "no credit on a saved report: the selection is judged again from the run's own output, whose second case lacks its witness line, and the report that credits both cases differs from it; exit 2",
+        evidence: &[("e/run.txt", "endured 9 rounds\n", "endured 0 rounds\n")],
+        row: ROW, standin: LANE, said: "raw-selection-mismatch", ..REFUSED },
     Case { name: "a mutant that no case of the long-run lane's record rejects",
         shows: "the mutant: a changed line under which each case passes survives, with no witness line judged; exit 0",
         mutant: ["AtomicU64::new(0)", "AtomicU64::new(7)"], mutated: true,

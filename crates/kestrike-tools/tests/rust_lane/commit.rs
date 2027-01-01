@@ -308,37 +308,50 @@ fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
     }
 }
 
-/// A startup file can hold a name readonly. The separator is not changed for the names of the inputs, so an ignored
-/// fixture is refused beside a readonly one. Where the filter's own name is held, the filter cannot be built, and the
-/// read ends as where Git fails.
+/// A startup file can hold a name readonly, and can have `local` take a value or an attribute of its caller's. The
+/// separator is not changed for the names of the inputs, and the filter starts from nothing of the caller's: a text that
+/// would quote its first bar and an attribute that would turn the names to another case change nothing. Beside each of
+/// these an ignored fixture is refused by its name. Where a local name is readonly, the read ends as where Git fails.
+/// Each state stands ahead of the lane's start, and then between its start and its check.
 #[test]
-fn a_start_up_file_s_readonly_name_leaves_the_names_of_the_inputs_whole_or_ends_the_read() {
+fn a_start_up_file_s_state_leaves_the_names_of_the_inputs_whole_or_ends_the_read() {
+    const LISTED: &str =
+        "git ls-files marks an entry as other than a plain tracked file, ? crates/part/src/held";
+    const UNREAD: &str = "the checkout's status or index does not read";
     let lane = Lane::new();
     let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
-    for (name, held, why) in [
+    for (name, state, why) in [
+        ("separator", "readonly IFS", LISTED),
+        ("value", "shopt -s localvar_inherit\nnamed='none\\'", LISTED),
         (
-            "separator",
-            "readonly IFS",
-            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/tests/held",
+            "attribute",
+            "shopt -s localvar_inherit\ndeclare -u input",
+            LISTED,
         ),
-        (
-            "matcher",
-            "readonly named=none",
-            "the checkout's status or index does not read",
-        ),
+        ("filter", "readonly named=none", UNREAD),
+        ("input", "readonly input=none", UNREAD),
+        ("names", "readonly package_inputs=none", UNREAD),
     ] {
         let root = packaged(&lane, name);
         made(&root.join(".git/info"));
         fs::write(root.join(".git/info/exclude"), "held\n").expect("the rule");
-        fs::create_dir_all(root.join("crates/part/tests")).expect("the tests' directory");
-        fs::write(root.join("crates/part/tests/held"), "").expect("the ignored fixture");
-        let program = format!("{functions}{held}\ncommit_record\n");
+        made(&root.join("crates/part/src"));
+        let fixture = root.join("crates/part/src/held");
+        fs::write(&fixture, "").expect("the ignored fixture");
+        let program = format!("{functions}{state}\ncommit_record\n");
         let step = started(&lane, &root, &program, &[]);
         assert_eq!(step.code, Some(0), "{name}: {step:?}");
         assert!(
             step.stderr.ends_with(&format!(": {why}\n")),
             "{name}: {step:?}"
         );
+        assert_eq!(record(&root), None, "{name}");
+        fs::remove_file(&fixture).expect("the fixture goes");
+        let laid = ": > crates/part/src/held";
+        let program = format!("{functions}commit_record\n{laid}\n{state}\ncommit_check\n");
+        let step = started(&lane, &root, &program, &[]);
+        assert_eq!(step.code, Some(1), "{name}: {step:?}");
+        assert!(step.stdout.contains(why), "{name}: {step:?}");
         assert_eq!(record(&root), None, "{name}");
     }
 }

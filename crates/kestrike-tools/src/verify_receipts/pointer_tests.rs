@@ -2611,7 +2611,8 @@ fn reads_a_link_to_a_record_of(lane: &str) {
 }
 
 /// The items of a record of a qualified lane hold what the inventory declares of its cases: a change of a witness
-/// of a row that holds one of them, a control's among them, or of the lane's own target, differs,
+/// or of a member of a row that holds one of them, a control's among them, a case added to such a row
+/// that the record does not cite, or a change of the lane's own target, differs,
 /// and a change of a row that holds none does not. A record that a row assumes brings its own
 /// rows, and a lane that the working tree does not declare is a crash.
 #[test]
@@ -2638,7 +2639,8 @@ fn items_hold_the_rows_of(lane: &str) {
     .unwrap();
     const LANES: &str = r#"{"qualified": {"campaigns": {"target": "other"},
  "long-run": {"crate": "p", "target": "t", "ignored": true, "rows": [
-  {"id": "pair", "tests": ["c::zero", "c::two"], "witnesses": ["^two$"]},
+  {"id": "pair", "tests": ["c::zero", "c::two"], "witnesses": ["^two$"],
+   "member": "^root ([0-9]+)$", "members": ["1", "2"]},
   {"id": "assumed", "tests": ["c::three"], "witnesses": ["^three$"]},
   {"id": "control", "tests": ["c::five"], "witnesses": ["^five$"]},
   {"id": "apart", "tests": ["c::four"], "witnesses": ["^four$"]}]}}}"#;
@@ -2663,6 +2665,8 @@ fn items_hold_the_rows_of(lane: &str) {
         ("^four$", "^4$", None),
         (r#""target": "other""#, r#""target": "u""#, None),
         ("^two$", "^2$", Some(own)),
+        (r#"["1", "2"]"#, r#"["1"]"#, Some(own)),
+        (r#""c::zero", "#, r#""c::zero", "c::six", "#, Some(own)),
         ("^five$", "^5$", Some(own)),
         (r#""target": "t""#, r#""target": "u""#, Some(own)),
         ("^three$", "^3$", Some(assumed)),

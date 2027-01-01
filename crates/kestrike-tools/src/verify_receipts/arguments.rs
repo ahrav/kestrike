@@ -65,15 +65,16 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     crates/NAME/tests, crates/NAME/Cargo.toml or crates/NAME/build.rs, or at a name above\n\
     them, is exit 2. The lane checks the names that Git lists; row also refuses a warning of\n\
     Git's listing and, in its own checkout, an entry there that is named .git, leads to a\n\
-    directory by a link, or is no file, directory or link; an empty directory counts for\n\
-    neither. Exit 2 as well is a link of HEAD whose target is absolute, passes above\n\
-    the top or names no regular file or directory of HEAD. An exact test is held to an ok\n\
-    outcome in the lane's receipt and under the judge's own target in the lane's run, the\n\
-    library's for lib; a target that HEAD's package does not hold, or whose test executable's\n\
-    name a second tested target of the package bears, or a tested target of another package of\n\
-    HEAD's workspace, or that scripts/test-inventory.json does not list for the package, or\n\
-    lists for another as well, is exit 2. A run of exact tests, stored or live, reads HEAD's\n\
-    targets from Cargo in a\n\
+    directory by a link, or is no file, directory or link; neither refuses an ordinary\n\
+    directory for being empty. Exit 2 as well is a link of HEAD whose target is absolute,\n\
+    passes above the top or names no regular file or directory of HEAD. An exact test is\n\
+    held to an ok outcome in the lane's receipt and under the judge's own target in the\n\
+    lane's run, the library's for lib; a target that HEAD's package does not hold, or whose\n\
+    test executable's name a second tested target of the package bears, or a tested target of\n\
+    another package of HEAD's workspace, or that scripts/test-inventory.json does not list for\n\
+    the package, or lists for another as well, is exit 2. Those rules do not hold\n\
+    the one target of a long-run or a search-nightly lane. A run of exact tests, stored or\n\
+    live, reads HEAD's targets from Cargo in a\n\
     scratch copy, so it needs a TMPDIR that the caller alone controls and cargo on the search\n\
     path. The mutant run takes a test by its package and target, the library as lib or an\n\
     integration test of the package, and no other kind of target. It reruns a record's test in\n\
@@ -103,8 +104,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
     HEAD's workflow states and, for a rerun of the workspace, the long-run or the\n\
-    search-nightly lane, three values of the dev profile: its optimization level, its debug\n\
-    information, and that of build scripts and procedural macros. The toolchain is set as\n\
+    search-nightly lane, the shared settings of a rerun, three values of the dev profile: its\n\
+    optimization level, its debug information, and one more debug setting for host builds,\n\
+    which are build scripts and procedural macros. The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
@@ -197,10 +199,12 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     --mutant reruns the record's tests in\n\
     order, and an entry of its controls adds none, through reproduce-test, in the one target\n\
     that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\
-    1800 seconds a test. It stops at the first one that fails with the row's expected text,\n\
-    so a rejection says nothing of the tests behind that one; the first line of the failed\n\
-    test's output that still holds the text with the scratch copy's path taken out has to be\n\
-    one that the report can carry. A rerun judges no witness line and no member line, so a\n\
+    1800 seconds a test. A name that is the package's own is its library, whatever integration\n\
+    test bears it too. The run stops at the first test that fails with the row's expected\n\
+    text, so a rejection says nothing of the tests behind that one. The line that the report\n\
+    gives is the first eligible unframed one of standard output, else of standard error, that\n\
+    still holds the text with the scratch copy's path taken out, and it has to be one that\n\
+    the report can carry. A rerun judges no witness line and no member line, so a\n\
     mutant that changes such a line alone survives. --mutant is exit 2 for a lane whose target\n\
     is an integration test named lib and, in the long-run lane, for the record\n\
     grace-other-seed-traces-replay and for a record that lists the test\n\

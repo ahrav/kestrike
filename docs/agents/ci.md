@@ -2390,7 +2390,8 @@ when the step's test selection or the nightly pin changes.
   `kani` item of `tools` and in `trusted_base`:
   `the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare` of
   `crates/kestrike-tools/src/kani/declaration_tests.rs` fails until the work that keeps the
-  formal contract has turned the item.
+  formal contract has turned the `kani` item. It reads no item of `trusted_base` on Kani, so
+  turn that one by hand.
 - The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
   as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
   options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
@@ -6140,8 +6141,9 @@ directory's name or at `crates` stands for them.
 An ignored directory elsewhere is read by its own name and not for what it holds: a
 separately listed `.cargo`, `.gitattributes` or `.gitignore` counts, and a folded directory hides
 what stands in it. The
-lane asks Git for the inputs by their paths, so a build cache beside them is not walked, but for
-that of a package with a stale `.git`, or of each where `crates` holds one. It
+lane asks Git for the inputs by their paths in the last of its listings, which walks no ordinary
+build cache beside them, but for that of a package with a stale `.git`, or of each where
+`crates` holds one; the other listings follow the ignore rules. It
 tells their names apart by case, as the row judge does. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace`, the `long-run`, the `search-nightly` and the `loom` lane, ahead of its judge
@@ -6227,7 +6229,9 @@ its target over the workspace's packages, as the lane's
 `cargo test --locked --workspace` does, so its test executable holds each
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
-that names no one such executable is exit 2. Ahead of the reruns of the
+that names no one such executable is exit 2. A rerun of the `long-run` or the
+`search-nightly` lane takes the lane's one target, and a name that is the
+package's own is its library, whatever integration test bears it too. Ahead of the reruns of the
 workspace lane of a selection that holds a library's test it builds the
 workspace's library tests as the lane does, by the two selections that the
 judged commit's `scripts/rust-lane.sh` states in its arrays `library` and

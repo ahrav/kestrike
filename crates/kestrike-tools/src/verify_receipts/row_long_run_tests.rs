@@ -138,7 +138,7 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 }
 
 /// A record's cases are rerun in the record's order under the package and the target of the
-/// lane's own entry, and in no other lane's. A target that the entry names as the crate is the
+/// lane's own entry, and in no other lane's, and no case of its controls is. A target that the entry names as the crate is the
 /// package's library, as the lane's script selects it, whatever integration test shares the name.
 /// A record whose rerun would show nothing of the lane is refused: one with no case, one whose
 /// case's id holds the row's expected text, the one whose test needs tools that the lane's
@@ -154,7 +154,8 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         "campaigns": {"crate": "other", "target": "other_it"},
         "long-run": {"crate": "replay", "target": "replay_it"}}}"#;
     const CATALOG: &str = r#"{"records": [
-        {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"], "controls": []},
+        {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"],
+         "controls": [{"test": "camp::control"}]},
         {"id": "bare", "job": "long-run", "tests": [], "controls": []},
         {"id": "grace-other-seed-traces-replay", "job": "long-run", "controls": [], "tests": [
          "grace::a_later_name"]},

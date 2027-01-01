@@ -844,20 +844,26 @@ unmounted() {
 
 # `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
 # crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
-# has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so Git
-# walks no build cache beside them, and tells names apart by case, as the row command does. The two listings ahead of
-# it go by the repository's own ignore rules and take its own say of case. Git names a link, a file and a repository
-# of its own at a package's name or at `crates` by that name alone, so such an entry is asked for itself. Where that
-# is `crates`, no path below it is asked beside it, since Git then lists neither. A stale `.git` in a tracked
+# has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so it
+# walks no ordinary build cache beside them, and tells names apart by case, as the row command does. The two listings
+# ahead of it go by the repository's own ignore rules and take its own say of case. Git names a link, a file and a
+# repository of its own at a package's name or at `crates` by that name alone, so such an entry is asked for itself.
+# Where that is `crates`, no path below it is asked beside it, since Git then lists neither. A stale `.git` in a tracked
 # directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
-# The filter for them is built without a change of `IFS`, which a startup file can hold readonly, and has to take
-# each input. A filter that is not built, a `grep` that fails, which ends above 1, and an input that the shell cannot
-# hand it read nothing, as a Git that fails does.
+# The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
+# `localvar_inherit` would hand a local name the caller's own value and attributes, so it goes off ahead of them. Each
+# caller reads the function in a subshell. A local name that the startup file holds readonly, a `grep` that fails, which
+# ends above 1, and an input that the shell cannot hand it read nothing, as a Git that fails does.
 commit_changes() {
-  local status marks hidden others named entry name input asked=(crates) package_inputs=(src tests Cargo.toml build.rs)
-  local -x LC_ALL=C
-  local own=(git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
-    -c core.untrackedCache=false --no-optional-locks)
+  shopt -u localvar_inherit
+  {
+    local status marks hidden others named entry name input asked=(crates) \
+      && local -x LC_ALL=C \
+      && local own=(git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
+        -c core.untrackedCache=false --no-optional-locks) \
+      && local package_inputs=(src tests Cargo.toml build.rs)
+  } || return 1
+  named=
   unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
   if [[ -d $1/crates && ! -L $1/crates && ! -e $1/crates/.git && ! -L $1/crates/.git ]]; then
     asked=()
