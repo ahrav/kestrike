@@ -7146,11 +7146,9 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
     /// The slot of the realm among the four attributes.
     const REALM: usize = 2;
-    let numbered = |word: &str| {
-        word.strip_prefix("0x").map_or_else(
-            || word.parse::<u32>().is_ok(),
-            |digits| u32::from_str_radix(digits, 16).is_ok(),
-        )
+    let numbered = |word: &str| match word.strip_prefix("0x") {
+        Some(digits) => !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_hexdigit()),
+        None => !word.is_empty() && word.bytes().all(|digit| digit.is_ascii_digit()),
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
@@ -7496,6 +7494,7 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
         ("tos 1a scope link", "tos 0x0c scope link"),
         ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
+        ("tos 0x+e scope link", "tos 0x0c scope link"),
         ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
     ] {
