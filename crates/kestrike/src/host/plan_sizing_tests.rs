@@ -5631,12 +5631,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
             "the stated operations for each transfer of the stated bytes, and the fast rate"
         );
         page.states(&format!(
-        "| `ebs` with a rate left out, or under 2 stated operations for each {whole} stated bytes | 1 | 1 | \
+        "| `ebs` with no rate stated, or under 2 stated operations for each {whole} stated bytes | 1 | 1 | \
          | `ebs`, from 2 of them on | 1 up to {half} bytes, 2 above | 1 up to {half} bytes, 2 above | \
          | `ebs`, from 4 of them on | 1 for each {part} bytes begun | 1 up to {half} bytes, above that 1 for each {part} begun | \
          | `ebs`, from 8 of them and 172,856 operations a second on | 1 for each {part} bytes begun, above {} bytes 1 for \
-         each {fine} begun | 1 up to {half} bytes, above that 1 for each {fine} begun, or for each {part} beside more than 16 \
-         other write commands |",
+         each {fine} begun | 1 up to {half} bytes, above that 1 for each {fine} begun. 1 for each {part} begun where more than \
+         16 other write commands are open or the free write slots are too few, and 1 where the volume has stood full of \
+         writes |",
         grouped(3 * part),
         whole = grouped(whole),
         half = grouped(half),

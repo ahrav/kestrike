@@ -1127,20 +1127,24 @@ states a figure for the network traffic of a role.
 
 A record is a body with its metadata and a header. Its length and the volume give
 the commands that a hit reads it in and a fill writes it in, as they reach the
-device:
+device. A read goes up to the end of the device's block that holds the record's last
+byte, and a write up to the end of its unit of 4,096 bytes: the lengths of the table
+are those. Each row is of one record alone. Small records that are written side by side
+can leave in one command ([On a local NVMe device](#on-a-local-nvme-device)).
 
 | The volume | A hit reads a record in | A fill writes a record in |
 | --- | --- | --- |
-| `ebs` with a rate left out, or under 2 stated operations for each 262,144 stated bytes | 1 | 1 |
+| `ebs` with no rate stated, or under 2 stated operations for each 262,144 stated bytes | 1 | 1 |
 | `ebs`, from 2 of them on | 1 up to 131,072 bytes, 2 above | 1 up to 131,072 bytes, 2 above |
 | `ebs`, from 4 of them on | 1 for each 65,536 bytes begun | 1 up to 131,072 bytes, above that 1 for each 65,536 begun |
-| `ebs`, from 8 of them and 172,856 operations a second on | 1 for each 65,536 bytes begun, above 196,608 bytes 1 for each 32,768 begun | 1 up to 131,072 bytes, above that 1 for each 32,768 begun, or for each 65,536 beside more than 16 other write commands |
+| `ebs`, from 8 of them and 172,856 operations a second on | 1 for each 65,536 bytes begun, above 196,608 bytes 1 for each 32,768 begun | 1 up to 131,072 bytes, above that 1 for each 32,768 begun. 1 for each 65,536 begun where more than 16 other write commands are open or the free write slots are too few, and 1 where the volume has stood full of writes |
 | `nvme` | 1 up to 131,072 bytes, 2 above | 1 up to 131,072 bytes, 2 above |
 | `hdd`, on a queue pair of 256 entries or more | 1 under 61,440 bytes, up to 8 from there on | 1 up to 65,536 bytes, up to 4 above, or up to 8 with no other write open |
 
 On an `ebs` volume of 64,000 operations and 4,194,304,000 bytes a second a hit of
 253,888 bytes takes 4 read commands, and a fill of it 4 write commands and one for
-its journal block.
+its journal block. [Under a stated rate](#under-a-stated-rate) says when a fast
+volume's write leaves in each of its three forms.
 
 ## What a client reaches
 

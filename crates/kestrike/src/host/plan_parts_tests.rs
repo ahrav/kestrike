@@ -359,8 +359,9 @@ fn commands_of<const N: usize>(config: &Config, lengths: [usize; N]) -> [(usize,
 }
 
 /// An operator counts a volume's commands by the lengths of the sizing page. By hand: a record is its body behind 108
-/// bytes and 4 for each 8,192 bytes, so bodies of 65,392, 130,896 and 196,400 bytes fill records of 65,536, 131,072 and
-/// 196,608, and each next one goes past that length. A count of one read a hit holds at the first rate alone.
+/// bytes, 4 for each 8,192 bytes of the body begun and 4 more, so bodies of 65,392, 130,896 and 196,400 bytes fill records
+/// of 65,536, 131,072 and 196,608, and each next one goes past that length. A count of one read a hit holds at the first
+/// rate alone.
 #[test]
 fn a_body_of_each_length_takes_the_commands_that_the_sizing_page_counts_at_the_stated_rates() {
     let lengths = [
