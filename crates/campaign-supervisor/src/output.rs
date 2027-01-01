@@ -26,8 +26,35 @@ impl Told {
     }
 }
 
+/// The stream that takes a command's lines: the process's standard output, locked.
+#[cfg(not(test))]
+fn lines() -> impl Write {
+    io::stdout().lock()
+}
+
+/// The stream that takes the lines of a command that a case of the library's test build runs in
+/// its own process: the case's captured output. libtest writes its outcome lines to the process's
+/// standard output, where a command's line can fall between a case's name and its verdict and
+/// leave an outcome that the selection judge does not count.
+#[cfg(test)]
+fn lines() -> impl Write {
+    struct Captured;
+
+    impl Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            print!("{}", String::from_utf8_lossy(bytes));
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    Captured
+}
+
 fn emit(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) {
-    STDOUT.write(&mut io::stdout().lock(), |out| {
+    STDOUT.write(&mut lines(), |out| {
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         crate::sys::stdout_takes_writes()?;
         write(out)
@@ -56,6 +83,10 @@ pub fn block_output_signal_through_the_exit_flush() {
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     std::mem::forget(crate::sys::hold_output_signal());
 }
+
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+#[path = "output_tests.rs"]
+mod captured_tests;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod tests {
