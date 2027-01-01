@@ -60,16 +60,12 @@ fn draw_views(frame: &mut Frame, app: &App, t: &Theme, keymap: &Keymap) {
             _ => findings::findings(frame, list, detail, app, d, t),
         },
         (Body::Profiles(body), Some(d)) => profiles::profiles(frame, body, app, d, t),
-        (Body::Waiting(_), _) | (_, None) => {
-            frame.render_widget(
-                Paragraph::new(app.error.clone().unwrap_or_else(|| {
-                    format!("waiting for the first snapshot from {}", app.source)
-                }))
+        (Body::Waiting(_), _) | (_, None) => frame.render_widget(
+            Paragraph::new(app.error.clone().unwrap_or_else(|| waiting(app)))
                 .style(t.text)
                 .wrap(Wrap { trim: false }),
-                body_rect(areas.body),
-            )
-        }
+            body_rect(areas.body),
+        ),
     }
     frame.render_widget(
         Paragraph::new(footer::footer(app, keymap, areas.footer.width, t)).style(t.muted),
@@ -88,20 +84,35 @@ fn body_rect(body: Body) -> Rect {
     }
 }
 
+fn waiting(app: &App) -> String {
+    format!("waiting for the first snapshot from {}", app.source)
+}
+
+/// The compact view. Ahead of the first snapshot nothing was counted, so it
+/// opens with the fetch error, or with the wait, in the place of the counts.
 fn tiny(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
-    let (critical, warnings) = app.derived().map_or((0, 0), |d| (d.critical, d.warnings));
-    let worst = app.derived().and_then(|d| d.signals.first());
-    let style = worst.map_or(t.success, |signal| t.severity(signal.severity));
-    let mut lines = vec![
-        Line::from(format!(
-            "{} {critical} critical · {} {warnings} warning",
-            marker(Severity::Critical),
-            marker(Severity::Warning)
-        ))
-        .style(style),
-    ];
-    if let Some(signal) = worst {
-        lines.push(Line::from(clip(&signal.title, usize::from(area.width) * 2)).style(style));
+    let room = usize::from(area.width) * 2;
+    let mut lines = Vec::new();
+    if let Some(d) = app.derived() {
+        let worst = d.signals.first();
+        let style = worst.map_or(t.success, |signal| t.severity(signal.severity));
+        lines.push(
+            Line::from(format!(
+                "{} {} critical · {} {} warning",
+                marker(Severity::Critical),
+                d.critical,
+                marker(Severity::Warning),
+                d.warnings
+            ))
+            .style(style),
+        );
+        if let Some(signal) = worst {
+            lines.push(Line::from(clip(&signal.title, room)).style(style));
+        }
+    } else if let Some(cause) = header::cause(app) {
+        lines.push(Line::from(clip(cause, room)).style(t.error));
+    } else {
+        lines.push(Line::from(clip(&waiting(app), room)).style(t.text));
     }
     let quits = if app.searching() {
         "a search is open; ctrl-c quits"
@@ -116,10 +127,11 @@ fn tiny(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
         Line::from(format!("enlarge the terminal to {MIN_WIDTH}x{MIN_HEIGHT}")),
         Line::from(quits).style(t.muted),
     ]);
-    // The error follows the counts and hints, cut to twice the width in
-    // characters, so the lines above it keep their place on a small screen.
-    if let Some(error) = &app.error {
-        lines.push(Line::from(clip(error, usize::from(area.width) * 2)).style(t.error));
+    // Behind a snapshot the error follows the counts and hints, cut to twice
+    // the width in characters, so the lines above it keep their place on a
+    // small screen.
+    if let (Some(error), Some(_)) = (&app.error, app.derived()) {
+        lines.push(Line::from(clip(error, room)).style(t.error));
     }
     frame.render_widget(
         Paragraph::new(lines)

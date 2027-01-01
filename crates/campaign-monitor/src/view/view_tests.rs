@@ -157,6 +157,33 @@ fn a_terminal_below_the_minimum_size_shows_the_signal_counts_and_the_minimum() {
     assert!(screen(&app, 40, 12).contains("ctrl-c quits"));
 }
 
+/// Rejects a zero in the place of a count that nothing was observed for: a
+/// compact screen says that it waits, then why the fetch failed, and counts
+/// from the first snapshot on. Rejects as well an error whose long source
+/// command takes the room of its cause.
+#[test]
+fn compact_counts_wait_for_the_first_snapshot() {
+    let mut app = Monitor::new();
+    let first = |shown: &str| shown.lines().next().unwrap().trim_end().to_owned();
+    let waiting = first(&screen(&app, MIN_WIDTH - 1, MIN_HEIGHT));
+    app.source = format!("ssh -- {} campaign status", "h".repeat(200));
+    let error = format!("`{}` exited with exit status: 255: refused", app.source);
+    app.fail(&error, Duration::from_secs(1));
+    let failed = screen(&app, MIN_WIDTH, 3);
+    app.feed(parsed(json!({})), Duration::from_millis(3));
+    let counted = first(&screen(&app, MIN_WIDTH, 3));
+    assert_eq!(counted, "!! 0 critical · ! 0 warning");
+    assert_eq!(
+        [waiting, first(&failed)],
+        [
+            "waiting for the first snapshot from test",
+            "exited with exit status: 255: refused"
+        ],
+    );
+    assert!(failed.contains("enlarge the terminal"), "{failed}");
+    assert!(failed.contains("q quits"), "{failed}");
+}
+
 #[test]
 fn the_overview_at_the_minimum_size_lists_signal_rows() {
     let app = app(vec![job(0, "get", "violation")], findings());

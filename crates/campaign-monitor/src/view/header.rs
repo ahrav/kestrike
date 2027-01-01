@@ -34,7 +34,7 @@ pub(super) fn header(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
 
 /// The fetch error, with a leading quoted source command and space
 /// stripped.
-fn cause(app: &App) -> Option<&str> {
+pub(super) fn cause(app: &App) -> Option<&str> {
     let error = app.error.as_deref()?;
     let command = format!("`{}` ", app.source);
     Some(error.strip_prefix(&command).unwrap_or(error))
