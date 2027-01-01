@@ -2190,20 +2190,18 @@ pub(crate) fn unused(
     Ok((cycle, lock))
 }
 
-pub(crate) fn wiped(
+/// One run of the wipe over the state directory that `held` holds: its checks under the two locks, its removal
+/// and its line on `out`. `Err` holds the one line that the wipe tells on the error stream as it ends with 1;
+/// both locks are free by then.
+pub(crate) fn wipe_run(
     held: &std::fs::File,
     base: &Base,
     units: &mut dyn Units,
     boot: Option<&str>,
     out: &mut impl std::io::Write,
-) -> i32 {
-    let (cycle, mut lock) = match unused(held, base, units, boot) {
-        Ok(locks) => locks,
-        Err(why) => {
-            told(format_args!("wipe removed nothing: {why}"));
-            return 1;
-        }
-    };
+) -> Result<(), String> {
+    let (cycle, mut lock) =
+        unused(held, base, units, boot).map_err(|why| format!("wipe removed nothing: {why}"))?;
     // The taking of the owner lock swept these staging files ahead of the checks. They left the directory in
     // this wipe, so its count holds them beside the entries that `emptied` removes.
     let swept = (lock.0.take_kept().iter())
@@ -2216,23 +2214,28 @@ pub(crate) fn wiped(
             .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
     });
     drop((cycle, lock));
-    let removed = match removed {
-        Ok(removed) => removed,
-        Err(why) => {
-            told(format_args!(
-                "wipe stopped at an entry it could not remove: {why}"
-            ));
-            return 1;
-        }
-    };
+    let removed =
+        removed.map_err(|why| format!("wipe stopped at an entry it could not remove: {why}"))?;
     let line = serde_json::json!({"removed": removed, "kept": KEPT});
-    match super::super::cell::measure::tagged(out, "WIPED", &line.to_string()) {
+    super::super::cell::measure::tagged(out, "WIPED", &line.to_string()).map_err(|error| {
+        format!(
+            "standard output: {:?}; the state directory is wiped",
+            error.kind()
+        )
+    })
+}
+
+pub(crate) fn wiped(
+    held: &std::fs::File,
+    base: &Base,
+    units: &mut dyn Units,
+    boot: Option<&str>,
+    out: &mut impl std::io::Write,
+) -> i32 {
+    match wipe_run(held, base, units, boot, out) {
         Ok(()) => 0,
-        Err(error) => {
-            told(format_args!(
-                "standard output: {:?}; the state directory is wiped",
-                error.kind()
-            ));
+        Err(line) => {
+            told(format_args!("{line}"));
             1
         }
     }

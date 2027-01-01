@@ -3842,13 +3842,11 @@ fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
     entries
 }
 
-/// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, the
-/// wipe's exit and output, what the directory holds directly behind it, and the reason that a second run of the
-/// wipe's checks gives behind that listing, where they refuse.
+/// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, what
+/// the wipe's one run returned, its output, and what the directory holds directly behind it.
 struct Wipe {
     before: Vec<(String, Standing)>,
-    why: Option<String>,
-    exit: i32,
+    told: Result<(), String>,
     out: String,
     behind: Vec<(String, Standing)>,
 }
@@ -3862,12 +3860,12 @@ impl Wipe {
     }
 
     /// [`Self::beside`], with `staged` planted behind the creation of the two lock files and ahead of the
-    /// listing. The wipe runs ahead of the call that asks its checks for their reason, so its taking of the
-    /// owner lock is the first behind `staged`, and the listing behind it stands ahead of that call.
+    /// listing. The wipe's run is the one call behind `staged` that takes the two locks, so its taking of the
+    /// owner lock is the first behind them, and the line it returns is the one that the wipe tells.
     fn over(planted: &[(&str, Standing)], staged: &[(&str, Standing)]) -> Self {
         use super::super::cell::binding::OwnerLock;
         use super::super::cell::commands::lifecycle;
-        use super::commands::{unused, wiped};
+        use super::commands::wipe_run;
         let _live = crate::bind::fixture::Live::enter();
         let cycle = custody::Cycle::new();
         let (base, dir) = (cycle.base(), cycle.state.as_path());
@@ -3892,13 +3890,11 @@ impl Wipe {
         let mut idle = Shown(Ok(Vec::new()));
         let boot = Some(FIRST_BOOT);
         let mut out = Vec::new();
-        let exit = wiped(&held, &base, &mut idle, boot, &mut out);
+        let told = wipe_run(&held, &base, &mut idle, boot, &mut out);
         let behind = standing(dir);
-        let why = unused(&held, &base, &mut idle, boot).err();
         Self {
             before,
-            why,
-            exit,
+            told,
             out: String::from_utf8(out).unwrap(),
             behind,
         }
@@ -3909,26 +3905,30 @@ impl Wipe {
         (self.behind.iter().map(|(name, _)| name.as_str())).collect()
     }
 
-    /// The wipe ended at 1 by a reason that opens with `reason`, printed no line and left `left`.
+    /// The wipe told one line, on which `wiped` ends with 1: `wipe removed nothing: ` and a reason that opens
+    /// with `reason`. It printed no line and left `left`.
     fn kept(&self, reason: &str, left: &[(String, Standing)]) {
-        let why = self.why.as_deref().unwrap_or("no check refused");
-        assert_eq!(self.exit, 1, "{why}: the wipe left {:?}", self.left());
-        assert!(why.starts_with(reason), "{why}: {reason}");
-        assert_eq!(self.out, "", "{why}: no line");
-        assert_eq!(self.behind, left, "{why}: the entries left");
+        let Err(told) = &self.told else {
+            panic!("{reason}: the wipe passed and left {:?}", self.left());
+        };
+        let named = format!("wipe removed nothing: {reason}");
+        assert!(told.starts_with(&named), "{told}: {named}");
+        assert_eq!(self.out, "", "{told}: no line");
+        assert_eq!(self.behind, left, "{told}: the entries left");
     }
 
-    /// The wipe ended at 1 over a custody mark, by a reason that opens with `entry`, printed no line and left
-    /// every entry as it stood.
+    /// The wipe told its refusal over a custody mark, by a reason that opens with `entry`, printed no line and
+    /// left every entry as it stood.
     fn refused(&self, entry: &str) {
         self.kept(&format!("a custody mark stands: {entry}"), &self.before);
     }
 
-    /// The wipe ended at 0, left the two lock files alone and printed the count of every other entry.
+    /// The wipe told no line, on which `wiped` ends with 0, left the two lock files alone and printed the count
+    /// of every other entry.
     fn removed(&self) {
         use super::super::cell::commands::LIFECYCLE;
         use super::super::cell::exercise::OWNER_LOCK;
-        assert_eq!(self.exit, 0, "{:?}", self.why);
+        assert_eq!(self.told, Ok(()), "the wipe left {:?}", self.left());
         assert_eq!(self.left(), [OWNER_LOCK, LIFECYCLE]);
         let line = format!(
             "\nWIPED {{\"kept\":[\"{LIFECYCLE}\",\"{OWNER_LOCK}\",\"cell-node.lock\"],\"removed\":{}}}\n",
@@ -4018,7 +4018,7 @@ fn a_wipe_removes_nothing_beside_an_entry_at_an_aside_name_that_is_unread_or_hol
 /// The wipe judges a custody mark by an owner's admission, so it refuses where that judgment cannot be made:
 /// beside a mark of an earlier boot whose mount does not read, at the mark's own name and at an aside name,
 /// and in a directory that does not list for the aside names. The units' hook scripts each failure under the
-/// wipe's two locks, for each of the two runs of the checks, and the judgment spends it.
+/// wipe's two locks, and the judgment of the wipe's one run spends it.
 #[test]
 fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_earlier_boot() {
     use super::super::cell::measure::UNSTOPPED;
