@@ -380,10 +380,11 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     }
 }
 
-/// A client whose buffers pass what it can number is refused ahead of any arena. Each slot has 32 source buffers and as
-/// many receive boxes as the window has fragments. 2,048 slots take the last of 65,536 source buffers and are configured,
-/// and one more is refused. So are three slots whose windows pass 32 bits, and three whose windows leave no batch under
-/// them.
+/// A client whose buffers pass what it can number, or whose window the product's client takes no session with, is refused
+/// ahead of any arena. Each slot has 32 source buffers and as many receive boxes as the window has fragments.
+/// 2,048 slots take the last of 65,536 source buffers and are configured,
+/// and one more is refused. Three slots are configured at the longest window of the wire, 4,096 fragments, and refused at one
+/// more, at one whose boxes pass 32 bits, at one whose boxes leave no batch under them, and at a window of none.
 #[test]
 fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas() {
     let endpoint = planned(&mixed(4)).host.owner;
@@ -391,9 +392,15 @@ fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas(
         let caps = Caps { slots, window };
         config(&OwnerConfig { caps, ..endpoint }, slots - 2).err()
     };
-    let window = endpoint.caps.window;
-    assert_eq!(refused(2_048, window), None);
-    for (slots, window) in [(2_049, window), (3, u32::MAX / 2), (3, u32::MAX / 3)] {
+    let own = endpoint.caps.window;
+    for (slots, window) in [(2_048, own), (3, 4_096)] {
+        assert_eq!(refused(slots, window), None);
+    }
+    let windows = [4_097, u32::MAX / 2, u32::MAX / 3, 0];
+    for (slots, window) in [(2_049, own)]
+        .into_iter()
+        .chain(windows.map(|window| (3, window)))
+    {
         let why = format!("client: the buffers of {slots} slots of {window} fragments");
         assert_eq!(refused(slots, window), Some(Cut::new(why)));
     }

@@ -47,9 +47,9 @@ use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{PRINCIPALS, configured_client, packet_arena};
 use crate::net::{
-    Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Outcome as Fetched,
-    OwnerConfig, PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState,
-    ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
+    Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, MAX_WINDOW,
+    Outcome as Fetched, OwnerConfig, PacketPool, PrepareRefused, PutRefused, Releases, RequestId,
+    SessionState, ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::{TestPlatform, arena};
 use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
@@ -91,18 +91,16 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// # Errors
 ///
 /// The cut comes ahead of any arena. It names a wait of the owner with more resends of a fill than the product's client
-/// counts, whose fills would else end ahead of their deadline, or slots with more receive boxes or source buffers than the
-/// client numbers.
+/// counts, whose fills would else end ahead of their deadline, or a client of no slot or no window, of more slots than it
+/// numbers source buffers for, of a longer window than the wire has, or of more receive boxes than it numbers.
 pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, Cut> {
     let (retry_us, window, wait_us) = (3_000, owner.caps.window, owner.serve.max_wait_us);
     let slots = owner.caps.slots.min(places.saturating_add(2));
     let attempts = u32::try_from(wait_us.saturating_sub(1) / retry_us)
         .map_err(|_| Cut::new(format!("client: {wait_us} us of resends of a fill")))?;
-    let sources = slots
-        .checked_mul(FRAGMENTS)
-        .is_some_and(|count| count <= SOURCES);
-    let boxes = slots.checked_mul(window);
-    let boxes = boxes.filter(|boxes| sources && boxes.checked_add(owner.batch).is_some());
+    let fits = (1..=SOURCES / FRAGMENTS).contains(&slots) && (1..=MAX_WINDOW).contains(&window);
+    let boxes = fits.then(|| slots * window);
+    let boxes = boxes.filter(|boxes| boxes.checked_add(owner.batch).is_some());
     let boxes = boxes.ok_or_else(|| {
         Cut::new(format!(
             "client: the buffers of {slots} slots of {window} fragments"
