@@ -1,13 +1,15 @@
 //! After a whole short read of a GET ends, the volume may issue one large following read on the idle device to reduce latency for the next read.
 //!
 //! A read is *whole* where one command carries its record, and *short* where that command is shorter than three quarters of a following read.
-//! A following read starts at the short read's first unit unless it would extend past the payload area; then it starts at the last unit from which it fits.
+//! A following read starts at the short read's first unit unless it would extend past the payload area; then it starts at the last unit from which it fits. The volume asks the table for it as one read under the name `FOLLOWING`, and the driver sends that as one command where its queue grant fits the parts of the whole table.
 //!
 //! - FOLLOW-SPARES: After the tick applies a whole short read's terminal, the work step may submit one following read. Submission requires a command table that holds following reads alone, an empty waiting set, zero joined write runs or staged metadata commands awaiting submission, available tick submit quota, an open volume, a live device, serving authority that admits a read, and at least two free read-response buffers and two free read-share slots. The work step discards the opportunity if any check fails. At most [`MOST`] following reads can be outstanding; each occupies a read-share slot from accepted submission through terminal application.
 //! - FOLLOW-SILENT: A following read's token maps to `Owner::Following`. Every terminal releases the read-share slot, returns the buffer to the pool, and increments `following_ended`. GET reads own the read records, checksums, [`ReadEvent`](super::ReadEvent)s, and read counters. The table retains the following-read command until its terminal across `close`, loss, and proven stop. A driver unwind during submit loses the volume under the tick's arm and readiness guard. A `Failed` terminal also increments `following_failed` and ends following-read submission for the tenure. The remaining following reads still count toward FOLLOW-CLOSE.
 //! - FOLLOW-CLOSE: A `close` returns `Draining` and leaves the driver running while four conditions hold: following reads are the only commands outstanding, the volume is live, `stopping` is unset, and the platform's monotonic clock reads less than [`CLOSE_WAIT_NS`] past its sample at the volume's first `close` that waited (ONE-DEADLINE of `attach`). A `close` whose sample is `None` goes on to the table's quiesce. On a volume armed to take its terminals (CLOSE-TAKES-TERMINALS of `attach`), the wait for those terminals counts from the same sample, a close for the terminals waits here only while it waits for them, and each close of a tenure whose withdrawal named a successor goes on to the quiesce. From the first `close` that reaches the table's quiesce, every later `close` goes on to it.
 
-use super::super::device::{AttachFacts, Disk, IO_UNIT, PoolKind, Rejected, Terminal, hdd_on_ebs};
+use super::super::device::{
+    AttachFacts, Disk, FOLLOWING, IO_UNIT, PoolKind, Rejected, Terminal, hdd_on_ebs,
+};
 use super::super::os::Platform;
 use super::attach::{Owner, Volume, map_token};
 use super::tick::{WithdrawOnUnwind, lost};
@@ -136,7 +138,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return 0;
         };
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        self.table.write_lane(Some(FOLLOWING));
         let result = self.table.submit_read(buffer, range);
+        self.table.write_lane(None);
         withdrawal.returned();
         match result {
             Ok(token) => {
