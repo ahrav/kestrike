@@ -1612,9 +1612,9 @@ shows another host's instance, or reads whole and omits the standby's own. A lis
 1 s leaves the marks to decide. The standby lists again at each of its role reads. The end and the mark each read the
 active volume's attachment listing and refuse an instance that no attach or ended entry of the volume record binds: `Reconciler::end_deposed` refuses the end with no write,
 `Reconciler::mark_deposed` refuses the mark (`failover/reconcile.rs`), and the loop's step alarms `Foreign`. Behind a
-refused end the entry of its witness host stays live, and that host can be another than the owner: an owner that is alive keeps its tenure and its own poll judges the
+refused end the entry of its witness host stays live, and that host can be another than the owner, so read the owner's latest entry of the volume record before you route. Where that entry is live, an owner that is alive keeps its tenure and its own poll judges the
 same listing: it withdraws and asks for a retirement, which pages `enumeration-foreign` and `retirement-requested`,
-and steps 1 to 7 serve it. A refused mark shows the ended entry of its own host alone, and that host can be another displaced host than the owner: read the owner's latest entry of the volume record before you route. Where the owner is lost or
+and steps 1 to 7 serve it. A refused mark shows the ended entry of its own host alone, and that host can be another displaced host than the owner: the same read of the owner's entry goes first. Where the owner is lost or
 paused, and so polls no listing, or its entry is ended already, the shard stays at the stopped fence, with no flip committed,
 until the stray instance leaves the listing. Each displaced host has one bound for each of its two waits,
 `FENCE_PERIODS` detach settle times: for its end, from the first survey that held the standby's nomination over its
