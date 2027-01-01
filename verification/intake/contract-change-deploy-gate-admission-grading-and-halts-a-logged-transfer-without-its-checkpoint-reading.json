@@ -1,7 +1,7 @@
 {
   "id": "contract-change-deploy-gate-admission-grading-and-halts-a-logged-transfer-without-its-checkpoint-reading",
   "kind": "contract-change",
-  "changed": "The invariant of deploy-gate-admission-grading-and-halts gains one clause at its end: a rebuild refuses Malformed, by the action's identity and with the gate left unrebuilt, a logged transfer whose checkpoint reading is clear and a logged row that holds no admission report. The first is a new refusal: a rebuild could take such a transfer, also as the copy of a held or a handed transfer whose reading is set, and refused Conflict a first retry whose row stayed clear under a parent whose reading is set. The second stood in the code and in no clause. Both ask a logged row alone, and a restart's logged row whose reading is clear goes through the same checks as before. No other clause changes.",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts gains one clause at its end: a rebuild refuses Malformed, by the action's identity and with the gate left unrebuilt, a logged transfer whose checkpoint reading is clear and a logged row that holds no admission report. The first is a new refusal: a rebuild could take such a transfer, also as the copy of a held or a handed transfer whose reading is set, and refused Conflict a first retry whose row stayed clear under a parent whose reading is set. The second stood in the code and in no clause. Both ask a logged row alone, and a restart's logged row whose reading is clear goes through the same checks as before. This row changes no other clause.",
   "property_action": {
     "action": "added",
     "place": "obligation",
