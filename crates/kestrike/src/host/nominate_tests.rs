@@ -35,7 +35,9 @@ use crate::host::standby_tests::stood_with_no_handle_within;
 use crate::host::{Exit, Rerun, role};
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
+use crate::storage::store::{
+    Client, Item, Key, Outcome, Store, StoreError, Unavailable, Version, Write,
+};
 use crate::storage::store_tests::{client, shard};
 
 /// The zone whose census a lab cell's nomination writes, written out: zone 1. The cases read and write
@@ -1398,6 +1400,135 @@ fn a_record_that_leaves_the_pair_in_the_wait_for_the_pair_ends_the_wait_by_name(
             "{row}"
         );
     }
+}
+
+/// Puts the pair on `other` under the `(g, owner, E)` the shard's record holds: the volume's record as it
+/// stands goes under `other`'s key with `other`'s ID, and the shard's record comes to name `other` its
+/// active volume. Returns the version `other`'s record is made at.
+fn moved_to(store: &Shared, other: crate::failover::records::VolumeId) -> Version {
+    use crate::failover::records::Record;
+    use crate::failover::takeover::tests::rewrite;
+    let copy = VolumeRecord {
+        volume: other,
+        ..volume_now(store)
+    };
+    let mut raw = store.clone();
+    let made = Store::write(&mut raw, &Key::Volume(other), &Write::Create(copy.encode()));
+    let Outcome::Committed(version) = made else {
+        panic!("the other volume's record: {made:?}");
+    };
+    rewrite(store, |record| ShardRecord {
+        active: other,
+        ..record
+    });
+    version
+}
+
+/// PAIR-HELD at the fence's two depositions. Each deposition takes the active volume of its own read of
+/// the shard's record, and between the nomination's last read of the target and the fence lie the wait
+/// for the witness's expiry and two settle times. In the first row the shard's record comes to name
+/// another active volume under the same `(g, owner, E)` as the witness is written, ahead of the first
+/// deposition; in the second at the 450th wait behind the end of the owner's entry, ahead of the second.
+/// The other volume's record is the pair's own as it stands at that point, so the reconciler's
+/// deposition passes over it. The nomination ends by name at that deposition, with nothing written by
+/// its step: the other volume's record reads at the version it was made at, the nomination's own volume
+/// holds no end in the first row and an end with no mark in the second, and no service is looked for. A
+/// nomination that wrote where its deposition pointed writes the end of the owner's entry onto the other
+/// volume's record in the first row and the mark in the second, each over listings stated for the
+/// nomination's volume.
+#[test]
+fn a_deposition_over_another_active_volume_ends_the_fence_with_nothing_written_on_that_volume() {
+    use crate::failover::records::VolumeId;
+    let other = VolumeId::new("vol-0fedcba9876543210").expect("a volume ID");
+    let rows = [
+        ("ahead of the end", None, false),
+        ("ahead of the mark", Some(1 + 4 + 450), true),
+    ];
+    let mut wrong = Vec::new();
+    for (row, wait, ends) in rows {
+        let store = served();
+        let (waits, made) = (Cell::new(0_usize), Cell::new(None));
+        let leave = |point: &'static str| {
+            waits.set(waits.get() + usize::from(point == "wait"));
+            let due = match wait {
+                None => point == "witness",
+                Some(wait) => point == "wait" && waits.get() == wait,
+            };
+            if due {
+                made.set(Some(moved_to(&store, other)));
+            }
+        };
+        let (ended, beheld) = nominated(&store, store.clone(), None, leave);
+        let stands = store.0.borrow().current(&Key::Volume(other)).cloned();
+        let stands = stands.map(|item| item.version);
+        let own = volume_now(&store);
+        let own = (own.ended(owner_host()), own.deposed(owner_host()));
+        let held = matches!(&ended, Err(Unnominated::Volume(active)) if *active == other)
+            && made.get().is_some()
+            && stands == made.get()
+            && own == (ends, None)
+            && beheld.witnesses == [witness(ATTEMPTS)]
+            && beheld.looks == 0;
+        if !held {
+            let versions = (made.get(), stands);
+            wrong.push((row, format!("{ended:?}"), versions, own, beheld.looks));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, end, the other volume's record (made at, stands at), the own volume's (end, mark), \
+         looks): {wrong:#?}"
+    );
+}
+
+/// PAIR-HELD for the entry the mark names. At the 450th wait behind the end of the owner's entry, the
+/// volume's record comes to hold a newer entry of the owner's host, ended under the owner's instance
+/// and holding its pair, as another writer's end of a second attach leaves one. The fence's second
+/// deposition reads that entry as the owner's ended one. The nomination ended the entry of sequence 0
+/// and is given a mark's witness for another: it ends by name, with a line that says the ended entry is
+/// no longer the one it ended, so a reader does not take the end for a store that failed. Its requests
+/// to the store stop at the write-back behind the end, the ninth of a whole nomination's ten writes:
+/// they hold no mark's write, the volume's record holds no mark, and no service is looked for. A
+/// nomination that marked whatever ended entry its second deposition showed writes the mark for an
+/// entry it never ended, whose end no listing of its own stood under.
+#[test]
+fn the_mark_is_refused_over_another_ended_entry_of_the_owner_than_the_one_the_fence_ended() {
+    use crate::failover::records::{ERA, EventKind};
+    use crate::failover::takeover::tests::rewrite_volume;
+    let store = served();
+    let traced = Recorder::new(&store);
+    let waits = Cell::new(0_usize);
+    let again = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 450 {
+            rewrite_volume(&store, |record| {
+                let newer = record.push(EventKind::Ended, owner_host(), ERA);
+                let newer = newer.expect("a second entry of the owner");
+                let entry = record.events.last_mut().expect("that entry");
+                entry.instance = Some(instance_of(owner_host()));
+                let mut pairs = record.pairs.iter_mut();
+                let pair = pairs.find(|pair| pair.host == owner_host());
+                pair.expect("the owner's pair").attach = newer;
+            });
+        }
+    };
+    let (ended, beheld) = nominated(&store, traced.clone(), Some(&traced), again);
+    let held = volume_now(&store);
+    let marked = held.deposed(owner_host());
+    let line = ended.as_ref().err().map(ToString::to_string);
+    let superseded = "the fence of the former owner: Conflict: the owner's ended entry is no longer the \
+                      one this nomination ended, and no mark is written";
+    assert_eq!(
+        line.as_deref(),
+        Some(superseded),
+        "{ended:?}, with the mark {marked:?}"
+    );
+    let newest = held.latest(owner_host()).map(|(seq, _)| seq);
+    assert_ne!(newest, Some(0), "the owner's newer entry stands");
+    assert_eq!(writes(&traced), ordered()[..9], "no mark's write");
+    assert_eq!(marked, None, "a mark for that entry");
+    assert_eq!(beheld.witnesses, [witness(ATTEMPTS)]);
+    assert_eq!(beheld.looks, 0);
 }
 
 /// ONE-TIME-NAMESPACE for a nomination, whose witness holds an expiry on its own boot clock that the

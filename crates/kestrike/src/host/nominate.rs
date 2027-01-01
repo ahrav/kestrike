@@ -74,9 +74,16 @@
 //! - PAIR-HELD: the pair and the volume are those of the first read. Each later read of the target
 //!   takes the whole record and ends the nomination by name where its owner is neither that read's
 //!   owner nor the standby's host, or where its active volume is another: the fence is written for
-//!   the owner whose instance the pair holds and for no other. The wait for the pair makes that read
-//!   at each look, ahead of its pause, so a record that leaves the pair ahead of the standby's
-//!   enrollment ends the wait by name. The entries of a third host are read
+//!   the owner whose instance the pair holds and for no other. Each of the fence's two depositions
+//!   takes the active volume of its own read of the shard's record, behind the wait for the witness's
+//!   expiry and behind the two settle times: [`fenced`] holds that volume to the nomination's ahead of
+//!   the end and ahead of the mark, and ends the nomination by name where it is another, with nothing
+//!   written by that step. The mark is written for the entry of the owner that the end ended, by its
+//!   sequence and its instance: over any other the nomination ends by name with no mark and no
+//!   second attempt, as the reconciler refuses a mark for an ended entry that is no longer the host's
+//!   latest. The wait for the pair makes
+//!   that read of the target at each look, ahead of its pause, so a record that leaves the pair ahead
+//!   of the standby's enrollment ends the wait by name. The entries of a third host are read
 //!   at the first read alone: the attach record is conditioned on no version of the volume's record
 //!   that a later read could pass.
 //! - NOTHING-OF-THE-OWNER: a nomination takes no status, record or report of the shard's owner and no
@@ -194,6 +201,9 @@ pub(crate) enum Unnominated {
     Designation(ReconcileError),
     /// A refusal of the fence's end or of its mark.
     Fence(ReconcileError),
+    /// Ahead of the mark, the owner's ended entry is another than the one this nomination's end ended
+    /// (PAIR-HELD). The end is the fence's `Conflict`, under a line of its own, and starts no retry.
+    Superseded,
     /// The caller stated no listing of the volume.
     Listing,
     /// The standby host's clock gave no reading, so a witness has no expiry.
@@ -234,6 +244,10 @@ impl std::fmt::Display for Unnominated {
                 third.get()
             ),
             Self::Fence(refused) => write!(f, "the fence of the former owner: {refused:?}"),
+            Self::Superseded => f.write_str(
+                "the fence of the former owner: Conflict: the owner's ended entry is no longer the one \
+                 this nomination ended, and no mark is written",
+            ),
             Self::Incarnation => f.write_str(
                 "this host's attach entry enrolls under another incarnation than its assignment signs",
             ),
@@ -317,8 +331,12 @@ type Stated<'f> = (
 ///
 /// # Errors
 ///
-/// [`Unnominated::Fence`] with the refusal of a deposition, of the end or of the mark, and the errors of the
-/// volume's read, of the listing, of the clock and of the wait.
+/// [`Unnominated::Fence`] with the refusal of a deposition, of the end or of the mark;
+/// [`Unnominated::Superseded`] where the owner's ended entry ahead of the mark is another than the one
+/// the end ended;
+/// [`Unnominated::Volume`] where a deposition names another active volume than `volume`, ahead of its
+/// step's write (PAIR-HELD); and the errors of the volume's read, of the listing, of the clock and of the
+/// wait.
 fn fenced<S: Store, L: WatermarkLog>(
     gate: &StandbyGate,
     reconciler: &mut Reconciler<S, L>,
@@ -335,17 +353,27 @@ fn fenced<S: Store, L: WatermarkLog>(
     let lookup = peers[0].instance;
     let mut now = || now_us().ok_or(Unnominated::Clock);
     let mut stated = || listed().map_err(|Unlisted| Unnominated::Listing);
+    // PAIR-HELD: a deposition takes the active volume of its own read of the shard's record, and the
+    // write behind it goes to that volume.
+    let deposed = |reconciler: &mut Reconciler<S, L>| {
+        let deposed = reconciler.deposition(gate, shard, target, host, former, peers, &[]);
+        let deposed = deposed.map_err(Unnominated::Fence)?;
+        match deposed.volume() == volume {
+            true => Ok(deposed),
+            false => Err(Unnominated::Volume(deposed.volume())),
+        }
+    };
     // The listing of the end names both instances of the pair: each holds its attachment.
     let mut shown = stated()?;
     if !shown.iter().any(|row| row == lookup.as_str()) {
         shown.push(lookup.as_str().to_owned());
     }
-    let ended = reconciler
-        .deposition(gate, shard, target, host, former, peers, &[])
-        .and_then(|deposed| {
-            reconciler.end_deposed(gate, &deposed, Some(lookup), peers, &shown, (&[], &[]))
-        });
-    ended.map_err(Unnominated::Fence)?;
+    let ending = deposed(reconciler)?;
+    // The entry this end ends, with the instance the end binds to an entry that binds none.
+    let latest = ending.latest();
+    let ended = latest.map(|entry| (entry.seq, entry.instance.unwrap_or(lookup)));
+    let end = reconciler.end_deposed(gate, &ending, Some(lookup), peers, &shown, (&[], &[]));
+    end.map_err(Unnominated::Fence)?;
     let requested = now()?;
     // The earlier listing is dated by a reading behind its return and the later one by a reading ahead
     // of its request, as the reconciler's `Listing` asks: the two are stated a settle time apart.
@@ -367,11 +395,14 @@ fn fenced<S: Store, L: WatermarkLog>(
         requested,
         settle: DETACH_SETTLE_US,
     };
-    let marked = reconciler
-        .deposition(gate, shard, target, host, former, peers, &[])
-        .and_then(|deposed| {
-            reconciler.mark_deposed(gate, &deposed, peers, &listings, &[], timing, &mut *listed)
-        });
+    let marking = deposed(reconciler)?;
+    // The mark is written for the entry this call ended and for no other entry of the owner.
+    let bound = marking.ended();
+    if bound.map(|bound| (bound.seq(), bound.instance())) != ended {
+        return Err(Unnominated::Superseded);
+    }
+    let marked =
+        reconciler.mark_deposed(gate, &marking, peers, &listings, &[], timing, &mut *listed);
     marked.map_err(Unnominated::Fence)
 }
 
