@@ -401,11 +401,12 @@ fn native(step: &'static str, rc: c_int) -> Result<(), PortError> {
 /// back on, where an allocation that fails would end the process ahead of the stop that follows a
 /// failed restart.
 pub(crate) fn llq(log: &str) -> Option<Llq> {
-    if log.contains("performing fallback") {
-        return None;
-    }
     let (mut placements, mut entries, mut entry) = (0usize, 0usize, None);
     for line in log.lines() {
+        // A descriptor fallback changes the prefix, whatever the report then states.
+        if line.contains("performing fallback") {
+            return None;
+        }
         if let Some((_, policy)) = line.split_once("Placement policy: ") {
             if policy.trim() != "Low latency" {
                 return None;
@@ -451,9 +452,9 @@ impl PortReading {
     /// What `read`, the answer of [`port_at`], shows.
     ///
     /// LEFT OR UNREAD: the lookup by name refuses exactly where no port of the environment bears the name, and the info's and the MAC's reads answer `ENODEV` exactly where the id the lookup gave names no port any more. Behind an earlier reading of a port, each is the port having left the environment, so each reads [`Absent`](Self::Absent). An address that is no C string reads [`Absent`](Self::Absent) as well, since no port can bear it. Every other error of the info's or the MAC's read leaves a port standing there whose driver or MAC was not read, and reads [`Failed`](Self::Failed).
-    pub(super) fn of(read: &Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError>) -> Self {
+    pub(super) fn of(read: &Result<Standing, PortError>) -> Self {
         match read {
-            Ok((_, info, mac)) => Self::Port(driver(info), *mac),
+            Ok((_, _, driver, mac)) => Self::Port(driver, *mac),
             Err(PortError::Identity) => Self::Absent,
             Err(PortError::Native(_, code)) if *code == -libc::ENODEV => Self::Absent,
             Err(_) => Self::Failed,
@@ -773,8 +774,8 @@ impl<'e> EnaPort<'e> {
         let address = PortClaim::take(bdf).ok_or(PortError::State)?;
         let at = port_at(bdf);
         *read = PortReading::of(&at);
-        let (id, info, mac) = at?;
-        qualify(&info, driver(&info), mac, config.mac)?;
+        let (id, info, driver, mac) = at?;
+        qualify(&info, driver, mac, config.mac)?;
         let llq = llq(probe).ok_or(PortError::Llq)?;
         let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
@@ -950,7 +951,7 @@ impl<'e> EnaPort<'e> {
     fn run(&mut self) -> Result<(), PortError> {
         let id = self.id;
         let receive = self.receive.ok_or(PortError::State)?;
-        let info = info(id)?;
+        let (info, _) = info(id)?;
         let mut tx = info.default_txconf;
         tx.offloads = TX_OFFLOADS;
         let mut rx = info.default_rxconf;
@@ -1146,7 +1147,7 @@ impl<'e> EnaPort<'e> {
 /// # Errors
 ///
 /// `Identity` where `bdf` is no C string, is longer than a port's name or the environment names no port by it, and the native error of the info's or the MAC's read.
-fn port_at(bdf: &str) -> Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError> {
+fn port_at(bdf: &str) -> Result<Standing, PortError> {
     // The name's C string stands in this frame and asks the allocator for nothing: a start reads its port behind its bus probe, ahead of the asking it owes its function.
     let mut name = [0u8; NAME_BYTES];
     let fits = bdf.len() < name.len() && !bdf.as_bytes().contains(&0);
@@ -1159,12 +1160,15 @@ fn port_at(bdf: &str) -> Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError
     if unsafe { sys::rte_eth_dev_get_port_by_name(name.as_ptr().cast(), &mut id) } != 0 {
         return Err(PortError::Identity);
     }
-    let info = info(id)?;
+    let (info, driver) = info(id)?;
     let mut mac = sys::rte_ether_addr::default();
     // SAFETY: `id` names a port and `mac` is writable.
     native("mac", unsafe { sys::rte_eth_macaddr_get(id, &mut mac) })?;
-    Ok((id, info, mac.addr_bytes))
+    Ok((id, info, driver, mac.addr_bytes))
 }
+
+/// A port that stands in this process's environment, as [`port_at`] read it: its id, its info, the name of the driver that serves it and its MAC. The name is a reference for the process's life, and the one place that makes it from a raw record is [`info`], where the native call that filled the record has returned.
+pub(super) type Standing = (u16, sys::rte_eth_dev_info, &'static CStr, [u8; 6]);
 
 pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
     match port_at(bdf) {
@@ -1226,18 +1230,25 @@ impl fmt::Display for Unowned<'_> {
     }
 }
 
-/// The name of the driver that serves the port `info` was read from.
-fn driver(info: &sys::rte_eth_dev_info) -> &'static CStr {
-    // SAFETY: a successful info call points the driver name at the name in the record of the driver that serves the port, the string its registration wrote there from a literal. The product links each of its drivers as a static archive, the ENA's among them (the `static:+whole-archive` rows of `crates/spdk-sys/build.rs`), so the record and its literal stand in the process's own image for the process's life.
+/// The name of the driver that serves the port `info` was read from, as a reference for the process's life.
+///
+/// # Safety
+///
+/// `info` is the record a successful info call of a port of this process's environment filled, unchanged since: that call points the record's driver name at the name in the record of the driver that serves the port, the string the driver's registration wrote there from a literal. The product links each of its drivers as a static archive, the ENA's among them (the `static:+whole-archive` rows of `crates/spdk-sys/build.rs`), so that record and its literal stand in the process's own image for the process's life. A record that no such call filled, its empty form among them, holds no such name: the read of a null or a dangling name is undefined, and a name that lives shorter than the process would be read behind its end.
+pub(super) unsafe fn named(info: &sys::rte_eth_dev_info) -> &'static CStr {
+    // SAFETY: the caller gives a record whose driver name points at a NUL-terminated string that stands for the process's life.
     unsafe { CStr::from_ptr(info.driver_name) }
 }
 
-fn info(id: u16) -> Result<sys::rte_eth_dev_info, PortError> {
+/// The info of the port `id` with the name of the driver that serves it. THE NAME IS TAKEN AT THE CALL'S RETURN: this is the one place that turns a raw record's name into a reference for the process's life, directly behind the native call that filled the record and returned 0, so no caller can give [`named`] a record of its own making.
+fn info(id: u16) -> Result<(sys::rte_eth_dev_info, &'static CStr), PortError> {
     // SAFETY: the info structure is plain data the call fills; all zeroes is a valid start.
     let mut info: sys::rte_eth_dev_info = unsafe { std::mem::zeroed() };
     // SAFETY: `id` names a port and `info` is writable.
     native("info", unsafe { sys::rte_eth_dev_info_get(id, &mut info) })?;
-    Ok(info)
+    // SAFETY: the info call returned 0 for a port of this process's environment and filled `info`, which nothing has changed since.
+    let driver = unsafe { named(&info) };
+    Ok((info, driver))
 }
 
 // SAFETY: receive heads come from the receive pool the queue was set up

@@ -427,15 +427,23 @@ struct Listed {
 }
 
 impl Script {
-    /// Gives the lists that record a release and its askings their room: the script's log, the scripted card's and the platform log of a hosted start's arena. The environment's stage calls it ahead of its initialization, so a case whose allocator refuses from that initialization on meets no growth of the scripted stages' own.
+    /// Gives the lists that record a release and its askings their room: the script's log, the scripted card's, each listed card's and the platform log of a start's arena where the script was given it. The environment's stage calls it ahead of its initialization, so a case whose allocator refuses from that initialization on meets no growth of the scripted stages' own.
     fn room(&self) {
         // The release stages and the askings of one start.
         let steps = DOWN.len() + 2;
         self.log.borrow_mut().reserve(steps);
         self.card.reserve(steps);
+        for listed in self.listed.borrow().iter() {
+            listed.card.reserve(steps);
+        }
         if let Some(memory) = self.counted.memory.get() {
             memory.reserve(steps);
         }
+    }
+
+    /// Names `memory`, the log of the platform a start's arena stands on, as a list [`room`](Self::room) gives its room; the first log named stays.
+    pub(super) fn give_room(&self, memory: Log) {
+        let _ = self.counted.memory.set(memory);
     }
 
     fn log(&self, step: Step) {

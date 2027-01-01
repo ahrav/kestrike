@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::super::ena_reset::tests::Act;
@@ -135,6 +137,8 @@ where
 {
     let platform = TestPlatform::heap(4096);
     process.memory = Some(platform.log());
+    // The script gives the platform's log its room with its own lists', ahead of the environment's initialization.
+    process.script.give_room(platform.log());
     process.script.asked.borrow_mut().clear();
     let laid = given
         .lays
@@ -518,19 +522,31 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
         };
         process.script.fail.set(Some(Stage::Environment));
         process.script.plant.set(plant);
+        // This thread's count of allocation calls where the environment's stage returned.
+        let returned = Rc::new(Cell::new(None));
+        let at_exit = Rc::clone(&returned);
+        let counted = Box::new(move || at_exit.set(Some(crate::instrument::allocations())));
+        process.script.at_exit.replace(Some(counted));
         let mut controller = Controller::of(&process);
         let ended = started(&mut process, &given, &mut controller, unreached::<()>);
+        let ended_at = crate::instrument::allocations();
         assert_eq!(ended.stopped, stopped, "{plant:?}");
         let mark = if stopped { None } else { laid() };
         assert_eq!(state.mark(), mark, "{plant:?}");
         assert_eq!(process.latched(), !stopped, "{plant:?}");
-        // The release recorded its one stage in a list made with the room of a whole release, ahead of the environment's stage, so its push behind the probe asked the allocator for nothing.
         let Ok(report) = ended.release else {
             panic!("{plant:?}: the release ran to its end");
         };
         assert_eq!(report.stages, [ReleaseStage::ArenaRelease], "{plant:?}");
-        let room = report.stages.capacity();
-        assert!(room >= DOWN.len(), "{plant:?}: the list's room is {room}");
+        // Behind a probe the release asks the allocator for nothing: its one stage goes into a list made with the room of a whole release ahead of the environment's stage. The count stands from that stage's return to the bring-up's, and a stage that refused its configuration, which probed nothing, is held to no count.
+        let returned = returned.get().expect("the environment's stage returned");
+        if !stopped {
+            assert_eq!(
+                ended_at - returned,
+                0,
+                "{plant:?}: the allocation calls from the environment stage's return to the bring-up's"
+            );
+        }
     }
 }
 

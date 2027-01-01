@@ -16,8 +16,8 @@ use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
     RESET_CAUSES, Unclosed, Unowned, Written, all_found, counted, each_found, errno_of,
-    holds_frame, llq, on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain,
-    unkept, unmarked, unreset,
+    holds_frame, llq, named, on_reset, qualify, received, reset_due, resolved, rx_ring_for,
+    uncertain, unkept, unmarked, unreset,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role, entries};
@@ -671,6 +671,45 @@ fn llq_placement_is_read_from_probe_reports_that_agree() {
     assert_eq!(llq(&fallback), None, "a fallback changes the prefix");
 }
 
+/// The reading of the placements reads a probe report that matches its port's placement with the allocator refusing, and asks it for nothing. A port's re-initialization reads its log here with the function's bus mastering back on, and a restart goes on only where the reading gives the placement the port was attached with, so a reading that answered a refused allocation as a report with no placement would end a restart that matches. Each row is a report of one function, written out by hand, with the placement it states: an entry of 128 bytes and the 96 it leaves behind two descriptors of 16 bytes, and an entry of 256 bytes and its 224. For each, the thread's next request of the allocator is set to be refused, the reading gives the stated placement, and the thread made no allocation call and met no refusal.
+///
+/// The case rejects a reading that collects the report's entries by a growth that may fail and answers no placement where it is refused.
+#[cfg(debug_assertions)]
+#[test]
+fn llq_placement_is_read_with_the_allocator_refusing_and_nothing_asked_of_it() {
+    use crate::instrument::{allocations, refusals, refuse_next};
+    let rows = [
+        (
+            "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n",
+            Llq {
+                entry: 128,
+                push: 96,
+            },
+        ),
+        (
+            "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 256B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n",
+            Llq {
+                entry: 256,
+                push: 224,
+            },
+        ),
+    ];
+    for (report, stated) in rows {
+        let (calls, fired) = (allocations(), refusals());
+        refuse_next();
+        let read = llq(report);
+        // The reading of the count lifts a refusal that no request met.
+        let fired = refusals() - fired;
+        let calls = allocations() - calls;
+        assert_eq!(read, Some(stated), "{report:?}");
+        assert_eq!(
+            (calls, fired),
+            (0, 0),
+            "{report:?}: the reading's requests of the allocator"
+        );
+    }
+}
+
 /// The receive ring is the largest power of two at most half the pool, capped at the device's maximum.
 #[test]
 fn the_receive_ring_is_half_the_pool_rounded_down() {
@@ -996,10 +1035,12 @@ fn a_reading_of_a_port_asks_the_allocator_for_nothing() {
     let long = "0".repeat(64);
     let asked = crate::instrument::allocations();
     let absent = [BDF, long.as_str(), "0000:7f\0:1f.6"].map(|bdf| EnaPort::read(&env, bdf));
-    // SAFETY: all zeroes is the info record's empty form, which the reading reads the driver's name of alone.
+    // SAFETY: all zeroes is the info record's empty form.
     let mut info: sys::rte_eth_dev_info = unsafe { std::mem::zeroed() };
     info.driver_name = c"net_ena".as_ptr();
-    let standing = PortReading::of(&Ok((0, info, MAC)));
+    // SAFETY: the record's name points at a literal of this executable, which stands for the process's life, as the name does that a successful info call leaves.
+    let name = unsafe { named(&info) };
+    let standing = PortReading::of(&Ok((0, info, name, MAC)));
     let asked = crate::instrument::allocations() - asked;
     let none = [
         PortReading::Absent,
@@ -1009,6 +1050,30 @@ fn a_reading_of_a_port_asks_the_allocator_for_nothing() {
     assert_eq!(absent, none, "no port bears any of the three");
     assert_eq!(standing, PortReading::Port(c"net_ena", MAC));
     assert_eq!(asked, 0, "the readings ask the allocator for nothing");
+}
+
+/// A reading holds the name its port's record holds, and no other: the record of a port that another driver serves, with the recorded MAC, reads as that driver's port, which shows a start no control of the function, so the start writes nothing to it. The record's name goes through the conversion a port's read makes where its info call returned, here over a record whose name is a literal of the case's own.
+///
+/// The case rejects a conversion that names the ENA's driver for every record: the reading would show control of a function another driver serves, and the start's clear would be written to it.
+#[test]
+fn a_record_of_another_driver_with_the_recorded_mac_reads_as_that_driver_s_port() {
+    const MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+    // SAFETY: all zeroes is the info record's empty form.
+    let mut info: sys::rte_eth_dev_info = unsafe { std::mem::zeroed() };
+    info.driver_name = c"net_virtio".as_ptr();
+    // SAFETY: the record's name points at a literal of this executable, which stands for the process's life, as the name does that a successful info call leaves.
+    let name = unsafe { named(&info) };
+    let reading = PortReading::of(&Ok((0, info, name, MAC)));
+    assert_eq!(reading, PortReading::Port(c"net_virtio", MAC));
+    assert!(
+        !super::dataplane::controls(&reading),
+        "another driver's port shows no control"
+    );
+    let own = PortReading::Port(c"net_ena", MAC);
+    assert!(
+        super::dataplane::controls(&own),
+        "the control: the ENA driver's port shows it"
+    );
 }
 
 /// The line of a clear that failed shows an error of the operating system as its kind and its code, and asks the allocator for nothing to form it: the clear left the function in reach of memory, and the line stands ahead of the containment. The expected text is the kind's own words for `EIO`, in small letters where the operating system's text opens with a capital, with the number behind them. An error that is a kind alone reads as the standard library shows it.

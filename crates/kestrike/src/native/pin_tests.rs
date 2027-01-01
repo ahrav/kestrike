@@ -358,15 +358,17 @@ fn the_table_refuses_an_empty_a_wrapping_and_an_overlapping_range() {
 /// room.
 #[test]
 fn the_table_holds_its_slots_and_no_more_and_reuses_a_freed_one() {
+    // The ranges the ring's table holds, as the refusal of a full table states them to an operator: written out here, so the case holds the table to that number and not to the table's own.
+    const STATED: usize = 16_384;
     let (mut pins, _) = table();
     let page = |index: usize| (1 << 40) + index * PAGE;
-    for index in 0..SLOTS as usize {
+    for index in 0..STATED {
         assert_eq!(pins.pin(page(index), PAGE), Ok(()), "page {index}");
     }
-    assert_eq!(pins.pin(page(SLOTS as usize), PAGE), Err(libc::ENOSPC));
+    assert_eq!(pins.pin(page(STATED), PAGE), Err(libc::ENOSPC));
     pins.unpin(page(7), PAGE);
     assert!(!pins.covers(page(7), PAGE));
-    assert_eq!(pins.pin(page(SLOTS as usize), PAGE), Ok(()));
+    assert_eq!(pins.pin(page(STATED), PAGE), Ok(()));
     assert_eq!(pins.pin(page(7), PAGE), Err(libc::ENOSPC));
     let full = PinError {
         step: PinStep::Page,
@@ -375,14 +377,14 @@ fn the_table_holds_its_slots_and_no_more_and_reuses_a_freed_one() {
     let text = full.to_string();
     assert!(text.contains("table of 16,384 ranges is full"), "{text}");
     let asked = crate::instrument::allocations();
-    pins.unpin(page(0), (SLOTS as usize + 1) * PAGE);
+    pins.unpin(page(0), (STATED + 1) * PAGE);
     let asked = crate::instrument::allocations() - asked;
     assert_eq!(asked, 0, "the unpin of a full table asks for nothing");
-    for index in 0..SLOTS as usize {
+    for index in 0..STATED {
         assert!(!pins.covers(page(index), PAGE), "page {index} is out");
         assert_eq!(pins.pin(page(index), PAGE), Ok(()), "page {index} again");
     }
-    assert_eq!(pins.pin(page(SLOTS as usize), PAGE), Err(libc::ENOSPC));
+    assert_eq!(pins.pin(page(STATED), PAGE), Err(libc::ENOSPC));
 }
 
 /// An unpin takes out the pieces that lie whole in its range and leaves a
