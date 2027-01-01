@@ -3366,8 +3366,8 @@ A block that is sealed before it is full takes fewer. A checkpoint pass and a
 planned exit seal the open block, and so does the flush interval once the block
 also holds the record of a PUT, an eviction or an expiry. The journal takes no
 record, an INVALIDATE's included, while the oldest block that is not yet
-durable took its first record more than 2^40 nanoseconds, some 1,099
-seconds, before (`Stalled`).
+durable took its first record longer ago than the stall bound of
+`1 << 40` nanoseconds, about eighteen minutes (`Stalled`).
 
 A journal that is closed while its tenure requires it has no room for a
 PUT. A tenure that opens on a volume with no checkpoint requires its closed

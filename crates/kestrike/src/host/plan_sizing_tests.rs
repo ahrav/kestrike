@@ -3737,14 +3737,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let oldest_ns = row.limits.oldest_ns;
     assert!(oldest_ns.is_power_of_two());
+    assert_eq!(
+        oldest_ns / 60_000_000_000,
+        18,
+        "the page says the bound in whole minutes"
+    );
     for each in [&SUFFIX, &small, &nvme, &hdd, &turning, &ebs, &volume] {
         assert_eq!(each.limits.oldest_ns, oldest_ns);
     }
     page.states(&format!(
         "The journal takes no record, an INVALIDATE's included, while the oldest block that is not yet durable took \
-         its first record more than 2^{} nanoseconds, some {} seconds, before (`Stalled`).",
-        oldest_ns.ilog2(),
-        grouped(oldest_ns / 1_000_000_000)
+         its first record longer ago than the stall bound of `1 << {}` nanoseconds, about eighteen minutes (`Stalled`).",
+        oldest_ns.ilog2()
     ));
     page.states(&format!(
         "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \
