@@ -1431,16 +1431,14 @@ const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scri
 
 #[cfg(target_os = "linux")]
 fn earlier_tlc_run(lane: &crate::rust_lane::Lane) -> (std::path::PathBuf, std::path::PathBuf) {
-    use crate::judge_tlc::fixture::{member, parsed, top};
+    use crate::judge_tlc::fixture::top;
+    use kestrike_tools::tools::lane_read::declared::tlc_prefix;
 
-    let declared = parsed(&fs::read(top().join("verification/tlc/expected.json")).unwrap());
-    let [java, jar] = ["java", "jar"].map(|item| {
-        kestrike_tools::python::str_of(member(member(&declared, item), "sha256")).to_string()
-    });
+    let declared = top().join("verification/tlc/expected.json");
+    let entry = tlc_prefix(declared.as_os_str(), std::env::consts::ARCH);
+    let entry = entry.expect("the cache entry's name");
     let home = lane.path("home");
-    let cache = home
-        .join(".cache/kestrike-tlc")
-        .join(format!("{}-{}", &java[..16], &jar[..16]));
+    let cache = home.join(".cache/kestrike-tlc").join(entry.trim_end());
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
     let evidence = lane.path("evidence");
