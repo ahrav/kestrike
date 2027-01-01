@@ -5350,6 +5350,9 @@ pub(crate) struct Memory {
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
     own: bool,
+    /// True where the last survey that could tell read the store table as this zone's own
+    /// ([`Observation::records_foreign`]). A later reading of another fleet's table ends it, and `own` stands.
+    tied: bool,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
     pub(super) unserved: Clocks,
@@ -5631,6 +5634,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         seen.volumes |= volumes;
         seen.store |= observation.answered;
         memory.own = memory.own || observation.records_foreign() == Some(false);
+        memory.tied = (observation.records_foreign()).map_or(memory.tied, |foreign| !foreign);
         let Completeness {
             reports: seen_reports,
             instances: seen_instances,
@@ -5771,7 +5775,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             memory.slots.withhold(shard, withheld);
         }
         let window = (self.bounds.fresh_us(), now_us);
-        let held = (starting, !memory.own);
+        let held = (starting, !memory.tied);
         (memory.unserved).survey(&observation, &self.reports, held, window);
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {

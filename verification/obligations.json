@@ -40936,6 +40936,7 @@
         "failover::zone_loop::tests::unserved_page::an_owner_refused_beside_an_impaired_instance_pages_at_the_bound_behind_the_dwell_and_the_silence",
         "failover::zone_loop::tests::unserved_page::a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s_read_fails",
         "failover::zone_loop::tests::unserved_page::with_no_report_source_only_a_retired_owner_of_the_zone_s_own_table_runs_a_clock",
+        "failover::zone_loop::tests::unserved_page::the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_whose_report_is_unread",
         "failover::zone_loop::tests::unserved_page::a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread",
         "failover::zone_loop::tests::unserved_page::a_shard_whose_fence_and_service_pass_their_bounds_on_one_tick_pages_for_each",
         "failover::zone_loop::tests::unserved::a_foreign_name_on_the_volume_leaves_the_page_of_an_unreachable_quorum",
