@@ -3,23 +3,36 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use super::super::cell::binding::{Binder, Host};
+use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{opened_by, own_euid, submitted};
-use super::super::cell::exercise::{record_name, start_record, tenure_record};
+use super::super::cell::exercise::{
+    Exercise, blank_book, record_name, start_record, tenure_record,
+};
 use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::ledger::Book;
 use super::super::cell::measure::Stopped;
+use super::super::cell::ops::Request;
 use super::super::cell::owner::Opened;
+use super::super::cell::pattern::Pattern;
+use super::super::cell::rules::Opening;
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
+use super::super::cell::units::unit_name;
 use super::commands::{
     Cased, Worded, admitted, arms, earlier, owner_under, recorded, start_under, worded,
 };
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
-use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
-use super::instant::{ARM, INSTANT, Instant, WORDS, crash_words, named, observed};
+use super::hold::{self, Armed, Arming, Header, PENDING, PIECE, TRIP, Trip, WRITES, Writes};
+use super::instant::{
+    ARM, INSTANT, Instant, WORDS, crash_words, held_at, held_fill, held_filled, held_submitted,
+    named, observed,
+};
 use super::instants::{self, Given};
 use super::owner_tests::{Doubled, Run, rig, shape};
 use super::reading::{Observed, READING, Report, Road, Start, launched};
@@ -1604,4 +1617,460 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
 
 fn own_cycle() -> (&'static str, u64) {
     ("made-run-1", 4)
+}
+
+/// `tripped` publishes, in the state directory of `cycle`, the trip record of a kept hold of the start
+/// `ordinal` of the cycle `of` at `instant`, as that start's recording wrapper does once its hold stands.
+/// The record names the start by the digest of the start record that stands at the ordinal, and its range
+/// is of the shape of the state's write: one unit at the activation record's unit, at byte 0 or behind the
+/// root area.
+fn tripped(cycle: &Cycle, (of, ordinal): (u64, u64), instant: Instant) -> Trip {
+    let dir = cycle.state.as_path();
+    let unit = PIECE as u64;
+    let start = match instant {
+        Instant::ActivationWrite => 8 * unit,
+        Instant::RootSlotWrite => 0,
+        _ => 64 * unit,
+    };
+    let trip = Trip {
+        of: Header {
+            run: cycle.base().run,
+            cycle: of,
+            ordinal,
+            started: launched(dir, ordinal).expect("the start record of the hold's start"),
+            instant,
+        },
+        kept: true,
+        start,
+        len: PIECE as u32,
+        old: vec![sha256_of(b"the bytes ahead of the held write")],
+        new: vec![sha256_of(b"the held write's bytes")],
+        prefixes: Vec::new(),
+        removed: Vec::new(),
+    };
+    state::publish(dir, TRIP, trip.line().as_bytes()).unwrap();
+    trip
+}
+
+/// A held start. The unit of a start whose owner holds at a state of its open stays active and leaves no
+/// open record. Once the confirmed trip record of that start and state stands, the start's wait ends: it
+/// prints `HELD` with the state's name, stops no unit, releases nothing and leaves no open record, and
+/// the start exits 0. The twins end as every start of the cell does, with the unit stopped, the device
+/// released and no line: with no trip record, where the unit lingers to the limit, and with a trip record
+/// of another state than the start's, which is refused.
+#[test]
+fn a_held_start_prints_held_behind_its_own_trip_record_and_leaves_its_unit_at_the_hold() {
+    let held = Instant::ActivationWrite;
+    let rows = [
+        ("the start's own trip record", Some(held), None),
+        (
+            "no trip record",
+            None,
+            Some("did not stand inside the limit"),
+        ),
+        (
+            "a trip record of another state",
+            Some(Instant::RootSlotWrite),
+            Some("states another run, cycle, start or point"),
+        ),
+    ];
+    for (row, stands, refused) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let base = cycle.base();
+        let dir = cycle.state.as_path();
+        if let Some(instant) = stands {
+            let trip = tripped(&cycle, (base.cycle, 1), instant);
+            assert_eq!(Trip::standing(dir), Ok(Some(trip)), "{row}: premise");
+        }
+        let binder = Cased(
+            Binder::new(cycle.host.clone(), cycle.state.clone()),
+            Given::default(),
+        );
+        let unit = unit_name(&base, 1);
+        let mut units = Lingering {
+            ran: Vec::new(),
+            stopped: Vec::new(),
+            unit: unit.clone(),
+        };
+        let now = Cell::new(0_u64);
+        let clock = || {
+            now.set(now.get() + 1_000_000);
+            Some(now.get())
+        };
+        let (released, mut out) = (Cell::new(0), Vec::new());
+        let digest = sha256_of(custody::WORKLOAD);
+        let unopened = held_submitted(
+            &cycle.var(),
+            &binder,
+            (&base, 1, "/usr/bin/true", digest.as_str()),
+            &mut units,
+            &clock,
+            (held, &mut out),
+            |_| {
+                released.set(released.get() + 1);
+                true
+            },
+        );
+        let line = String::from_utf8(out).unwrap();
+        let open = dir.join(record_name("open", 1)).exists();
+        assert_eq!(
+            (units.ran.len(), open),
+            (1, false),
+            "{row}: one unit, no open"
+        );
+        let ended = (line.as_str(), released.get(), &units.stopped[..]);
+        match refused {
+            None => {
+                assert_eq!(unopened, Ok(()), "{row}");
+                let none: &[String] = &[];
+                assert_eq!(ended, ("\nHELD activation-write\n", 0, none), "{row}");
+            }
+            Some(why) => {
+                let reasons = unopened.expect_err(row);
+                assert!(reasons.iter().any(|told| told.contains(why)), "{reasons:?}");
+                assert_eq!(ended, ("", 1, &[unit][..]), "{row}: {reasons:?}");
+            }
+        }
+    }
+}
+
+/// ONE-ARMING at the start: a start is a held one only where the unit it launches is handed a state whose
+/// write the open issues and no writes record stands. A state of a fill holds behind the open, so its
+/// start is the cell's; so is a start that arms nothing. The cycle's second start hands its unit the same
+/// two words beside the writes record, arms nothing and is the cell's start.
+#[test]
+fn a_start_is_held_only_where_its_unit_arms_a_state_of_its_open_beside_no_writes_record() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.state.as_path());
+    let owner = |armed: Armed| {
+        let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+        let scripted = super::clock::Provider::Scripted;
+        Worded(Cased(binder, Given::default()), armed, None, scripted)
+    };
+    let rows = [
+        (
+            Armed::First(Instant::ActivationWrite),
+            Some(Instant::ActivationWrite),
+        ),
+        (
+            Armed::First(Instant::RootSlotWrite),
+            Some(Instant::RootSlotWrite),
+        ),
+        (Armed::First(Instant::SegmentWrite), None),
+        (Armed::First(Instant::SuffixLanded), None),
+        (Armed::Pointed(Instant::SegmentWrite), None),
+        (Armed::Nothing, None),
+    ];
+    for (armed, held) in rows {
+        assert_eq!(held_at(&owner(armed), dir), held, "{armed:?}");
+    }
+    let stated = header(&base.run, base.cycle, Instant::ActivationWrite);
+    drop(Writes::begin(dir, &stated).unwrap());
+    let later = owner(Armed::Later(Instant::ActivationWrite, 1));
+    let handed = super::super::cell::commands::Owner::passed(&later);
+    assert!(
+        (Instant::ActivationWrite.passed().iter()).all(|word| handed.contains(word)),
+        "premise: the second start hands its unit the same two words: {handed:?}"
+    );
+    assert_eq!(held_at(&later, dir), None, "the cycle's second start");
+}
+
+/// The held launch restates the steps of the cell's launch ahead of the unit's submit, which the cell
+/// hands to no caller. The two texts are equal but for their spacing, a list's last comma and the path to
+/// the cell's modules, so a step the cell's launch gains or changes fails here until the held launch takes
+/// it. Every other gated start of the network-disk kind is launched by the cell's launch itself, and a
+/// fill whose words name no state is the cell's fill.
+#[test]
+fn the_held_launch_states_the_cell_s_steps_ahead_of_the_unit_s_submit() {
+    let body = |source: &'static str, opens: &str| {
+        let body = source.find(opens).map_or("", |at| &source[at..]);
+        body.find("\n}\n").map_or("", |at| &body[..at])
+    };
+    let steps = |body: &str, ends: &str| {
+        let from = body.find("\n    let Some(first) = first else {");
+        let steps = from.map_or("", |at| &body[at..]);
+        let steps = steps.find(ends).map_or("", |at| &steps[..at]);
+        let joined: String = steps.chars().filter(|c| !c.is_whitespace()).collect();
+        joined.replace("super::", "").replace(",)", ")")
+    };
+    let cell = body(
+        include_str!("../cell/commands.rs"),
+        "\npub(crate) fn launched(",
+    );
+    let cell = steps(cell, "\n    let unopened = submit_bound(");
+    for step in [
+        "lifecycle(&within(held))",
+        "admitted_start(base,owner,",
+        "state::publish(dir,&record_name(\"start\",ordinal)",
+        "bind_by(&device,manifest,binder,lock,clock,base,probe)",
+        "prelaunch(bound,custody,release)",
+    ] {
+        assert_eq!(cell.matches(step).count(), 1, "premise: {step}: {cell}");
+    }
+    let own = include_str!("instant.rs");
+    let held = steps(body(own, "\nfn held_launched("), "\n    let unopened = {");
+    assert_eq!(held, cell, "the held launch's steps and the cell's");
+    let launch = "None => commands::launched(var, held, binder, given, units, clocks, caller),";
+    let launched = body(own, "\npub(super) fn launched<");
+    assert_eq!(launched.matches(launch).count(), 1, "{launched}");
+    let plain = "Ok(None) => return commands::fill_as(var, (owner, caller), connect),";
+    let fill = body(own, "\nfn fill_under<");
+    assert_eq!(fill.matches(plain).count(), 1, "{fill}");
+    let command = body(include_str!("commands.rs"), "\nfn start_command(");
+    let hosted = "    hosted_over(var, start, &instant::launched)";
+    assert_eq!(command.matches(hosted).count(), 1, "{command}");
+    assert_eq!(command.matches("start_kinded(").count(), 1, "{command}");
+}
+
+/// The lines a fill printed, which the case's owner reads while the fill's second thread writes them.
+struct Lines<'l>(&'l Mutex<Vec<u8>>);
+
+impl std::io::Write for Lines<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The owner of a fill as the fill's call meets it. It acknowledges `acks` acts under `session`. At the
+/// next act it runs `hold`, as an owner does whose hold stands then, and answers nothing more: the call
+/// returns with the end of its channel once `lines` holds a byte, or after `patience`.
+struct Parking<'p> {
+    session: u64,
+    acks: usize,
+    hold: &'p dyn Fn(),
+    lines: &'p Mutex<Vec<u8>>,
+    patience: Duration,
+}
+
+impl Call for Parking<'_> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        if self.acks > 0 {
+            self.acks -= 1;
+            return Ok(Reply {
+                session: self.session,
+                replied: Replied::Acked,
+            });
+        }
+        (self.hold)();
+        let begun = std::time::Instant::now();
+        while self.lines.lock().unwrap().is_empty() && begun.elapsed() < self.patience {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Err("the owner's channel ended".to_owned())
+    }
+}
+
+/// The session of the owner the fill's cases answer as: generation 1 and an activated epoch.
+const SESSION: u64 = (1 << 32) | 2;
+
+/// `filled` runs `held_fill` of the state `instant` for the last start `last` of `cycle` against an owner
+/// that acknowledges `acks` acts and then runs `hold` and answers nothing. The fill's limit is two seconds
+/// of a clock that `clock` reads. It returns the fill's result, the lines it printed and the count of the
+/// ledger's rows.
+fn filled(
+    cycle: &Cycle,
+    (last, instant): (u64, Instant),
+    (acks, hold, patience): (usize, &dyn Fn(), Duration),
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> (Result<(), String>, String, usize) {
+    let base = Base {
+        limit_s: 2,
+        ..cycle.base()
+    };
+    let (dir, lines) = (cycle.state.as_path(), Mutex::new(Vec::new()));
+    let (acts, ledger) = (
+        super::commands_tests::acts(),
+        super::commands_tests::header(),
+    );
+    let mut book = blank_book(dir, &ledger).unwrap();
+    let mut call = Parking {
+        session: SESSION,
+        acks,
+        hold,
+        lines: &lines,
+        patience,
+    };
+    let start = (&base, last, SESSION);
+    let out = (&mut Lines(&lines), clock);
+    let result = held_fill(&mut call, &mut book, start, &acts, instant, out);
+    drop(book);
+    let (rows, _) = Book::open(dir, &ledger).unwrap().expect("the ledger");
+    let printed = String::from_utf8(lines.into_inner().unwrap()).unwrap();
+    (result, printed, rows.lines.len())
+}
+
+/// A clock that reads one second more at each reading.
+fn stepping() -> impl FnMut() -> Option<u64> {
+    let mut now = 0_u64;
+    move || {
+        now += 1_000_000;
+        Some(now)
+    }
+}
+
+/// The fill of a state of a fill sends the pattern's acts and prints `INSTANT` with the state's name once,
+/// while the act in flight at the hold waits: the owner parked at its hold answers nothing. A hold behind
+/// the last acknowledgment, a suffix block's, is met in the fill's wait behind its acts. NO-TRIP-FAILS,
+/// the twins: where no trip record comes, the fill prints no line and fails, behind the end of the act
+/// that was in flight and behind every act acknowledged alike.
+#[test]
+fn a_fill_prints_its_state_s_line_once_while_its_owner_holds_and_fails_with_no_line_where_none_holds()
+ {
+    let (held, brief, long) = (
+        Instant::SegmentWrite,
+        Duration::from_millis(100),
+        Duration::from_secs(20),
+    );
+    let every = super::commands_tests::acts().acts().len();
+    let line = "\nINSTANT segment-write\n";
+    for (row, acks, holds) in [
+        ("a hold under the third act", 2, true),
+        ("no hold under the third act", 2, false),
+        ("no hold and every act acknowledged", every, false),
+    ] {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        let of = cycle.base().cycle;
+        let hold = || drop(holds.then(|| tripped(&cycle, (of, 1), held)));
+        let owner = (acks, &hold as &dyn Fn(), if holds { long } else { brief });
+        let (result, printed, rows) = filled(&cycle, (1, held), owner, &mut stepping());
+        match holds {
+            true => assert_eq!(
+                (result, printed.as_str(), rows),
+                (Ok(()), line, acks),
+                "{row}"
+            ),
+            false => {
+                let why = result.expect_err(row);
+                assert!(
+                    why.ends_with("the state segment-write was not reached"),
+                    "{why}"
+                );
+                assert_eq!(
+                    why.contains("the owner's channel ended"),
+                    acks < every,
+                    "{why}"
+                );
+                assert_eq!((printed.as_str(), rows), ("", acks), "{row}: {why}");
+            }
+        }
+    }
+    let mut cycle = Cycle::new();
+    cycle.started(1);
+    let of = cycle.base().cycle;
+    let (mut clock, held_once) = (stepping(), Cell::new(false));
+    let mut behind = || {
+        if !held_once.replace(true) {
+            tripped(&cycle, (of, 1), Instant::SuffixWrite);
+        }
+        clock()
+    };
+    let owner = (every, &(|| ()) as &dyn Fn(), brief);
+    let (result, printed, rows) = filled(&cycle, (1, Instant::SuffixWrite), owner, &mut behind);
+    assert_eq!(
+        (result, printed.as_str(), rows),
+        (Ok(()), "\nINSTANT suffix-write\n", every),
+        "a hold behind the last acknowledgment"
+    );
+}
+
+/// The line of a fill stands behind the confirmed trip record of the cycle's own last start and of the
+/// fill's state, and behind no other. A trip record of an earlier start of the cycle, of another cycle or
+/// of another state is refused, and one beside the mark of a pending publish is no record of a hold that
+/// stands: each prints no line and fails the fill. The same owner with the last start's own confirmed
+/// record prints the line.
+#[test]
+fn a_fill_s_line_stands_behind_the_confirmed_trip_record_of_its_own_start_and_state_alone() {
+    let (held, brief) = (Instant::HeaderWrite, Duration::from_millis(100));
+    let refused = "states another run, cycle, start or point";
+    let rows = [
+        ("an earlier start's", (0, 1, held, false), Some(refused)),
+        ("another cycle's", (1, 2, held, false), Some(refused)),
+        (
+            "another state's",
+            (0, 2, Instant::SegmentWrite, false),
+            Some(refused),
+        ),
+        (
+            "one whose publish is pending",
+            (0, 2, held, true),
+            Some("was not reached"),
+        ),
+        ("the last start's own", (0, 2, held, false), None),
+    ];
+    for (row, (cycles_on, ordinal, instant, pending), refused) in rows {
+        let mut cycle = Cycle::new();
+        cycle.started(1);
+        cycle.started(2);
+        let of = cycle.base().cycle + cycles_on;
+        let hold = || {
+            if pending {
+                std::fs::write(cycle.state.join(PENDING), b"pending\n").unwrap();
+            }
+            tripped(&cycle, (of, ordinal), instant);
+        };
+        let patience = refused.map_or(Duration::from_secs(20), |_| brief);
+        let owner = (1, &hold as &dyn Fn(), patience);
+        let (result, printed, rows) = filled(&cycle, (2, held), owner, &mut stepping());
+        match refused {
+            None => assert_eq!(
+                (result, printed.as_str(), rows),
+                (Ok(()), "\nINSTANT header-write\n", 1),
+                "{row}"
+            ),
+            Some(why) => {
+                let told = result.expect_err(row);
+                assert!(told.contains(why), "{row}: {told}");
+                assert_eq!((printed.as_str(), rows), ("", 1), "{row}: {told}");
+            }
+        }
+    }
+}
+
+/// The fill of a state whose hold stands in the cycle's first start sends no act and connects to no
+/// owner: the held start left its unit at the hold and no open record. Through the state directory it
+/// holds, it prints the state's line and exits 0 where the confirmed trip record of the state directory's
+/// last start and of that state stands. With no trip record, with one of another state and with one of an
+/// earlier start it prints no line and exits 1.
+#[test]
+fn a_fill_at_a_state_of_the_open_prints_its_line_behind_the_held_start_s_trip_record_alone() {
+    let held = Instant::ActivationWrite;
+    let line = "\nINSTANT activation-write\n";
+    let rows = [
+        ("the held start's record", 1, Some((1, held)), (0, line)),
+        ("no record", 1, None, (1, "")),
+        (
+            "a record of another state",
+            1,
+            Some((1, Instant::RootSlotWrite)),
+            (1, ""),
+        ),
+        ("a record of an earlier start", 2, Some((1, held)), (1, "")),
+    ];
+    for (row, starts, stands, ended) in rows {
+        let mut cycle = Cycle::new();
+        (1..=starts).for_each(|ordinal| cycle.started(ordinal));
+        if let Some((ordinal, instant)) = stands {
+            tripped(&cycle, (cycle.base().cycle, ordinal), instant);
+        }
+        let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+        let lines = Mutex::new(Vec::new());
+        let connect =
+            |_: &Exercise, _: &Pattern, _: &Opening| -> Result<Parking<'static>, String> {
+                unreachable!("a fill at a state of the open connects to no owner")
+            };
+        let out = (
+            &mut Lines(&lines),
+            &mut stepping() as &mut dyn FnMut() -> Option<u64>,
+        );
+        let exit = held_filled((exercise, own_euid()), held, connect, out);
+        let printed = String::from_utf8(lines.into_inner().unwrap()).unwrap();
+        assert_eq!((exit, printed.as_str()), ended, "{row}");
+    }
 }

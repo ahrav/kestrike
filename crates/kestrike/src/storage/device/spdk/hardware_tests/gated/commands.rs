@@ -1803,9 +1803,15 @@ pub(crate) fn tenure_served(
     ended_clean(tenured) && stopped_clean && matches!(readied, Some(Ok(_)))
 }
 
-/// The gated start's command: [`start_under`] over [`hosted`]'s caller and launch and the host's service manager.
+/// The gated start's command: [`start_kinded`] for the network-disk kind over [`hosted_over`]'s caller and the
+/// host's service manager, as [`start_with`] composes them, under the launch [`instant::launched`]: the cell's
+/// launch for every start but a held one, whose unit holds at a state of the open.
 fn start_command(var: Var<'_>) -> i32 {
-    start_with(var, &networked)
+    let start = |var: Var<'_>, caller: (u32, (u32, &Host)), launch: Launch<'_>| {
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        start_kinded(var, caller, &networked, units, launch)
+    };
+    hosted_over(var, start, &instant::launched)
 }
 
 fn networked(
@@ -2357,6 +2363,12 @@ fn prepare() {
 #[ignore = "needs a cell: root, a disposable EBS volume that gated start bound, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step check runs it behind the cycle's second gated start"]
 fn check() {
     commands::run(super::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound or holds at a state of its open, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text with the two words of the gated guide; the exercise's step fill runs it behind the cycle's first gated start"]
+fn fill() {
+    commands::run(instant::fill_command);
 }
 
 #[test]

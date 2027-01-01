@@ -24,10 +24,22 @@
 //!   check with no hold and no reading, and the cell's pass would stand as an event check's verdict.
 
 use std::ffi::OsString;
+use std::io::Write;
+use std::path::Path;
 
-use super::super::cell::commands::{Var, once_each};
-use super::super::cell::inputs::Reader;
-use super::super::cell::rules::Arm;
+use super::super::cell::binding::{Host, Manifest};
+use super::super::cell::channel::Call;
+use super::super::cell::commands::{
+    self, Owner, Var, once_each, opened_by, own_euid, stated_as, submitted, usage,
+};
+use super::super::cell::exercise::{Exercise, acted};
+use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::ledger::Book;
+use super::super::cell::measure::clock_us;
+use super::super::cell::pattern::Pattern;
+use super::super::cell::rules::{Arm, Opening};
+use super::super::cell::tools::Printed;
+use super::super::cell::units::Runner;
 
 pub(crate) const ARM: &str = "ARM";
 pub(crate) const INSTANT: &str = "INSTANT";
@@ -295,4 +307,114 @@ pub(crate) fn beside(crash: &str) -> String {
         true => format!("{crash}\n{WORDS}"),
         false => crash.to_owned(),
     }
+}
+
+/// `held_at` is the state at which the owner of a start holds ahead of its open, which makes the start a
+/// held one. No start is one.
+pub(super) fn held_at(_: &dyn Owner, _: &Path) -> Option<Instant> {
+    None
+}
+
+/// The readings a start's record states of the monotonic clock, the boot clock and the wall clock, in
+/// microseconds, as the command read them at its entry.
+type Clocks = (Option<u64>, Option<u64>, Option<u64>);
+
+/// `launched` is the launch of a gated start of the network-disk kind: the cell's launch
+/// ([`commands::launched`]).
+pub(super) fn launched<U: Runner>(
+    var: Var<'_>,
+    held: &std::fs::File,
+    binder: &dyn Owner,
+    given: (&Exercise, &Manifest, &str),
+    units: &mut U,
+    clocks: (Clocks, bool),
+    caller: (u32, &Host),
+) -> i32 {
+    commands::launched(var, held, binder, given, units, clocks, caller)
+}
+
+/// `held_submitted` submits the owner of the start `ordinal` as the cell's [`submitted`] does, and ends as
+/// the cell's start does ([`opened_by`]).
+///
+/// # Errors
+///
+/// As [`submitted`].
+pub(super) fn held_submitted(
+    var: Var<'_>,
+    binder: &dyn Owner,
+    given: (&Base, u64, &str, &str),
+    units: &mut impl Runner,
+    clock: &dyn Fn() -> Option<u64>,
+    (_, out): (Instant, &mut impl Write),
+    release: impl FnOnce(u64) -> bool,
+) -> Result<(), Vec<String>> {
+    let write_open = |opened| opened_by(opened, out);
+    submitted(var, binder, given, units, clock, write_open, release)
+}
+
+/// The gated fill's command: [`fill_under`] as root on this host, over the cell's connection.
+pub(super) fn fill_command(var: Var<'_>) -> i32 {
+    let caller = (0, (own_euid(), &Host::system()));
+    fill_under(var, caller, commands::remote, (&mut Printed, &mut clock_us))
+}
+
+/// `fill_under` is the fill of a cycle of the gated owner under the two words of `var`, which it reads
+/// once each. With no state, which the control arm, an unset or empty word and a word of a crash's
+/// instant give ([`super::commands::named`]), it is the cell's fill ([`commands::fill_as`]) and prints
+/// that fill's `FILLED` line. With a state it is [`held_filled`] for the exercise the cell's reader
+/// admits for the caller.
+///
+/// It exits 2 for a word [`super::commands::named`] refuses and for an exercise or a caller the cell's
+/// reader refuses, and as [`held_filled`] behind them.
+fn fill_under<C: Call>(
+    var: Var<'_>,
+    (owner, caller): (u32, (u32, &Host)),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    out: (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+) -> i32 {
+    let var: Var<'_> = &once_each(var, read_names().to_vec());
+    let instant = match super::commands::named(var) {
+        Ok(Some(instant)) => instant,
+        Ok(None) => return commands::fill_as(var, (owner, caller), connect),
+        Err(why) => return usage(&why),
+    };
+    match stated_as(var, (owner, caller)) {
+        Ok(exercise) => held_filled((exercise, owner), instant, connect, out),
+        Err(why) => usage(&why),
+    }
+}
+
+/// `held_filled` is the fill of `exercise` under the state `instant`: the cell's fill, whose acts
+/// [`held_fill`] sends.
+pub(super) fn held_filled<C: Call>(
+    (exercise, _): (Exercise, u32),
+    instant: Instant,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    out: (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+) -> i32 {
+    let acts = |call: &mut C,
+                book: &mut Book,
+                (_, last, session): (&Opening, u64, u64),
+                pattern: &Pattern| {
+        let start = (&exercise.base, last, session);
+        held_fill(call, book, start, pattern, instant, out)
+    };
+    commands::filled_by(&exercise, connect, acts)
+}
+
+/// `held_fill` sends the pattern's acts as the cell's fill sends them, each row behind its
+/// acknowledgment, and writes no line.
+///
+/// # Errors
+///
+/// The error of the act that failed.
+pub(super) fn held_fill(
+    call: &mut dyn Call,
+    book: &mut Book,
+    (_, _, session): (&Base, u64, u64),
+    pattern: &Pattern,
+    _: Instant,
+    _: (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+) -> Result<(), String> {
+    (pattern.acts().into_iter()).try_for_each(|act| acted(call, book, session, pattern, act))
 }
