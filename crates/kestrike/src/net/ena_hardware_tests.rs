@@ -180,7 +180,7 @@ fn recovery_deadline() -> Duration {
     Duration::from_millis(milliseconds)
 }
 
-/// The case whose child reads a recovery deadline that is no text.
+/// The case whose children read a recovery deadline: one that is no text, and 250.
 const DEADLINE_CASE: &str =
     "net::ena_hardware_tests::a_recovery_deadline_that_is_no_text_is_refused_by_its_word_s_name";
 
@@ -240,8 +240,9 @@ thread_local! {
     /// The host that [`protected`] reads on this thread in the system's
     /// place, where a case set one: the scratch host of a start over
     /// scripted stages, which shows that start's function. The three
-    /// failed-start gates ([`under_an_iommu`], [`port_attach_start`],
-    /// [`view_start`]) read it too, and no hardware case sets one.
+    /// failed-start cases read it through [`protected`] too, whose answer
+    /// they hand their gates ([`under_an_iommu`], [`port_attach_start`],
+    /// [`view_start`]); no hardware case sets one.
     pub(crate) static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
 }
 
@@ -269,9 +270,12 @@ impl Supervisor for Recorded {
 /// made, also while its thread unwinds, and fails the run. A port dropped
 /// there ends the panic in its drop and keeps its stop unproven, so the
 /// unwind in flight reaches the shared runner's reading of the function.
-/// The runner records the request and then holds the process unless the
-/// host shows the function under an IOMMU: the clear its own stop reads
-/// back is no proof of a reset ([`stopped_or_held`]).
+/// Where a request goes through the runner's supervisor on the runner's
+/// own thread, the runner records it and then holds the process unless
+/// the host shows the function under an IOMMU: the clear its own stop
+/// reads back is no proof of a reset ([`stopped_or_held`]). A watchdog's
+/// worker and the failed-start helper's own bring-up ([`started`]) stand
+/// outside that.
 pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
@@ -1053,6 +1057,7 @@ where
     C::Error: std::fmt::Debug,
 {
     ignore_write_signals().expect("the write signals accept the ignore action");
+    // A thread runs one start at a time: a second start entered on this thread between a port's request and the outer start's read of the record would erase that request, and no caller enters one.
     ASKED.set(false);
     let supervisor: Arc<dyn Supervisor> = Arc::new(Recorded(supervisor));
     // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded. A stage that brings its device starts over the inventory whole, and one that brings none over the record the claim was made over.

@@ -426,9 +426,9 @@ const UNRESET: &str = concat!(
     "the_runner_holds_its_thread_behind_a_containment_request_where_no_iommu_holds_its_function",
 );
 
-/// A start of the runner that ends behind a request to contain parks its thread for good where the host does not show its function under an IOMMU, though the function's stop is shown. In the five first rows the port's driver refuses its stop, over a command register that takes its writes: the port clears bus mastering, which reads back, and asks its supervisor to contain, and the runner's one ask for the function's stop then reads bus mastering off. Four rows park, each told inside [`PROMPT`] with the notice of a function shown stopped and not shown reset, behind that one ask, with no end of the runner's call told inside [`UNRETURNED`] behind it: a body that unwinds under the hardware cases' own supervisor, which panics in the dropped port's stop; one under the script's recorder, which returns; a body that returns under that recorder, whose release is held at the port's stop; and a body that unwinds on a host whose reading cannot be made, which lists a unit and names no VFIO device for the function's group. The three first stand on a host that lists no unit, which their words allow. Two rows leave by the body's unwind, behind the one ask: on a host that shows the function under an IOMMU, and on a host with no unit where the port's stop is proven and the one request on the thread is an earlier start's.
+/// A start of the runner that ends behind a request to contain parks its thread for good where the host does not show its function under an IOMMU, though the function's stop is shown. In every row but the sixth the port's driver refuses its stop, over a command register that takes its writes: the port clears bus mastering, which reads back, and asks its supervisor to contain, and the runner's one ask for the function's stop then reads bus mastering off. Four rows park, each told inside [`PROMPT`] with the notice of a function shown stopped and not shown reset, behind that one ask, with no end of the runner's call told inside [`UNRETURNED`] behind it: a body that unwinds under the hardware cases' own supervisor, which panics in the dropped port's stop; one under the script's recorder, which returns; a body that returns under that recorder, whose release is held at the port's stop; and a body that unwinds on a host whose reading cannot be made, which lists a unit and names no VFIO device for the function's group. The three first stand on a host that lists no unit, which their words allow. Three rows leave, behind the one ask: by the body's unwind on a host that shows the function under an IOMMU; by the body's unwind on a host with no unit where the port's stop is proven and the one request on the thread is an earlier start's; and, where a body returns under the recorder on a host that shows the function under an IOMMU, by the runner's panic for the release held at the port's stop.
 ///
-/// The first row rejects a runner that takes the clear's read-back for the stop the port asked and did not prove: its call leaves by the body's unwind. The second rejects a record that the hardware cases' supervisor keeps and the runner does not: under a supervisor that returns, the call leaves by the body's unwind. The third rejects a runner that reads the record behind an unwind alone: its call ends with the held release. The fourth rejects a runner that holds only where the host shows the function under none: its call leaves where the reading cannot be made. The fifth rejects a runner that holds behind every recorded request, and the sixth one that never sets its record back: each parks.
+/// The first row rejects a runner that takes the clear's read-back for the stop the port asked and did not prove: its call leaves by the body's unwind. The second rejects a record that the hardware cases' supervisor keeps and the runner does not: under a supervisor that returns, the call leaves by the body's unwind. The third rejects a runner that reads the record behind an unwind alone: its call ends with the held release. The fourth rejects a runner that holds only where the host shows the function under none: its call leaves where the reading cannot be made. The fifth rejects a runner that holds behind every recorded request, and the sixth one that never sets its record back: each parks. The seventh rejects a runner that holds behind every request of a body that returns, whatever the host reads: its thread parks.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -444,6 +444,7 @@ fn the_runner_holds_its_thread_behind_a_containment_request_where_no_iommu_holds
             ("an unreadable host", false, Some(false), false, ASKED, true),
             ("a containing host", true, Some(true), false, ASKED, false),
             ("an earlier request", false, None, true, PROVEN, false),
+            ("a held release", false, Some(true), false, RETURNED, false),
         ];
         for (row, hardware, unit, ahead, ending, parks) in rows {
             let scene = Scene {
@@ -456,9 +457,11 @@ fn the_runner_holds_its_thread_behind_a_containment_request_where_no_iommu_holds
             let seen = told(scene, ending);
             let first = seen.recv_timeout(PROMPT);
             let unreturned = seen.recv_timeout(UNRETURNED) == Err(mpsc::RecvTimeoutError::Timeout);
+            let held = "the release held: ";
+            let left = if ending.2 { UNWOUND } else { held };
             let as_the_row_says = match &first {
                 Ok(Told::Parked(why, 1, Some(QUIET))) => parks && unreturned && why == HELD_UNRESET,
-                Ok(Told::Left(Err(unwound), _, 1, Some(QUIET))) => !parks && unwound == UNWOUND,
+                Ok(Told::Left(Err(text), _, 1, Some(QUIET))) => !parks && text.starts_with(left),
                 _ => false,
             };
             assert!(as_the_row_says, "{row}: {first:?}, unreturned {unreturned}");
