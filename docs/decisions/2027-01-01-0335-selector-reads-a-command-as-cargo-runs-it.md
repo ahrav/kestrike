@@ -51,7 +51,11 @@ skips, and `script_names` decides each name:
   a path there is one that no command explains;
 - a name that a skip of the same command leaves out gives no credit and no
   refusal: under `--exact` a name that equals the skip's value, and else one
-  that holds it, also closed with `::`;
+  that holds it, a keeper's module whole also closed with `::`. A filter that
+  ends inside a module's name is asked as it stands: `storage::churn` beside
+  `--skip churn::` opens the tests of `storage::churn_tests::`, which that
+  skip leaves in, so it is refused like any filter that its skip does not
+  hold;
 - every other name keeps the reach of its command.
 
 This ends three reasons of the entry to take no command: "such an option
@@ -139,7 +143,10 @@ declaration. It now counts the assignments of a declared name in the code of
 each line outside the lists, by the pattern that `holds_cargo` uses, and
 refuses each `=` behind an earlier one: with a `;` glued behind the value,
 with another variable's value, as a plain value or an index of a list, behind
-another command of its line, and behind an addition on the same line. Reason:
+another command of its line, and behind an addition on the same line. The
+pattern reads an index with one pair of brackets inside it, as
+`TSAN_FILTERS[${#TSAN_FILTERS[@]}-1]=x`, and takes a `[` behind the name
+that opens no index it can read for an assignment with `=`. Reason:
 Bash takes the new value in each form, and the lane then reads a value other
 than the one that the check credits. The pattern asks for a line's start, a
 blank or an operator ahead of the name. So an assignment that holds for one

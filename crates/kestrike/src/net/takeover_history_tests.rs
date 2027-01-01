@@ -1741,8 +1741,9 @@ impl World {
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
     /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When,
-    /// behind the lies, a witness ([`Event::Untrusted`]) that the history records has no `Publish` of its object behind
-    /// it, and when a second witness stands ahead of that `Publish`.
+    /// behind the lies, a read that the history records holds an owner's reply as none ([`Answer::Unanswered`] with
+    /// `Decider::Owner`), when a witness ([`Event::Untrusted`]) that the history records has no `Publish` of its
+    /// object behind it, and when a second witness stands ahead of that `Publish`.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),

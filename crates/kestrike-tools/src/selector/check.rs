@@ -3278,6 +3278,16 @@ const STORAGE: Split = Split {
     commands: false,
 };
 
+/// `split_of` is the tree whose lists judge `name`, a name of the lane script or the keyops driver:
+/// [`HOST`] for a name below `host`, and [`STORAGE`] for every other.
+fn split_of(name: &Text) -> &'static Split {
+    if name.starts_with(&HOST.prefixes().module) {
+        &HOST
+    } else {
+        &STORAGE
+    }
+}
+
 const CELL_LIBRARY: [(&str, &str); 5] = [
     (
         "binding/kinds.rs",
@@ -5578,9 +5588,12 @@ static CARGO_LIST: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `assignment` is the pattern of an assignment to a variable of `names`, one name or several with `|`
 /// between them, or to an element of it, at a line's start or behind a blank or an operator. Group 1
-/// is the name, and group 2 the `+` of an addition.
+/// is the name, and group 2 the `+` of an addition. An element's subscript is read with one pair of
+/// brackets inside it, as in `NAME[${#NAME[@]}]=`. A `[` behind the name that opens no such subscript
+/// ahead of the `=` matches as well, with no `+`: what the pattern cannot read counts as an
+/// assignment with `=`.
 fn assignment(names: &str) -> String {
-    format!(r"(?:^|[\s;&|(])({names})(?:\[[^\]]*\])?(\+?)=")
+    format!(r"(?:^|[\s;&|(])({names})(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?(\+?)(?:=|\[)")
 }
 
 /// `ASSIGNED` matches an assignment to a variable of [`DECLARED`], by [`assignment`].
@@ -6538,15 +6551,20 @@ struct CargoTest {
 impl CargoTest {
     /// `leaves_out` is true where a `--skip` of the command leaves out what `name`, a name of the
     /// command, selects: under `--exact` the test whose name equals the skip's value, and else each
-    /// test whose name holds it. A module's filter answers for its keeper with and without the
-    /// closing `::`, so a name with no `--exact` is asked closed with `::`.
+    /// test whose name holds it. A name with no `--exact` is asked by the name under which a keeper
+    /// keeps it ([`Built::kept`]), which closes a filter that is a keeper's module whole with `::`,
+    /// and as it stands where no keeper keeps it: a filter that ends inside a module's name opens
+    /// tests whose names do not hold it closed, so a skip that the closed form alone holds leaves
+    /// none of them out.
     fn leaves_out(&self, name: &str) -> bool {
-        let closed = format!("{name}::");
+        let filter = Text::from(name);
+        let kept = split_of(&filter).built(&filter, false).kept;
+        let asked = kept.unwrap_or(filter);
         let left = |skip: &String| {
             if self.exact {
                 skip == name
             } else {
-                closed.contains(skip.as_str())
+                asked.contains(&Text::from(skip.as_str()))
             }
         };
         self.skips.iter().any(left)
@@ -7246,11 +7264,7 @@ fn place(
         ));
         return Ok(());
     }
-    let tree = if name.starts_with(&HOST.prefixes().module) {
-        &HOST
-    } else {
-        &STORAGE
-    };
+    let tree = split_of(&name);
     let held = tree.built(&name, script.exact);
     let mut asked = Vec::from_iter((selected && held.library).then_some(IN_LIBRARY));
     let runs = |target: &&&str| every || tests.iter().any(|test| test == **target);

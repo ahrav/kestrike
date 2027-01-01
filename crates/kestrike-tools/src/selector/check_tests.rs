@@ -9401,8 +9401,9 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// An array in the command's place is one that the script assigns once, by a list that is a Cargo
 /// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more, and an
 /// assignment of it in a comment is none. Each of
-/// the last four rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// the last five rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
 /// where Bash hands the path to the test executable, one gets those words by a second assignment,
+/// one gets a `--` as an element whose subscript holds brackets of its own,
 /// one ends in itself, and one opens with an assignment and no `env`, where Bash takes the expanded
 /// word for the command's name.
 ///
@@ -9584,6 +9585,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "EXTRA_CASES=(\"x.rs - PATH a:1\")\n",
         "held=(cargo test -p kestrike --lib --)\nstep a deadline 1m \"${held[@]}\" test --skip --doc PATH\n",
         "added=(cargo)\nadded+=(test -p kestrike --lib --)\nstep a deadline 1m \"${added[@]}\" test --skip --doc PATH\n",
+        "nested=(cargo)\nnested[${#nested[@]}]=--\nstep a deadline 1m \"${nested[@]}\" test --skip --doc PATH\n",
         "ring=(env \"${ring[@]}\")\nstep a deadline 1m \"${ring[@]}\" test --doc PATH\n",
         "doc=(FLAG=on cargo)\nstep a deadline 1m \"${doc[@]}\" test --doc PATH\n",
     ];
@@ -10820,6 +10822,10 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
 ///   name behind it.
 /// - A filter with no `--exact` beside a skip is refused where the skip does not hold it, since the
 ///   skip can leave out each test that the filter opens.
+/// - A filter that ends inside a module's name is asked as it stands: `storage::churn` opens the
+///   tests of `storage::churn_tests::`, whose names do not hold `churn::`, so beside a skip of that
+///   text it is refused like any filter that its skip does not hold, where the keeper's module
+///   whole, `storage::churn_tests`, is left out by the skip `churn_tests::`.
 ///
 /// The test executable reads a skip from one word `--skip=VALUE` as well, and
 /// the reader compares no such value: it takes no command in which a word behind the `--` opens
@@ -10847,6 +10853,10 @@ fn a_command_that_leaves_out_what_it_names_answers_for_no_keeper() {
         (
             "-p kestrike --lib -- storage::churn_tests --skip churn_tests::".to_owned(),
             vec![unnamed.clone()],
+        ),
+        (
+            "-p kestrike --lib -- storage::churn --skip churn::".to_owned(),
+            vec![unnamed.clone(), unread_of("storage::churn")],
         ),
         (
             "-p kestrike --lib -- storage::churn_tests::pins_return --skip reader_records"
@@ -11329,7 +11339,9 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 /// Bash takes a second `=` in each of its forms, and the check finds it in the text of the code, also
 /// where it reads no declaration there: with a `;` glued behind the value, with the value of another
 /// variable, as a plain value of a list, which takes the place of its first element, behind another
-/// command of its line, and behind an addition to the same list. One in a comment is none.
+/// command of its line, behind an addition to the same list, and as an element's value, whose
+/// subscript holds a pair of brackets of its own or one that the pattern does not read. One in a
+/// comment is none.
 #[test]
 fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
     const BEHIND: &str = "behind the line that dispatches its lane";
@@ -11386,6 +11398,11 @@ fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
             "TSAN_FILTERS+=(index::);TSAN_FILTERS=(net::)\n",
             "TSAN_FILTERS",
         ),
+        again(
+            "TSAN_FILTERS[${#TSAN_FILTERS[@]}-1]=index::x\n",
+            "TSAN_FILTERS",
+        ),
+        again("TSAN_FILTERS[${a[${b[0]}]}]=index::x\n", "TSAN_FILTERS"),
         ("# TSAN_POSITIVE=index::a_case\n", vec![]),
     ];
     let judged = seconds.clone().map(|(line, _)| (line, judged(line)));
