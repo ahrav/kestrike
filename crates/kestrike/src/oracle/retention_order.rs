@@ -112,6 +112,9 @@ struct Order {
     /// of a dropped cut alone.
     supplied: [bool; LABELS],
     carried: u128,
+    /// The settled invalidations that landed ahead of a publication which they would cover
+    /// ([`Spared`]).
+    settled: u128,
     /// The labels that a landing or any restore made resident in the tenure since
     /// their last end, and the ends and expired lookups of a label of a dropped cut
     /// that the tenure held by no row.
@@ -225,6 +228,14 @@ struct Reading {
     end: Row,
 }
 
+/// The entry of `label`, which no effect of `settled` covered: each of those may have
+/// landed for the key's other versions.
+#[derive(Debug, Clone, Copy)]
+struct Spared {
+    label: usize,
+    settled: u128,
+}
+
 /// What one activation reads of the key's operations.
 struct Bounds<'r> {
     claims: Vec<Placed<'r>>,
@@ -248,6 +259,8 @@ pub(super) struct Orders<'r, 'l> {
     /// For each end by expiry, the seconds that it can have read, the latest first, and
     /// behind them the end with none.
     readings: Vec<Vec<Reading>>,
+    /// The entry that a fact row says was left alone, where the orders are read for it.
+    spared: Option<Spared>,
     /// For each operation, the later activations that it stands behind, itself among
     /// them where it is one.
     passed: Vec<u128>,
@@ -339,6 +352,9 @@ impl<'r, 'l> Orders<'r, 'l> {
         let Step { i, at, done } = step;
         let row = self.ops[i];
         let mut next = from.clone();
+        if let Some(spared) = self.spared.filter(|of| of.settled & (1 << i) != 0) {
+            return Some(self.spare(from, next, i, key, spared));
+        }
         let Some(label) = self.reads(row) else {
             return Some(key.map(&from.key, |key| next.clone().with_key(key)));
         };
@@ -374,11 +390,17 @@ impl<'r, 'l> Orders<'r, 'l> {
                 landed.supplied[label] = dropped;
                 landed.resident[label] = dropped;
                 let barred = !dropped && self.captures[label] & done != 0;
+                let covered = self.covered_ahead(from, label, row);
                 return Some(match key {
+                    Transition::Next(_)
+                        if row.outcome == Some(Outcome::Acknowledged) && covered =>
+                    {
+                        return None;
+                    }
                     Transition::Next(key) if row.outcome == Some(Outcome::Acknowledged) => {
                         Transition::Next(landed.with_key(key))
                     }
-                    Transition::Open { refused, .. } if barred => {
+                    Transition::Open { refused, .. } if barred || covered => {
                         Transition::Next(next.with_key(refused))
                     }
                     Transition::Open {
@@ -446,6 +468,48 @@ impl<'r, 'l> Orders<'r, 'l> {
             next.other = true;
         }
         Some(key.map(&from.key, |key| next.clone().with_key(key)))
+    }
+
+    /// What the settled invalidation `i` makes of `from`. It lands nowhere where it would
+    /// cover the spared entry. Ahead of a publication of that entry which it would cover,
+    /// it bars the publication ([`Orders::covered_ahead`]).
+    fn spare(
+        &self,
+        from: &Order,
+        next: Order,
+        i: usize,
+        key: Transition,
+        spared: Spared,
+    ) -> Transition<Order> {
+        let label = self.labels[spared.label];
+        let (refused, landed) = match key {
+            Transition::Open { refused, landed } => (refused, landed),
+            key => return key.map(&from.key, |key| next.clone().with_key(key)),
+        };
+        let refused = next.clone().with_key(refused);
+        if landed.covers(label) && !from.key.covers(label) {
+            return Transition::Next(refused);
+        }
+        let covers = |row: &Row| {
+            let of = self.ops[i].covers;
+            row.label == Some(label) && of.is_some_and(|of| of.contains(row.version))
+        };
+        let mut landed = next.with_key(landed);
+        if from.landed[spared.label].is_none() && self.ops.iter().any(|row| covers(row)) {
+            landed.settled |= 1 << i;
+        }
+        Transition::Open { refused, landed }
+    }
+
+    /// Whether a settled invalidation that landed in the order covers the publication `row`
+    /// of the spared entry.
+    fn covered_ahead(&self, from: &Order, label: usize, row: &Row) -> bool {
+        let of_it = self.spared.is_some_and(|of| of.label == label);
+        of_it
+            && self.ops.iter().enumerate().any(|(op, settled)| {
+                let covers = settled.covers;
+                from.settled & (1 << op) != 0 && covers.is_some_and(|of| of.contains(row.version))
+            })
     }
 
     /// Whether `step`'s operation is a hit of a label that an earlier tenure dropped
@@ -842,18 +906,26 @@ impl<'r, 'l> Orders<'r, 'l> {
         Ok(())
     }
 
-    /// The claims of the key with each effect of unknown outcome that `refuses` picks
-    /// refused.
-    pub(super) fn refusing(
+    /// The claims of the key over the orders in which no effect of unknown outcome that
+    /// `settled` picks covers the entry of `label`, and none where the rows admit no such
+    /// order with a landing ahead of each capture.
+    pub(super) fn sparing(
         &mut self,
-        refuses: &dyn Fn(&Row) -> bool,
+        label: Option<Label>,
+        settled: &dyn Fn(&Row) -> bool,
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
         self.bounded(SEARCH_BOUND)?;
-        self.refuse(refuses);
+        let label = self.labels.iter().position(|&of| Some(of) == label);
+        let picked = self.ops.iter().enumerate().filter(|(_, row)| settled(row));
+        let settled = picked.fold(0_u128, |picked, (op, _)| picked | 1 << op);
+        self.spared = label.map(|label| Spared { label, settled });
         let word = self.word(&mut SearchBudget::per_key())?;
-        let (_, always, ever) = word.members.unwrap_or_default();
-        let claims = self.members(&always, &ever);
-        Ok(Ok(Kept { members: 0, claims }))
+        let members = word.members.iter().filter(|(hollow, ..)| !hollow);
+        let claims = members.flat_map(|(_, always, ever)| self.members(always, ever));
+        Ok(Ok(Kept {
+            members: 0,
+            claims: claims.collect(),
+        }))
     }
 
     /// Gives each end by expiry the seconds of the rows of `live` that it `reads`, each with
@@ -1079,6 +1151,7 @@ pub(super) fn orders<'r, 'l>(
         captures,
         given_up,
         readings: Vec::new(),
+        spared: None,
         passed,
         bounds,
         idle,

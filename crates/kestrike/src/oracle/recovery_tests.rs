@@ -9,7 +9,7 @@ use super::golden::*;
 use super::history::History;
 use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
-use super::outcome::{Failure, NoInformation, Outcome};
+use super::outcome::{Failure, NoInformation, Outcome, VisibilityCause};
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
 
@@ -2714,6 +2714,58 @@ fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_th
         } else {
             let failed = judged.expect_err("an unserved member").violated();
             assert_eq!(failed, Some((Obligation::Restart, NEVER_SERVED)));
+        }
+    }
+}
+
+/// A binding says that no settled invalidation covered the entry. It does not say that
+/// they landed nowhere. B has not expired, so its end shows that the first invalidation
+/// landed, on a version that is not A's, and the second one is held from A by the binding
+/// alone: A is a member, and no lookup serves it. With no binding the second may have taken
+/// A out. In the last two the one invalidation that B's end shows covers both versions, so
+/// the rows contradict the binding, and nothing is decided. That holds as well where A's
+/// publication got no answer: its capture shows that it landed, so an order that refuses it
+/// explains nothing. No recorder of the tree writes such rows.
+#[test]
+fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    let (first, second) = (Cover::Range { lo: 1, hi: 1 }, Cover::Range { lo: 2, hi: 2 });
+    for (covers, bound, settled) in [
+        (&[first, second][..], true, true),
+        (&[first, second][..], false, false),
+        (&[second][..], true, true),
+        (&[Cover::All][..], true, false),
+    ] {
+        let mut s = Script::new();
+        let mut earlier = s.begin_publish(K, B, BODY, Some(5));
+        earlier.set_version(1);
+        s.close(earlier, Some(ACK));
+        let mut later = s.begin_publish(K, A, BODY, None);
+        later.set_version(2);
+        s.close(later, Some(ACK));
+        let op = s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        for (at, &cover) in covers.iter().enumerate() {
+            let mut unanswered = s.begin_invalidate(K);
+            unanswered.set_covers(cover);
+            s.close_custody(unanswered, Outcome::NoInformation(NoInformation::TimedOut));
+            if at == 0 && cover != second {
+                s.ended(K, B, VisibilityCause::Expiry);
+            }
+        }
+        if bound {
+            s.fact(RECOVERED, K, A, DurableFact::Binding);
+        }
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(0)));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        assert!(matches!(check(&history), Verdict::Pass(_)), "{covers:?}");
+        let judged = preserved(&history).expect_err("an unserved member");
+        if settled {
+            let failed = Some((Obligation::Restart, NEVER_SERVED));
+            assert_eq!(judged.violated(), failed, "{covers:?}");
+        } else {
+            let unknown = Verdict::Inconclusive(Inconclusive::UnknownExclusion { op });
+            assert_eq!(judged, unknown, "{covers:?}, {bound}");
         }
     }
 }

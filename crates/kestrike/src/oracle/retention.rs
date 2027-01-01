@@ -688,17 +688,20 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
         .collect()
 }
 
-/// Each claim's membership in the orders of `key`, with each effect of unknown
-/// outcome that `refuses` picks refused. These orders are a part of those that the
-/// account read, so a search of them stops nowhere that the account's did not.
-pub(super) fn refusing(
+/// Each claim's membership in the orders of `entry`'s key in which no effect of unknown
+/// outcome that `settled` picks covers the entry. Such an effect may still have landed for
+/// another version of the key. A search of these orders that stops at its bound gives no
+/// claim.
+pub(super) fn sparing(
     rows: &[&Row],
     log: &ActivationLog,
-    key: Option<KeyId>,
-    refuses: &dyn Fn(&Row) -> bool,
+    entry: &Row,
+    settled: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
     let drops = drops(rows, log);
-    let keys = each_key(rows, log, &drops, key, |orders| orders.refusing(refuses));
+    let keys = each_key(rows, log, &drops, entry.key(), |orders| {
+        orders.sparing(entry.label, settled)
+    });
     Joined { drops, keys }.claims().copied().collect()
 }
 
