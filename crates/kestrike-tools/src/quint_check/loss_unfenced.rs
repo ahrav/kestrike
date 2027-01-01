@@ -407,6 +407,15 @@ const MUTANTS: &[Mutant] = &[
         "fencing",
         UNLOST,
     ),
+    (
+        "fence-adopts-no-entry",
+        "ackedCovered",
+        "replaced",
+        (
+            "held: true, cov: o.pent, serving: true}",
+            "held: true, cov: Set(), serving: true}",
+        ),
+    ),
 ];
 
 fn whole() -> Vec<String> {
