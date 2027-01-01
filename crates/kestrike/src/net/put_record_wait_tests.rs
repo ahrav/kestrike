@@ -70,10 +70,21 @@ fn waiting_under(
     wait_ms: u32,
     body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize)),
 ) {
+    waiting_behind(0, log, wait_ms, body);
+}
+
+/// [`waiting_under`] for a PUT whose body comes `turns` turns behind its READY.
+fn waiting_behind(
+    turns: u64,
+    log: impl FnOnce(&Scene<'_, '_>),
+    wait_ms: u32,
+    body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize)),
+) {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         let rest = held(&scene);
         let put = granted(&mut scene, 1, 10, wait_ms);
         log(&scene);
+        scene.turns(turns);
         supplied(&mut scene, 1, 10, put);
         let report = scene.owner.put_report();
         assert_eq!(
@@ -213,6 +224,8 @@ fn a_moved_word_with_no_room_is_one_visit_of_two_waiting_fills_and_the_room_publ
 fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure_and_its_slot_and_units_come_back()
  {
     const WAIT_MS: u32 = 300;
+    /// 200 of the PUT's 300 ms pass ahead of its body, so a time that counts from the wait ends past the deadline.
+    const AHEAD: u64 = 2_000;
     for opened in [true, false] {
         let refused = if opened {
             Status::ObjectPressure
@@ -228,7 +241,7 @@ fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure
                 required(scene);
             }
         };
-        waiting_under(log, WAIT_MS, |scene, rest| {
+        waiting_behind(AHEAD, log, WAIT_MS, |scene, rest| {
             let deadline = begun.get() + u64::from(WAIT_MS) * 1_000;
             let before = scene.owner.put_report();
             while scene.turn * 100 < deadline - 20_000 {
