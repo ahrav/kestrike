@@ -1787,11 +1787,14 @@ mod tests {
     /// of 65,535 bytes and one more. Each gives an error of the kind `OutOfMemory`, and with no
     /// limit each gives the stream's bytes. `ceiled` reserves again as its output grows. Under a
     /// limit of 65,536 bytes it returns a stream of that length, and a stream of one byte more,
-    /// which takes a second and larger request, gives an error of the same kind. The case holds
-    /// that kind and no word of the sentence that `held_within` writes from the error. A read
-    /// that takes a refusal for the end of the stream gives an empty listing, which reads as a
-    /// tree with no entry, or the first 65,536 bytes of a longer one. A read that reserves by an
-    /// allocation that aborts, for its first piece or for a later one, ends the test executable.
+    /// which takes a second and larger request, gives an error of the same kind. It gives that
+    /// error also where its cap is 65,536 bytes, so that the first piece fills the cap and the
+    /// one byte behind it, by which `held_within` tells a listing above the cap, is refused. The
+    /// case holds that kind and no word of the sentence that `held_within` writes from the error.
+    /// A read that takes a refusal for the end of the stream, at every piece or only where it
+    /// holds its cap already, gives an empty listing, which reads as a tree with no entry, or the
+    /// first 65,536 bytes of a longer one. A read that reserves by an allocation that aborts, for
+    /// its first piece or for a later one, ends the test executable.
     #[test]
     fn a_refused_reservation_for_a_child_s_output_is_an_error_under_both_bounds() {
         use super::{capped, ceiled};
@@ -1806,10 +1809,11 @@ mod tests {
             assert!(held.expect("the memory is given") == stream);
         }
         let longer = vec![b'a'; 65_537];
-        let grown = || [65_536, 65_537].map(|length| ceiled(&longer[..length], 65_537));
+        let rows = [(65_536, 65_537), (65_537, 65_537), (65_537, 65_536)];
+        let grown = || rows.map(|(length, most)| ceiled(&longer[..length], most));
         let lengths = crate::heap::limited(65_536, grown)
             .map(|held| held.map(|bytes| bytes.len()).map_err(|error| error.kind()));
-        assert_eq!(lengths, [Ok(65_536), Err(memory)]);
+        assert_eq!(lengths, [Ok(65_536), Err(memory), Err(memory)]);
         assert!(ceiled(&longer[..], 65_537).expect("the memory is given") == longer);
     }
 
