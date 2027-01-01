@@ -872,14 +872,15 @@ fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket(
 /// An exit request that a tenure received, drained for and resumed in place ends no tenure, and the page of a
 /// later stall fires on an entry that still carries it. The tenure takes the request by the calls its serving
 /// duties make for one (`Owner::exit_received`, `Owner::drain`, `Owner::resume`): the duties of these histories
-/// hold no request key, so no request reaches the owner through their intake. The statuses behind the three
-/// calls read `received`, `draining` and `resumed-deadline` in turn, each under the serving state `serving`, one
-/// tenure, no withdrawal and no refusal. The device then stalls past the row's number, in each form: every
-/// stalled status reads `serving`, that tenure, no withdrawal and the resumed request, the page fires one status
-/// period behind its number as it does for a tenure that took no request, and the tenure serves on once the
-/// device answers, with the request still on its entry. Rejects a tracker that forgets a request once it
-/// resumed, under which a request on a later entry would show a tenure's end, and a resume that withdraws its
-/// tenure.
+/// hold no request key, so no request reaches the owner through their intake. The drain stops the fills and the
+/// resume admits them again, which the owner's drain stage reads ahead of the resume and behind it. The
+/// statuses behind the three calls read `received`, `draining` and `resumed-deadline` in turn, each under the
+/// serving state `serving`, one tenure, no withdrawal and no refusal. The device then stalls past the row's
+/// number, in each form: every stalled status reads `serving`, that tenure, no withdrawal and the resumed
+/// request, the page fires one status period behind its number as it does for a tenure that took no request,
+/// and the tenure serves on once the device answers, with the request still on its entry. Rejects a tracker
+/// that forgets a request once it resumed, a resume that records the label and leaves the fills stopped, and a
+/// resume that withdraws its tenure.
 #[test]
 fn a_resumed_exit_request_ends_no_tenure_and_stands_on_the_entry_that_a_later_stall_pages_on() {
     let shipped = catalog();
@@ -894,9 +895,12 @@ fn a_resumed_exit_request_ends_no_tenure_and_stands_on_the_entry_that_a_later_st
             let received = tenure.status();
             let now = tenure.serving.now.get();
             tenure.serving.owner.drain(DrainStage::Fills, now);
+            let stopped = tenure.serving.owner.draining();
             let draining = tenure.status();
             let reopened = tenure.serving.owner.resume(Resume::Deadline);
-            assert!(reopened, "{stall:?}: the resume reopens admission");
+            let admitted = (stopped, reopened, tenure.serving.owner.draining());
+            let again = (Some(DrainStage::Fills), true, None);
+            assert_eq!(admitted, again, "{stall:?}: the resume admits fills again");
             let resumed = tenure.status();
             let sealed_ahead = tenure.driver.sealed.len();
             tenure.set_stall(Some(stall));
