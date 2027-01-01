@@ -34,12 +34,198 @@ fn each_argv_takes_the_given_executable_directory_and_port_and_the_replay_s_name
 }
 
 fn replay() -> Case {
-    let replays = cases(None).unwrap().into_iter();
-    let mut replays = replays.filter(|case| case.fields().command == Command::Replay);
+    let mut replays = replays().into_iter();
     let replay = replays.next().unwrap();
     assert_eq!(replay.fields().name, "capture-replay");
-    assert!(replays.next().is_none(), "the family declares one replay");
+    assert_eq!(replays.count(), 1, "the replay's control follows it alone");
     replay
+}
+
+fn replays() -> Vec<Case> {
+    let replays = cases(None).unwrap().into_iter();
+    replays
+        .filter(|case| case.fields().command == Command::Replay)
+        .collect()
+}
+
+fn changed() -> Case {
+    replays().pop().unwrap()
+}
+
+/// The control is the replay with one line of the model changed: it starts the replay's own command over the
+/// checkout's model with that line alone in another text, behind the same binding of the committed traces.
+#[test]
+fn the_control_changes_one_line_of_the_staged_model_and_declares_the_first_trace_that_differs() {
+    let control = changed();
+    let f = control.fields();
+    assert_eq!(f.name, "capture-replay-mutant-side-list-emptied");
+    assert_eq!(f.expected, Expected::Violation);
+    assert_eq!(f.invariant.as_deref(), Some(DECLARED));
+    let argv = |case: &Case| {
+        let quint = "/opt/q".as_ref();
+        DISPATCH.command(case, quint, Path::new("/run/x"), None, None)
+    };
+    assert_eq!(argv(&control), argv(&replay()));
+    let inputs = |case: &Case| DISPATCH.inputs(case, &checkout_quint()).unwrap();
+    let (changed, kept) = (inputs(&control), inputs(&replay()));
+    assert_eq!(changed[1], kept[1], "the instance");
+    assert_eq!((&*changed[0].0, &*kept[0].0), (MODEL, MODEL));
+    let pairs = changed[0].1.lines().zip(kept[0].1.lines());
+    let differing: Vec<_> = pairs.filter(|(new, old)| new != old).collect();
+    let line = ["Set()", "st.side"].map(|held| {
+        format!(
+            "        side:if (grown.size() > CAP) {held} else grown,abandoned:st.abandoned or grown.size() > CAP}}"
+        )
+    });
+    assert_eq!(differing, [(&*line[0], &*line[1])]);
+    assert_eq!(changed[0].1.lines().count(), kept[0].1.lines().count());
+    bound(
+        &control,
+        ("reuse", FAMILY_NAME, MODEL),
+        &["capture.qnt", "case.qnt"],
+    );
+}
+
+/// A replay that declares a violation is a control in one form alone. Each departure from that form, and a control that
+/// names a trace the family does not commit, gets no input text and no count of steps.
+#[test]
+fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
+    let clean = changed().fields().clone();
+    let refused = |change: fn(&mut CaseFields)| {
+        let mut fields = clean.clone();
+        change(&mut fields);
+        let case = Case::try_from(fields).unwrap();
+        let refusal = DISPATCH.inputs(&case, &checkout_quint()).unwrap_err();
+        assert_eq!(DISPATCH.replay_steps(&case), Err(refusal.clone()));
+        refusal.to_string()
+    };
+    let altered = "capture-replay-mutant-side-list-emptied: a replay of committed traces applies no mutation, recipe or extra text";
+    let changes: [fn(&mut CaseFields); 7] = [
+        |f| f.mutations.push(("CAP = 2".into(), "CAP = 3".into())),
+        |f| f.recipe = vec!["start".into()],
+        |f| f.extra = "  val more = true\n".into(),
+        |f| f.trace = Some(Integer::from(11u64)),
+        |f| f.invariant = Some("safety".into()),
+        |f| f.invariant = Some("overflow: the committed trace is absent".into()),
+        |f| f.expected = Expected::Ok,
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        assert_eq!(refused(change), altered, "change {at}");
+    }
+    let unchanged = "capture-replay-mutant-side-list-emptied: a replay of committed traces shows no violation, depth or lasso";
+    assert_eq!(refused(|f| f.mutations.clear()), unchanged);
+    let named = |f: &mut CaseFields| {
+        f.invariant = Some("cxT1: the committed trace differs from the model's".into());
+    };
+    assert_eq!(
+        refused(named),
+        "capture-replay-mutant-side-list-emptied: a regeneration's control names the trace cxT1, which its replay does not declare"
+    );
+}
+
+const DECLARED: &str = "overflow: the committed trace differs from the model's";
+
+/// The lines that the replay's test and Cargo leave behind Quint's own output where the test panics at `place` in the
+/// words `said`.
+fn failed(place: &str, said: &str) -> String {
+    format!(
+        "\nrunning 1 test\n[ok] No violation found (27ms at 37 traces/second).\n\n\
+         thread '{REPLAY_TEST}' (6845) panicked at crates/kestrike/src/{place}:\n{said}\n\
+         note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\
+         test {REPLAY_TEST} ... FAILED\n\nfailures:\n\nfailures:\n    {REPLAY_TEST}\n\n\
+         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 8452 filtered out; finished in 3.39s\n\n\
+         error: test failed, to rerun pass `-p kestrike --lib`\n"
+    )
+}
+
+/// The control passes on the failure it declares and on no other end of its command: another trace that differs, a
+/// replay that disagrees at a state, a writer that failed, as over a model whose invariant a trace breaks, a run that
+/// passes, a build that fails, a second panic, and the declared words where no panic says them or with more behind
+/// them. A verdict that reads the exit status alone, or looks for the words anywhere in the log, passes one of them.
+#[test]
+fn the_control_passes_on_its_declared_failure_alone() {
+    use crate::json::{Object, Value};
+    use crate::quint_check::{Refused, SessionModel, judge};
+
+    let control = changed();
+    let judged = |log: &str, code: u64| {
+        let status = Value::Integer(Integer::from(code));
+        judge(
+            &DISPATCH,
+            &control,
+            log,
+            &status,
+            &SessionModel::no_session(),
+        )
+    };
+    let compared = "storage/capture_replay_tests.rs:1255:9";
+    let declared = failed(compared, DECLARED);
+    assert_eq!(judged(&declared, 101), Ok(Object::new()));
+    let opened = declared.replace("\nthread '", &format!("test {REPLAY_TEST} ... thread '"));
+    assert_eq!(judged(&opened, 101), Ok(Object::new()));
+
+    let replayed = "storage/capture_replay_tests.rs:1261:32";
+    let passed = format!(
+        "running 1 test\ncore replay: traces=4 actions=43 agreement=all\ntest {REPLAY_TEST} ... ok\n\n\
+         test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8452 filtered out; finished in 3.53s\n"
+    );
+    let unbuilt = "error[E0425]: cannot find value `name`\nerror: could not compile `kestrike`\n";
+    let twice = failed(
+        compared,
+        &format!("{DECLARED}\nthread 'other' (7) panicked at a.rs:1:1:\nlater"),
+    );
+    let printed = failed(replayed, "overflow: state 10: cursor") + DECLARED + "\n";
+    let others = [
+        (
+            failed(
+                compared,
+                "reuse: the committed trace differs from the model's",
+            ),
+            101,
+        ),
+        (failed(compared, &format!("{DECLARED} at state 10")), 101),
+        (failed(replayed, "overflow: state 10: side list"), 101),
+        (
+            failed("bind/fixture.rs:539:9", "trace generation completed"),
+            101,
+        ),
+        (passed.clone(), 0),
+        (format!("{DECLARED}\n{passed}"), 0),
+        (format!("{DECLARED}\n{passed}"), 101),
+        (unbuilt.into(), 101),
+        (format!("{DECLARED}\n{unbuilt}"), 101),
+        (twice, 101),
+        (printed, 101),
+        (declared.clone(), 1),
+        (declared.replace(" panicked at ", " stopped at "), 101),
+        (declared.replace("test result: ", "result: "), 101),
+        (
+            format!("{declared}test result: FAILED. 0 passed; 1 failed;\n"),
+            101,
+        ),
+        (
+            declared.replace(
+                "test result: FAILED. 0 passed; 1 failed",
+                "test result: FAILED. 1 passed; 1 failed",
+            ),
+            101,
+        ),
+    ];
+    for (at, (log, code)) in others.iter().enumerate() {
+        let refusal = format!(
+            "capture-replay-mutant-side-list-emptied: expected the one failure '{DECLARED}' (exit {code})"
+        );
+        assert_eq!(
+            judged(log, *code),
+            Err(Refused::Mismatch(refusal)),
+            "row {at}"
+        );
+    }
+    let other = declared.replace(
+        &format!("test {REPLAY_TEST} ..."),
+        "test storage::other ...",
+    );
+    assert!(matches!(judged(&other, 101), Err(Refused::Mismatch(_))));
 }
 
 /// The declaration names the four committed traces in the order of `REPLAY_TRACES`, each with its recipe, its

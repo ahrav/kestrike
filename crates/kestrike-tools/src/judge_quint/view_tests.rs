@@ -219,7 +219,22 @@ fn the_view_gives_the_runner_s_facts_of_a_log_and_its_refusal_s_sentence() {
     let violation = "mutant-reuse-epoch";
     let facts = r#"{"states": [5, 3, 1], "depth": null, "trace": 2}"#;
     assert_eq!(judged(violation, "1", VIOLATED), Ok(facts.into()));
+    let control = "capture-replay-mutant-side-list-emptied";
+    let said = "overflow: the committed trace differs from the model's";
+    let failed = |said: &str| {
+        format!(
+            "thread 'a::test' (7) panicked at a.rs:1:1:\n{said}\ntest result: FAILED. 0 passed; 1 failed;\n"
+        )
+    };
+    assert_eq!(judged(control, "101", &failed(said)), Ok("{}".into()));
+    let (earlier, unmade) = (
+        said.replace("overflow", "reuse"),
+        "trace generation completed",
+    );
+    let expected = "expected the one failure 'overflow: the committed trace differs from the model's' (exit 101)";
     for (name, exit, log, reason) in [
+        (control, "101", &*failed(&earlier), expected),
+        (control, "101", &*failed(unmade), expected),
         ("typecheck", "0", "error\n", "the model does not typecheck"),
         (
             "safety",

@@ -315,7 +315,8 @@ fn returned(error: &Error) -> bool {
 /// case's command word, `seconds` and the member of [`RunnerView::stated`], which is `constants` unless the
 /// runner states the case otherwise, and the kind adds its members in this order:
 ///
-/// - a case that replays committed traces, by [`RunnerView::replays`]: `traces` and `actions`;
+/// - a case that replays committed traces, by [`RunnerView::replays`]: `traces` and `actions`, and nothing for one that
+///   declares a violation, whose log the view's judgment alone reads;
 /// - the Connect replay: `traces`, `actions`, `longest` and `per_action`;
 /// - a simulation: `traces`, `lengths` and `witnessed`;
 /// - a TLC case: `distinct`, the second item of the fact `states`, `depth`, null where the result
@@ -333,7 +334,7 @@ fn returned(error: &Error) -> bool {
 /// `trace_bounds` and the result's own is absent or unequal or stands beside `constants`; an error of
 /// [`RunnerView::replays`]; then by kind.
 ///
-/// A replay of committed traces: [`Error::Key`] for a result without `traces`, then without
+/// A replay of committed traces that declares `ok`: [`Error::Key`] for a result without `traces`, then without
 /// `actions`.
 ///
 /// The Connect replay: the mismatch `<name> replayed <traces> traces of <actions> actions reaching
@@ -396,8 +397,11 @@ pub fn check_result(
         }
     }
     bounds.insert(member, stated);
+    // The control of a regeneration declares a violation and counts no trace: its facts are empty.
     if view.replays(case)? {
-        join(&mut bounds, result, &["traces", "actions"])?;
+        if fields.expected == Expected::Ok {
+            join(&mut bounds, result, &["traces", "actions"])?;
+        }
     } else {
         match fields.command {
             Command::Replay => connect_replay(view, name, result, &mut bounds)?,

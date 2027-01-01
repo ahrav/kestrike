@@ -613,6 +613,7 @@
 {"family": "suffix", "name": "suffix-attempt-joined-reach-neverJoinedHit", "after": "suffix-attempt-joined-reach-neverFailedOverItsBytes"},
 {"family": "suffix", "name": "suffix-ring-safety", "after": "suffix-attempt-joined-reach-neverJoinedHit"},
 {"family": "suffix", "name": "suffix-handoff-reach-witnessDrainLostDamaged", "after": "suffix-handoff-reach-witnessHandoffSuffixReplayed"},
-{"family": "suffix", "name": "suffix-standing-safety", "after": "suffix-handoff-reach-witnessDrainLostDamaged"}
+{"family": "suffix", "name": "suffix-standing-safety", "after": "suffix-handoff-reach-witnessDrainLostDamaged"},
+{"family": "capture", "name": "capture-replay-mutant-side-list-emptied", "after": "capture-replay"}
 ]
 }

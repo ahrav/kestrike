@@ -129,6 +129,12 @@ fn facts(
     let passed = "test result: ok. 1 passed;\n";
     match (f.command, steps) {
         (Form::Typecheck, _) => return (String::new(), "typecheck completed\n".into()),
+        (Form::Replay, Some(_)) if f.expected == Expected::Violation => {
+            let said = f.invariant.as_deref().expect("the control's words");
+            let panicked = format!("thread 'a::test' (7) panicked at a.rs:1:1:\n{said}\n");
+            let failed = "test result: FAILED. 0 passed; 1 failed;\n";
+            return (String::new(), panicked + failed);
+        }
         (Form::Replay, Some(steps)) => {
             let (traces, sum) = (steps.len(), steps.iter().map(count).sum::<usize>());
             return (
@@ -357,10 +363,10 @@ impl Made {
     /// The case's result with `members` replacing or adding to its own; a `None` removes a member.
     /// The case's directory under `output` stands in the command as JSON text.
     pub(super) fn result(&self, output: &str, members: &[(&str, Option<&str>)]) -> String {
-        let (expected, status) = if self.violation {
-            ("violation", 1)
-        } else {
-            ("ok", 0)
+        let (expected, status) = match (self.violation, self.form) {
+            (true, Form::Replay) => ("violation", 101),
+            (true, _) => ("violation", 1),
+            (false, _) => ("ok", 0),
         };
         let port = self.port.map_or("null".to_owned(), |port| port.to_string());
         let place = json::line(&Value::String(format!("{output}/{}", self.name).into()));

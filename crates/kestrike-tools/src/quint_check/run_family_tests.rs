@@ -79,6 +79,13 @@ fn passing(case: &Case, model: &SessionModel) -> (String, u8, String) {
             );
             (log, 0, facts)
         }
+        (Command::Replay, Expected::Violation) => {
+            let said = f.invariant.as_deref().unwrap();
+            let log = format!(
+                "thread 'a::test' (7) panicked at a.rs:1:1:\n{said}\ntest result: FAILED. 0 passed; 1 failed;\n"
+            );
+            (log, 101, String::new())
+        }
         (Command::Replay, _) => {
             let steps = DISPATCH
                 .replay_steps(case)

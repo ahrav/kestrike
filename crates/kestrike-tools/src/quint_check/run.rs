@@ -296,6 +296,13 @@ const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
 /// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
 /// making of `bin`.
 ///
+/// A control of a regeneration gives its changed model through the same shim. The trace writer copies the checkout's
+/// model beside each trace's instance and starts Quint there, and `changed` names that file: the shim puts the copy
+/// staged in `directory` over the writer's and then starts the selected binary. A trace so made names the digest of the
+/// checkout's model, which the writer read, while Quint ran the changed one, and that holds for the traces of this
+/// case's scratch directory alone. They differ from the committed traces in their states and not in their record. A
+/// copy that fails ends the shim at its status, and the writer with it.
+///
 /// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
 /// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,
 /// the two texts whose digests the case's record holds. A direct run of the test with the variable unset reads the
@@ -304,10 +311,18 @@ const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
 fn replay_environment(
     quint: &OsStr,
     session: bool,
+    changed: Option<&str>,
     directory: &Path,
     environ: &Environ,
 ) -> Result<Environ, String> {
-    let mut environ = first_on_path(directory, "quint", &shim(quint, session), environ)?;
+    let mut script = shim(quint, session);
+    if let Some(model) = changed {
+        let staged = shell::join([&Text::from_os(directory.join(model).as_os_str())]);
+        let copy = text!("#!/bin/sh\ncp ", &staged, " . || exit\n");
+        let copy = copy.to_os().expect("shell quoting preserves OS text");
+        script = [copy, script].into_iter().collect();
+    }
+    let mut environ = first_on_path(directory, "quint", &script, environ)?;
     environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
     environ::remove(&mut environ, "TMPDIR");
     if session {
@@ -500,8 +515,11 @@ impl<'a> Runner<'a> {
         let argv = loaded
             .command(case, quint, &directory, port)
             .map_err(|e| e.0)?;
+        let model = format!("{}.qnt", f.family);
+        let changed = super::traces::differing(case).map(|_| model.as_str());
+        let session = f.family == "session";
         let replay = (f.command == Command::Replay)
-            .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
+            .then(|| replay_environment(quint, session, changed, &directory, self.environ))
             .transpose()?;
         let mut uncolored = if f.command == Command::Tlc && f.temporal.is_some() {
             tlc_environment(&directory, self.environ).map_err(|e| format!("{}: {e}", f.name))?

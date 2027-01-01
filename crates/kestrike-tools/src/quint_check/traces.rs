@@ -14,7 +14,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::dispatch::{DETECT_WITNESS_REPLAY, Family, no_room};
-use super::{Case, Command, Dispatch, Expected, Refusal};
+use super::{Case, CaseFields, Command, Dispatch, Expected, Refusal};
 use crate::fixtures::close;
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership;
@@ -231,7 +231,8 @@ impl Dispatch {
     /// [`DETECT_WITNESS_REPLAY`] requires committed traces unless the table registers `detect` as
     /// `Traces::Bound`. Other replays require committed traces when their family is `Traces::Pending`. A replay that
     /// binds committed traces gives the refusal of `unaltered` where it carries a setting, a mutation, a recipe or extra
-    /// text, declares a violation, a depth or a lasso, or names an invariant, a temporal property or a step.
+    /// text, declares a violation, a depth or a lasso, or names an invariant, a temporal property or a step, unless it
+    /// is a control by [`differing`], which names a trace of the declaration.
     pub fn replay_traces(&self, case: &Case) -> Result<Option<Declaration>, Refusal> {
         let f = case.fields();
         if f.command != Command::Replay {
@@ -246,7 +247,16 @@ impl Dispatch {
             ))),
             Traces::Bound(declare) => {
                 unaltered(case)?;
-                declare(case).map(Some)
+                let declared = declare(case)?;
+                if let Some(named) = differing(case)
+                    && !declared.traces.iter().any(|trace| trace.name == named)
+                {
+                    return Err(Refusal(format!(
+                        "{}: a regeneration's control names the trace {named}, which its replay does not declare",
+                        f.name
+                    )));
+                }
+                Ok(Some(declared))
             }
         }
     }
@@ -275,12 +285,37 @@ impl Dispatch {
     }
 }
 
+/// What the test of a replay says behind a trace's name and `: ` where the trace it made again is not the committed
+/// file. The tests of the `kestrike` crate hold the same words.
+const DIFFERS: &str = ": the committed trace differs from the model's";
+
+/// The trace that `case` names where it is the control of a regeneration: a replay that declares one replacement in its
+/// model's text and, as the violated property, the words by which its test reports the first trace that differs from its
+/// committed file. `None` for every other case, one that carries or declares anything beside those among them.
+pub(super) fn differing(case: &Case) -> Option<&str> {
+    let f = case.fields();
+    let plain = CaseFields {
+        command: Command::Replay,
+        family: f.family.clone(),
+        expected: Expected::Violation,
+        invariant: f.invariant.clone(),
+        mutations: f.mutations.clone(),
+        ..CaseFields::new(f.name.as_str())
+    };
+    let named = f.invariant.as_deref()?.strip_suffix(DIFFERS)?;
+    (*f == plain && f.mutations.len() == 1).then_some(named)
+}
+
 /// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, that declares a
 /// violation, a depth or a lasso, or that names an invariant, a temporal property or a step. Its test reads the
 /// checkout's model and the declared recipes and would apply none of the first four, and its verdict is the agreement
 /// of every trace, which shows none of the next three and checks no property or step. A setting is refused first, with
-/// the sentence of `Dispatch::inputs`.
+/// the sentence of `Dispatch::inputs`. A control by [`differing`] passes: the runner gives its replacement to the Quint
+/// that the replay starts, and its verdict is the one failure it declares.
 pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
+    if differing(replay).is_some() {
+        return Ok(());
+    }
     let f = replay.fields();
     if !f.settings.entries().is_empty() {
         return Err(Refusal(format!("{}: a replay applies no settings", f.name)));

@@ -1192,12 +1192,16 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
 static LISTED: LazyLock<Vec<Case>> = LazyLock::new(|| DISPATCH.cases(&tree()).unwrap());
 
 /// `traced` copies into `scratch` the committed traces that the replay cases of family `name` bind, each at
-/// its declared directory, so a recording that holds such a case compares in a tree of models.
+/// its declared directory, so a recording that holds such a case compares in a tree of models. A replay and its
+/// control bind one directory, which is copied once.
 pub(super) fn traced(name: &str, scratch: &Path) {
     let own = LISTED.iter().filter(|case| case.fields().family == name);
     for declared in own.filter_map(|case| DISPATCH.replay_traces(case).unwrap()) {
         let from = top().join(declared.directory());
         let to = scratch.join(declared.directory());
+        if to.exists() {
+            continue;
+        }
         fs::create_dir_all(&to).unwrap();
         for trace in declared.traces() {
             let leaf = format!("{}.itf.json", trace.name());

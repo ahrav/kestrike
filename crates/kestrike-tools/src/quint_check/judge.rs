@@ -154,6 +154,8 @@ patterns! {
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored(?: \(\d+\.\d+%\))?\z";
     WITNESS = r"\A[^\s]+ was witnessed in";
     RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
+    FAILED = r"\Atest result: FAILED\. 0 passed; 1 failed;";
+    PANICKED = r"\Athread '.+' (?:\(\d+\) )?panicked at [^\s]+:\d+:\d+:\z";
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
     SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
     RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
@@ -710,6 +712,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 
 /// `judge` returns the facts of the run of `case` that `log` and `status` record.
 /// A core replay returns `traces` and `actions`; the Connect replay adds `longest` and `per_action`.
+/// The control of a regeneration, a core replay that declares a violation, returns an empty object.
 /// A simulation returns `traces`, `lengths` and `witnessed`.
 /// A TLC result contains `states` and `depth` and can also contain `trace` (a state count) and `lasso`.
 /// A typecheck returns an empty object when `status` is the integer 0 and `log` is free of a `(?i)\berror\b` match.
@@ -825,6 +828,10 @@ pub(super) fn verdict(
         return Ok(Object::new());
     }
     if let Some(steps) = steps.map_err(value)? {
+        // The steps of a replay that declares a violation are given for the control of a regeneration alone.
+        if f.expected == Expected::Violation {
+            return differed(case, log, code);
+        }
         return replayed(&f.name, log, passed, &steps);
     }
     match f.command {
@@ -899,6 +906,26 @@ fn replayed(name: &str, log: &str, passed: bool, steps: &[Integer]) -> Facts {
     }
     let [traces, actions] = [traces, actions].map(Value::Integer);
     Ok(members([("traces", traces), ("actions", actions)]))
+}
+
+/// Cargo's exit status for a test executable that ran and failed. A build that fails ends at another.
+const TEST_FAILED: u64 = 101;
+
+/// The verdict of a regeneration's control: libtest's one result is one failed test and none passed, the log holds one
+/// panic, and the line under it is the words the case declares, whole. A writer that fails, as over a model that does not
+/// parse or whose invariant a trace breaks, a replay that disagrees at a state and another trace that differs each panic
+/// in other words.
+fn differed(case: &Case, log: &str, code: &Integer) -> Facts {
+    let f = case.fields();
+    let said = f.invariant.as_deref().unwrap_or_default();
+    let texts = || lines(log).map(|line| printed(line.text));
+    let failed = only("test result:", &FAILED, texts()).is_some();
+    let mut panics = texts().skip_while(|text| !PANICKED.is_match(text)).skip(1);
+    let alone = panics.next() == Some(said) && !panics.any(|text| PANICKED.is_match(text));
+    if *code != Integer::from(TEST_FAILED) || !failed || !alone {
+        refuse! { Mismatch, f.name, "expected the one failure '{said}' (exit {code})" }
+    }
+    Ok(Object::new())
 }
 
 fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {

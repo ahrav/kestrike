@@ -537,8 +537,9 @@ fn tree_json(path: &str) -> Value {
     parsed(&content)
 }
 
-/// `disagreeing` lists each control of a Quint record in `obligations` whose violation differs from
-/// the outcome that `pins`, the registry's `cases` map, or the runner states for its case.
+/// `disagreeing` lists each control of a Quint record in `obligations` whose case the runner lacks, whose case's pin in
+/// `pins`, the registry's `cases` map, differs from the runner's outcome, or whose violation differs from that outcome
+/// and the case's property. The registry's outcome names the property of a `tlc` case alone.
 fn disagreeing<'o>(obligations: &'o Value, pins: &Value, runner: &[Case]) -> Vec<&'o str> {
     let records = array(get(obligations, "records")).iter();
     let quint = records.filter(|record| text(get(record, "job")) == "quint");
@@ -546,10 +547,16 @@ fn disagreeing<'o>(obligations: &'o Value, pins: &Value, runner: &[Case]) -> Vec
     controls
         .filter(|control| {
             let (name, violation) = (text(get(control, "test")), text(get(control, "violation")));
-            let mut own = runner.iter().filter(|case| case.fields().name == name);
-            let stated = own.next().map(outcome);
-            text(get(get(pins, name), "outcome")) != violation
-                || stated.as_deref() != Some(violation)
+            let Some(case) = runner.iter().find(|case| case.fields().name == name) else {
+                return true;
+            };
+            let pinned = outcome(case);
+            let property = case.fields().invariant.as_deref().unwrap_or("None");
+            let whole = match case.fields().command {
+                Command::Tlc => pinned.clone(),
+                _ => format!("{pinned} {property}"),
+            };
+            text(get(get(pins, name), "outcome")) != pinned || violation != whole
         })
         .map(|control| text(get(control, "test")))
         .collect()
@@ -580,7 +587,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 437] = [
+static CITED: [(&str, &str, &str); 438] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2765,6 +2772,11 @@ static CITED: [(&str, &str, &str); 437] = [
         "shared-page-answered-ahead-of-its-write-model",
         "tails-control-stop-counts-no-answered-object",
         "violation StopCountsItsLosses",
+    ),
+    (
+        "capture-trace-regeneration",
+        "capture-replay-mutant-side-list-emptied",
+        "violation overflow: the committed trace differs from the model's",
     ),
 ];
 

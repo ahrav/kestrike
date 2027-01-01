@@ -4302,6 +4302,25 @@ committed fixture byte for byte and replays them, so a changed model fails
 it. The replay is a simulation result: it shows agreement on these four
 schedules and is exhaustive over no bound of the model or of the code.
 
+The control of that comparison is `capture-replay-mutant-side-list-emptied`, the
+one replay of the lane that declares a failure. It starts the same test over a
+copy of the model with one changed line: a `remove` that overflows the side
+list empties it, where the model keeps its two entries. The runner stages that
+copy in the case's directory. Each replay finds a `quint` of the runner's
+ahead on its `PATH`, and for the control that program puts the staged copy over
+the one that `capture_fixtures` made beside a trace, then starts the selected
+Quint. The changed line keeps `safety`, which the writer has Quint check, so
+all four traces are made. Three equal their fixtures, and `overflow`
+differs in `side` of its last state, which the replay does not compare. The
+case passes where its test fails with the one panic
+`overflow: the committed trace differs from the model's`, and at no other
+failure: a writer that fails, an earlier trace that differs and a replay that
+disagrees are each refused. The writer records the digest of the text it read,
+so under the control a trace in the test's scratch directory names the
+checkout's model and not the copy that Quint ran. The control shows that the
+test compares `overflow` with its file. That the same loop compares the other
+three is read from the test.
+
 ## Preservation model
 
 [preserve.qnt](preserve.qnt) models one shard's volume across host losses

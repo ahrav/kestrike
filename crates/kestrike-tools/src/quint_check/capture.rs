@@ -1,9 +1,10 @@
 //! Capture cases check reach cases for two witnesses, three directed runs, each with a twin whose
-//! witness holds at any turn, and eight mutants across five invariants. The replay case comes last
-//! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives.
+//! witness holds at any turn, and eight mutants across five invariants. The replay case comes behind them
+//! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives. Its control comes last:
+//! the same test over traces made from a changed model, held to the first trace that differs.
 
 use super::dispatch::Module;
-use super::{Case, CaseFields, Command, Declaration, Family, Refusal, Traces, forms};
+use super::{Case, CaseFields, Command, Declaration, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 use crate::json::Integer;
 
@@ -88,6 +89,14 @@ const MUTANTS: [(&str, &[&str], forms::Mutation); 8] = [
     )),
 ];
 
+/// The regeneration's control. A removal that overflows the side list empties it where the model keeps it. `overflow`
+/// alone takes that branch, at its last action, every rule of `safety` holds over the emptied list, and the replay
+/// compares no side entry of an abandoned pass: the comparison with the committed trace alone sees the change.
+const EMPTIED: forms::Mutation = (
+    "side:if (grown.size() > CAP) st.side else grown",
+    "side:if (grown.size() > CAP) Set() else grown",
+);
+
 /// Each named mutant's rule breaks at the paired action of its recipe, counted from zero among that
 /// action's occurrences, before the recipe's last action.
 #[rustfmt::skip]
@@ -169,7 +178,16 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         family: FAMILY_NAME.into(),
         ..CaseFields::new("capture-replay")
     };
-    cases.push(Case::try_from(replay)?);
+    cases.push(Case::try_from(replay.clone())?);
+    let (kept, emptied) = EMPTIED;
+    let control = CaseFields {
+        name: "capture-replay-mutant-side-list-emptied".into(),
+        expected: Expected::Violation,
+        invariant: Some("overflow: the committed trace differs from the model's".into()),
+        mutations: vec![(kept.into(), emptied.into())],
+        ..replay
+    };
+    cases.push(Case::try_from(control)?);
     Ok(cases)
 }
 

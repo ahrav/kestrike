@@ -8281,9 +8281,13 @@
       "tests": [
         "capture-replay"
       ],
-      "controls": [],
-      "no_control": "A regeneration has no failing form of its own: it fails when a regenerated trace differs from its committed fixture or a replay step disagrees, and the planted disagreements that fail the replay are the controls of capture-trace-correspondence.",
-      "reference": "bash scripts/tool.sh capture_fixtures at the model digest each fixture records; the native Quint runner checks each fixture against the capture declaration (names, digest, recipe, steps) ahead of the replay, so a trace of another model text fails the case there; quint_check::capture::tests::the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration of crates/kestrike-tools holds the committed directory to the declaration and a missing, extra, cut, off-recipe or stale trace to its refusal; fixture_writers::each_committed_trace_is_written_byte_for_byte holds the writer to the four committed files over a stand-in Quint; the traces are the four of capture-trace-correspondence and no other schedule"
+      "controls": [
+        {
+          "test": "capture-replay-mutant-side-list-emptied",
+          "violation": "violation overflow: the committed trace differs from the model's"
+        }
+      ],
+      "reference": "bash scripts/tool.sh capture_fixtures at the model digest each fixture records; the native Quint runner checks each fixture against the capture declaration (names, digest, recipe, steps) ahead of the replay, so a trace of another model text fails the case there; quint_check::capture::tests::the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration of crates/kestrike-tools holds the committed directory to the declaration and a missing, extra, cut, off-recipe or stale trace to its refusal; fixture_writers::each_committed_trace_is_written_byte_for_byte holds the writer to the four committed files over a stand-in Quint; the traces are the four of capture-trace-correspondence and no other schedule. The control makes the traces again from a copy of the model with one changed line, a removal that overflows the side list and empties it: reuse and boundExcluded equal their fixtures and replay first, and overflow differs in the side list of its last state, which no replayed observation reads, so the comparison alone fails; the runner gives the copy to the Quint that the writer starts, and the traces under that run name the digest of the committed model; the control shows the comparison of overflow, and that the same loop compares the other three is read from the test"
     },
     {
       "id": "captured-identify-derives-its-named-profile-or-refusal",

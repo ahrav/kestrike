@@ -778,15 +778,26 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
             "{directory:?}: holds a colon, so its bin cannot be one entry of the case's PATH"
         );
         for session in [false, true] {
-            let refused =
-                replay_environment(OsStr::new("/opt/quint"), session, &directory, &environ);
+            let refused = replay_environment(
+                OsStr::new("/opt/quint"),
+                session,
+                None,
+                &directory,
+                &environ,
+            );
             assert_eq!(refused.as_ref(), Err(&sentence), "session: {session}");
             assert_eq!(fs::read_dir(&directory).unwrap().count(), 0, "{below:?}");
         }
     }
     let sibling = scratch.0.join(OsStr::from_bytes(b"plain\xffheld"));
     fs::create_dir(&sibling).unwrap();
-    let taken = replay_environment(OsStr::new("/opt/quint:held"), false, &sibling, &environ);
+    let taken = replay_environment(
+        OsStr::new("/opt/quint:held"),
+        false,
+        None,
+        &sibling,
+        &environ,
+    );
     let mut path = sibling.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
     let quiet = ("CARGO_TERM_QUIET".into(), "false".into());
@@ -912,6 +923,72 @@ fn a_temporal_case_with_no_usable_jar_starts_nothing_and_another_tlc_case_asks_f
             }
             None => assert!(started.exists(), "row {row}: {end:?}"),
         }
+    }
+}
+
+/// The Quint of a regeneration's control reads the staged model, whose one line is changed, in the place of the copy
+/// that the writer made of the checkout's. The replay's own Quint reads the writer's copy. A stand-in takes Cargo's
+/// place: it makes the writer's copy in a directory of its own, starts `quint` there and ends as the test of `case`
+/// does, and where the staged model is gone ahead of that start, no Quint starts and the case fails.
+#[test]
+fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_s_copy() {
+    use crate::fixtures::tests::script;
+    use crate::quint_check::DISPATCH;
+
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = top.canonicalize().unwrap().join("quint");
+    let loaded = DISPATCH.load_chosen(&source, &["capture-replay"]).unwrap();
+    let model = fs::read_to_string(source.join("capture.qnt")).unwrap();
+    let emptied = model.replace("> CAP) st.side else", "> CAP) Set() else");
+    assert_ne!(model, emptied);
+    let differs = "echo \"thread 'a' (7) panicked at a.rs:1:1:\"\n\
+                   echo \"overflow: the committed trace differs from the model's\"\n\
+                   echo 'test result: FAILED. 0 passed; 1 failed;'; exit 101\n";
+    let agrees = "echo 'core replay: traces=4 actions=43 agreement=all'\n\
+                  echo 'test result: ok. 1 passed;'\n";
+    let control = "capture-replay-mutant-side-list-emptied";
+    for (name, staged, ends, read) in [
+        ("capture-replay", true, agrees, Some(&model)),
+        (control, true, differs, Some(&emptied)),
+        (control, false, differs, None),
+    ] {
+        let scratch = Scratch::new("quint-control");
+        let at = |below: &str| scratch.0.join(below);
+        for directory in ["bin", "writer", "output"] {
+            fs::create_dir(at(directory)).unwrap();
+        }
+        let removed = match staged {
+            true => String::new(),
+            false => format!("/bin/rm '{}/{name}/capture.qnt'\n", at("output").display()),
+        };
+        let cargo = format!(
+            "#!/bin/sh\n{removed}cp quint/capture.qnt '{0}'\n(cd '{0}' && quint run case.qnt)\n{ends}",
+            at("writer").display()
+        );
+        script(&at("bin/cargo"), &cargo);
+        script(&at("selected"), "#!/bin/sh\ncp capture.qnt read.qnt\n");
+        let mut path = at("bin").into_os_string();
+        path.push(":/usr/bin:/bin");
+        let environ: Environ = vec![("PATH".into(), path)];
+        let case = loaded
+            .cases()
+            .iter()
+            .find(|case| case.fields().name == name);
+        let (interrupt, mut out) = (Interrupt::new(), Vec::new());
+        let end = Runner::new(&environ, &interrupt, &mut out).run_case(
+            &loaded,
+            case.unwrap(),
+            &source,
+            &at("output"),
+            at("selected").as_os_str(),
+            &Integer::from(1u64),
+        );
+        assert_eq!(
+            fs::read_to_string(at("writer/read.qnt")).ok().as_ref(),
+            read,
+            "{name}"
+        );
+        assert_eq!(matches!(end, End::Passed(_)), staged, "{name}: {end:?}");
     }
 }
 
