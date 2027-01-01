@@ -664,8 +664,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let short = 2 * super::super::removals_written_a_block(true);
     let units = short * charge + 1;
     page.states(&format!(
-        "On `nvme` two journal blocks hold the records of {short} removed objects, so there the allowance goes up to {} \
+        "On `nvme` it counts two journal blocks of up to {} removed objects each, so there the allowance goes up to {} \
          units, {} MB, from {} payload units on.",
+        short / 2,
         grouped(units),
         units * IO_UNIT as u64 / 1_000_000,
         grouped(super::super::ALLOWANCE_SHARE * units)

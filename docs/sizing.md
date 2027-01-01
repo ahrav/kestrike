@@ -377,8 +377,8 @@ what is read again and again stays below nine tenths of its objects.
   the counts of the table where the units bind are lower by it. At that
   value the mark is 8,822 units, of which 6,931 are the allowance and 1,638
   the units of the rate, so its
-  larger part is held for removed objects and not for a free run. On `nvme` two
-  journal blocks hold the records of 318 removed objects, so there the allowance
+  larger part is held for removed objects and not for a free run. On `nvme` it
+  counts two journal blocks of up to 159 removed objects each, so there the allowance
   goes up to 20,035 units, 82 MB, from 2,564,480 payload units on.
 - **An owner's start rests fewer objects than the table.** It plans over its
   mapped device and keeps the room for removals that the device's kind asks,
