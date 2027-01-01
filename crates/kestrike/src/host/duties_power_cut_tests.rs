@@ -4423,6 +4423,15 @@ fn stated([short, floored, double, covers, ahead, behind]: [usize; 6]) -> [Strin
     ]
 }
 
+/// The chain's cuts and its cuts over a ledger, which the sweep case of each reach pins for seed 1 and the record
+/// states once for both reaches.
+const CHAIN_COUNTS: [usize; 2] = [8, 4];
+
+/// The end of a line of [`SingleReach::line`]: the chain's counts and the identity of the lines.
+fn chained([cuts, ledgers]: [usize; 2], identity: &str) -> String {
+    format!(" chain {cuts} cuts, {ledgers} over a ledger; identity {identity}")
+}
+
 #[test]
 fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_on_a_durable_prefix_of_the_ledger()
  {
@@ -4434,7 +4443,7 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    let chain = " chain 8 cuts, 4 over a ledger; identity 7cee8b740057d7c9".to_owned();
+    let chain = chained(CHAIN_COUNTS, "7cee8b740057d7c9");
     for reached in stated(INSTANCE_COUNTS).into_iter().chain([chain]) {
         assert!(
             line.contains(&reached),
@@ -4454,7 +4463,7 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     for region in ["payload", "delta", "slot"] {
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
-    let chain = " chain 8 cuts, 4 over a ledger; identity cd1e5827e7c09ccd".to_owned();
+    let chain = chained(CHAIN_COUNTS, "cd1e5827e7c09ccd");
     for reached in stated(ATTACHED_COUNTS).into_iter().chain([chain]) {
         assert!(
             line.contains(&reached),
@@ -4463,8 +4472,8 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
     }
 }
 
-/// The `invariant` of the catalog's record of the two sweep cases repeats their counts, Instance reach first. This
-/// holds the numbers and their order, and not the words around them.
+/// The `invariant` of the catalog's record of the two sweep cases repeats their counts, Instance reach first and the
+/// chain's two counts once for both reaches. This holds the numbers and their order, and not the words around them.
 #[test]
 fn the_served_set_s_record_repeats_the_counts_that_the_sweep_case_of_each_reach_pins() {
     use crate::net::terminal_tests::{OBLIGATIONS, record};
@@ -4475,11 +4484,17 @@ fn the_served_set_s_record_repeats_the_counts_that_the_sweep_case_of_each_reach_
     let invariant = record["invariant"]
         .as_str()
         .expect("the record's invariant");
-    let (instance, attached) = invariant
+    let (instance, rest) = invariant
         .split_once("the counts the case pins: on Instance reach")
         .and_then(|(_, clause)| clause.split_once(" and on Attached reach"))
-        .and_then(|(instance, rest)| Some((instance, rest.split_once(" of the same,")?.0)))
         .expect("the invariant states the counts of each reach");
+    let (attached, rest) = rest
+        .split_once(" of the same,")
+        .expect("the invariant states the counts of Attached reach");
+    let chain = rest
+        .split_once("each with a chain of ")
+        .and_then(|(_, clause)| Some(clause.split_once(" over a ledger")?.0))
+        .expect("the invariant states the chain's counts");
     let counts = |clause: &str| -> Vec<usize> {
         clause
             .split(|c: char| !c.is_ascii_digit())
@@ -4488,6 +4503,7 @@ fn the_served_set_s_record_repeats_the_counts_that_the_sweep_case_of_each_reach_
     };
     assert_eq!(counts(instance), INSTANCE_COUNTS, "Instance reach");
     assert_eq!(counts(attached), ATTACHED_COUNTS, "Attached reach");
+    assert_eq!(counts(chain), CHAIN_COUNTS, "the chain of each reach");
 }
 
 #[test]
