@@ -816,3 +816,62 @@ fn a_failed_move_frees_the_lock_beside_a_copy_of_its_descriptor() {
         )
     );
 }
+
+/// The open of the lock file, which keeps `O_NOFOLLOW`, its mode and the open's own error, holds
+/// the rule of an open that does not wait. A FIFO at the lock's name, which an open for reading
+/// and writing takes with no other end, is refused by what its descriptor is.
+#[test]
+fn the_lock_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
+    crate::hardware_host::within::waits_for_no_end("the open of the lock file", |path| {
+        super::lock_file(path).is_ok()
+    });
+}
+
+/// A FIFO at the lock's name reserves no host: the reservation fails with the words of an entry
+/// that is no regular file, where an open that asks no descriptor takes the lock on the FIFO.
+#[test]
+fn a_fifo_at_the_lock_s_name_fails_the_reservation() {
+    let scratch = Scratch::new("reserve-fifo");
+    crate::hardware_host::within::fifo(&scratch.0.join("fis.lock"));
+    let directory = scratch.0.clone();
+    let reserved = within(
+        "the reservation beside a FIFO at the lock's name",
+        move || {
+            reserve_host(&directory)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        },
+    );
+    assert_eq!(
+        reserved,
+        Err("the entry is no regular file".to_owned()),
+        "a FIFO at the lock's name"
+    );
+}
+
+/// A lease that another open file description holds on the lock file fails the reservation at
+/// once with the open's error, `EWOULDBLOCK`. An open that waits for the lease's holder takes
+/// the lock once the holder has let the lease go, and the case reads `taken` there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lease_on_the_lock_file_fails_the_reservation_at_once_with_the_open_s_error() {
+    use crate::red_green::evidence::tests::Lease;
+
+    let scratch = Scratch::new("reserve-lease");
+    let lock = scratch.0.join("fis.lock");
+    fs::write(&lock, "").expect("the lock file is made");
+    let Some(lease) = Lease::take(&lock) else {
+        eprintln!("the filesystem refuses a write lease, so the property is not exercised");
+        return;
+    };
+    let directory = scratch.0.clone();
+    let reserved = within("the reservation under a lease", move || {
+        said(reserve_host(&directory))
+    });
+    assert_eq!(
+        reserved,
+        format!("error {:?}", Some(libc::EWOULDBLOCK)),
+        "the reservation under a lease"
+    );
+    assert!(lease.broken(), "the open reached the leased lock file");
+}

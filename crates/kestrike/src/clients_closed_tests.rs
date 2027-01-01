@@ -163,12 +163,22 @@
 //! The guard reads the workspace that the root `Cargo.toml` declares with
 //! `members = ["crates/*"]`. A root manifest with another member list, or
 //! with a `[package]` table, fails both rules.
+//!
+//! A case that holds a copy of the workspace's sources of its own, a map
+//! that [`workspace`] or [`walk_files`] read for it or a copy of such a map
+//! that it plants in, holds [`ONE_TREE`] from its first statement to its
+//! end. So do the cases of `gates_closed_tests`, of
+//! `sequences_closed_tests` and of `sim::chaos_guard_tests` that hold such
+//! a copy. The lock bounds how many of those copies stand at once in the
+//! test process, whose peak resident memory the workspace lane holds to
+//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case.
+//! A new case that holds such a copy takes the lock.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
@@ -221,6 +231,14 @@ pub(crate) const BENCHED: [&str; 2] = ["crates/kestrike", "crates/kestrike-aws"]
 /// Workspace files keyed by their `/`-separated path relative to the
 /// workspace root.
 pub(crate) type Files = BTreeMap<String, String>;
+
+/// Held from its first statement to its end by each case that holds a copy
+/// of the workspace's sources of its own. libtest runs the cases on threads
+/// of one process, so without the lock the copies of every such case in
+/// flight stand in that process at once. No helper takes the lock: a case
+/// that held it and called such a helper would wait on itself. A case that
+/// panics poisons the lock, and the next case takes it all the same.
+pub(crate) static ONE_TREE: Mutex<()> = Mutex::new(());
 
 /// Reads the root `Cargo.toml`, each `crates/*/Cargo.toml`, and every `.rs`
 /// file under each of those crates' `src/` directories.
@@ -1329,6 +1347,7 @@ pub(crate) fn reaching(text: &str) -> Files {
 /// normal and build dependencies their rows of [`DEPENDENCIES`] pin.
 #[test]
 fn kestrike_declares_only_its_pinned_dependencies() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = workspace();
     let findings = dependency_findings(&files, DEPENDENCIES);
     assert!(findings.is_empty(), "{findings:#?}");
@@ -1341,6 +1360,7 @@ fn kestrike_declares_only_its_pinned_dependencies() {
 /// that a binary declares, so the rule reads more than the roots.
 #[test]
 fn no_binary_names_a_mutating_adapter() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = walk_files();
     let findings = adapter_findings(&files, MUTATING_ADAPTERS);
     assert!(findings.is_empty(), "{findings:#?}");
@@ -1367,6 +1387,7 @@ fn no_binary_names_a_mutating_adapter() {
 /// A dev-dependency added beside them passes.
 #[test]
 fn a_dependency_added_to_the_manifest_fails_the_dependency_rule() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MANIFEST: &str = "crates/kestrike/Cargo.toml";
     let files = workspace();
     assert_eq!(dependency_findings(&files, DEPENDENCIES), [""; 0]);
@@ -1446,6 +1467,7 @@ fn a_dependency_added_to_the_manifest_fails_the_dependency_rule() {
 
 #[test]
 fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MANIFEST: &str = "crates/kestrike/Cargo.toml";
     const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
     const JSON: &str = "serde_json = { version = \"1.0\", optional = true }\n";
@@ -1574,6 +1596,7 @@ fn a_pinned_optional_dependency_in_another_form_fails_the_form_rule() {
 /// and every plant passes under an empty list.
 #[test]
 fn a_binary_that_names_a_listed_adapter_fails_the_adapter_rule() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const PLANTED: &str = "PlantedVolumeWriter";
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
     const BIN: &str = "crates/kestrike-aws/src/bin/actuate.rs";
@@ -1657,6 +1680,7 @@ fn a_binary_that_names_a_listed_adapter_fails_the_adapter_rule() {
 /// that takes FILE against the directory the declaring file owns.
 #[test]
 fn a_file_reached_by_a_path_attribute_alone_is_read_as_a_binary_source() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const PLANTED: &str = "PlantedVolumeWriter";
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
     const ENTRY: &str = "crates/kestrike-aws/benches/planted/entry.rs";
@@ -1839,6 +1863,7 @@ fn the_files_reached_outside_src_are_the_walks_files_under_no_src_tree() {
 
 #[test]
 fn a_binary_that_names_the_volume_writer_fails_the_listed_adapters() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
     let tree = planted(
         walk_files(),
@@ -1874,6 +1899,7 @@ type Reached<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
 /// another member list fails both rules.
 #[test]
 fn a_binary_source_the_walk_cannot_resolve_fails_the_adapter_rule() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MAIN: &str = "crates/kestrike-aws/src/main.rs";
     const ROW: &str = "../../kestrike/src/planted_row.rs";
     const ENTRY: &str = "crates/kestrike-aws/benches/tool/entry.rs";
@@ -2365,6 +2391,7 @@ path = "src/main.rs"
 
 #[test]
 fn two_members_that_hold_one_package_name_fail_the_census_by_both_manifests() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = workspace();
     let own = files["crates/kestrike/Cargo.toml"].clone();
     let twin = planted(files, &[("crates/twin/Cargo.toml", own.as_str())]);
@@ -2377,6 +2404,7 @@ fn two_members_that_hold_one_package_name_fail_the_census_by_both_manifests() {
 
 #[test]
 fn a_comment_behind_a_value_fails_the_form_rule_by_its_line() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MANIFEST: &str = "crates/kestrike/Cargo.toml";
     const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
     let files = workspace();
@@ -2412,6 +2440,7 @@ fn a_comment_behind_a_value_fails_the_form_rule_by_its_line() {
 
 #[test]
 fn a_root_package_table_fails_the_census_in_each_spelling_of_its_header() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = workspace();
     let finding = "Cargo.toml: a [package] table, whose targets the guard does not read";
     for header in [
@@ -2442,6 +2471,7 @@ fn a_root_package_table_fails_the_census_in_each_spelling_of_its_header() {
 
 #[test]
 fn a_line_the_readers_take_otherwise_than_cargo_fails_both_rules_by_the_line() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MANIFEST: &str = "crates/kestrike/Cargo.toml";
     const MEASURE: &str = "measure = [\"dep:serde\", \"dep:serde_json\"]\n";
     const SERDE: &str = "serde = { version = \"1.0\", features = [\"derive\"], optional = true }\n";
@@ -2519,6 +2549,7 @@ fn a_line_the_readers_take_otherwise_than_cargo_fails_both_rules_by_the_line() {
 }
 #[test]
 fn a_package_the_census_does_not_read_fails_it_by_the_line_that_declares_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = workspace();
     let keyed = edited(files.clone(), "Cargo.toml", |text| {
         format!("project = {{ name = \"root\", version = \"0.1.0\", edition = \"2021\" }}\n{text}")
@@ -2544,6 +2575,7 @@ fn a_package_the_census_does_not_read_fails_it_by_the_line_that_declares_it() {
 }
 #[test]
 fn the_root_manifest_s_dependency_paths_are_held_to_the_members_the_census_reads() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const ROOTED: &str = "a dependency `path` other than `crates/NAME`, the form of a path in the \
                           root manifest";
     const KEYED: &str = "a `dependencies` key under `[workspace]`, where the guard reads the \

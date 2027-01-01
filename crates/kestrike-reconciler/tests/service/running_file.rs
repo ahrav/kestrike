@@ -259,6 +259,38 @@ fn a_unit_that_is_not_active_binds_no_running_file_also_where_its_process_lives(
     assert_eq!(ended, (expected, 1));
 }
 
+/// RUNNING-BOUND: two equal replies that read an active unit bind no running file where they state no process
+/// ID above 0, or no invocation of 32 lowercase hexadecimal digits, and the cause is that line of the reply.
+/// With `MainPID=0` the `running` line reads `cause=MainPID=0`. With the process ID of this test, whose file
+/// this user reads, and an invocation that is empty, one of 31 digits and one of 32 digits whose last is an
+/// upper-case letter, it reads `cause=InvocationID=` and that value. Each run still reads the unit's file and
+/// ends 1. A word that took the process ID as the reply states it would read the link of process 0 and print
+/// the system's error beside the invocation, and one that took any invocation would print this test binary's
+/// digest and end 0.
+#[test]
+fn an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file() {
+    let scratch = Scratch::new("running-file-unbound");
+    let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
+    let unit_line = can_start("unit", &installed, &unit);
+    let ended = lines(&[], twice(reply("active", 0, INVOCATION, &unit)));
+    let expected = format!("running executable-sha256=unread cause=MainPID=0\n{unit_line}");
+    assert_eq!(ended, (expected, 1));
+    let invocations = [
+        "",
+        "0123456789abcdef0123456789abcde",
+        "0123456789abcdef0123456789abcdeF",
+    ];
+    assert_eq!(invocations.map(str::len), [0, 31, 32], "premise");
+    for invocation in invocations {
+        let replies = twice(reply("active", std::process::id(), invocation, &unit));
+        let ended = lines(&[], replies);
+        let expected = format!(
+            "running executable-sha256=unread cause=InvocationID={invocation}\n{unit_line}"
+        );
+        assert_eq!(ended, (expected, 1), "{invocation:?}");
+    }
+}
+
 /// A read of the running file that the system refuses reads `unread` with the system's error, and behind it
 /// the word still reads every file it can name and ends 1. The replies name a child that ended and that the
 /// case has not reaped, whose `/proc/<pid>/exe` names no file: the `running` line keeps the invocation and the

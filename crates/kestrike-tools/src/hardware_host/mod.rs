@@ -81,7 +81,7 @@ mod start;
 mod stop;
 #[cfg(test)]
 #[path = "within_tests.rs"]
-mod within;
+pub(crate) mod within;
 
 pub use clock::{Clocks, System};
 pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};

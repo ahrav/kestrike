@@ -70,18 +70,20 @@ impl Refused {
         }
     }
 
-    fn shape(reason: impl Into<String>) -> Self {
+    /// `reason` holds the text of the cause behind `code`.
+    pub(crate) fn because(code: &str, reason: impl Into<String>) -> Self {
         Self {
             reason: Some(reason.into()),
-            ..Self::new("shape")
+            ..Self::new(code)
         }
     }
 
+    fn shape(reason: impl Into<String>) -> Self {
+        Self::because("shape", reason)
+    }
+
     pub(crate) fn store(reason: &str) -> Self {
-        Self {
-            reason: Some(reason.to_owned()),
-            ..Self::new("store")
-        }
+        Self::because("store", reason)
     }
 
     pub(crate) fn behind(self, stop: Result<(), Cut>) -> Self {
@@ -1549,7 +1551,7 @@ fn standing<'a, R: CellRig<'a>>(
     dir: &Path,
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
     let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
-        .map_err(|_| Refused::new("owner-file"))?;
+        .map_err(|error| Refused::because("owner-file", format!("{error:?}")))?;
     // `open` treats a zero-byte owner file as absent and selects a cold open.
     Ok(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| {
         let text = (bytes.len() <= state::OWNER_LIMIT)
@@ -2314,7 +2316,7 @@ fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
         let entry = entry.map_err(failed)?;
         let name = entry.file_name();
         let meta = entry.metadata().map_err(failed)?;
-        let private = meta.uid() == owner && meta.mode() & 0o777 == 0o600;
+        let private = meta.uid() == owner && meta.mode() & 0o7777 == 0o600;
         if !meta.is_file() || !private || !name.to_str().is_some_and(record) {
             return Err(Cut::new(format!(
                 "soak-store holds {}, which is no record of the store",
@@ -2440,6 +2442,7 @@ fn state_private(dir: &Path) -> Result<u32, Cut> {
 
 fn private_to(meta: &std::fs::Metadata, user: u32) -> Result<(), Cut> {
     use std::os::unix::fs::MetadataExt;
+    // The two directory checks, this one and the store directory's in `store_admitted`, read the permission bits and no special bit, where a record's check in `listed` reads both: a directory made in a set-group-ID directory inherits that bit, whatever mode its creation names.
     if !meta.is_dir() || meta.uid() != user || meta.mode() & 0o777 != 0o700 {
         return Err(Cut::new("the state directory is no private directory"));
     }

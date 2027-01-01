@@ -7,19 +7,24 @@
 //! steady section holds 40 GETs, 35 of them of the eight keys of the load and one of each of
 //! five new keys.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
+use std::os::unix::process::ExitStatusExt as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::time::Duration;
 
 use kestrike::failover::rollout::{Family, Versions};
 use kestrike::native::hosted::{
     ConfigError, Failure, Outcome, Stage, StageRefusal, StartError, StopReport,
 };
-use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage};
+use kestrike::native::{Cause, Held, ReleaseReport, ReleaseStage, StopRequest};
 use kestrike::version::{self, Access, Format};
 use sha2::{Digest as _, Sha256};
 
@@ -33,7 +38,8 @@ use super::page_tests::{
 };
 use super::plan::Plan;
 use super::program::{
-    Behind, Order, Unstarted, behind, closed, entered, order, ran, run, sentence, started,
+    Behind, Order, Running, Unstarted, behind, closed, entered, order, printed, ran, run, sentence,
+    started,
 };
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
@@ -160,12 +166,7 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
     let dir = scratch("activation");
     let samples = dir.0.join("samples");
     let double = serving(&[Some(false), Some(false), Some(true)]);
-    let ended = ran(
-        double.clone(),
-        &ordered(false, &samples),
-        None,
-        &mut Vec::new(),
-    );
+    let (_, ended) = ran(double.clone(), &ordered(false, &samples), None);
     assert_eq!(ended, (0, None));
     let calls = double.0.borrow().calls.clone();
     let rows = [Some(false), Some(false), Some(true)].map(Call::Active);
@@ -178,11 +179,10 @@ fn the_first_request_is_offered_behind_the_first_active_session() {
     let absent = "the handle's counters hold no peer row";
     for (rows, seen) in [(Some(false), none), (None, absent)] {
         let double = serving(&[rows]);
-        let mut out = Vec::new();
-        let ended = ran(double.clone(), &ordered(false, &samples), None, &mut out);
+        let (lines, ended) = ran(double.clone(), &ordered(false, &samples), None);
         let said = format!("{seen} inside start_wait_us, so no request was submitted");
         assert_eq!(ended, (2, Some(said)));
-        assert!(!samples.exists() && out.is_empty());
+        assert!(!samples.exists() && lines.is_empty());
         let calls = double.0.borrow().calls.clone();
         assert!(calls.len() > 1 && calls.iter().all(|call| *call == Call::Active(rows)));
     }
@@ -214,17 +214,16 @@ fn a_session_first_shown_at_or_behind_the_wait_s_bound_starts_no_run() {
         Some(true),
     ];
     let double = serving(&rows);
-    let mut out = Vec::new();
-    let ended = ran(double.clone(), &ordered(false, &samples), None, &mut out);
+    let (lines, ended) = ran(double.clone(), &ordered(false, &samples), None);
     assert_eq!(ended, (2, Some(said.to_owned())));
-    assert!(!samples.exists() && out.is_empty());
+    assert!(!samples.exists() && lines.is_empty());
     assert_eq!(double.0.borrow().calls, rows.map(Call::Active));
 
     for (wait_us, status) in [(250, 2), (251, 0)] {
         let mut order = ordered(false, &samples);
         order.settings.start_wait_us = wait_us;
         let double = serving(&[Some(true)]);
-        let ended = ran(double.clone(), &order, None, &mut Vec::new());
+        let (_, ended) = ran(double.clone(), &order, None);
         let reason = (status == 2).then(|| said.to_owned());
         assert_eq!(ended, (status, reason), "a wait of {wait_us}");
         assert_eq!(samples.exists(), status == 0, "a wait of {wait_us}");
@@ -251,12 +250,9 @@ fn a_session_first_shown_at_or_behind_the_wait_s_bound_starts_no_run() {
 fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let dir = scratch("closed");
     let samples = dir.0.join("samples");
-    let mut out = Vec::new();
     let double = serving(&[Some(true)]);
-    assert_eq!(
-        ran(double, &ordered(false, &samples), None, &mut out),
-        (0, None)
-    );
+    let (lines, ended) = ran(double, &ordered(false, &samples), None);
+    assert_eq!(ended, (0, None));
     let bytes = fs::read(&samples).expect("the run created its samples file");
     if let Some(keep) = std::env::var_os("KESTRIKE_END_TO_END_KEEP") {
         let copy = OpenOptions::new().write(true).create_new(true).open(keep);
@@ -270,7 +266,7 @@ fn a_run_over_the_double_closes_a_samples_file_and_prints_its_lines() {
     let printed = format!(
         "statuses load {{}}\nstatuses steady {{}}\nstatuses saturation {{}}\nsamples_sha256 {digest}\n"
     );
-    assert_eq!(String::from_utf8(out).as_deref(), Ok(&printed[..]));
+    assert_eq!(lines, printed);
 
     let file = String::from_utf8(bytes).expect("a samples file is text");
     let header = file.lines().next().expect("the header");
@@ -317,14 +313,19 @@ fn driven(client: &mut impl Client) -> String {
     String::from_utf8(file).expect("a samples file is text")
 }
 
+/// The whole number that the phase line `line` states under `name`, and `None` where the line
+/// holds no such member. A member that states anything but a whole number fails the case.
+fn numbered(line: &str, name: &str) -> Option<u64> {
+    let (_, behind) = line.split_once(&format!(",\"{name}\":"))?;
+    let end = behind.find([',', '}']).expect("a member ends");
+    let number = behind[..end].parse();
+    Some(number.unwrap_or_else(|_| panic!("{name} states {:?}", &behind[..end])))
+}
+
 /// The count of the poll's turns that each phase line of `file` states.
 fn turned(file: &str) -> Vec<Option<u64>> {
-    let turns = |line: &str| -> Option<u64> {
-        let (_, count) = line.split_once(",\"poll_turns\":")?;
-        count.strip_suffix('}')?.parse().ok()
-    };
     let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
-    bounds.map(turns).collect()
+    bounds.map(|line| numbered(line, "poll_turns")).collect()
 }
 
 /// An adapter over a double that serves the fixture's tape.
@@ -435,6 +436,73 @@ fn a_phase_line_states_the_runtime_s_count_of_the_poll_s_turns() {
     );
 }
 
+/// The polling thread's CPU time and its longest turn that each phase line of `file` states,
+/// each `None` where the line holds no such member.
+fn timed(file: &str) -> Vec<(Option<u64>, Option<u64>)> {
+    let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
+    let both = |line| {
+        (
+            numbered(line, "poll_cpu_us"),
+            numbered(line, "poll_longest_us"),
+        )
+    };
+    bounds.map(both).collect()
+}
+
+/// A double that serves the fixture's tape and gives the polling thread's two readings: a
+/// CPU time of 5,000 microseconds at the first read of the thread's clock and 70 more at
+/// each later one, and at each bound one turn of 100 microseconds and one more for each
+/// bound ahead of it, which the bound's snapshot counts and returns ahead of its own read.
+fn timing() -> Double {
+    let double = serving(&[Some(true)]);
+    {
+        let mut table = double.0.borrow_mut();
+        table.cpu_us = Some(|read, _| Some(5_000 + 70 * read));
+        table.turn_us = Some(|bound| 100 + bound);
+    }
+    double
+}
+
+/// A phase line states the polling thread's CPU time as the seam read it from that thread's
+/// clock at that bound, and a closing line the longest turn that the bound's snapshot states
+/// of the span the phase's opening snapshot began, here the one turn counted at the closing
+/// bound; an opening line states no longest turn. A
+/// run asks eight bounds of [`timing`], so the eight lines state 5,000 to 5,490 and the four
+/// closing lines 101, 103, 105 and 107. Each line states its time behind the count of the
+/// poll's turns, which stands as the double counts it.
+///
+/// Two controls: a double that gives neither reading leaves both members off every line,
+/// and never a zero in their place; and an adapter that keeps the interface's provided body
+/// states neither on any line of a double that gives both.
+#[test]
+fn a_phase_line_states_the_polling_thread_s_cpu_time_and_a_closing_line_its_longest_turn() {
+    let file = driven(&mut adapter(&timing()));
+    let made: Vec<(Option<u64>, Option<u64>)> = (0..8)
+        .map(|bound| {
+            let longest = (bound % 2 == 1).then_some(100 + bound);
+            (Some(5_000 + 70 * bound), longest)
+        })
+        .collect();
+    assert_eq!(timed(&file), made);
+    let counted: Vec<Option<u64>> = (0..8).map(|call| Some(1_000_000 + 3 * call)).collect();
+    assert_eq!(
+        turned(&file),
+        counted,
+        "the count stands beside the two times"
+    );
+    let opening = file.lines().find(|line| line.starts_with("{\"phase\":"));
+    let opening = opening.expect("the load opens");
+    assert!(
+        opening.ends_with(",\"poll_turns\":1000000,\"poll_cpu_us\":5000}"),
+        "{opening}"
+    );
+
+    let unread = timed(&driven(&mut adapter(&serving(&[Some(true)]))));
+    assert_eq!(unread, [(None, None); 8]);
+    let kept = timed(&driven(&mut Unbound(adapter(&timing()))));
+    assert_eq!(kept, [(None, None); 8]);
+}
+
 /// The control of the whole path: the first steady GET of key 7, a key of the load, ends
 /// `Failed`. The adapter hands it over as failed, so the steady rows hold one error beside 34
 /// hits, and the tape's five misses get their five fills and five read-backs. A planted adapter
@@ -493,18 +561,17 @@ fn under_load_a_read_back_that_is_no_hit_ends_the_run_at_status_0() {
             script.insert(9, [Step::Store, failed(Some(5))].into());
             script.insert(10, [Step::Store, failed(None)].into());
         }
-        let mut out = Vec::new();
         // Four digests of their own digits, so the header shows each in its own place.
         let mut order = ordered(load, &samples);
         order.patches = Patches {
             client: pair(DIGESTS[0], DIGESTS[1]),
             owner: Some(pair(DIGESTS[2], DIGESTS[3])),
         };
-        let ended = ran(double, &order, None, &mut out);
+        let (lines, ended) = ran(double, &order, None);
         let said = "the run stopped in read_back at the GET of key 8: miss".to_owned();
         assert_eq!(ended, (status, Some(said)));
         let printed = "statuses load {}\nstatuses steady {\"none\":1,\"5\":1}\n";
-        assert_eq!(String::from_utf8(out).as_deref(), Ok(printed));
+        assert_eq!(lines, printed);
         let file = fs::read_to_string(&samples).expect("the run created its samples file");
         let (client, owner) = (
             stated(DIGESTS[0], DIGESTS[1]),
@@ -541,7 +608,8 @@ impl io::Write for Shut {
 /// Status 1 is every other end. Under `load` a read-back that is a hit of other bytes stays at
 /// 1: the fill of key 8 is published and stores nothing, so its read-back is a complete get of
 /// no byte, which differs from the key's content at offset 0. And a run whose lines the output
-/// does not take ends at 1 with the output's word, though its samples file closed. A program
+/// does not take ends at 1 with the output's word, though its samples file closed and the run
+/// itself ended at 0. A program
 /// that ended every stop under `load` at 0, every stop of the read-back, or that dropped the
 /// result of the lines' write, fails.
 #[test]
@@ -552,19 +620,15 @@ fn under_load_another_stop_and_a_line_not_written_whole_each_end_at_status_1() {
     let published = Step::End((Outcome::Published, None, Some(0), None));
     let empty = Step::End((Outcome::Complete, None, Some(0), None));
     (double.0.borrow_mut().script).insert(8, [Step::Store, published, empty].into());
-    let ended = ran(double, &ordered(true, &samples), None, &mut Vec::new());
+    let (_, ended) = ran(double, &ordered(true, &samples), None);
     let said = "the run stopped in read_back at the GET of key 8: differs at offset 0";
     assert_eq!(ended, (1, Some(said.to_owned())));
     fs::remove_file(&samples).expect("the run created its samples file");
 
-    let ended = ran(
-        serving(&[Some(true)]),
-        &ordered(false, &samples),
-        None,
-        &mut Shut,
-    );
+    let (lines, ended) = ran(serving(&[Some(true)]), &ordered(false, &samples), None);
+    assert_eq!(ended, (0, None));
     let said = "a line is not written whole: shut".to_owned();
-    assert_eq!(ended, (1, Some(said)));
+    assert_eq!(printed(&lines, ended, &mut Shut), (1, Some(said)));
 }
 
 /// A run's sentence that the error stream does not take leaves no status 0. Under `load` a
@@ -768,12 +832,7 @@ fn a_fault_of_a_file_the_settings_name_is_told_by_its_setting_and_never_by_its_p
     let refused = format!("the file of the setting plan: {reason}");
     sentences.push((read(&own), refused));
     let samples = Path::new(key).join("samples");
-    let (status, said) = ran(
-        serving(&[Some(true)]),
-        &ordered(false, &samples),
-        None,
-        &mut Vec::new(),
-    );
+    let (_, (status, said)) = ran(serving(&[Some(true)]), &ordered(false, &samples), None);
     assert_eq!(status, 2);
     let uncreated = format!("the file of the setting samples is not created: {absent}");
     sentences.push((said, uncreated));
@@ -862,7 +921,7 @@ fn without_page_command_a_run_writes_the_bytes_it_wrote_ahead_of_the_setting() {
     let dir = scratch("unasked");
     let samples = dir.0.join("samples");
     let double = serving(&[Some(true)]);
-    let ended = ran(double, &ordered(false, &samples), None, &mut Vec::new());
+    let (_, ended) = ran(double, &ordered(false, &samples), None);
     assert_eq!(ended, (0, None));
     let file = fs::read_to_string(&samples).expect("the run created its samples file");
     assert_eq!(digest(&file), UNASKED_SHA256);
@@ -922,18 +981,26 @@ fn a_page_command_that_leads_to_no_file_to_run_is_refused_by_its_setting_at_stat
 /// command has not run; the children that no ask reached end at their drop. A start that is
 /// refused and one that unwinds each leave no child at the return: as the drop, the refusal
 /// and the unwinding each return, the system holds no entry of a child that the start saw, a
-/// zombie's among them. A child that is not made ends the run at status 2 with the setting's
+/// zombie's among them. The call that sets the signals of a refused write ignored finds both
+/// children as well, and its refusal ends the run at status 2 with the system's word: both
+/// children have ended at the return, neither command has run and no start is called. A
+/// child that is not made ends the run at status 2 with the setting's
 /// name and the system's word, here for a path longer than one word of a command line, and
-/// calls no start. A program that started its client first, kept a child across a refused
-/// start, killed a child and left it unreaped or named the path fails.
+/// calls neither. A program that started its client first, kept a child across a refused
+/// start, killed a child and left it unreaped or named the path fails, and so does one that
+/// set the signals ignored ahead of its children or started its client behind a refusal of
+/// that call.
 #[test]
 fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails() {
     let dir = scratch("started");
     let command = command(&dir.0, "exit 0", "exit 0");
     let mut order = ordered(false, &dir.0.join("samples"));
-    assert!(matches!(started(&order, |_| Ok(())), Ok(((), None))));
+    assert!(matches!(
+        started(&order, || Ok(()), |_| Ok(())),
+        Ok(((), None))
+    ));
     order.settings.page_command = Some(command.clone());
-    let Ok((born, children)) = started(&order, |_| Ok(living(&dir.0))) else {
+    let Ok((born, children)) = started(&order, || Ok(()), |_| Ok(living(&dir.0))) else {
         panic!("the children and the client start");
     };
     let edges: Vec<&str> = born.iter().map(|child| &child.words[4][..]).collect();
@@ -946,10 +1013,14 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
 
     let mut born = Vec::new();
-    let refused = started(&order, |_| -> Result<(), StartError> {
-        born = living(&dir.0);
-        Err(StartError::Started)
-    });
+    let refused = started(
+        &order,
+        || Ok(()),
+        |_| -> Result<(), StartError> {
+            born = living(&dir.0);
+            Err(StartError::Started)
+        },
+    );
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
     assert!(matches!(
         refused,
@@ -961,16 +1032,36 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
         born = living(&dir.0);
         panic!("the start unwinds")
     };
-    let unwound = catch_unwind(AssertUnwindSafe(|| started(&order, unwinds).is_ok()));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        started(&order, || Ok(()), unwinds).is_ok()
+    }));
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
     assert!(unwound.is_err() && born.len() == 2);
+
+    // The signals of a refused write: the call stands behind both children, and its refusal
+    // ends them and calls no start.
+    let mut born = Vec::new();
+    let unset = started(
+        &order,
+        || {
+            born = living(&dir.0);
+            Err(io::Error::other("refused"))
+        },
+        |_| -> Result<(), StartError> { panic!("no client is started") },
+    );
+    assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
+    let said = "the write signals: refused";
+    assert!(matches!(unset, Err(Unstarted::Signals((2, Some(reason)))) if reason == said));
+    assert!(born.len() == 2 && runs(&command).is_empty());
 
     // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
     let long = format!("{}/{}", dir.0.display(), "k".repeat(4 << 20));
     order.settings.page_command = Some(PathBuf::from(long));
-    let unmade = started(&order, |_| -> Result<(), StartError> {
-        panic!("no client is started")
-    });
+    let unmade = started(
+        &order,
+        || -> io::Result<()> { panic!("no signal is set ignored") },
+        |_| -> Result<(), StartError> { panic!("no client is started") },
+    );
     // The system's word for a list of words that is too long, E2BIG.
     let said = format!(
         "page_command did not start: {}",
@@ -1027,16 +1118,12 @@ fn asked(
     double: Double,
     load: bool,
 ) -> (Ended, String, String) {
-    let (samples, mut out) = (dir.0.join("samples"), Vec::new());
+    let samples = dir.0.join("samples");
     held(&double, command);
-    let ended = ran(double, &ordered(load, &samples), Some(children), &mut out);
+    let (lines, ended) = ran(double, &ordered(load, &samples), Some(children));
     assert!(gone(&born), "{born:?}");
     let file = fs::read_to_string(&samples).unwrap_or_default();
-    (
-        ended,
-        String::from_utf8(out).expect("the lines are text"),
-        file,
-    )
+    (ended, lines, file)
 }
 
 /// A run's exit status with its sentence, as the program's `Ended`.
@@ -1251,13 +1338,14 @@ fn the_reason_of_an_open_with_no_answer_stands_for_the_driver_s_stop_on_it_alone
 
 /// The program's own dispatch of a run: [`run`] is the body of `main` behind its words. With
 /// the words of a run, a settings file that names `page_command` and the cases' double as
-/// the client that the start returns, it calls the core's bound once and the start once,
+/// the client that the start returns, it calls the core's bound once, takes the guard of the
+/// stop signals once, with no child standing yet, and calls the start once,
 /// runs the order over the double with the two children, stops the client and ends at the
 /// run's status, 0. The samples file holds the open's three lines directly ahead of the
 /// span's opening line and the close's line directly behind its closing line, each command
 /// ran once, the open's first, and the lines the run printed end with the file's digest. A
-/// body that handed the run no children, that started its client ahead of them or that left
-/// the client unstopped fails.
+/// body that handed the run no children, that started its client ahead of them, that made
+/// a child ahead of the guard or that left the client unstopped fails.
 #[test]
 fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client_s_stop() {
     let dir = scratch("dispatch");
@@ -1278,7 +1366,8 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
     let words = ["measure", &settings].map(OsString::from);
     let double = serving(&[Some(true)]);
     held(&double, &command);
-    let (mut bounds, mut starts) = (0, 0);
+    let (mut bounds, mut guards, mut starts) = (0, 0, 0);
+    let ignores = Cell::new(0);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ended = run(
         &words,
@@ -1287,16 +1376,31 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
             bounds += 1;
             Ok(true)
         },
+        || {
+            guards += 1;
+            // The guard of the stop signals stands ahead of the children.
+            assert!(living(&dir.0).is_empty());
+            Ok(())
+        },
+        || {
+            ignores.set(ignores.get() + 1);
+            // The signals of a refused write are set ignored behind the children.
+            assert_eq!(living(&dir.0).len(), 2);
+            Ok(())
+        },
         |_| {
             starts += 1;
             // The children stand ahead of the client's start, and neither command has run.
             assert!(living(&dir.0).len() == 2 && runs(&command).is_empty());
+            // The signals of a refused write were set ignored ahead of it.
+            assert_eq!(ignores.get(), 1);
             Ok(double.clone())
         },
         &mut out,
         &mut err,
     );
-    assert_eq!((ended, bounds, starts), (Behind::Ends(0), 1, 1));
+    assert_eq!((ended, bounds, guards, starts), (Behind::Ends(0), 1, 1, 1));
+    assert_eq!(ignores.get(), 1);
     assert!(double.0.borrow().stopped && err.is_empty(), "{err:?}");
     let file = fs::read_to_string(&samples).expect("the run created its samples file");
     let lines: Vec<&str> = file.lines().collect();
@@ -1316,11 +1420,11 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
 /// words of a run whose settings file does not stand, are answered through the answer the
 /// body was given, once, with the program's name, its build's revision and its three
 /// formats, which is the text `version::answer` prints for them, and the body ends at that
-/// answer's status. The core's bound and the start are called zero times, and nothing is
-/// written. The same words of a run without the version word take no answer: the bound runs
-/// once and the run ends at status 2 on the settings file that does not stand, with no
-/// start. A body that read its settings ahead of the version word, or read the word as a
-/// usage fault, ends such words at status 2.
+/// answer's status. The core's bound, the guard of the stop signals and the start are called
+/// zero times, and nothing is written. The same words of a run without the version word take
+/// no answer: the bound runs once and the run ends at status 2 on the settings file that
+/// does not stand, with no guard taken and no start. A body that read its settings ahead of
+/// the version word, or read the word as a usage fault, ends such words at status 2.
 #[test]
 fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
     let revision = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -1331,6 +1435,8 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
     ];
     let printed = version::text("kestrike-end-to-end", revision, &formats);
     let unstarted = |_| -> Result<Double, StartError> { panic!("no client is started") };
+    let unheld = || -> io::Result<()> { panic!("no guard of the stop signals is taken") };
+    let unset = || -> io::Result<()> { panic!("no signal is set ignored") };
     let measure = ["measure", "/absent/settings"].map(OsString::from);
     for word in ["--version", "-V"].map(OsString::from) {
         let among = [&measure[..], std::slice::from_ref(&word)].concat();
@@ -1347,6 +1453,8 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
                     bounds += 1;
                     Ok(true)
                 },
+                unheld,
+                unset,
                 unstarted,
                 &mut out,
                 &mut err,
@@ -1365,6 +1473,8 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
             bounds += 1;
             Ok(true)
         },
+        unheld,
+        unset,
         unstarted,
         &mut out,
         &mut err,
@@ -1375,4 +1485,927 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
         said.starts_with("kestrike-end-to-end: /absent/settings: "),
         "{said}"
     );
+}
+
+/// The variable that names the row a child of a case plays, and the variable that names the
+/// directory its case made for it. A case that finds both set is the child.
+const ROW: &str = "KESTRIKE_END_TO_END_ROW";
+const ROOM: &str = "KESTRIKE_END_TO_END_ROOM";
+
+/// The looks a case takes at a child it started, and a child at its own signal's record, a
+/// millisecond apart, before it gives up: two minutes and more, where a child of these cases
+/// ends inside a second.
+const LOOKS: u32 = 120_000;
+
+/// Starts this test executable again on the case `name` of this module alone, through
+/// `/usr/bin/env` with `options`, which set the signals the child is started with, and with
+/// `row` and `room` in the two variables. The child's two streams go to the files `stdout`
+/// and `stderr` of `room`. Returns the child's exit status and the signal that ended it,
+/// each `None` where it has none, and `None` twice for a child that had not ended behind
+/// [`LOOKS`] looks, which is killed.
+fn again(name: &str, options: &[&str], row: &str, room: &Path) -> (Option<i32>, Option<i32>) {
+    // The test executable names a case by its module's path behind the crate's name.
+    let module = module_path!().split_once("::");
+    let (_, module) = module.expect("a module of the program");
+    let executable = std::env::current_exe().expect("premise: the test executable's path");
+    let stream = |name: &str| fs::File::create(room.join(name)).expect("a stream's file");
+    let mut child = Command::new("/usr/bin/env");
+    child.args(options).arg(executable);
+    child.args(["--exact", &format!("{module}::{name}")]);
+    child.env(ROW, row).env(ROOM, room).stdin(Stdio::null());
+    let child = child.stdout(stream("stdout")).stderr(stream("stderr"));
+    let mut child = child.spawn().expect("premise: the child starts");
+    for _ in 0..LOOKS {
+        let ended = child.try_wait().expect("premise: the child's status reads");
+        if let Some(ended) = ended {
+            return (ended.code(), ended.signal());
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    (None, None)
+}
+
+/// Sends this process the signal `name` through a shell's `kill` and returns behind the
+/// shell's end: the signal was sent then, which does not say that its handler has run.
+fn signalled(name: &str) {
+    let process = std::process::id().to_string();
+    let kill = r#"kill -s "$1" "$2""#;
+    let sent = Command::new("/bin/sh")
+        .args(["-c", kill, "sh", name, &process])
+        .status();
+    assert!(sent.is_ok_and(|sent| sent.success()), "premise: the signal");
+}
+
+/// Returns once the guard of the stop signals has recorded a signal: one that [`signalled`]
+/// sent has then reached the handler, which the kernel may run on another thread a moment
+/// behind the shell's end.
+fn recorded() {
+    for _ in 0..LOOKS {
+        if StopRequest::asked().is_some() {
+            return;
+        }
+        std::thread::park_timeout(Duration::from_millis(1));
+    }
+    panic!("premise: the handler takes the signal");
+}
+
+/// Writes the fixture's plan and tape into `room`, with a settings file that names them and
+/// the samples file `samples` of `room`, and gives the words of a run of `word` over that
+/// settings file.
+fn worded(room: &Path, word: &str) -> [OsString; 2] {
+    let path = |name: &str| room.join(name).display().to_string();
+    let (plan, tape) = (path("plan"), path("tape"));
+    let (settings, samples) = (path("settings"), path("samples"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        "samples" => (name, &samples[..]),
+        _ => (name, value),
+    });
+    fs::write(&settings, text(&lines)).expect("the settings file");
+    [word, &settings].map(OsString::from)
+}
+
+/// A client that started, for the cases of a stop signal: the double, whose stop appends
+/// one line to the file `marker`, so a case reads from outside the process how often the
+/// client was stopped. Where `late` names a signal, the stop first sends the process that
+/// signal and returns from the send behind the handler's record of it.
+struct Marked {
+    double: Double,
+    marker: PathBuf,
+    late: Option<String>,
+}
+
+impl Running for Marked {
+    type Handle = Double;
+
+    fn handle(&self) -> Double {
+        self.double.clone()
+    }
+
+    fn stop(self) -> StopReport {
+        if let Some(signal) = &self.late {
+            signalled(signal);
+            recorded();
+        }
+        let mut marker = OpenOptions::new();
+        let marked = marker.append(true).create(true).open(&self.marker);
+        let marked = marked.and_then(|mut marker| marker.write_all(b"stopped\n"));
+        marked.expect("premise: the marker takes its line");
+        self.double.stop()
+    }
+}
+
+/// The soft limit of a file's size that the capped row of the stop signal's case sets: under
+/// the first line of a samples file, its header, and over the one line of the client's
+/// marker.
+const CAP: libc::rlim_t = 64;
+
+/// Sets this process's soft limit of a file's size to `bytes`, or to its hard limit for
+/// `None`, and bounds its core file as the program's entry does, so a process that `SIGXFSZ`
+/// ends leaves no core file of any size.
+fn limited(bytes: Option<libc::rlim_t>) {
+    kestrike::soak::core_bounded().expect("premise: the core limit is set");
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through its pointer and `setrlimit` reads one
+    // through its own, and `limit` outlives both calls.
+    let set = unsafe {
+        let read = libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit);
+        limit.rlim_cur = bytes.unwrap_or(limit.rlim_max);
+        (read, libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit))
+    };
+    assert_eq!(
+        set,
+        (0, 0),
+        "premise: the soft limit of a file's size is set"
+    );
+}
+
+/// The child of the stop signal's case: the program's body over the double in `room`, under
+/// the library's guard of the stop signals, as the three words of `row` say: the place the
+/// signal is sent from, the signal and the run's word. The child sends itself the signal
+/// once. For `ahead` it is sent behind the guard's install, ahead of the body's read of the
+/// record, and for `late` inside the client's stop. For the other places it is sent inside
+/// an answer of the double: a read of the peer rows that shows no session for `wait` and
+/// `ignored`, the first take of the load's first fill for `load` and `capped`, and the first
+/// take of the read-back of key 8, the tape's first new key, for `read_back`. At `wait`,
+/// `load`, `capped` and `read_back` that answer then stays as it is and the clock stands: no
+/// wait passes, no deadline comes and the request stays pending, so the run ends at the
+/// signal or not at all. For `capped` the child sets its soft limit of a file's size to
+/// [`CAP`] ahead of the send, so the samples file takes no byte past it, and lifts the limit
+/// behind the body's return. The child writes the body's lines and its sentence to the files
+/// `out` and `err` and ends at the body's status, as `main` does, and at status 3 where the
+/// body stays.
+fn stopped(row: &str, room: &Path) -> ! {
+    let [place, signal, word] = row.split(' ').collect::<Vec<&str>>()[..] else {
+        panic!("a row of three words: {row}");
+    };
+    let words = worded(room, word);
+    let double = match place {
+        "wait" => serving(&[Some(false)]),
+        "ignored" => serving(&[Some(false), Some(true)]),
+        _ => serving(&[Some(true)]),
+    };
+    let sent = Rc::new(Cell::new(false));
+    {
+        let mut table = double.0.borrow_mut();
+        match place {
+            "load" | "capped" => {
+                let pends = [Step::Pend(Outcome::Unknown)];
+                table.script.insert(tape().load()[0].key, pends.into());
+            }
+            "read_back" => {
+                let pends = [Step::Store, Step::Store, Step::Pend(Outcome::Missing)];
+                table.script.insert(8, pends.into());
+            }
+            _ => {}
+        }
+        let (once, name) = (Rc::clone(&sent), signal.to_owned());
+        let capped = place == "capped";
+        table.waits = Some(Box::new(move || {
+            if !once.replace(true) {
+                if capped {
+                    limited(Some(CAP));
+                }
+                signalled(&name);
+            }
+        }));
+        if place != "ignored" {
+            table.held = Some(Box::new(move |_| sent.get()));
+        }
+    }
+    let client = Marked {
+        double,
+        marker: room.join("marker"),
+        late: (place == "late").then(|| signal.to_owned()),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        || {
+            let held = StopRequest::install()?;
+            if place == "ahead" {
+                signalled(signal);
+                recorded();
+            }
+            Ok(held)
+        },
+        kestrike::native::ignore_write_signals,
+        |_| Ok(client),
+        &mut out,
+        &mut err,
+    );
+    if place == "capped" {
+        limited(None);
+    }
+    fs::write(room.join("out"), out).expect("the lines' file");
+    fs::write(room.join("err"), err).expect("the sentence's file");
+    match ended {
+        Behind::Ends(status) => std::process::exit(i32::from(status)),
+        Behind::Stays(_) => std::process::exit(3),
+    }
+}
+
+/// A STOP SIGNAL REACHES THE CLIENT'S STOP: a signal that asks the program to stop ends the
+/// run at status 1, behind one stop of its client where one was started, with the signal's
+/// name in its sentence. Each row is a child, this executable started again on this case
+/// alone, which runs the program's body over the double and sends itself the row's signal,
+/// as [`stopped`] states. `SIGTERM`, `SIGINT` and `SIGHUP` come in the wait for a session: no
+/// samples file is created and no line is printed. `SIGTERM` comes in a turn of the load
+/// under `measure` and in a turn of the read-back under `load`: the samples file ends with
+/// neither last line, and the program prints the `statuses` lines of the phases it began and
+/// no digest. The load's file holds the load's opening line as its one phase line and,
+/// behind it, the row of the tape's second fill, which ended in the turn of the signal, and
+/// no row of the first, which was in flight at the stop: the fixture's plan holds two
+/// requests in flight. The read-back's file ends with the read-back's opening line, since a
+/// read-back writes no row. The capped row is the load's row in a child that was started
+/// with `SIGXFSZ` at its default action as well and that sets its limit of a file's size,
+/// at the signal, under the bytes the driver flushes at its stop: the flush fails, so the
+/// run ends at status 1 behind one stop of its client all the same, with the sentence of a
+/// samples file that is not written whole and the system's word for a file too large, and
+/// the file holds no byte past the limit. `SIGTERM` ahead of the starts starts no client, so
+/// nothing is
+/// stopped. `SIGTERM` inside the client's stop, behind the driver's return, changes nothing:
+/// the run ends at status 0 with its file closed and its digest printed. The last row is a
+/// control: a child that was started with `SIGINT` ignored runs on past a `SIGINT` to status
+/// 0 the same way.
+///
+/// A program that takes no signal ends at the signal's own action, with no stop of its
+/// client. One that failed the requests in flight at the signal ends the read-back's row at
+/// status 0 under `load`, where a read-back that is no hit is the exercise's own end. One
+/// whose driver left the rows that had ended out of the file behind such a stop leaves the
+/// load's file with no row of the second fill. One that left `SIGXFSZ` at the action it was
+/// started with ends the capped row at that signal, in the driver's flush, with no stop of
+/// its client. One
+/// that gave its guard back ahead of its client's stop ends the late row at the signal, and
+/// one that took a `SIGINT` it was started to ignore stops the last row at status 1.
+#[test]
+fn a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client() {
+    const CASE: &str = "a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client";
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        stopped(row.to_str().expect("a row is text"), Path::new(&room));
+    }
+    // A child takes each of the three signals by its default action, whatever this process
+    // was started with, but for the control's `SIGINT`.
+    const TAKEN: &str = "--default-signal=TERM,INT,HUP";
+    // The capped row's child takes `SIGXFSZ` by its default action as well.
+    const CAPPED: &str = "--default-signal=TERM,INT,HUP,XFSZ";
+    const START: &str =
+        "kestrike-end-to-end: the run was asked to stop ahead of the client's start: SIGTERM\n";
+    const WAIT: &str = "kestrike-end-to-end: the run was asked to stop ahead of its first request";
+    const TURN: &str = "kestrike-end-to-end: the run was asked to stop: SIGTERM\n";
+    let once = "stopped\n";
+    // The system's word for a write at the limit of a file's size.
+    let unwritten = format!(
+        "kestrike-end-to-end: the samples file is not written whole: {}\n",
+        io::Error::from_raw_os_error(libc::EFBIG)
+    );
+    let rows = [
+        (
+            "wait TERM measure",
+            TAKEN,
+            1,
+            once,
+            format!("{WAIT}: SIGTERM\n"),
+        ),
+        (
+            "wait INT measure",
+            TAKEN,
+            1,
+            once,
+            format!("{WAIT}: SIGINT\n"),
+        ),
+        (
+            "wait HUP measure",
+            TAKEN,
+            1,
+            once,
+            format!("{WAIT}: SIGHUP\n"),
+        ),
+        ("load TERM measure", TAKEN, 1, once, TURN.to_owned()),
+        ("capped TERM measure", CAPPED, 1, once, unwritten),
+        ("read_back TERM load", TAKEN, 1, once, TURN.to_owned()),
+        ("ahead TERM measure", TAKEN, 1, "", START.to_owned()),
+        ("late TERM measure", TAKEN, 0, once, String::new()),
+        (
+            "ignored INT measure",
+            "--ignore-signal=INT",
+            0,
+            once,
+            String::new(),
+        ),
+    ];
+    let rooms = rows.each_ref().map(|_| scratch("signal"));
+    let read = |room: &CaseDirectory, name: &str| {
+        fs::read_to_string(room.0.join(name)).unwrap_or_default()
+    };
+    // How each child ended and what it left: its exit status, the signal that ended it, the
+    // lines of its marker and its sentence.
+    let mut left = Vec::new();
+    for ((row, options, ..), room) in rows.iter().zip(&rooms) {
+        let (status, signal) = again(CASE, &[options], row, &room.0);
+        left.push((
+            *row,
+            status,
+            signal,
+            read(room, "marker"),
+            read(room, "err"),
+        ));
+    }
+    let stated = rows.each_ref().map(|(row, _, status, marker, said)| {
+        (
+            *row,
+            Some(*status),
+            None,
+            (*marker).to_owned(),
+            said.clone(),
+        )
+    });
+    assert_eq!(left, stated);
+
+    for ((row, ..), room) in rows.iter().zip(&rooms) {
+        let (out, file) = (read(room, "out"), read(room, "samples"));
+        let bounds = file.lines().filter(|line| line.starts_with("{\"phase\":"));
+        let last = file.lines().last().unwrap_or_default();
+        let ends = |opening: &str| last.starts_with(opening);
+        match row.split(' ').next() {
+            Some("wait" | "ahead") => {
+                assert!(out.is_empty() && !room.0.join("samples").exists(), "{row}");
+            }
+            Some("load") => {
+                assert_eq!(out, "statuses load {}\n", "{row}");
+                let unclosed = !ends("{\"closed\":") && !ends("{\"failed\":");
+                assert!(bounds.count() == 1 && unclosed, "{row}: {file}");
+                // A row states its key fifth. The second fill ended and has its row; the
+                // first was in flight at the stop and has none.
+                let fills = self::rows(&file, "load");
+                let keys: Vec<&str> = (fills.iter())
+                    .filter_map(|fill| fill.split(',').nth(4))
+                    .collect();
+                let key = |at: usize| tape().load()[at].key.to_string();
+                let (first, second) = (key(0), key(1));
+                assert!(
+                    keys.contains(&&second[..]) && !keys.contains(&&first[..]),
+                    "{row}: {file}"
+                );
+            }
+            Some("capped") => {
+                assert_eq!(out, "statuses load {}\n", "{row}");
+                let held = libc::rlim_t::try_from(file.len());
+                assert!(held.is_ok_and(|held| held <= CAP), "{row}: {file}");
+            }
+            Some("read_back") => {
+                assert_eq!(out, "statuses load {}\nstatuses steady {}\n", "{row}");
+                assert!(
+                    ends("{\"phase\":\"read_back\",\"begin_us\":"),
+                    "{row}: {last}"
+                );
+            }
+            _ => {
+                let digest = Sha256::digest(&file);
+                let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+                let printed = format!("\nsamples_sha256 {digest}\n");
+                assert!(
+                    out.ends_with(&printed) && ends("{\"closed\":"),
+                    "{row}: {out}"
+                );
+            }
+        }
+    }
+}
+
+/// A STOP SIGNAL REACHES THE CLIENT'S STOP, the guard: a run whose guard of the stop signals
+/// is refused ends at status 2 with the system's word behind `the stop signals: `, ahead of
+/// every start: with `page_command` set no child was made and the command never ran, and
+/// the client's start is not called. A body that went on with no guard, to end at a signal
+/// with its client unstopped, or that made its children first, fails.
+#[test]
+fn a_run_whose_guard_of_the_stop_signals_is_refused_starts_nothing_and_ends_at_status_2() {
+    let dir = scratch("unguarded");
+    let command = command(&dir.0, &answers(&OPEN), &answers(&CLOSE));
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (plan, tape, settings) = (path("plan"), path("tape"), path("settings"));
+    fs::write(&plan, PLAN).expect("the plan's file");
+    fs::write(&tape, TAPE).expect("the tape's file");
+    let lines = LINES.map(|(name, value)| match name {
+        "plan" => (name, &plan[..]),
+        "tape" => (name, &tape[..]),
+        _ => (name, value),
+    });
+    let named = format!("{}page_command {}\n", text(&lines), command.display());
+    fs::write(&settings, named).expect("the settings file");
+    let words = ["measure", &settings].map(OsString::from);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        || -> io::Result<()> { Err(io::Error::other("refused")) },
+        || -> io::Result<()> { panic!("no signal is set ignored") },
+        |_| -> Result<Double, StartError> { panic!("no client is started") },
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(ended, Behind::Ends(2));
+    let said = "kestrike-end-to-end: the stop signals: refused\n";
+    assert_eq!(String::from_utf8(err).as_deref(), Ok(said));
+    assert!(out.is_empty() && living(&dir.0).is_empty() && runs(&command).is_empty());
+}
+
+/// How the stop of a case's client ends, behind the double's own stop.
+#[derive(Clone, Copy)]
+enum Stops {
+    /// With the double's report of a release that ran whole.
+    Released,
+    /// With a report that holds no release, as a stop gives on a containment's notice.
+    Unreleased,
+    /// By a panic that unwinds.
+    Unwinds,
+}
+
+/// A client that started, for the case of the report's place: the double, whose stop marks it
+/// stopped and then ends as `stops` says.
+struct Ending {
+    double: Double,
+    stops: Stops,
+}
+
+impl Running for Ending {
+    type Handle = Double;
+
+    fn handle(&self) -> Double {
+        self.double.clone()
+    }
+
+    fn stop(self) -> StopReport {
+        let released = self.double.stop();
+        match self.stops {
+            Stops::Released => released,
+            Stops::Unreleased => StopReport {
+                outcome: Outcome::Contained,
+                release: None,
+            },
+            Stops::Unwinds => panic!("the stop unwinds"),
+        }
+    }
+}
+
+/// A stream that keeps each byte it is given and records, at its first write, whether the
+/// double reads stopped and whether the process ignores `SIGXFSZ`, the signal of a write at
+/// the file size limit, as the system's status of the writing thread lists it.
+struct Watched {
+    double: Double,
+    first: Option<(bool, bool)>,
+    bytes: Vec<u8>,
+}
+
+impl Watched {
+    fn over(double: &Double) -> Watched {
+        Watched {
+            double: double.clone(),
+            first: None,
+            bytes: Vec::new(),
+        }
+    }
+
+    /// The bytes the stream took, as text.
+    fn text(&self) -> String {
+        String::from_utf8(self.bytes.clone()).expect("the stream's bytes are text")
+    }
+}
+
+impl io::Write for Watched {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.first.is_none() {
+            let status = fs::read_to_string("/proc/thread-self/status");
+            let status = status.expect("premise: the thread's status reads");
+            let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+            let ignored = ignored.expect("premise: the status lists the ignored signals");
+            let ignored = u64::from_str_radix(ignored.trim(), 16);
+            let ignored = ignored.expect("premise: a mask of hexadecimal digits");
+            let ignores = ignored & (1 << (libc::SIGXFSZ - 1)) != 0;
+            self.first = Some((self.double.0.borrow().stopped, ignores));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A double that serves the fixture's tape and whose read-back of key 8, the tape's first new
+/// key, misses: under `load` the run over it ends at status 0 with the driver's sentence,
+/// behind the `statuses` lines of the load and of the steady phase.
+fn missing_a_read_back() -> Double {
+    let double = serving(&[Some(true)]);
+    let missing = Step::End((Outcome::Missing, None, Some(0), None));
+    (double.0.borrow_mut().script).insert(8, [Step::Store, Step::Store, missing].into());
+    double
+}
+
+/// The program's body over `double` in `room`, for a run of `word` whose client's stop ends
+/// as `stops` says, with `out` and `err` as its two streams and `writes` as its call of the
+/// signals of a refused write: what the body returned, and `None` where it unwound.
+fn bodied(
+    room: &Path,
+    double: Double,
+    word: &str,
+    stops: Stops,
+    writes: fn() -> io::Result<()>,
+    out: &mut dyn io::Write,
+    err: &mut dyn io::Write,
+) -> Option<Behind> {
+    let words = worded(room, word);
+    let client = Ending { double, stops };
+    let body = || {
+        run(
+            &words,
+            |_, _, _| panic!("the words hold no version word"),
+            || Ok(true),
+            || Ok(()),
+            writes,
+            |_| Ok(client),
+            out,
+            err,
+        )
+    };
+    catch_unwind(AssertUnwindSafe(body)).ok()
+}
+
+/// The program's body as [`bodied`] runs it, over two streams that record their first write:
+/// what the body returned, and the two streams.
+fn reported(
+    room: &Path,
+    double: Double,
+    word: &str,
+    stops: Stops,
+    writes: fn() -> io::Result<()>,
+) -> (Option<Behind>, Watched, Watched) {
+    let (mut out, mut err) = (Watched::over(&double), Watched::over(&double));
+    let ended = bodied(room, double, word, stops, writes, &mut out, &mut err);
+    (ended, out, err)
+}
+
+/// The sentence of a `load` run over [`missing_a_read_back`] and the lines it prints.
+const MISSED: &str =
+    "kestrike-end-to-end: the run stopped in read_back at the GET of key 8: miss\n";
+const BEGAN: &str = "statuses load {}\nstatuses steady {}\n";
+
+/// The sentence of a run whose wait finds a peer row and no active session.
+const UNSEEN: &str = "kestrike-end-to-end: no peer row of the handle's counters shows an active \
+                      session inside start_wait_us, so no request was submitted\n";
+
+/// The child of the case below, for a stop that leaves the process no exit status: the
+/// program's body under `load` over [`missing_a_read_back`] in `room`, with the library's
+/// call of the signals of a refused write as `main` hands it in, whose client's stop
+/// ends as `row` names it, `unwinding` by a panic and `unreleased` with a report that holds
+/// no release. It leaves the bytes of the body's two streams in the files `out` and `err` and
+/// what each stream recorded at its first write in the file `first`. It ends at status 5
+/// where the body unwound behind the first, at status 3 where the body stays behind the
+/// second, with the sentence of a stop that returned on a containment's notice, and at
+/// status 4 otherwise.
+fn unstatused(row: &str, room: &Path) -> ! {
+    let stops = match row {
+        "unwinding" => Stops::Unwinds,
+        "unreleased" => Stops::Unreleased,
+        _ => panic!("a row of the case: {row}"),
+    };
+    let writes = kestrike::native::ignore_write_signals;
+    let (ended, out, err) = reported(room, missing_a_read_back(), "load", stops, writes);
+    fs::write(room.join("out"), &out.bytes).expect("the lines' file");
+    fs::write(room.join("err"), &err.bytes).expect("the sentence's file");
+    let first = format!("{:?} {:?}", out.first, err.first);
+    fs::write(room.join("first"), first).expect("the first writes' file");
+    let notice = "the hosted client's stop returned on a containment's notice: ";
+    match (stops, ended) {
+        (Stops::Unwinds, None) => std::process::exit(5),
+        (Stops::Unreleased, Some(Behind::Stays(why))) if why.starts_with(notice) => {
+            std::process::exit(3)
+        }
+        _ => std::process::exit(4),
+    }
+}
+
+/// THE STOP STANDS AHEAD OF THE REPORT: behind a client that started, the body stops the
+/// client ahead of every byte of the run's lines and of its sentence. Each stream of a row
+/// records at its first write whether the double reads stopped, and each stream that takes a
+/// byte reads that it does. A wait that finds no session ends at status 2 with its sentence
+/// and no line; a run that closes ends at status 0 with its three `statuses` lines and its
+/// digest and no sentence. A stop that unwinds and a stop whose report holds no release
+/// leave the process no exit status, and each is a child, this executable started again on
+/// this case alone with `SIGXFSZ` at its default action. Behind the first the lines and the
+/// sentence of the run stand on the streams and the unwind goes on through the body; behind
+/// the second the body stays, behind the run's lines and its sentence. In both, each stream
+/// reads at its first write that the process ignores `SIGXFSZ`, which the library's call of
+/// the three signals of a refused write set ahead of the client's start.
+///
+/// A body that wrote the run's report ahead of its client's stop reads the double as not
+/// stopped at each first write. One that dropped the report behind a stop that unwound or
+/// that reported no release leaves a stream empty, and one that made no call of the library
+/// ahead of the report of either reads `SIGXFSZ` at its default action.
+#[test]
+fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence() {
+    const CASE: &str =
+        "the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence";
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        unstatused(row.to_str().expect("a row is text"), Path::new(&room));
+    }
+    // What a stream took: what it recorded of the double's stop at its first write, and its
+    // text.
+    let took = |stream: &Watched| (stream.first.map(|(stopped, _)| stopped), stream.text());
+    let rows = [
+        (
+            "unseen",
+            serving(&[Some(false)]),
+            "measure",
+            Stops::Released,
+        ),
+        (
+            "closing",
+            serving(&[Some(true)]),
+            "measure",
+            Stops::Released,
+        ),
+    ];
+    // What each row's body returned and its two streams took, and the row's samples file.
+    let (mut left, mut files) = (Vec::new(), Vec::new());
+    for (row, double, word, stops) in rows {
+        let dir = scratch(row);
+        let (ended, out, err) = reported(&dir.0, double, word, stops, || Ok(()));
+        left.push((row, ended, took(&out), took(&err)));
+        files.push(fs::read(dir.0.join("samples")).unwrap_or_default());
+    }
+    let digest: String = (Sha256::digest(&files[1]).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let closed = format!("{BEGAN}statuses saturation {{}}\nsamples_sha256 {digest}\n");
+    let (stopped, untouched) = (Some(true), (None, String::new()));
+    let (ends, said) = (Behind::Ends, |text: &str| (stopped, text.to_owned()));
+    let stated = [
+        ("unseen", Some(ends(2)), untouched.clone(), said(UNSEEN)),
+        ("closing", Some(ends(0)), said(&closed), untouched),
+    ];
+    assert_eq!(left, stated);
+
+    // What each stream of a child recorded at its first write: the double stopped, and
+    // `SIGXFSZ` ignored.
+    let first = "Some((true, true)) Some((true, true))";
+    for (row, status) in [("unwinding", 5), ("unreleased", 3)] {
+        let dir = scratch(row);
+        let ended = again(CASE, &["--default-signal=XFSZ"], row, &dir.0);
+        let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
+        assert_eq!(ended, (Some(status), None), "{row}: {}", left("stdout"));
+        let streams = [left("out"), left("err"), left("first")];
+        assert_eq!(streams, [BEGAN, MISSED, first], "{row}");
+    }
+}
+
+/// The child of the case below: the program's body under `load` over [`missing_a_read_back`]
+/// in `room`, with [`Shut`] as its output, whose client's stop ends as `row` names it,
+/// `unreleased` with a report that holds no release and `unwinding` by a panic. It leaves
+/// the bytes of the body's error stream in the file `err`. It ends at status 3 where the
+/// body stays behind the first, with the sentence of a stop that returned on a containment's
+/// notice, at status 5 where the body unwound behind the second, and at status 4 otherwise.
+fn refused(row: &str, room: &Path) -> ! {
+    let stops = match row {
+        "unreleased" => Stops::Unreleased,
+        "unwinding" => Stops::Unwinds,
+        _ => panic!("a row of the case: {row}"),
+    };
+    let (double, mut err) = (missing_a_read_back(), Vec::new());
+    let writes = kestrike::native::ignore_write_signals;
+    let ended = bodied(room, double, "load", stops, writes, &mut Shut, &mut err);
+    fs::write(room.join("err"), &err).expect("the sentence's file");
+    let notice = "the hosted client's stop returned on a containment's notice: ";
+    match (stops, ended) {
+        (Stops::Unreleased, Some(Behind::Stays(why))) if why.starts_with(notice) => {
+            std::process::exit(3)
+        }
+        (Stops::Unwinds, None) => std::process::exit(5),
+        _ => std::process::exit(4),
+    }
+}
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS and THE STOP STANDS AHEAD OF THE REPORT, the report
+/// behind a stop that leaves the process no
+/// exit status: an output that refuses the run's lines changes nothing of what comes behind
+/// them. Each row is a child, started as the children of the case above are: the body of a
+/// `load` run whose read-back of key 8 misses, over an output that takes no byte and a
+/// client whose stop reports no release in the one row and unwinds in the other. In both the
+/// error stream holds the run's own sentence and no other byte. Behind the first the body
+/// returns the stay behind the sentence of a containment's notice, and behind the second
+/// the unwind goes on through the body.
+///
+/// A body that gave such a run the end of a line that is not written whole leaves
+/// `a line is not written whole: shut` on the error stream in the place of the run's
+/// sentence, in the one row or in both. One that stopped at the refused write leaves the
+/// error stream empty.
+#[test]
+fn behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_s_sentence() {
+    const CASE: &str =
+        "behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_s_sentence";
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        refused(row.to_str().expect("a row is text"), Path::new(&room));
+    }
+    for (row, status) in [("unreleased", 3), ("unwinding", 5)] {
+        let dir = scratch("refused");
+        let ended = again(CASE, &["--default-signal=XFSZ"], row, &dir.0);
+        let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
+        assert_eq!(ended, (Some(status), None), "{row}: {}", left("stdout"));
+        assert_eq!(left("err"), MISSED, "{row}");
+    }
+}
+
+/// The child of the case below: the program's body in `room` under the library's guard of
+/// the stop signals and over the library's call of the signals of a refused write, for the
+/// stay that `row` names: `start`, a start that the runtime returns as contained, or `stop`,
+/// a run whose wait finds no session and whose client's stop reports no release. Behind the
+/// body's return the child sends itself `SIGTERM`, waits for the guard's record of it and
+/// ends at status 3. It ends at status 4 where the body does not stay.
+fn parked(row: &str, room: &Path) -> ! {
+    let words = worded(room, "measure");
+    let double = serving(&[Some(false)]);
+    let start = |_| match row {
+        "start" => Err(StartError::Contained { held: Vec::new() }),
+        _ => Ok(Ending {
+            double,
+            stops: Stops::Unreleased,
+        }),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        StopRequest::install,
+        kestrike::native::ignore_write_signals,
+        start,
+        &mut out,
+        &mut err,
+    );
+    if !matches!(ended, Behind::Stays(_)) {
+        std::process::exit(4);
+    }
+    signalled("TERM");
+    recorded();
+    std::process::exit(3)
+}
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS, the guard: behind a start that was contained and
+/// behind a stop whose report holds no release, the body returns the stay and does not give
+/// the guard of the stop signals back, so a `SIGTERM` behind its return sets the guard's
+/// record and ends no process. Each row is a child, this executable started again on this
+/// case alone with `SIGTERM` at its default action, which runs the body under the library's
+/// guard, sends itself `SIGTERM` behind the body's return and ends by itself behind the
+/// guard's record of the signal, as [`parked`] states.
+///
+/// A body that gave the guard back as it returned leaves `SIGTERM` at the action the child
+/// was started with, which ends the child at the signal, in the one row or in both.
+#[test]
+fn a_program_that_stays_keeps_its_guard_of_the_stop_signals() {
+    const CASE: &str = "a_program_that_stays_keeps_its_guard_of_the_stop_signals";
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        parked(row.to_str().expect("a row is text"), Path::new(&room));
+    }
+    let left = ["start", "stop"].map(|row| {
+        let dir = scratch("parked");
+        (row, again(CASE, &["--default-signal=TERM"], row, &dir.0))
+    });
+    let stands = (Some(3), None);
+    assert_eq!(left, [("start", stands), ("stop", stands)]);
+}
+
+/// An output that counts the calls made of it and refuses each.
+struct Refusing(usize);
+
+impl io::Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        self.0 += 1;
+        Err(io::Error::other("refused"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0 += 1;
+        Err(io::Error::other("refused"))
+    }
+}
+
+/// A run with no line makes no call of its output, so a refusal keeps its status and its
+/// sentence whatever the output does. The body of a run whose wait finds no session goes
+/// over an output that counts the calls made of it and refuses each: the run ends at status
+/// 2 with the wait's sentence on the error stream, and the output counts no call.
+///
+/// A body that flushed its output behind a run with no line ends this run at status 1, with
+/// `a line is not written whole: refused` in the place of the wait's sentence.
+#[test]
+fn a_run_with_no_line_makes_no_call_of_its_output() {
+    let dir = scratch("lineless");
+    let (mut out, mut err) = (Refusing(0), Vec::new());
+    let double = serving(&[Some(false)]);
+    let ended = bodied(
+        &dir.0,
+        double,
+        "measure",
+        Stops::Released,
+        || Ok(()),
+        &mut out,
+        &mut err,
+    );
+    let said = String::from_utf8(err).expect("the sentence is text");
+    assert_eq!(
+        (ended, &said[..], out.0),
+        (Some(Behind::Ends(2)), UNSEEN, 0)
+    );
+}
+
+/// The ignored arm of the case below, in a process that was started with `SIGCHLD` ignored,
+/// where the system reaps each child by itself: with no `page_command` the program's starts
+/// call the client's start once, and with one they refuse at status 2 with the setting's
+/// name and the reason, call no start and make no child. The command's file stands in
+/// `room`, where the plain arm wrote it: this arm waits for no child, since a wait answers
+/// here that no child stands. A second refusal names a path longer than one word of a
+/// command line holds, which no start of a child takes: it gives the same reason, so the
+/// read of the disposition stands ahead of the first child. Starts that made their children
+/// ahead of that read, and dropped them at the refusal, give the system's word for a list
+/// of words that is too long there.
+fn reaping(room: &Path) {
+    let mut order = ordered(false, &room.join("samples"));
+    let mut starts = 0;
+    let unasked = started(
+        &order,
+        || Ok(()),
+        |_| {
+            starts += 1;
+            Ok(())
+        },
+    );
+    assert!(matches!(unasked, Ok(((), None))) && starts == 1);
+    // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
+    let long = format!("{}/{}", room.display(), "k".repeat(4 << 20));
+    for command in [room.join("command"), PathBuf::from(long)] {
+        order.settings.page_command = Some(command);
+        let mut starts = 0;
+        let refused = started(
+            &order,
+            || -> io::Result<()> { panic!("no signal is set ignored") },
+            |_| -> Result<(), StartError> {
+                starts += 1;
+                Ok(())
+            },
+        );
+        let said = match refused {
+            Err(Unstarted::Children((2, said))) => said,
+            _ => None,
+        };
+        let reaped = "page_command did not start: SIGCHLD is ignored or set with \
+                      SA_NOCLDWAIT, so a child's end cannot be read";
+        assert_eq!((starts, said.as_deref()), (0, Some(reaped)));
+        assert!(living(room).is_empty());
+    }
+}
+
+/// A CHILD'S END IS READ, OR NO CHILD IS MADE: with `page_command` set, the program's starts
+/// make their two children and call the client's start once in a process whose `SIGCHLD`
+/// has its default action, the plain arm, which runs here. The ignored arm is this
+/// executable started again on this case alone under `/usr/bin/env --ignore-signal=CHLD`,
+/// and its assertions are those of [`reaping`]. A program that made its children under such
+/// a disposition calls the start once there: each ask of it then reads an ended command as
+/// ended with another status than 0, and the drop of a child can signal a number that the
+/// system gave to another process.
+#[test]
+fn page_command_starts_no_child_where_sigchld_reaps_by_itself() {
+    const CASE: &str = "page_command_starts_no_child_where_sigchld_reaps_by_itself";
+    if let Some(room) = std::env::var_os(ROOM) {
+        return reaping(Path::new(&room));
+    }
+    let dir = scratch("reaping");
+    let command = command(&dir.0, "exit 0", "exit 0");
+    let mut order = ordered(false, &dir.0.join("samples"));
+    order.settings.page_command = Some(command);
+    let mut starts = 0;
+    let both = started(
+        &order,
+        || Ok(()),
+        |_| {
+            starts += 1;
+            Ok(living(&dir.0).len())
+        },
+    );
+    assert!(matches!(both, Ok((2, Some(_)))) && starts == 1);
+    drop(both);
+    let ended = again(CASE, &["--ignore-signal=CHLD"], "", &dir.0);
+    let printed = fs::read_to_string(dir.0.join("stdout")).unwrap_or_default();
+    let passed = printed.contains("test result: ok. 1 passed");
+    assert!(ended == (Some(0), None) && passed, "{ended:?}: {printed}");
 }

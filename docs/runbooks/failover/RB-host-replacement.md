@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 103 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -145,8 +145,8 @@
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
   Until no shard record names the old host owner, and each shard that a handoff took from it has a record that
-  names another host owner whose entry in a fresh report reads `entries.recovery.outcome` `completed` and
-  `entries.serving` `serving` at the record's tenure, an `Abandon` of its action or no `Abandon`, do not stop, start
+  names another host owner whose entry at the record's tenure reads `entries.recovery.outcome` `completed` and
+  which passes [the serving check](README.md#the-serving-check), an `Abandon` of its action or no `Abandon`, do not stop, start
   or reboot the old host's instance: the target
   of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
   and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3). The start of an
@@ -161,8 +161,8 @@
   gate refuses the next handoff from it, `busy` and then `halted`, and step 4 does not open while a record names the
   old host owner. Keep the instance running, since it serves each shard it still owns, and read proof 3 of
   [RB-wave](RB-wave.md) step 7 for the action, which needs no stop: the shard's record names another host owner at a
-  tenure later than the action's, and that owner's entry in a fresh report reads `entries.recovery.outcome`
-  `completed` and `entries.serving` `serving` at the record's tenure. Where it holds, the action ends by that step's
+  tenure later than the action's, and that owner's entry at the record's tenure reads `entries.recovery.outcome`
+  `completed` and passes [the serving check](README.md#the-serving-check). Where it holds, the action ends by that step's
   `Abandon`, and a halt that stands takes RB-wave steps 5 and 6. Where it does not hold, escalate to
   `{escalation_owner}` with the action's id, the shard records and the list of the shards the host still owns.
 - **Retry or reconcile:** as that runbook.
@@ -370,8 +370,9 @@
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
   disabling their supervisor, which otherwise reruns them. The stop waits on one read for each shard that a handoff
   took from the old host, by step 2, by the drain of [RB-handoff](RB-handoff.md) step 5 or by an earlier handoff,
-  whatever ended its action: the shard's record names another host owner, and that owner's entry in a
-  fresh report reads `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure.
+  whatever ended its action: the shard's record names another host owner, and that owner's entry at the
+  record's tenure reads `entries.recovery.outcome` `completed` and passes
+  [the serving check](README.md#the-serving-check).
   `entries.served` is no part of this read. That owner has then preempted the old
   host's registration. A shard that lacks this read holds the stop: escalate it to `{escalation_owner}` once
   `{wave_progress_us}` has passed behind its handoff. Then read `gate.unreleased` beside `gate.rebuilt` in
@@ -379,8 +380,8 @@
   that the gate holds no unreleased action. On another reading wait `{wave_progress_us}` for the release. Behind
   that wait the stop goes ahead only where the gate's action list, or the controller's action log where `gate` reads
   `null`, shows no unreleased handoff whose target is the old host, as the Precondition asks: a count above zero
-  does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7 holds for
-  it on the first read above with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
+  does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7, taken whole,
+  can hold for it with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
   alone. Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
   become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
   The stop ends new nominations of the old host. The loop
@@ -525,10 +526,11 @@
   ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)). Then hand the shard off by step 2
   and repeat this step, as behind the supervisor's stop. An owner's restart that reads nobody holding behind the
   start parks, with no code that opens the shard: follow
-  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where no entry of the shard reads `serving`
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where the owner does not pass [the serving check](README.md#the-serving-check)
   behind the start, make the first two reads again: where the host's latest `event:` line reads another kind
-  than `attach`, the loop's fence came first, the restart parks with no entry in a report, and the standby's
-  takeover is the way. Where one of
+  than `attach`, the attach ended: record that end. It does not show whether it came ahead of the restart or behind it,
+  and only the restart's own evidence shows that it parked. The standby's
+  takeover is the way in either case. Where one of
   the three reads fails, leave the
   instance stopped. The loop reads the stopped host lost once its stop has stood
   for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record
@@ -923,7 +925,7 @@ For the shard of each role, the named host:
    the unit then ran from ahead of the first document's read to behind the later one's, so it published the
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
-   documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
+   documents of the new run. A unit in any other state than `active` is starting, stopping, stopped or waiting for its
    restart. A stopped unit keeps the `InvocationID` and the exit status of its last run while the service
    manager keeps the unit loaded, as it keeps an enabled unit and one that ended `failed`: class the unit by
    the fields its reply shows. Where the reply shows neither, the last run's end stands in the journal alone:

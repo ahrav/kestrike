@@ -8,10 +8,9 @@
 use std::convert::Infallible;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::thread::{self, JoinHandle};
@@ -20,6 +19,7 @@ use crate::environ::{self, Environ};
 use crate::fis_controller::{MAPPINGS_BYTES, fields, fill};
 use crate::fixtures::close;
 use crate::json::{Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::process::{FIRST_PAUSE, POLL, drain, joined};
 use crate::python::{self, hexdigest};
@@ -287,9 +287,10 @@ pub fn mappings_facts(path: &OsStr) -> Option<Object> {
 /// empty path, for a lookup that fails otherwise and for a path that names no regular file.
 /// Another process's write lease causes the open to fail, and
 /// `mappings_read` returns [`MappingsRead::Failed`] for an open that fails.
-/// If the path changes after lookup, `regular_bytes` opens the replacement with
-/// `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns [`MappingsRead::Failed`] if the opened
-/// descriptor refers to a non-regular file, where the metadata read or a read fails, and where
+/// If the path changes after lookup, `regular_bytes` opens the replacement through the crate's
+/// opener, [`open_regular`], with `O_NONBLOCK | O_NOCTTY`. `mappings_read` returns
+/// [`MappingsRead::Failed`] if the opener gives no regular file, where the metadata read or a
+/// read fails, and where
 /// the close fails behind a read the bound admits.
 ///
 /// The reader opens the path once and judges the descriptor it opened: the read goes through the
@@ -327,16 +328,12 @@ pub(crate) fn mappings_read(path: &OsStr) -> Result<MappingsRead, MappingsRefusa
 }
 
 fn regular_bytes(path: &OsStr) -> Result<Option<Vec<u8>>, MappingsRefusal> {
-    // The path can name a different object between `fs::metadata` and the open. With
-    // `O_NONBLOCK`, a read-only open of a FIFO succeeds even when the FIFO has no writer, and the
-    // open of a file under another process's write lease fails with `EWOULDBLOCK`. A blocking
+    // The path can name a different object between `fs::metadata` and the open, so the opener
+    // asks the descriptor it opened and waits for no writer of a FIFO. Its open of a file under
+    // another process's write lease fails with `EWOULDBLOCK`, where a blocking
     // read-only open waits until the lease holder or the kernel downgrades or removes the write
     // lease. The file's owner, or a process with `CAP_LEASE`, can hold a lease.
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-    else {
+    let Ok(Opened::File(file)) = open_regular(Path::new(path)) else {
         return Ok(None);
     };
     opened_bytes(file)

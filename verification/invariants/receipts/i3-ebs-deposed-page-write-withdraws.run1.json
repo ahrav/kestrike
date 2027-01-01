@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i3-ebs-deposed-page-write-withdraws",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i3-ebs-deposed-page-write-withdraws",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "lib",
+      "--test",
+      "net::owner::tests::a_page_write_across_a_successor_fence_withdraws_in_that_call_without_a_flip"
+    ],
+    "inputs": {
+      "crates/kestrike/src/net/owner_tenure_tests.rs": "d59cc028ce3880ad92c42d4fecdcd2c26ea2817bced96de14832142a5df4bc16"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike lib: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; net::owner::tests::a_page_write_across_a_successor_fence_withdraws_in_that_call_without_a_flip ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:18:24Z",
+    "seconds": 22.309,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

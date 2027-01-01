@@ -1361,7 +1361,7 @@ fn late_tenure(
     (rolled, volume)
 }
 
-fn own_suffix(record: &ShardRecord, session: u64) -> Option<Suffix> {
+pub(super) fn own_suffix(record: &ShardRecord, session: u64) -> Option<Suffix> {
     let mut suffixes = record.ancestry.as_slice().iter();
     suffixes.find(|suffix| suffix.session == session).copied()
 }

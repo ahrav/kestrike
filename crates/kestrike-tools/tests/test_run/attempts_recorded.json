@@ -4475,6 +4475,16 @@
      "outcome": {
       "code": 2,
       "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout: Is a directory (os error 21)"
+     },
+     "entry": {
+      "attempt": 1,
+      "command": [
+       "<state>/kestrike",
+       "--exact",
+       "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+       "--test-threads=1"
+      ],
+      "status": "rejected input"
      }
     }
    }
@@ -5978,6 +5988,16 @@
      "outcome": {
       "code": 2,
       "reason": "the artifact directory refused <state>/artifacts/ci-7-1-hardware-p-role-a/attempt-1.stdout: Is a directory (os error 21)"
+     },
+     "entry": {
+      "attempt": 1,
+      "command": [
+       "<state>/kestrike",
+       "--exact",
+       "storage::record::vector_tests::the_boundary_record_ends_on_the_second_window",
+       "--test-threads=1"
+      ],
+      "status": "rejected input"
      }
     }
    }

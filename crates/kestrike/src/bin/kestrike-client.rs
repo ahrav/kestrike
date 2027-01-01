@@ -768,17 +768,22 @@
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
-//! killed. A start refused at its registration or its port's attach is
+//! killed. A start refused at its registration or its port's attach, or
+//! whose environment a refused page hold left live and not ready, is
 //! asked for that stop inside its release, ahead of everything the
-//! release gives back: where its stop is not shown the release is held
-//! there, and `held` reads `PortStop`. The start
+//! release gives back, and behind it for the function's reset, read
+//! back through the port that holds it: a clear alone ends no such
+//! start at its exit, and neither does a function that reads quiet and
+//! has no port. Where its stop or its reset is not shown the release is held
+//! there, and `held` reads `PortStop`: that start ends held, and the
+//! host then wants a reboot by a platform reset. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at two lines on the error stream, its
 //! reason below and the line on what ends the custody,
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
 //! The starter of a contained start parks as well, behind its reply to a
@@ -847,6 +852,7 @@
 //! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
+//! the second count,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the
@@ -856,8 +862,12 @@
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; up to two
 //! seconds, behind that deadline's disarm, for the native libraries'
-//! queued log lines; the arena's
-//! release, the third count, the `end` record and up to two seconds for
+//! queued log lines; the count
+//! ahead of the arena's release, under no deadline of the program; the
+//! arena's release; where the release held with no stop of the port
+//! accepted, the start's own clear of the function and its wait of about
+//! a second; the third count, the `end` record and up to two
+//! seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the
 //! host to schedule the process and on its I/O to make progress, the four

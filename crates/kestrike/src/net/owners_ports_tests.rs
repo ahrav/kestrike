@@ -10,6 +10,7 @@ use crate::bind::authority_tests::Setup;
 use crate::failover::report::{Ended, Phase};
 use crate::host::owners::tests::{Line, Seat, Stage, began, ran_held, status};
 use crate::host::owners::{Ending, Over, Ran, Start};
+use crate::host::supervise::BACKOFF_US;
 use crate::native::mock::MockPort;
 use crate::native::{Port, RecoveryStage};
 use crate::storage::owner_fixture::storage;
@@ -92,6 +93,7 @@ impl Ports {
             entry,
             stop,
             pulse,
+            proof,
             ..
         } = start;
         stage.log(Line::Began {
@@ -139,7 +141,7 @@ impl Ports {
         *self.kept[owner].lock().unwrap() = Some(Kept(port));
         drop(seat);
         stage.log(Line::Cleaned(owner));
-        stage.leave(owner);
+        stage.leave_to_join(owner, proof);
         Ending {
             label: Some(label),
             planned: label == Ended::Stopped,
@@ -252,9 +254,10 @@ fn an_owner_whose_port_s_stop_is_unproven_starts_no_more_and_is_named_while_the_
             ports.unproven.store(true, Ordering::Release);
             stage.words[0].store(true, Ordering::Release);
         }
-        let cleaned = stage.count(|line| *line == Line::Cleaned(0)) == 1;
+        let cleaned = stage.at(Line::Cleaned(0));
+        let backed = cleaned.is_some_and(|cleaned| stage.now() >= cleaned + 3 * BACKOFF_US);
         let waited = told.is_some_and(|told| ports.served(1, false) >= told + 30);
-        if beside.is_none() && cleaned && waited {
+        if beside.is_none() && backed && waited {
             beside = Some(ports.served(1, false));
             stage.stop.store(true, Ordering::Release);
             stage.log(Line::AskedAll);
@@ -268,7 +271,7 @@ fn an_owner_whose_port_s_stop_is_unproven_starts_no_more_and_is_named_while_the_
     assert_eq!(
         counts,
         (1, 1),
-        "thirty rounds are three backoffs of a restart"
+        "the stop came three backoffs of a restart behind owner 0's clean-up"
     );
     let rounds = ports.rounds.lock().unwrap().clone();
     let foreign: Vec<_> = rounds.iter().filter(|round| !round.own).collect();

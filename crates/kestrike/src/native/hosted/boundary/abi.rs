@@ -395,8 +395,8 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Slots => 124,             // `slots`
         // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
         Refused::Client { refusal, .. } => config_error(refusal),
-        Refused::Supervisor(_) => 125, // `supervisor`
-        Refused::FetchBoxes(_) => 126, // `clients.fetch.boxes`
+        Refused::Supervisor(_) => 125,                  // `supervisor`
+        Refused::FetchBoxes(_) | Refused::Boxes => 126, // `clients.fetch.boxes`
     }
 }
 

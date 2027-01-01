@@ -9,9 +9,9 @@ use std::path::Path;
 
 use super::{
     COMMAND_MAX_BYTES, COMMANDS_MAX, Counters, DATA_BYTES, Flight, Grounded, HeldRead,
-    LINE_MAX_BYTES, LOST_US, Look, Opened, PAGE_BINS, PAGE_BOUND_US, Page, Pages, Part, QUEUE,
-    QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STATELESS,
-    STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
+    LINE_MAX_BYTES, LOST_US, Look, NAMED, Opened, PAGE_BINS, PAGE_BOUND_US, Page, Pages, Part,
+    QUEUE, QUEUE_PER_OBJECT, ROWS_PER_SECOND, Raw, Refused, SLOTS, SPAN_GIB_MAX, SPAN_MAX_US,
+    STATELESS, STRIPE_DATAGRAMS, Sample, UNIT_BYTES, Which, queue, storage,
 };
 use super::{COUNTER_NAMES, COUNTERS, Snapshot, bounded};
 use crate::heap::{asked, limited};
@@ -455,6 +455,15 @@ pub(crate) fn read_for(which: Which, text: &str, workload: &Workload) -> Result<
 fn read_from(which: Which, source: impl BufRead, workload: &Workload) -> Result<Raw, Refused> {
     let opened = Opened::open(which, source, workload)?;
     let schedule = Schedule::of(workload, opened.seed())
+        .expect("a header's seed is the workload's, and the workload's open part fits a part");
+    opened.read(&schedule)
+}
+
+/// Reads `text` as a volume's file that the call names as the first unit's form.
+pub(crate) fn read_named(text: &str) -> Result<Raw, Refused> {
+    let workload = workload();
+    let opened = Opened::open(Which::Volume, text.as_bytes(), &workload)?.named_first_unit();
+    let schedule = Schedule::of(&workload, opened.seed())
         .expect("a header's seed is the workload's, and the workload's open part fits a part");
     opened.read(&schedule)
 }
@@ -3881,6 +3890,101 @@ fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order()
     let later = ["not ended", "not ended", "ended"];
     let middle = unstated(&silent_from(&plain, 3, ("out-of-sequence", stray), &later));
     assert!(read(Which::Volume, &middle).unwrap().stateless());
+}
+
+/// A file of the first unit's form whose every reading returned a page holds no line that shows its form,
+/// so the call names it. The reader states each reading of a file so named as [`NAMED`], with no look, and
+/// keeps the parts' rows as it reads them from the same file with no name, which is a second unit's for it:
+/// the named file is of the first unit's form and is not stateless. A file whose failed lines hold no
+/// `state` reads under the name as it reads without it, each reading stated as [`STATELESS`]. The name fits
+/// no other file: a failed page line that holds a `state` is refused at its line, the open reading of
+/// the open part at line 2 in one file and the sixth reading alone, behind five that returned a page, in
+/// another, which reads with no name; and a file with no page line is refused at the line behind its
+/// header. A line 2 that is no JSON value keeps its own fault under the name, with whole page lines behind
+/// it: the reader says of no such line that the file holds no page line.
+///
+/// The case rejects a reader that takes the call's name for nothing: it would keep the page values of the
+/// first file and take the files with a state and the one with no page line. It rejects as well a reader
+/// that looks for a state at the file's first reading alone, and one that names a broken line 2 as a file
+/// with no page line.
+#[test]
+fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_readings() {
+    let plain = samples(Which::Volume, 3);
+    let held = paged(&plain);
+    let named = read_named(&held).unwrap();
+    assert!(named.first_unit() && !named.stateless() && !named.open_unread());
+    let unread = Pages {
+        open: Err(NAMED.to_owned()),
+        close: Err(NAMED.to_owned()),
+        look: None,
+        unanswered: false,
+    };
+    let unnamed = read(Which::Volume, &held).unwrap();
+    assert!(!unnamed.first_unit());
+    assert_eq!(named.parts().len(), 5);
+    for (part, kept) in named.parts().iter().zip(unnamed.parts()) {
+        assert_eq!(part.pages(), Some(&unread), "the part {}", part.name());
+        assert!(kept.pages().is_some_and(|pages| pages.open.is_ok()));
+        assert_eq!(part.samples(), kept.samples());
+    }
+    let words = ["not ended", "ended", "ended", "ended"];
+    let quiet = silent(&overdue(), ("unanswered", LATE), words);
+    let older = unstated(&quiet);
+    let both = read_named(&older).unwrap();
+    assert!(both.first_unit() && both.stateless());
+    assert_eq!(both, read(Which::Volume, &older).unwrap());
+    let stated = read_named(&quiet).expect_err("a state stands under the name");
+    assert_eq!(
+        (stated.line, stated.reason.as_str()),
+        (
+            2,
+            "is a failed page line with a state, and the call names the file as the first unit's form, \
+             whose failed page lines hold none"
+        )
+    );
+    let bare = read_named(&plain).expect_err("no page line stands under the name");
+    assert_eq!(
+        (bare.line, bare.reason.as_str()),
+        (
+            2,
+            "holds no page line, and the call names the file as the first unit's form, which holds both \
+             readings of the statistics page at every part"
+        )
+    );
+    // A state on a later reading alone: the sixth reading failed with its state, behind five readings
+    // that returned a page.
+    let status = "the page command completed with the status word 0x0004";
+    let sixth = page_lines("close", (8_021_021, 8_021_022, 6));
+    let failed = failed_line("close", "failed", status);
+    let later = held.replacen(&sixth, &failed, 1);
+    assert!(read(Which::Volume, &later).is_ok());
+    let ahead = later.find(&failed).expect("the failed line stands");
+    let at = later[..ahead].matches('\n').count() + 1;
+    assert!(
+        at > 2,
+        "the failed line stands behind readings that returned a page"
+    );
+    let stated = read_named(&later).expect_err("a later state stands under the name");
+    assert_eq!(
+        (stated.line, stated.reason.as_str()),
+        (
+            at,
+            "is a failed page line with a state, and the call names the file as the first unit's form, \
+             whose failed page lines hold none"
+        )
+    );
+    // A line 2 that is no JSON value, with the file's page lines behind it.
+    let (header, parts) = held.split_once('\n').expect("a header line");
+    let broken = format!("{header}\n{{\"page\":\n{parts}");
+    let fault = read_named(&broken).expect_err("a broken line stands under the name");
+    assert_eq!(fault.line, 2);
+    assert!(
+        fault.reason.starts_with("is no JSON value: "),
+        "{}",
+        fault.reason
+    );
+    let unnamed = read(Which::Volume, &broken).expect_err("a broken line is refused");
+    assert_eq!((fault.line, fault.reason), (unnamed.line, unnamed.reason));
 }
 
 /// The reader holds each page line to its form and the stamps of a part's page lines to the case's order.

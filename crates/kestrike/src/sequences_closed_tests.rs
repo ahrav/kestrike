@@ -22,11 +22,18 @@
 //! `pub(crate)` visibility. Review judges whether every ungated composition is closed.
 //!
 //! Each later entry point in an owner sequence requires `pub(crate)` visibility and a row in [`ENTRIES`].
+//!
+//! The case that judges the checkout holds `ONE_TREE` of the closed-clients guard from its first statement to
+//! its end: [`read`] gives it a copy of the workspace's sources of its own, and the lock bounds how many of those
+//! copies stand at once in the test process, whose peak resident memory the workspace lane holds to
+//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case. A new case that holds such a copy
+//! takes it.
 
 use std::fs;
 use std::path::Path;
+use std::sync::PoisonError;
 
-use crate::clients_closed_tests::{Files, workspace};
+use crate::clients_closed_tests::{Files, ONE_TREE, workspace};
 use crate::oracle::guard_tests::{sources, tokens};
 
 const LIBRARY: &str = "crates/kestrike/src/";
@@ -399,6 +406,7 @@ fn plants(entry: &Entry) -> Vec<String> {
 
 #[test]
 fn no_source_compiled_outside_the_library_names_an_entry_point_of_an_owner_sequence() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = read();
     assert_eq!(findings(&files), [""; 0]);
     let kinds = [

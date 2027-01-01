@@ -249,6 +249,7 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
         (cleared.checkpoint, cleared.cut, cleared.ancestry),
         (None, 0, Ancestry::default())
     );
+    assert_eq!(cleared.attempts, before.attempts + 1);
     flip();
     assert!(
         *media.borrow() == whole,
