@@ -172,11 +172,11 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         Some("format-set") => lab::format_set(words.iter().skip(1).cloned(), || {
             kestrike::failover::rollout::print::word("kestrike-owner")
         }),
+        Some("nominate") => nominate::invoked(words),
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
             .or_else(|| supervise::invoked(words))
-            .or_else(|| exercise::invoked(words))
-            .or_else(|| nominate::invoked(words)),
+            .or_else(|| exercise::invoked(words)),
     };
     Some(answer.unwrap_or_else(|| {
         let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");
