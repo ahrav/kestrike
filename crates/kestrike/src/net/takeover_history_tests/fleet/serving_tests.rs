@@ -212,6 +212,9 @@ struct Lost {
     listed: Result<(), crate::oracle::Verdict>,
 }
 
+/// The FILLs of the lost tenure: the boot workload's and the phase's.
+const FILLS: [u8; 2] = [9, 10];
+
 /// [`lost_behind`] with nothing done ahead of the loss.
 fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
     lost_behind(plant, |_, _, _| {})
@@ -294,7 +297,7 @@ fn lost_behind(
             numbers.partition(|&n| list.iter().any(|entry| entry.key == object_key(n)));
         let both = held.iter().all(|n| on_list.contains(n));
         assert!(both, "premise: the checkpoint lists both held objects");
-        assert_eq!(beside, [9, 10], "premise: the boot FILL and the phase's");
+        assert_eq!(beside, FILLS, "premise: the boot FILL and the phase's");
         let mut groups = on_list.chunks(MAX_KEYS);
         listed = groups.try_for_each(|group| world.judged_group(group).map(drop));
         ran
@@ -320,7 +323,7 @@ fn lost_behind(
 /// A host lost with two INVALIDATEs held, no coverage write of them committed and both removal records whole on the
 /// media: the successor's replay leaves the two objects out, and the retained set passes over the objects that the
 /// checkpoint lists. The sweep counts five of them, the eight less the boot workload's INVALIDATE and the two held
-/// ones.
+/// ones. It counts neither FILL of the lost tenure, so the case asks for an exact hit of each.
 ///
 /// The retained set over every object stays red, by "a recovery restored an entry its cut never captured": the two
 /// FILLs of the lost tenure stand whole on its journal, the successor serves them, and the fleet joins no such FILL to
@@ -352,6 +355,9 @@ fn a_successor_that_read_the_removal_records_of_two_held_invalidates_passes_with
     assert_eq!(last.sweep, Some((5, 5)));
     assert_eq!(report.hosts.stale_hits, 0);
     assert!(held.iter().all(|n| !hits.contains(n)), "{held:?}: {hits:?}");
+    for n in FILLS {
+        assert!(hits.contains(&n), "object {n}: {hits:?}");
+    }
 }
 
 /// The same history with a successor whose replay applies no exclusion, so that it serves both objects: the fleet
