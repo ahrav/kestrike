@@ -1,5 +1,5 @@
 //! A second judge of one key across host loss, written apart from the
-//! [retention check](super::retention) so that the two can disagree. Its author
+//! [retention check](super::retention) so that the two can disagree. Its authors
 //! had read that module's documentation, the key model and the search with their
 //! documentation and the standing cases, and no line of the check below its
 //! documentation.
@@ -11,6 +11,7 @@
 //! of the tenure's clock. An operation of unknown outcome is tried landed and
 //! refused. There is no memo, no early end and no bound, so a history of more
 //! than a few overlapping operations is out of its reach.
+//!
 //! The rules of an order, beside those of the key model:
 //!
 //! - A label lands once in a history, in whichever tenure. A removal or a cover
@@ -46,9 +47,9 @@
 //!   and a restore, a hit, an expired lookup or an end of the label there fails.
 //!   A logical eviction ahead of the tenure's first restore from its cut is the
 //!   recovery's refusal of the entry and no use of it.
-//! - Each capture row of a cut is an obligation of its own, through an end and
-//!   through damage: what takes the entry out or excuses it behind one capture says
-//!   nothing of a later one. Of two that are lost the earlier names the failure.
+//! - Each capture row of a cut is an obligation of its own: an end or damage behind
+//!   one capture takes nothing from a later one, and a cover takes the entry out for
+//!   each. Of two that are lost the earlier names the failure.
 //! - Damage excuses an entry that is owed, up to the activated tenure's first
 //!   lookup that got a reply, whatever the reply says. A lookup that timed out, was
 //!   cancelled or was dropped got none.
