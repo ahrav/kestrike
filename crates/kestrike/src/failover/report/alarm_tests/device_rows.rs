@@ -269,6 +269,9 @@ fn told(history: &[Told]) -> Vec<Input> {
     accepted("a told history", &steps)
 }
 
+/// A history with its name and the reports, counted from 0, on which the byte rows and the wide rows fire.
+type History<'a> = (&'a str, &'a [Told], &'a [usize], &'a [usize]);
+
 /// What a byte row keeps of a shard while its guard sets the shard's entries aside. The latch is the series' and
 /// ends at the first report that shows the row no rise, which a guarded entry and an omitted one both are; the
 /// high-water is the tenure's, and a guarded entry moves it. Each history names the reports, counted from 0, on
@@ -289,7 +292,7 @@ fn told(history: &[Told]) -> Vec<Input> {
 #[test]
 fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise() {
     use Told::{Boot, Entry, Omitted};
-    let histories: [(&str, &[Told], &[usize], &[usize]); 8] = [
+    let histories: [History<'_>; 8] = [
         (
             "an omitted entry behind the wide row's ticket",
             &[
