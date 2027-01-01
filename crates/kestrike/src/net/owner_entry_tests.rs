@@ -831,7 +831,9 @@ struct Missed {
 }
 
 /// An owner that withholds its reads answers a GET of a resident key `Missing`. That answer says nothing of what the
-/// volume holds, so it stands out of `missed`, and `served` stays as well.
+/// volume holds, so it stands out of `missed`, and `served` stays as well. One GET that a lookup missed counts ahead of
+/// the withhold, and `missed` stays at one under the withhold and behind its end in the same tenure, while the owner's
+/// count of `Missing` frames rises to two.
 #[test]
 fn gets_answered_under_a_withhold_stand_out_of_missed() {
     use super::fetch::Outcome;
@@ -851,7 +853,13 @@ fn gets_answered_under_a_withhold_stand_out_of_missed() {
             Some(Outcome::Complete),
             "premise: the resident reads whole"
         );
+        assert_eq!(
+            scene.read(0, 3, 0).0,
+            Some(Outcome::Missing),
+            "premise: a lookup of a key with no object misses"
+        );
         let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+        assert_eq!((fresh.withheld, fresh.missed), (false, Some(1)));
         let time = std::rc::Rc::new(std::cell::Cell::new(0));
         (scene.owner).set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
         let now = scene.turn * 100;
@@ -872,17 +880,32 @@ fn gets_answered_under_a_withhold_stand_out_of_missed() {
             (Some(Outcome::Missing), 0, vec![Status::Missing as u16]),
             "premise: the withheld GET of the resident is answered missing"
         );
-        let behind = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
-        assert_eq!((behind.withheld, behind.served), (true, fresh.served));
+        let under = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+        assert_eq!((under.withheld, under.served), (true, fresh.served));
         assert_eq!(
-            behind.missed, fresh.missed,
+            under.missed,
+            Some(1),
             "a withheld answer is no miss of the cache"
+        );
+        let now = scene.turn * 100;
+        (scene.owner).authority_event(Event::Refresh { at: W_US + 1 }, now);
+        let behind = entry(&scene, now, &Observed::UNAVAILABLE);
+        assert_eq!((behind.withheld, behind.tenure), (false, fresh.tenure));
+        assert_eq!(
+            (
+                behind.missed,
+                scene.owner.serve_report().errors_of(Status::Missing)
+            ),
+            (Some(1), 2),
+            "the withheld answer stands out of the count behind the withhold as well"
         );
     });
 }
 
 /// A GET parked behind a running fill ends `Missing` at the owner's next pass once the owner withholds its reads, and
-/// stands out of `missed` as a GET turned away at its admission does.
+/// stands out of `missed` as a GET turned away at its admission does. One GET that a lookup missed counts
+/// ahead of the withhold, and `missed` stays at one under the withhold and behind its end, while the owner's count of
+/// `Missing` frames rises to two.
 #[test]
 fn a_parked_get_that_a_withhold_ends_stands_out_of_missed() {
     use super::owner_tests::PRINCIPALS;
@@ -896,6 +919,26 @@ fn a_parked_get_that_a_withhold_ends_stands_out_of_missed() {
     }
     scene(&PRINCIPALS, |mut scene| {
         scene.owner.set_serving_clock(Box::new(Clock));
+        let errors = |scene: &mut Scene<'_, '_>| -> Vec<u16> {
+            let sent = scene.sent(0);
+            let errors = sent.iter().filter(|reply| reply.kind == Kind::Error);
+            errors.map(|reply| reply.status).collect()
+        };
+        let missed = |scene: &mut Scene<'_, '_>| {
+            let exhid = token(scene).exhid;
+            observe(scene, None, None, exhid);
+            let entry = entry(scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            (entry.withheld, entry.missed)
+        };
+        let miss = scene.get(0, request(0, 1), 3);
+        scene.inject(0, &miss);
+        scene.turns(4);
+        assert_eq!(
+            errors(&mut scene),
+            [Status::Missing as u16],
+            "premise: a lookup of a key with no object misses"
+        );
+        assert_eq!(missed(&mut scene), (false, Some(1)));
         let object = payload(2 * super::FRAGMENT_LEN as usize, 47);
         ready_upload(&mut scene, &object);
         let get = scene.get(0, request(1, 1), 5);
@@ -914,18 +957,17 @@ fn a_parked_get_that_a_withhold_ends_stands_out_of_missed() {
             scene.owner.authority_event(event, scene.turn * 100);
         }
         scene.turns(20);
-        let sent = scene.sent(0);
-        let errors = sent.iter().filter(|reply| reply.kind == Kind::Error);
-        let statuses: Vec<_> = errors.map(|reply| reply.status).collect();
         assert_eq!(
-            statuses,
+            errors(&mut scene),
             [Status::Missing as u16],
             "premise: the withhold ends the parked GET"
         );
-        let exhid = token(&scene).exhid;
-        observe(&mut scene, None, None, exhid);
-        let entry = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
-        assert_eq!((entry.withheld, entry.missed), (true, Some(0)));
+        assert_eq!(missed(&mut scene), (true, Some(1)));
+        let refresh = Event::Refresh { at: W_US + 1 };
+        scene.owner.authority_event(refresh, scene.turn * 100);
+        assert_eq!(missed(&mut scene), (false, Some(1)));
+        let answers = scene.owner.serve_report().errors_of(Status::Missing);
+        assert_eq!(answers, 2, "the miss and the withheld answer");
     });
 }
 
