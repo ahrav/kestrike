@@ -2070,7 +2070,12 @@ the name, and `$new` holds the approved restore.
 
 Parts 4 and 5 send standard error to `$refusal`, a new file of the operator's own, and print the exit status and three
 counts, each of the lines with one fixed opening. Where `mktemp` gives no such file, leave the part out and stop.
-Each of the first three cases reads the program's first record alone, and only where that record ends in its line
+Hold the exit status and the counts together ahead of any print and any removal: a case below holds only where
+its own count is 1, every other count that the part printed is 0 and the exit is one the case names, which is 2,
+6, 7, 9 or 10 for `candidate`, 2 for `unknown command` and for `expected`, and 1 of part 5 for `standard output`.
+Every other tuple, as two counts above 0, a count above 1 or an exit the case does not name, keeps `$refusal`
+unread by the rule of the last case, with no line printed and no file removed.
+Each of the first four cases reads the program's first record alone, and only where that record ends in its line
 feed: `head -n "$(wc -l < "$refusal")" -- "$refusal"` passes on the records of the capture that a line feed ends and
 drops one that was cut short, and `grep -a -m 1 '^kestrike-reconciler: '` takes the program's first of them, whether
 or not a line of `sudo` stands ahead of it.
@@ -2114,13 +2119,18 @@ or not a line of `sudo` stands ahead of it.
   does not take: escalate.
 - `standard output` 1, by a fourth count that an exit 1 of part 5 asks for,
   `grep -c '^kestrike-reconciler: standard output: ' -- "$refusal"`: `install` put the file in place, and standard
-  output refused its report. The line copies no text of a key: read it. It names the installed file, the kept copy
-  and both digests, and stands for the `installed` line and exit 0. Record that copy as `$kept` with its digest,
-  remove `$refusal` and take the edit to its end. In a repair, record it apart and leave `$kept`, as behind the
+  output refused its report. Print the program's first record where it is whole and opens so, with
+  `head -n "$(wc -l < "$refusal")" -- "$refusal" | grep -a -m 1 '^kestrike-reconciler: ' | grep -a '^kestrike-reconciler: standard output: '`,
+  which shows that line or nothing. The line copies no text of a key: read it. It names the installed file with
+  the digest of its bytes and then the former file's copy with its digest, or ends `no file stood there before`,
+  and stands for the `installed` line and exit 0. Where it shows nothing, or the line shown holds neither ending,
+  the record was cut short: keep `$refusal` unread, remove no file and escalate, by the rule of the last case.
+  Where it shows the whole line, record that copy as `$kept` with its digest,
+  only then remove `$refusal` and take the edit to its end. In a repair, record it apart and leave `$kept`, as behind the
   `installed` line.
 - All three 0 behind another exit than 0, apart from an exit 1 of part 5 whose fourth count reads 1: leave
-  `$refusal` unread and stop. A count above 1, two counts above 0, an `unknown command` of 1 behind another exit
-  than 2, and each capture that a case above sends here are kept unread as well, and behind them no file is
+  `$refusal` unread and stop. A count above 1, two counts above 0, a count of 1 behind an exit that its case
+  does not name, and each capture that a case above sends here are kept unread as well, and behind them no file is
   removed: keep `$new` and every copy, and escalate, since a copy that an exit 9 or 10 made is named in the capture
   alone. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
