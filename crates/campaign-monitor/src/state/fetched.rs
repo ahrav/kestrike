@@ -23,7 +23,7 @@ impl App {
     /// While paused, a snapshot is held instead, its history write error
     /// replaces the shown error, and an older held one is returned.
     pub fn apply(&mut self, fetch: Fetch) -> Option<Arc<Derived>> {
-        self.fetch_ms = Some(millis(fetch.elapsed));
+        self.fetch_ms = Some(millis(fetch.awake));
         self.latest_failed = fetch.result.is_err();
         if self
             .refresh_asked

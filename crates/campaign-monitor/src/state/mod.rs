@@ -58,8 +58,8 @@ pub struct App {
     pub(crate) fetched_at: Option<Instant>,
     pub(crate) fetched_wall: Option<SystemTime>,
     pub(crate) snapshot_fetch_ms: Option<u64>,
-    /// How long the latest fetch took, failed ones included; the poller
-    /// sizes its next wait by it.
+    /// How long the latest fetch took awake, failed ones included; the
+    /// poller sizes its next wait by it.
     pub(crate) fetch_ms: Option<u64>,
     /// When `r` asked for a refresh; a fetch that returned at or after it
     /// answers it.

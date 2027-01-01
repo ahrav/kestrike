@@ -17,17 +17,23 @@ use crate::state::derived::Derived;
 /// monotonic clock does not on Linux and Apple targets.
 pub struct Fetch {
     pub result: Result<Arc<Derived>, String>,
+    /// How long the fetch took, time the machine slept during it included.
+    /// The age of its snapshot counts it.
     pub elapsed: Duration,
+    /// How long the fetch took on the monotonic clock. The next wait is
+    /// sized by it: a machine that slept asked nothing of the source.
+    pub awake: Duration,
     pub completed: Instant,
     pub completed_wall: SystemTime,
 }
 
 impl Fetch {
-    /// A result whose fetch returned now.
+    /// A result whose fetch returned now and took `elapsed` awake.
     pub fn now(result: Result<Arc<Derived>, String>, elapsed: Duration) -> Self {
         Self {
             result,
             elapsed,
+            awake: elapsed,
             completed: Instant::now(),
             completed_wall: SystemTime::now(),
         }
@@ -84,9 +90,26 @@ pub fn pause(
 /// returned, before the derivation. A refresh request on `requested` made
 /// before a fetch returned is answered by it and leaves the channel before
 /// the derivation; a later one, including one made during the derivation
-/// or while the send waits for room, shortens the next pause. The fetch time is the larger of the monotonic and wall
-/// clock readings, so time the machine slept during it counts.
+/// or while the send waits for room, shortens the next pause. A result's
+/// fetch time is the larger of the monotonic and wall clock readings, so
+/// time the machine slept during it counts there; the pause behind it
+/// counts the monotonic reading alone.
 pub fn poll<E>(
+    fetch: impl FnMut() -> Result<Snapshot, String>,
+    history: History,
+    results: &SyncSender<E>,
+    wrap: impl Fn(Fetch) -> E,
+    requested: &Receiver<Instant>,
+    interval: Duration,
+) {
+    let clock = || (Instant::now(), SystemTime::now());
+    poll_on(clock, fetch, history, results, wrap, requested, interval);
+}
+
+/// [`poll`] with the monotonic and the wall clock around each fetch read by
+/// `clock`.
+fn poll_on<E>(
+    clock: impl Fn() -> (Instant, SystemTime),
     mut fetch: impl FnMut() -> Result<Snapshot, String>,
     mut history: History,
     results: &SyncSender<E>,
@@ -95,10 +118,11 @@ pub fn poll<E>(
     interval: Duration,
 ) {
     loop {
-        let (started, wall) = (Instant::now(), SystemTime::now());
+        let (started, wall) = clock();
         let fetched = fetch();
-        let elapsed = started.elapsed().max(wall.elapsed().unwrap_or_default());
-        let (returned, returned_wall) = (Instant::now(), SystemTime::now());
+        let (returned, returned_wall) = clock();
+        let awake = returned.saturating_duration_since(started);
+        let elapsed = awake.max(returned_wall.duration_since(wall).unwrap_or_default());
         let mut asked = false;
         while let Ok(at) = requested.try_recv() {
             asked |= at > returned;
@@ -107,10 +131,11 @@ pub fn poll<E>(
         let done = Fetch {
             result,
             elapsed,
+            awake,
             completed: returned,
             completed_wall: returned_wall,
         };
-        if results.send(wrap(done)).is_err() || !pause(requested, interval, elapsed, asked) {
+        if results.send(wrap(done)).is_err() || !pause(requested, interval, awake, asked) {
             return;
         }
     }
@@ -222,6 +247,61 @@ mod tests {
         drop(refresh);
         poller.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The machine sleeps for an hour during a fetch that then fails: the
+    /// wall clock goes an hour ahead and the monotonic clock stands still.
+    /// Rejects a pace that counts the sleep as time of the fetch, which
+    /// holds the next fetch and `STALE` back for hours, a refresh included,
+    /// and a fetch time without the sleep, which the age needs.
+    #[test]
+    fn a_refresh_behind_a_fetch_the_machine_slept_through_starts_the_next_one() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (snapshots, received) = std::sync::mpsc::sync_channel(1);
+        let (refresh, requested) = std::sync::mpsc::sync_channel(1);
+        let poller = std::thread::spawn(move || {
+            let slept = AtomicBool::new(false);
+            let hour = Duration::from_secs(3_600);
+            poll_on(
+                || {
+                    let ahead = hour * u32::from(slept.load(Ordering::SeqCst));
+                    (Instant::now(), SystemTime::now() + ahead)
+                },
+                || {
+                    slept.store(true, Ordering::SeqCst);
+                    Err("the connection is dead".into())
+                },
+                History::in_memory(),
+                &snapshots,
+                |fetch| fetch,
+                &requested,
+                Duration::from_secs(600),
+            );
+        });
+        let patience = Duration::from_secs(10);
+        let mut app = crate::state::tests::Monitor::new();
+        app.feed(
+            crate::state::tests::parsed(serde_json::json!({})),
+            Duration::from_millis(3),
+        );
+        let failed = received.recv_timeout(patience).unwrap();
+        let counted = failed.elapsed;
+        app.apply(failed);
+        let (_, stale) = app.age(Instant::now() + Duration::from_secs(60)).unwrap();
+        refresh.send(Instant::now()).unwrap();
+        let fetched_again = received.recv_timeout(patience).is_ok();
+        drop(received);
+        drop(refresh);
+        poller.join().unwrap();
+        assert!(
+            stale && fetched_again,
+            "60 s later at a 15 s interval: stale {stale}; fetched again within 10 s of the \
+             refresh: {fetched_again}"
+        );
+        assert!(
+            counted >= Duration::from_secs(3_600),
+            "a snapshot's age counts the sleep: {counted:?}"
+        );
     }
 
     #[test]
