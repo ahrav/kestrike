@@ -409,15 +409,27 @@ pub(super) fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
     removed.then_some(captured.allocation)
 }
 
+/// Whether [`removal`] reads the whole suffix of `lost` for object `n`: the last suffix that the shard record names is
+/// that tenure's own and starts at or above the record's cut, and A's checkpoint captured an entry of the object. Where
+/// one of these fails, [`removal`] can give `None` with the removal's record whole on the media, so a case that takes
+/// its `None` for a media without that record asserts this first.
+fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
+    let record = restart_tests::shard_now(&world.records);
+    let last = record.ancestry.as_slice().last();
+    last.is_some_and(|suffix| {
+        super::tenure_of(suffix.session) == lost && suffix.start >= record.cut
+    }) && (world.a.entries.iter()).any(|entry| entry.key == object_key(n))
+}
+
 /// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
 /// the fence of the successor whose session is `fence`: the stored coverage page first, then the media ([`removal`]).
 ///
 /// # Panics
 ///
 /// When the page or its entries do not decode, when it holds another fence or another interval of the key than the
-/// INVALIDATE's, and when it covers the INVALIDATE and holds no entry of its interval: a load omits a version 0 entry
-/// for any interval of its key, and [`covers`] tests the INVALIDATE's interval on a page with entries, and gives true
-/// for a saturated page.
+/// INVALIDATE's, when it does not cover the INVALIDATE and [`reads_suffix`] does not hold, and when it covers the
+/// INVALIDATE and holds no entry of its interval: a load omits a version 0 entry for any interval of its key, and
+/// [`covers`] tests the INVALIDATE's interval on a page with entries, and gives true for a saturated page.
 fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
     let entry = (object_key(n), super::interval());
     let page = world.page_key(n);
@@ -440,6 +452,10 @@ fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
         );
         return Left::Covered;
     }
+    assert!(
+        reads_suffix(world, lost, n),
+        "the last suffix is {lost:?}'s own, no block of it below the cut, and A captured object {n}"
+    );
     removal(world, lost, n).map_or(Left::Neither, |frozen| Left::Removed { frozen })
 }
 
@@ -814,6 +830,10 @@ fn run(case: Case, ahead: Ahead) -> Ran {
                 Left::Covered,
                 "{name}: D's fenced page covers C's entry"
             );
+            assert!(
+                reads_suffix(world, tenure, n),
+                "{name}: the last suffix is C's own, no block of it below the cut, and A captured the object"
+            );
             assert_eq!(
                 removal(world, tenure, n),
                 None,
@@ -1180,6 +1200,10 @@ fn lost_beside(
             writes,
             usize::from(written),
             "{name}: C's device accepted the removal's block or nothing"
+        );
+        assert!(
+            reads_suffix(world, c.tenure, n),
+            "{name}: the last suffix is C's own, no block of it below the cut, and A captured the object"
         );
         assert_eq!(
             removal(world, c.tenure, n).is_some(),
