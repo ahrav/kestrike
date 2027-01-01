@@ -832,6 +832,26 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
 /// case's clock, and the owner's entry read at that time ahead of the turn, `None` where the owner built none.
 type Sample = (u64, Option<crate::failover::report::VolumeEntry>);
 
+/// What the fixture itself held of a span of [`sampled`], read from its store, its duties and its clock and from
+/// no entry of the owner.
+#[derive(Debug, Clone, Copy, Default)]
+struct Ground {
+    /// The shard record of the fixture's store, read on the turn behind which the span's cause sets in: it names
+    /// the checkpoint that the tenure's first pass published, and holds the tenure's generation and attempts.
+    record: Option<crate::failover::records::ShardRecord>,
+    /// The time on the case's clock of the observation that the owner counts the checkpoint's age from, ahead of
+    /// the span: the turn whose view first named a checkpoint of the tenure's own, or a later turn that deferred a
+    /// start, which found that checkpoint current.
+    named_at: Option<u64>,
+    /// What the duties held at the span's first turn, ahead of the debt that [`Keeping::Owing`] raises: whether
+    /// the capture's flag for a due publication stood, and the publication bit of the signal that the last suffix
+    /// step stored, `None` where it stored none.
+    ahead: Option<(bool, Option<bool>)>,
+    /// The time on the case's clock of the turn on which [`Keeping::Owing`] raised the debt, behind that turn's
+    /// reading.
+    owed_at: Option<u64>,
+}
+
 /// Runs a capturing tenure over the warm volume under the plan's time ceiling, as [`aged`] does, on a store whose
 /// reads of the shard record the case can fail. The tenure's first pass publishes. Then `keeping` holds the duty
 /// from a start and from a deferral for longer than the number of the shipped row `checkpoint-stale`: over the
@@ -844,8 +864,8 @@ type Sample = (u64, Option<crate::failover::report::VolumeEntry>);
 /// owner's entry at each turn's time ahead of that turn, as [`aged`] does. The duties run their deployed schedule:
 /// their steps by need and the start's reading of the log ahead are live. It returns what the span left with each
 /// turn's reading: the rows judge the entries of those readings in order, and a turn with no entry gives them
-/// nothing.
-fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>) {
+/// nothing. Beside them it returns what the fixture's store, duties and clock held ([`Ground`]).
+fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>, Ground) {
     use crate::failover::planned::{Deadline, Kind};
     use crate::failover::report::alarm_tests::{catalog, fired_on_entries, row};
     use crate::host::duties::roll_tests::mismatched;
@@ -876,6 +896,7 @@ fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>) {
         let (mut phase, mut clock) = (Phase::Opening, 0u64);
         let near = NEAR * u64::from(keeping != Keeping::Bound);
         let mut samples: Vec<Sample> = Vec::new();
+        let (held_store, mut ground) = (stage.store.clone(), Ground::default());
         let (mut kept, mut looks, mut deferred) = (true, (0u64, 0u64), None);
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
@@ -927,12 +948,17 @@ fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>) {
                 if matches!(phase, Phase::Held(_) | Phase::Leaving) {
                     samples.push((clock, entry));
                 }
+                if entered {
+                    let stored = duties.due.map(|due| due.publication);
+                    ground.ahead = Some((capture.publish_due, stored));
+                }
                 let in_state = state(clock);
                 let due = duties.capture_due(clock);
                 let before = (capture.start_at, capture.looked, due);
                 let looked = capture.looks;
                 if entered && keeping == Keeping::Owing {
                     duties.owe_publication();
+                    ground.owed_at = Some(clock);
                 }
                 let exit = duties.turn(owner, clock);
                 let session = owner.tenure().get();
@@ -945,8 +971,18 @@ fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>) {
                 let resting = matches!(capture.pass, Pass::Idle);
                 let read = capture.looks - looked;
                 let queued = keeping != Keeping::Running || owner.put_results_queued();
+                // Ahead of the span the owner counts the age from the view that first named the tenure's own
+                // checkpoint, and again from each turn that deferred a start over it.
+                let deferral = due == Some(true) && behind == Some(false);
+                if matches!(phase, Phase::Opening | Phase::Entering)
+                    && own
+                    && (ground.named_at.is_none() || deferral)
+                {
+                    ground.named_at = Some(clock);
+                }
                 match phase {
                     Phase::Opening if capture.published == 1 && resting && own && queued => {
+                        ground.record = Some(super::shard_record(&held_store));
                         match keeping {
                             Keeping::Outage | Keeping::Accepted | Keeping::Owing => blind.set(true),
                             Keeping::Running => {}
@@ -1012,7 +1048,7 @@ fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>) {
             looks,
             deferred,
         };
-        (left, samples)
+        (left, samples, ground)
     })
 }
 
@@ -1113,12 +1149,22 @@ fn an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_ch
 /// `checkpoint-stale` fires nothing up to the last entry at or under the number and fires on the first above it.
 /// A producer that reads the publication owed on six turns in the middle of the span alone, and not owed or not
 /// known on every other turn, gives the same two counts and fails here at the first entry behind the baseline.
+///
+/// The case holds each entry to what the fixture holds, and not to another entry. The checkpoint of each entry is
+/// the one that the fixture's store named once the first pass had published, by its slot, session, capture number
+/// and units, and the tenure of each entry is that record's generation and activated epoch; an entry that carries
+/// another slot or capture number of the right session fails there. The baseline reads what the duties held ahead
+/// of the debt: the capture's flag clear, and the bit that the last suffix step stored, or none. Each age is the
+/// entry's turn time less the time, on the case's clock, of the observation the owner counts from, so an age that
+/// stands a constant too high fails at the baseline, and the first entry above the number is taken from those
+/// times and not from the ages. The owed entries are those read behind the turn on which the case raised the
+/// debt, so the entry that fires `publication-stuck` is counted from that turn's time and not from the bits.
 #[test]
 fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each()
  {
     use crate::failover::report::alarm_tests::{catalog, fired_on_entries, row};
 
-    let (left, samples) = sampled(Keeping::Owing, false);
+    let (left, samples, ground) = sampled(Keeping::Owing, false);
     assert_eq!(
         left,
         Undecided {
@@ -1149,6 +1195,45 @@ fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_
         baseline.checkpoint.is_some(),
         "the baseline names the checkpoint that the tenure's first pass published"
     );
+    let (flag, stored) = ground
+        .ahead
+        .expect("the span's first turn read the duties ahead of the debt");
+    assert!(
+        !flag && stored != Some(true),
+        "the premise: ahead of the debt the capture's flag is clear and the last suffix step stored no owed \
+         publication: {stored:?}"
+    );
+    assert_eq!(
+        baseline.publication_due, stored,
+        "the baseline reads what the last suffix step stored, known or not known"
+    );
+    let record = ground
+        .record
+        .expect("the fixture's store was read behind the first pass's Publish");
+    let named = record
+        .checkpoint
+        .expect("the store's record names the checkpoint that the first pass published");
+    let tenure = (record.generation.get(), record.attempts.saturating_mul(2));
+    let named_at = ground
+        .named_at
+        .expect("a view named the tenure's own checkpoint ahead of the span");
+    for &(at, entry) in &entries {
+        assert_eq!(
+            entry.checkpoint,
+            Some(named),
+            "the entry at {at} names the checkpoint of the fixture's store, whole"
+        );
+        assert_eq!(
+            (entry.tenure).map(|(generation, epoch)| (generation.get(), epoch.get())),
+            Some(tenure),
+            "the entry at {at} carries the generation and the activated epoch of the store's record"
+        );
+        assert_eq!(
+            entry.checkpoint_age_us,
+            Some(at - named_at),
+            "the age at {at} counts from the observation at {named_at} on the case's clock"
+        );
+    }
     for pair in entries.windows(2) {
         let [(earlier_at, earlier), (at, entry)] = [pair[0], pair[1]];
         assert_eq!(
@@ -1172,6 +1257,22 @@ fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_
     let window = row(&catalog(), "publication-stuck")["window"]["reports"]
         .as_u64()
         .unwrap() as usize;
+    let owed_at = ground
+        .owed_at
+        .expect("the case raised the debt on the span's first turn");
+    assert_eq!(
+        (entries.iter()).position(|&(at, _)| at > owed_at),
+        Some(1),
+        "the baseline is the one entry read at or ahead of the debt's turn, at {owed_at}"
+    );
+    assert_eq!(
+        (entries.iter())
+            .filter(|&&(at, _)| at > owed_at)
+            .nth(window - 1)
+            .map(|&(at, _)| at),
+        Some(entries[window].0),
+        "the entry that closes the window, counted from the debt's turn"
+    );
     assert_eq!(
         (
             fired_on_entries("publication-stuck", &judged[..window]),
@@ -1188,6 +1289,11 @@ fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_
         .position(|entry| entry.checkpoint_age_us.is_some_and(|age| age > number))
         .expect("an entry of the span reads an age above the number");
     assert_ne!(above, 0, "the baseline's age stands at or under the number");
+    assert_eq!(
+        (entries.iter()).position(|&(at, _)| at - named_at > number),
+        Some(above),
+        "the first entry above the number, by the turn times and the observation's time"
+    );
     assert_eq!(
         (
             fired_on_entries("checkpoint-stale", &judged[..above]),
