@@ -44,20 +44,23 @@ fn writes_to_both_streams() {
 }
 "#;
 
-/// `noisy` compiles [`NOISY`] as a libtest program named as Cargo names a test executable.
+/// `noisy` compiles [`NOISY`] as a libtest program named as Cargo names a test executable. The
+/// compile runs through [`bounded`], which starts the compiler at the head of a process group of
+/// its own and, past [`LIMIT`], kills that group: a compiler that never returns fails the case
+/// there.
 fn noisy(dir: &Path) -> std::path::PathBuf {
     let (source, program) = (dir.join("noisy.rs"), dir.join("deps").join(PROGRAM));
     fs::create_dir(dir.join("deps")).expect("the directory is made");
     let attribute = concat!("#[ig", "nore = \"a reason\"]");
     fs::write(&source, NOISY.replace("IGNORED", attribute)).expect("the source is written");
     let rustc = crate::plant_runner::roots::pinned_cargo().with_file_name("rustc");
-    let built = Command::new(&rustc)
+    let mut compile = Command::new(&rustc);
+    compile
         .args(["--edition", "2021", "--test", "-o"])
         .arg(&program)
         .arg(&source)
-        .envs(crate::plant_runner::roots::toolchain())
-        .output()
-        .unwrap_or_else(|error| panic!("{}: {error}", rustc.display()));
+        .envs(crate::plant_runner::roots::toolchain());
+    let built = bounded(compile, LIMIT);
     assert!(
         built.status.success(),
         "{}",
@@ -66,11 +69,12 @@ fn noisy(dir: &Path) -> std::path::PathBuf {
     program
 }
 
+/// `listed` is what `program` lists for `words`, parsed. The program runs through [`bounded`] under
+/// [`LIMIT`], so a program that never returns fails its case there.
 fn listed(program: &Path, words: &[&str], source: &str) -> Vec<(String, Vec<String>)> {
-    let out = Command::new(program)
-        .args(words)
-        .output()
-        .expect("the program lists");
+    let mut listing = Command::new(program);
+    listing.args(words);
+    let out = bounded(listing, LIMIT);
     assert!(out.status.success(), "{out:?}");
     let header = format!("     Running unittests noisy.rs ({})\n", program.display());
     let text = header + &String::from_utf8(out.stdout).expect("a listing is UTF-8");

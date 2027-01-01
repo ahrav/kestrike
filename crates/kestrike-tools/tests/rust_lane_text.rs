@@ -1669,31 +1669,63 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
         .checked_add(total(&seconds))
         .expect("the total fits in i128");
     let budgets = budgets(&job("workspace"));
-    let step = times(second(&budgets, "workspace"), 60);
-    let above = spent
-        .checked_sub(step)
-        .expect("the difference fits in i128");
+    let step = second(&budgets, "workspace");
+    let git = |name| {
+        i128::try_from(function(&script, name).matches("deadline 60s git ").count())
+            .expect("the count fits in i128")
+    };
+    assert_eq!(
+        (
+            lane.matches("\n  commit_record\n").count(),
+            function(&script, "judge")
+                .matches("\n  commit_check\n")
+                .count(),
+            script.matches("\ncommit_check\n").count(),
+        ),
+        (1, 1, 1),
+        "the lane records its commit once and checks it behind the judgment and at its end"
+    );
+    let changes = git("commit_changes");
+    let reads = total(&[
+        git("commit_record"),
+        changes,
+        times(2, total(&[git("commit_check"), changes])),
+    ]);
     let guide: String = read("docs/agents/ci.md")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let pattern = r"sum to (\d+) minutes, (\d+) minutes above the workflow's (\d+)-minute step\.";
+    let pattern = r"sum to (\d+) minutes\. With (\d+) Git reads of the lane's commit, each of up to 60 seconds, and (\d+) minutes of margin, they fill the workflow's (\d+)-minute step\.";
     assert_eq!(
         compiled(pattern).find_iter(&guide).count(),
         1,
         "the guide holds one sentence of the sum of the lane's deadlines"
     );
     let stated = matched(pattern, &guide);
+    let margin = int(&stated[3]);
+    assert!(margin >= 5, "{margin} minutes of margin");
     assert_eq!(
-        (spent, above, step),
         (
-            times(int(&stated[1]), 60),
-            times(int(&stated[2]), 60),
-            times(int(&stated[3]), 60)
+            spent,
+            reads,
+            times(total(&[int(&stated[1]), reads, margin]), 60)
         ),
-        "the guide's sentence states the sum of the lane's deadlines, the minutes of that sum above the workflow's \
-         step and the step: workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
+        (times(int(&stated[1]), 60), int(&stated[2]), times(step, 60)),
+        "the workflow's step holds the lane's deadlines, its Git reads and the margin, as the guide states them: \
+         workflow budgets {budgets:?}, lane deadlines {nested:?} minutes and {seconds:?} seconds"
     );
+    assert_eq!(
+        step,
+        int(&stated[4]),
+        "the guide states the workflow's step"
+    );
+    let premise = format!("whose main step has a limit of {step} minutes;");
+    for path in [
+        "verification/invariants/project.yaml",
+        "verification/invariants/CLAIM.md",
+    ] {
+        assert!(read(path).contains(&premise), "{path} states {premise:?}");
+    }
 }
 
 #[test]

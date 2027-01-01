@@ -691,6 +691,44 @@ fn a_window_that_ends_at_the_recheck_behind_a_refused_challenge_settles_no_unsen
     a_window_ends_inside_the_data_round(true);
 }
 
+/// After renewal, the owner holds an INVALIDATE received during the closed serving window until the store acknowledges the entry's page write, then sends the matching INVALIDATED.
+#[test]
+fn an_invalidate_taken_outside_the_window_is_acknowledged_behind_its_page_write() {
+    use crate::failover::serving::{Denial, Event, Operation};
+    use crate::net::owner_drain_tests::wire_invalidate;
+    use crate::net::put_tests::{fenced_coverage, versions};
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let token = scene.owner.volume.serving_token().expect("a token");
+        let lineage = token.lineage;
+        let admitted = |scene: &mut Scene<'_, '_>| {
+            let reply = Operation::Reply { lineage };
+            scene.owner.volume.admit_authority(reply, Some(token))
+        };
+        let _ = scene.owner.volume.authority_event(Event::Expire { now: 0 });
+        assert_eq!(admitted(&mut scene), Err(Denial::WindowExpired), "premise");
+        let asked = wire_invalidate(&mut scene, 1, 9);
+        let held = scene.owner.held_invalidations();
+        assert_eq!(held, 1, "premise: the entry is held");
+        assert_eq!(admitted(&mut scene), Err(Denial::WindowExpired), "premise");
+        let closed = invalidated(&left_toward(&mut scene, 1));
+        assert_eq!(closed, Vec::<u64>::new(), "while the window is closed");
+        renew(&mut scene);
+        scene.turns(4);
+        let renewed = invalidated(&left_toward(&mut scene, 1));
+        assert_eq!(renewed, Vec::<u64>::new(), "ahead of the page write");
+        let mut acknowledged = Vec::new();
+        let covered = scene.owner.cover_pending(&mut client, &mut acknowledged, 0);
+        assert_eq!(covered, Ok(()), "premise: the page write");
+        assert_eq!(acknowledged, [(asked.key, versions(3, 5))], "premise");
+        scene.turns(4);
+        let written = invalidated(&left_toward(&mut scene, 1));
+        assert_eq!(written, [asked.request], "behind the page write");
+    });
+}
+
 /// A CHALLENGE for each peer, taken by the receive step alone, with the round's start at peer 0, whose link takes no frame. Returns what each CHALLENGE names, from its peer's HELLO, and the slots as they wait.
 fn two_challenges_behind_a_refusing_link(
     scene: &mut Scene<'_, '_>,

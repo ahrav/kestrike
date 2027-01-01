@@ -29,8 +29,8 @@ use super::super::acceptance::{
 use super::super::acceptance::{Exclusion, exclusion};
 use super::super::disk::LossLatch;
 use super::super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, FOLLOWING, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 use super::super::geometry::{DeviceGeometry, DeviceRange};
 #[cfg(test)]
@@ -39,7 +39,7 @@ use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, QueueGrant,
     ReadShare, TransferLimits,
 };
-use super::super::parts::{Cut, Shares};
+use super::super::parts::{Cut, JOINS_FROM, Shares};
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
@@ -2277,10 +2277,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         lease: Option<DeviceLease>,
         ready: Readiness,
     ) -> Self {
-        assert!(
-            attached().insert(address.to_owned()),
-            "{address} is already attached"
-        );
+        super::attach_tests::hold_address(address);
         let rings = super::disk_tests::scripted_rings(pairs, limits.io_queue_size);
         let placed = rings.iter();
         let placed: Vec<Ring> = placed
@@ -3187,16 +3184,17 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
+    /// Whether `whole_beside` other reads or more are at the device, a following read not counted: gets that wait beside each other are what one command a read helps, and behind a part a whole read ends far later than in parts.
     fn crowded(&mut self) -> bool {
         let most = AttachShape::whole_beside(self.facts.kind);
         most.is_some_and(|most| self.staging().standing(true, most) == most)
     }
 
-    /// The longest part of a long write that finds at most `FewWrites::others` of the kind's row at the device, and `None` beside more: FEW-OPEN of the volume's `write` module, for the kind whose driver cuts its writes.
+    /// For device kinds with `few_writes`, `few_part` returns the part-size limit of FEW-OPEN of the volume's `write` module when at most `FewWrites::others` writes stand at the device. The limit is at least [`JOINS_FROM`]. All other cases return `None`.
     fn few_part(&mut self) -> Option<u32> {
         let few = AttachShape::facts(self.facts.kind).few_writes?;
         let standing = self.staging().standing(false, few.others + 1);
-        (standing <= few.others).then(|| self.limits.transfer / few.parts)
+        (standing <= few.others).then(|| (self.limits.transfer / few.parts).max(JOINS_FROM))
     }
 
     fn long_bytes(&self) -> u32 {
@@ -3257,12 +3255,16 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let cut = match (data, shares) {
             _ if whole > limits.transfer => Some(Cut::at_most(whole, limits.transfer)),
             (Data::Read, Some(shares)) => {
-                let parts = shares.of_read(self.staging().reading());
+                let parts = shares.of_read(self.staging().reading(shares.gets));
                 Some(Cut::within(whole, parts, part))
             }
             (Data::Write, Some(shares)) if self.lane.is_some() => {
-                let parts = shares.of_write(self.staging().reading());
+                let parts = shares.of_write(self.staging().reading(shares.gets));
                 parts.map(|parts| Cut::within(whole, parts, part))
+            }
+            // An `st1` volume answers a small read soon behind one command of 262,144 bytes and late behind parts of 32,768.
+            (Data::Read, None) if self.lane == Some(FOLLOWING) => {
+                Some(Cut::at_most(whole, limits.transfer))
             }
             (Data::Read, None) if self.lane.is_some() => Some(Cut::at_most(whole, part)),
             (Data::Read, None) if self.crowded() => Some(Cut::at_most(whole, limits.transfer)),
@@ -3270,7 +3272,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (Data::Read, None) => Some(fine(self.read_part)),
             (Data::Write, Some(_)) => Some(Cut::at_most(whole, limits.transfer)),
             (Data::Write, None) => Some(match self.few_part() {
-                // When `few` is 32 KiB, only the final write part can be shorter than 32 KiB. An `st1` volume counts each shorter write as a separate operation.
+                // `few` is at least 32 KiB, so only the final write part can be shorter than 32 KiB. An `st1` volume counts each shorter write as a separate operation.
                 Some(few) => Cut::at_most(whole, few),
                 None => fine(self.write_part),
             }),
@@ -3323,7 +3325,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             if data == Data::Read {
                 let start = device.start() + u64::from(offset);
-                (self.staging()).keep_read(index, (start, start + u64::from(len)));
+                let follows = self.lane == Some(FOLLOWING);
+                (self.staging()).keep_read(index, (start, start + u64::from(len)), follows);
             }
             taken += 1;
         }
@@ -3366,7 +3369,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         );
         let payload = memory.addr().as_ptr().cast::<c_void>();
         if !write && self.facts.kind == DeviceKind::Nvme {
-            (self.staging()).keep_read(index, (device.start(), device.end()));
+            (self.staging()).keep_read(index, (device.start(), device.end()), false);
             self.staging().held.push(Held {
                 index,
                 pair: placed,
@@ -3391,7 +3394,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         });
         if rc == 0 {
             if !write {
-                (self.staging()).keep_read(index, (device.start(), device.end()));
+                let follows = self.lane == Some(FOLLOWING);
+                (self.staging()).keep_read(index, (device.start(), device.end()), follows);
             }
             return Ok(());
         }

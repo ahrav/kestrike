@@ -4425,7 +4425,7 @@ fn matches_manifest(header: &Header, manifest: &Manifest, key: &[u8; 32]) -> boo
         && header.body_len == manifest.body_len
         && header.total == manifest.total()
         && header.count == manifest.count()
-        && header.key == *key
+        && crate::index::same_key(&header.key, key)
 }
 
 pub(crate) fn header(kind: Kind, request: u64, key: [u8; 32]) -> Header {

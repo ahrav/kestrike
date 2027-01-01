@@ -951,18 +951,20 @@ fn control_a_planned_handoff_to_an_ended_target_with_no_takeover_at_the_mark_lea
 }
 
 /// One fault cell of the planned handoff on `root`, and its outcome. In every cell the shard keeps its generation and
-/// volume, no volume flips, and the run earns credit with the cell's witnesses. In every cell but the unread
-/// takeover, H0's two other shards keep their boot tenures and serve the window's GETs. A cell stopped before the
-/// withdrawal resumes H0's tenure in place: it
-/// ends no tenure, runs no restart and leaves the attempt counter at the boot tenure's, and every status the reports
-/// show is a drain or a resume. A cell stopped after the withdrawal exits once the record names the target, and
+/// volume, and no volume flips. In every cell but the unread takeover, the run earns credit with the cell's witnesses.
+/// The unread takeover's run earns no credit: it reaches its two other witnesses and reads unrun by the witness
+/// `target-takeover-unread-by-the-loop`, which it leaves missing. In every cell but the unread takeover, H0's two
+/// other shards keep their boot tenures and serve the window's GETs. A cell stopped before the withdrawal keeps H0's
+/// boot tenure serving without an exit, restart or attempt bump. The refused request shows no exit status. Each of the
+/// other four cells resumes for its stated reason; its reported exit statuses are `Received`, `Draining` or `Resumed`.
+/// A cell stopped after the withdrawal exits once the record names the target, and
 /// otherwise runs exactly one same-host restart and never resumes. A crash at a boundary before the transfer commits
 /// ends in H0's one same-host restart, and one after it in H5's restart through the lineage arm. When the target dies
 /// before its device steps, its crash's loss draws no GET for shard 3, whose owner withdrew, the loop designates H0
 /// by the fresh-host path, H0's takeover is refused `Holder` one attempt above the transfer's and H0's same-host
 /// restart serves the shard warm; every surviving host then keeps live hosts in two
-/// partitions other than H5's, the detector's premise. The cell's run replays its tape to an equal report, and the
-/// check counts that replay.
+/// partitions other than H5's, the detector's premise. Each cell's run replays its tape to an equal report. In every
+/// cell but the unread takeover, the check also counts that replay.
 pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     root: u64,
     fault: super::handoff_faults::HandoffFault,

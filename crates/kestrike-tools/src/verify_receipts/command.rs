@@ -411,63 +411,54 @@ fn git_revision(top: &Path, environ: &Environ) -> Result<Text, Fault> {
     Ok(Text::from(String::from_utf8_lossy(&run.stdout).trim()))
 }
 
-/// `imported` rejects a symbolic link at `path`. For other paths, `imported` reads the receipt
-/// once through [`unlinked`], parses the bytes as UTF-8 JSON, and returns the parsed
-/// receipt with the SHA-256 of those bytes.
+/// `imported` reads the receipt at `path` once, through [`unlinked`], parses the bytes as UTF-8
+/// JSON, and returns the parsed receipt with the SHA-256 of those bytes.
 ///
 /// # Errors
 ///
-/// `imported` returns the crash `unreadable <path>: <reason>` if metadata lookup, UTF-8
-/// decoding or JSON parsing fails, and where the parser's allocator refuses a reservation,
-/// with the reason `<count> more bytes do not fit in memory`, as a crash of
-/// [`Crash::no_room`]. A symbolic link or a refusal of [`unlinked`] produces a `Refusal` fault.
+/// `imported` returns the refusals of [`unlinked`], a symbolic link's among them, and the crash
+/// `unreadable <path>: <reason>` where UTF-8 decoding or JSON parsing fails, and where the
+/// parser's allocator refuses a reservation, with the reason
+/// `<count> more bytes do not fit in memory`, as a crash of [`Crash::no_room`].
 fn imported(path: &OsStr) -> Result<(Value, String), Fault> {
-    let shown = Text::from_os(path);
-    let sentence = |reason: String| text!("unreadable ", shown, ": ", reason);
-    let unreadable = |reason: String| Fault::from(Crash::new(sentence(reason)));
-    let status = std::fs::symlink_metadata(path)
-        .map_err(|error| unreadable(super::shared::system(&error, Some(&shown.repr()))))?;
-    if status.file_type().is_symlink() {
-        return Err(linked(path));
-    }
+    let sentence = |reason: String| unreadable(path, &reason);
     let bytes = unlinked(path)?;
-    let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(decoded(&bytes, error)))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| Fault::from(Crash::new(sentence(decoded(&bytes, error)))))?;
     let parsed = json::try_parse(text)
         .map_err(|unfit| Fault::from(Crash::no_room(sentence(unfit.to_string()))))?;
-    let parsed = parsed.map_err(|error| unreadable(error.to_string()))?;
+    let parsed = parsed.map_err(|error| Crash::new(sentence(error.to_string())))?;
     Ok((parsed, python::hexdigest(&bytes)))
+}
+
+/// The sentence of a receipt at `path` that is not read, for `reason`.
+fn unreadable(path: &OsStr, reason: &str) -> Text {
+    text!("unreadable ", Text::from_os(path), ": ", reason)
 }
 
 /// What [`imported`] reads, as its refusals name it.
 const IMPORTED: &str = "the imported receipt";
 
-fn linked(path: &OsStr) -> Fault {
-    let shown = Text::from_os(path).repr();
-    Fault::new(
-        "Refusal",
-        text!(IMPORTED, " ", shown, " is a symbolic link"),
-    )
-}
-
 /// `unlinked` is the bytes of the file at `path`, read by [`hit_gate::read_open`] from the one
-/// open that takes no symbolic link at the path's last component, so a link that is put there
-/// behind a look at the entry is refused as well. A link at a directory above it is followed.
+/// open that takes no symbolic link at the path's last component: no look at the entry stands ahead
+/// of that open, behind which a link could be put there. A link at a directory above it is followed.
 ///
 /// # Errors
 ///
-/// The refusal of a symbolic link, of a file that cannot be opened, and each of
+/// The crash `unreadable <path>: <reason>` for a path whose entry cannot be looked up, as where none
+/// stands there; the refusal of a symbolic link, of a file that cannot be opened, and each of
 /// [`hit_gate::read_open`].
 fn unlinked(path: &OsStr) -> Result<Vec<u8>, Fault> {
-    let file = open_nowait(Path::new(path), Link::Refused);
-    let file = file.map_err(|error| match error.raw_os_error() {
-        Some(libc::ELOOP) => linked(path),
-        _ => {
-            let (shown, why) = (Text::from_os(path).repr(), strerror(&error));
-            Fault::new(
-                "Refusal",
-                text!(IMPORTED, " ", shown, " is unreadable: ", why),
-            )
+    let shown = Text::from_os(path).repr();
+    let refused = |why: Text| Fault::new("Refusal", text!(IMPORTED, " ", shown, why));
+    let opened = open_nowait(Path::new(path), Link::Refused);
+    let file = opened.map_err(|failed| match std::fs::symlink_metadata(path) {
+        Err(error) => {
+            let reason = super::shared::system(&error, Some(&shown));
+            Fault::from(Crash::new(unreadable(path, &reason)))
         }
+        Ok(found) if found.is_symlink() => refused(" is a symbolic link".into()),
+        Ok(_) => refused(text!(" is unreadable: ", strerror(&failed))),
     })?;
     let (path, form, what) = (Path::new(path), hit_gate::Form::Text, Text::from(IMPORTED));
     hit_gate::read_open(file, path, form, &what, None).map_err(refusal)

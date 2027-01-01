@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-coverage-trace-correspondence-which-write-an-answer-done-acknowledges",
+  "kind": "contract-change",
+  "changed": "In the invariant of coverage-trace-correspondence, the clause on the answer Done says which write acknowledges an INVALIDATE. It read: \"the calls answer Done exactly where the model acknowledges a cover or adopts a fence\". It now reads: \"the calls answer Done exactly at a successful coverage-write reply or a fence adoption (the reply to a write originating in invalidate, including its saturated rewrite, acknowledges its named INVALIDATE; the reply to a write issued by cover acknowledges no held entry)\". The reference of the record changes beside it, in what it says of the calls' answers, of the runs that have no trace, of what the model alone holds and of what no trace reaches. The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edit brings the record's words to what the replay takes a call's answer for, and adds no property."
+  }
+}

@@ -953,14 +953,16 @@ default counts (`counts: {}`), with at least 2,000 covered passes of the
 profile, had at least one reaching pass in eight. A counter is excused when
 its reason names the workload step, the fault or the setting the counter
 requires, which the profile's shape turns off. A required counter becomes
-excused only with the repository owner's approval; the table's unit test
-pins the excused pairs, so such a change also changes that test. The
-chaos reach judges hold copies of the table's rows and excused pairs and of
+excused only with the approval of a reviewer of another model family than the
+author's; the table's unit test pins the excused pairs, so such a change
+also changes that test. The chaos reach judges hold copies of the table's rows and excused pairs and of
 the coverage counters in
 `crates/kestrike-tools/src/chaos_judges/reach/shared.rs`, whose unit cases
 compare them with this table and with `src/protocol/summary.rs`; run
 `cargo test -p kestrike-tools --lib -- chaos_judges::` after a change to
-either file.
+either file. That copy stands under `frozen_paths` of `chaos/project.yaml`, so a
+change to it also takes the route that the entry of 2026-12-10 under "Guidance"
+in `docs/DECISIONS.md` states.
 The gate also applies with count overrides; the measurement describes the
 default counts. A pass with `coverage: unavailable` increments `covered`
 and leaves the event counters unchanged. If `covered` is positive and the entire
@@ -1165,7 +1167,7 @@ check can fail requires a caught control.
 | `cluster` | the cluster checker | every cluster run |
 | `fleet` | a fleet profile's judgment of the fleet world's report | every run of a fleet profile, which the other four checks do not judge: its bundle holds no stopped boundary and no recorded row |
 | `history` | a scripted history's own checks | that history's runs only |
-| `oracle` | the oracle over recorded rows | the `recovery-` profiles, a few scripted histories and the tests that record rows; a sweep's other runs record no rows |
+| `oracle` | the oracle over recorded rows, and the two checks of the takeover harness's report match: a load's installed count against the restores of its tenure, and its failed units against the damaged units of its slot | the `recovery-` profiles, a few scripted histories and the tests that record rows; a sweep's other runs record no rows |
 
 The `uncaught` lists matter for the checks each run reaches: `boundary`,
 `world` and `cluster` for live profiles, `fleet` alone for a fleet profile,
@@ -1198,8 +1200,11 @@ texts with no swept control, named above under
 incident clock checks, `an owner turn sampled a tick other than its
 projection` and `the held sample began at or past the deadline`, each of
 which compares two values the test harness writes, and the whole `oracle`
-scope, since only the `recovery-` profiles, a few scripted histories and
-the tests that record rows give the oracle rows to judge. The key reads
+scope, for two reasons: the oracle judges recorded rows, which only the
+`recovery-` profiles, a few scripted histories and the tests that record
+rows hold, and the two checks of the takeover harness's report match run
+where that harness's `World::judged` judges a history of its own, with
+the harness's unit cases as their controls. The key reads
 a text the catalog repeats under a later scope under its first scope
 alone, so the list holds no row for the later copy. A supervisor unit test requires
 each row's scope in the worker's rule source and each row's text first

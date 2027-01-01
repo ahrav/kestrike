@@ -35,7 +35,7 @@ device, sends no store request and changes no record. A reading it prints
 ahead of a start is no reading at the start: the start judges its own again.
 
 --version or -V prints `kestrike-soak <revision>` on standard output, then
-one line for each format the program reads or writes,
+one line for each format the program declares for --version,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`. A line holds
 `reads=` for a format the program reads and `writes=` for one it writes,
 each with the lowest and the highest version, which are equal for one
@@ -128,9 +128,9 @@ KESTRIKE_DEVICE_ACCEPTANCE beside an input that the soak run alone takes. An
 edit inserts, removes or replaces one byte, or exchanges two neighbours, and
 a letter's case counts as none. The soak run prints a line `kestrike-soak:
 inputs in force:` on standard error once its receipt opens, and the device
-acceptance mode once it has read the mappings. The line holds each input the
-mode took, marked given or default. The same inputs open the soak run's
-receipt.
+acceptance mode once it has read the mappings. The line holds each number and
+switch the mode took, marked given or default, and no path. The same inputs
+open the soak run's receipt.
 
 Before the volume attach, `kestrike-soak` checks the attach with
 `AttachShape::admit_granted`, under the shape that the device's kind and the

@@ -246,17 +246,12 @@ fn var<'v>(state: &'v Value, name: &str) -> &'v Value {
     &state[format!("captureCase::capture::{name}")]
 }
 
-pub(super) fn digest(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// The trace with its ITF values plain, once its record under `key` of `#meta` names the digest of `model` and a
 /// step for each state behind the first.
 pub(super) fn parsed(json: &str, key: &str, model: &[u8]) -> Result<Value, String> {
     let mut trace: Value = serde_json::from_str(json).map_err(|_| "fixture json")?;
     let record = &trace["#meta"][key];
-    if record["model_sha256"] != digest(model) {
+    if record["model_sha256"] != replay_trace::digest(model) {
         return Err("fixture model digest".into());
     }
     let states = trace["states"].as_array().ok_or("fixture states")?.len();
