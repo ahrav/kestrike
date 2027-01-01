@@ -98,11 +98,12 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
+use crate::storage::owner_fixture::whole_suffix_records;
 use crate::storage::page_coverage::{Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
 use crate::storage::store_tests::{client as store_client, shard};
-use crate::storage::warm_sim::{block_unit, invalidation_of, object_key, whole_block_records};
+use crate::storage::warm_sim::{block_unit, invalidation_of, object_key};
 use crate::storage::{MetadataOutcome, Operation};
 
 use super::fleet::degraded::covers;
@@ -367,28 +368,44 @@ enum Ahead {
     Nothing,
 }
 
-/// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, where a block of
-/// `lost`'s suffix on the media holds one. This reads every block that the shard record names. The scan classifies no
-/// hole. A load drops the exclusions behind a tail hole; it keeps those behind a damage hole and refuses to install.
-/// So a history that hands on a removal asserts that its load met no hole ahead of the removal's block.
+/// The frozen identity that a whole record of the removal of A's captured entry of object `n` names, read from the
+/// blocks of `lost`'s suffix as they stand on the media at the call, and `None` where that read meets no such record.
+///
+/// - The suffix is the last one that the shard record names. The read meets no record where that suffix is another
+///   tenure's, since a load reads a suffix that another session's follows below its certified end alone, and none
+///   where the shard record names no suffix.
+/// - The blocks run in order from the record's cut, or from the suffix's start where that is later, to the suffix's
+///   recorded end. The certified end bounds nothing.
+/// - The first block that does not read whole ([`whole_suffix_records`]) ends the read: neither its records nor those
+///   of a block behind it count. Such a block does not decode as the suffix's block of its LSN, as one never written
+///   does not, it opens or ends inside a record, or it is a pad.
+/// - The record is the INVALIDATE's removal of the entry of `n` that A's checkpoint captured. The read meets none where
+///   that checkpoint captured no entry of the object, and it knows neither a later entry of the object nor a removal by
+///   an eviction or a replacement.
+///
+/// The read compares no block's sequence with the block's before it. Where the sequence continues, as one writer's
+/// does, a load applies every record that the read meets, since it applies each exclusion ahead of its suffix's first
+/// hole. A load can apply more: it joins a record that spans two blocks and reads on, and it keeps the exclusions
+/// behind a damage hole, where it refuses to install. So `None` does not show that a load keeps the entry.
 ///
 /// # Panics
 ///
-/// When `lost`'s suffix is not the last one or starts below the cut: a load reads a suffix that another session's
-/// follows below its certified end alone, and none below the cut.
-fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
-    let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
-    let captured = captured.expect("an entry A captured");
-    let record = restart_tests::shard_now(&world.records);
-    let suffix = record.ancestry.as_slice().last();
-    let suffix = suffix.expect("the lost owner's recorded suffix");
-    assert_eq!(super::tenure_of(suffix.session), lost, "the last suffix");
-    assert!(record.cut <= suffix.start, "the suffix lies above the cut");
-    let removed = (suffix.start..suffix.end).any(|lsn| {
+/// When the store holds no shard record of the world's shard, or one that does not decode.
+pub(super) fn removal(world: &World, lost: Tenure, n: u8) -> Option<u64> {
+    let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n))?;
+    let stored = (world.records.0.borrow().current(&Key::Shard(world.shard)))
+        .map(|item| ShardRecord::decode(&item.value));
+    let record = stored.expect("a stored shard record");
+    let record = record.expect("a shard record that decodes");
+    let suffix = record.ancestry.as_slice().last()?;
+    if super::tenure_of(suffix.session) != lost {
+        return None;
+    }
+    let mut whole = (suffix.start.max(record.cut)..suffix.end).map_while(|lsn| {
         let block = world.unit(block_unit(lsn));
-        whole_block_records(&block, suffix.session, lsn)
-            .is_some_and(|records| records.contains(&invalidation_of(captured)))
+        whole_suffix_records(&block, (world.shard, suffix.session, lsn))
     });
+    let removed = whole.any(|records| records.contains(&invalidation_of(captured)));
     removed.then_some(captured.allocation)
 }
 
