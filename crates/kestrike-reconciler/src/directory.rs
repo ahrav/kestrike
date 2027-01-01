@@ -26,6 +26,7 @@ use kestrike::net::ownership::Shard;
 use kestrike_aws::sha256_hex;
 use serde::Deserialize;
 use serde::de::value::{Error as Unread, StrDeserializer};
+use serde::de::{Deserializer, Visitor};
 
 use crate::file::{self, Access, FileError};
 
@@ -191,7 +192,47 @@ struct HostFile {
     zone: u16,
     partition: u32,
     color: u16,
-    state: String,
+    #[serde(deserialize_with = "state")]
+    state: Option<DirectoryState>,
+}
+
+/// The value that `of` gives for the string at `deserializer`, or `None` for a string it gives no value for.
+/// The visitor matches the word where the parse holds it, so a tick that parses the file decodes each known
+/// word with no copy of its text, and the text of any other word is not kept.
+fn spelled<'de, D: Deserializer<'de>, T>(
+    deserializer: D,
+    of: fn(&str) -> Option<T>,
+) -> Result<Option<T>, D::Error> {
+    struct Word<T>(fn(&str) -> Option<T>);
+    impl<T> Visitor<'_> for Word<T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, word: &str) -> Result<Option<T>, E> {
+            Ok((self.0)(word))
+        }
+    }
+    deserializer.deserialize_str(Word(of))
+}
+
+/// A host's `state`, or `None` for a string outside its three words.
+fn state<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<DirectoryState>, D::Error> {
+    spelled(deserializer, |word| match word {
+        "active" => Some(DirectoryState::Active),
+        "draining" => Some(DirectoryState::Draining),
+        "retired" => Some(DirectoryState::Retired),
+        _ => None,
+    })
+}
+
+/// A disk's `reach`, or `None` for a string outside the words of [`ReachName`].
+fn reach<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Reach>, D::Error> {
+    spelled(deserializer, |word| {
+        ReachName::deserialize(StrDeserializer::<Unread>::new(word)).ok()
+    })
 }
 
 #[derive(Deserialize)]
@@ -226,12 +267,13 @@ impl LayoutFile {
 struct DiskFile {
     host: u64,
     volume: String,
-    reach: String,
+    #[serde(deserialize_with = "reach")]
+    reach: Option<Reach>,
     units: u64,
 }
 
-/// The words a disk's `reach` takes in the file. The loader reads the word through this copy, so this crate's
-/// sources name no reach of the cache crate apart.
+/// The three words of a reach as the file spells them. The loader reads the word through this copy, so this
+/// crate's sources name no reach of the cache crate apart.
 #[derive(Deserialize)]
 #[serde(remote = "Reach", rename_all = "lowercase")]
 enum ReachName {
@@ -434,15 +476,14 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
     // once refused it: no other fault of the file then names a line under which a reader lists `disks` with
     // the refused word in it. `shared` is a reach the listing's own check refuses, by the disk's host
     // (`SharedDisk`).
-    let mut reaches = Vec::new();
-    for Object(entry) in parsed.disks.iter().flatten() {
-        let word = StrDeserializer::<Unread>::new(&entry.reach);
-        reaches.push(ReachName::deserialize(word).map_err(|_| {
-            DirectoryError::Value(format!(
-                "the reach of a disk of host {}: expected `instance` or `attached`",
-                entry.host
-            ))
-        })?);
+    let worded = |host: u64| {
+        DirectoryError::Value(format!(
+            "the reach of a disk of host {host}: expected `instance` or `attached`"
+        ))
+    };
+    let unworded = (parsed.disks.iter().flatten()).find(|Object(entry)| entry.reach.is_none());
+    if let Some(Object(entry)) = unworded {
+        return Err(worded(entry.host));
     }
     if disks_by_format && parsed.disks.is_some() && format < DISKS {
         return Err(DirectoryError::Disks(format));
@@ -457,17 +498,12 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
                 entry.host
             ))
         })?;
-        let state = match entry.state.as_str() {
-            "active" => DirectoryState::Active,
-            "draining" => DirectoryState::Draining,
-            "retired" => DirectoryState::Retired,
-            _ => {
-                return Err(DirectoryError::Value(format!(
-                    "the state of host {}: expected `active`, `draining` or `retired`",
-                    entry.host
-                )));
-            }
-        };
+        let state = entry.state.ok_or_else(|| {
+            DirectoryError::Value(format!(
+                "the state of host {}: expected `active`, `draining` or `retired`",
+                entry.host
+            ))
+        })?;
         hosts.push(HostEntry {
             host,
             instance,
@@ -504,7 +540,8 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
         keys.push((host, DerivedKey::Request(key)));
     }
     let mut disks = Vec::new();
-    for (Object(entry), reach) in parsed.disks.unwrap_or_default().into_iter().zip(reaches) {
+    for Object(entry) in parsed.disks.unwrap_or_default() {
+        let reach = entry.reach.ok_or_else(|| worded(entry.host))?;
         let host = host(entry.host)?;
         let volume = VolumeId::new(&entry.volume).ok_or_else(|| {
             DirectoryError::Value(format!(
