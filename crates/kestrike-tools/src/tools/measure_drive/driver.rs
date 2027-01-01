@@ -747,8 +747,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// mask, so the signal takes the action of the process: the default action of `SIGXFSZ` and of
 /// `SIGPIPE` ends the process and that of `SIGTTOU` stops it, with every thread. The writing
 /// thread starts with the signal mask of the thread that calls `drive`. Where the run goes on
-/// behind a write at the file size limit or to a reader that has gone, that write has
-/// returned `EFBIG` or `EPIPE`, and the line is missed. The run goes on so where the signal
+/// behind a write that the file size limit turned away or that failed as a broken pipe, that write
+/// has returned `EFBIG` or `EPIPE`, and the line is missed. The run goes on so where the signal
 /// is ignored for the process, and where a handler of the process takes it and returns, as
 /// the handler that the command of this crate sets for `SIGXFSZ` does. A mask that blocks the
 /// signal in the thread that calls `drive`, ahead of the call, is the writing thread's mask
