@@ -10576,7 +10576,7 @@ fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_ls
         let current = FormatSet::current();
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::ShardRecord.position()] = Versions {
-            reads: (2, 7),
+            reads: (2, 8),
             writes,
         };
         FormatSet::new(rows).unwrap()

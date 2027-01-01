@@ -744,7 +744,7 @@ fn a_handoff_of_a_wide_record_between_two_hosts_on_one_build_is_refused_where_th
  {
     let current = FormatSet::current();
     let narrow = Versions {
-        reads: (2, 7),
+        reads: (2, 8),
         writes: (2, 4),
     };
     let listed = Release {

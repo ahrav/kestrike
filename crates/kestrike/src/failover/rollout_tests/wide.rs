@@ -19,11 +19,11 @@ fn end_at(world: &mut World, at: u32, end: u64) {
 }
 
 fn narrow() -> FormatSet {
-    with_shard((2, 7), (2, 4))
+    with_shard((2, 8), (2, 4))
 }
 
 fn rollback_to_a_narrow_writer(id: u64) -> Release {
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 7));
     Release {
         formats: vec![(OLD, writer), (NEW, narrow())],
         ..release(id, NEW)
@@ -134,11 +134,12 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
     }
 }
 
-/// A build that reads format 8 writes the account of a dropped load back as it read it, whatever its declared writes
-/// end at. So over a stored record with an account the gate admits a restart where the listed reads of the target and of
-/// the named standby's build hold format 8, as this build's do. It refuses one toward a build whose reads end at 7 and one
-/// beside a standby on such a build. For a restart toward a digest that the bound release does not list `unwritten` names
-/// the shard; a command with such a target ends one check earlier.
+/// A build that reads format 8 writes the account of a dropped load back as it read it, also one whose declared writes
+/// end at 7. So over a stored record with an account the gate admits a restart where the listed reads of the target and of
+/// the named standby's build hold format 8: toward and beside this build, and back to the build before it, whose writes
+/// end at 7. Beside a standby on a build whose reads end at 7 it holds the restart. A command toward such a build is
+/// refused ahead of the stored record, since that build fails to read what this one writes. `unwritten` names the shard
+/// for a restart toward it all the same, as for one toward a digest that the bound release does not list.
 #[test]
 fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_that_list_reads_of_format_8()
  {
@@ -149,12 +150,15 @@ fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_tha
         refusal: LoadRefusal::StaleWrite,
         cause: LoadCause::Saved,
     };
+    const PAST: [u8; 32] = [0x4F; 32];
     let (keeps, past) = (with_shard((2, 8), (2, 7)), with_shard((2, 7), (2, 7)));
-    assert_eq!(keeps, FormatSet::current(), "premise: this build's own set");
-    for (row, target, beside, admits) in [
-        ("both read format 8", keeps, keeps, true),
-        ("the target's reads end at 7", past, keeps, false),
-        ("the standby's reads end at 7", keeps, past, false),
+    let own = FormatSet::current();
+    let (refused, accepted) = (Decision::Refused(Reason::Incompatible), Decision::Accepted);
+    for (row, target, beside, decided, admits) in [
+        ("this build's own set", own, own, accepted, true),
+        ("both read 8 and write to 7", keeps, keeps, accepted, true),
+        ("the target's reads end at 7", past, keeps, refused, false),
+        ("the standby's reads end at 7", keeps, past, accepted, false),
     ] {
         for at in [1, 5] {
             let mut world = solo();
@@ -165,33 +169,33 @@ fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_tha
             let standby = record.standby.expect("premise: a named standby");
             world.hosts.get_mut(&standby).unwrap().digest = Some(THIRD);
             let forward = Release {
-                formats: vec![(OLD, keeps), (NEW, target), (THIRD, beside)],
+                formats: vec![(OLD, keeps), (NEW, target), (THIRD, beside), (PAST, past)],
                 ..release(1, NEW)
             };
             let mut gate = gate();
             let first = tick(&mut gate, &mut world, vec![start(A, forward)]);
-            assert_eq!(first.decisions, [Decision::Accepted], "{row}, shard {at}");
+            assert_eq!(first.decisions, [decided], "{row}, shard {at}");
+            if decided == refused {
+                assert_eq!(first.admitted.len(), 0, "{row}, shard {at}");
+                continue;
+            }
             if !admits {
-                let refused = (State::Held, Some(Reason::Incompatible), 0);
-                assert_eq!(held(&first), refused, "{row}, shard {at}");
+                let held_back = (State::Held, Some(Reason::Incompatible), 0);
+                assert_eq!(held(&first), held_back, "{row}, shard {at}");
                 continue;
             }
             assert_eq!(admitted_pairs(&first), [(1, 1)], "{row}, shard {at}");
             let action = first.admitted[0];
             let seen = world.observation();
             assert_eq!(gate.unwritten(&action, &seen), None, "shard {at}");
-            let unlisted = Action {
-                kind: ActionKind::Restart {
-                    release: 1,
-                    digest: [0x3F; 32],
-                },
-                ..action
-            };
-            assert_eq!(
-                gate.unwritten(&unlisted, &seen),
-                Some(shard(at)),
-                "shard {at}: a digest that the bound release does not list"
-            );
+            for (build, digest) in [("reads end at 7", PAST), ("unlisted", [0x3F; 32])] {
+                let toward = Action {
+                    kind: ActionKind::Restart { release: 1, digest },
+                    ..action
+                };
+                let named = gate.unwritten(&toward, &seen);
+                assert_eq!(named, Some(shard(at)), "shard {at}: {build}");
+            }
         }
     }
 }
@@ -242,7 +246,7 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
         admitted.decisions
     );
 
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 7));
     let forward = Release {
         formats: vec![(OLD, writer), (NEW, writer), (THIRD, narrow())],
         ..release(1, NEW)
@@ -270,7 +274,7 @@ fn a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_store
 
 #[test]
 fn a_restart_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format() {
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 7));
     for (standby_build, end, released) in [
         (THIRD, NARROW_END, true),
         (THIRD, NARROW_END + 1, false),
@@ -342,13 +346,13 @@ fn a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_a_
 
 #[test]
 fn the_gate_holds_the_stored_format_to_both_ends_of_a_standby_build_s_write_range() {
-    let writer = with_shard((2, 7), (2, 7));
+    let writer = with_shard((2, 8), (2, 7));
     for (writes, ready) in [((2, 5), false), ((6, 6), true), ((7, 7), false)] {
         let forward = Release {
             formats: vec![
                 (OLD, writer),
                 (NEW, writer),
-                (THIRD, with_shard((2, 7), writes)),
+                (THIRD, with_shard((2, 8), writes)),
             ],
             ..release(1, NEW)
         };

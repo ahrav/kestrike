@@ -116,9 +116,9 @@
 //!   [`Reach::Shared`] record, and at generation 1 alone for a record of [`Reach::Instance`] or
 //!   [`Reach::Attached`]. The shard write range
 //!   that `FormatSet::current` declares ends at `SHARD_CREATE_MAX.max(SHARD_SUCCESSOR_MAX)`.
-//!   A successor write preserves format 4 on a stored single-reach record, and format 8 on a stored record with an
-//!   account until the write that ends it. That range holds the formats this build introduces, so format 8 stands
-//!   outside it, inside [`SHARD_STORED_MAX`]. The store client's
+//!   A successor write preserves format 4 on a stored single-reach record. It introduces format 8 with the clear of a
+//!   refused checkpoint alone ([`dropped`](super::flip::dropped)), and preserves it on a stored record with an
+//!   account until the write that ends the account. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
@@ -970,7 +970,7 @@ pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
 pub(crate) const SHARD_CREATE_MAX: u16 = SINGLE_REACH_VERSION;
-pub(crate) const SHARD_SUCCESSOR_MAX: u16 = WIDE_SINGLE_REACH_VERSION;
+pub(crate) const SHARD_SUCCESSOR_MAX: u16 = ACCOUNT_VERSION;
 /// The version of a [`SHARD_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
 /// The version of a [`SHARD_MAX`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
@@ -979,9 +979,6 @@ pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
 pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
 /// The version of an [`ACCOUNT_LEN`]-byte record, which holds the account of a dropped load.
 pub(crate) const ACCOUNT_VERSION: u16 = 8;
-/// The highest shard version a successor write stores. Past [`SHARD_SUCCESSOR_MAX`], the highest that one
-/// introduces, it stores what the replaced record holds.
-pub(crate) const SHARD_STORED_MAX: u16 = ACCOUNT_VERSION;
 /// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
 pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
@@ -1457,7 +1454,7 @@ fn written() -> (u64, u16) {
     if NARROW_WRITER.with(std::cell::Cell::get) {
         return (NARROW_END - 1, SINGLE_REACH_VERSION);
     }
-    (LSN_LIMIT, SHARD_STORED_MAX)
+    (LSN_LIMIT, SHARD_SUCCESSOR_MAX)
 }
 
 /// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal

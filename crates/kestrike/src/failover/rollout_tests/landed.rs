@@ -21,7 +21,7 @@ use super::*;
 type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
-    ("ShardRecord", (2, 7), (2, 7)),
+    ("ShardRecord", (2, 8), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
@@ -54,7 +54,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 8), (2, 7)),
+    ("ShardRecord", (2, 8), (2, 8)),
     ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
