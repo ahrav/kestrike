@@ -28,6 +28,7 @@ recorded as unread.
 
 ## Decision table
 
+<!-- figures: bound -->
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
 | `replacement-exhausted` | page | A shard at the last generation a replacement can activate has lost its disk (`ShardState::ReplacementExhausted`): its active volume reads lost, or, for a shard of single reach, its tenure's bound instance reads terminated or its owner on a live host is parked and refused on a device that is not the recorded one, where no volume reads lost and `volume-lost` does not fire beside this row. Where volume and instance both read sound, read the owner's entry in its host's report ([its section](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device)). | the shard row's `state` (`ReplacementExhausted`); where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does. `zones.budgets.generation` is the zone's highest generation: it names no shard, and `status.json` prints it as `part.budgets.generation`, `used` of `limit` ([reading the reconciler status](README.md#reading-the-reconciler-status)), so step X1 of the procedure takes the shard's generation from the decoded shard record's `generation:` line alone, and records it as not confirmed where that record cannot be read or decoded | [RB-correlated-hold](RB-correlated-hold.md#an-exhausted-generation) |
