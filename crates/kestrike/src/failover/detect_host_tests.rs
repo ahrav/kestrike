@@ -2579,15 +2579,32 @@ fn the_control_without_the_brake_nominates_every_declared_owner() {
 /// What [`Watch::standing`] reads behind five windows in which the owners of `declaring`, of five tracked, declare
 /// to probers of one class, on an observer whose own health is `healthy`, and the shards published on the way.
 fn standing_behind(declaring: &[u64], healthy: bool) -> ((usize, usize), Vec<u32>) {
+    standing_at(3, declaring, healthy, 0)
+}
+
+/// [`standing_behind`] on an observer whose brake threshold is `self_suspect`, beside the detector's `d` of 3, and
+/// behind `withheld` further observed windows in which the last owner of `declaring` sends no heartbeat while
+/// the others declare on.
+fn standing_at(
+    self_suspect: usize,
+    declaring: &[u64],
+    healthy: bool,
+    withheld: u64,
+) -> ((usize, usize), Vec<u32>) {
     let owners = [11, 12, 23, 14, 25];
     let records: Vec<ShardRecord> = (owners.iter().zip(1..))
         .map(|(&owner, shard)| record(shard, owner, 2))
         .collect();
-    let mut w = watch(&records);
+    let bounds = WatchBounds {
+        self_suspect,
+        ..bounds()
+    };
+    let mut w = watch_with(&records, bounds);
     let mut shards = Vec::new();
-    for n in 1..=5 {
+    for n in 1..=5 + withheld {
         let t = n * H;
-        for owner in owners {
+        let quiet = declaring.last().filter(|_| n > 5);
+        for owner in owners.into_iter().filter(|owner| quiet != Some(owner)) {
             let bytes = match declaring.contains(&owner) {
                 true => held(owner, n),
                 false => beat(owner, 7, n, &[]),
@@ -2607,8 +2624,11 @@ fn standing_behind(declaring: &[u64], healthy: bool) -> ((usize, usize), Vec<u32
 /// control and of its clean twin. An unhealthy observer counts itself: two declarations read 3 of 3 there, and
 /// none reads 1 of 3. The brake holds exactly where the count is full: the two declared owners are nominated on
 /// one observer class at 2 of 3 and no owner is at 3 of 3, on the healthy observer and on the unhealthy one. A
-/// gauge that counted the peers alone, one that counted past the threshold and a brake that read another sum than
-/// the gauge each fail here.
+/// standing declaration counts through one and through two observed windows that its peer's heartbeat misses,
+/// where the peer's reading is no longer fresh, and is left out behind the third, the detector's `d`. At a
+/// threshold of 4 five standing declarations read 4 of 4 and three read 3 of 4: the cut is at `self_suspect` and
+/// not at `d`. A gauge that counted the peers alone, one that counted past the threshold, one that counted the
+/// fresh readings alone, one cut at `d` and a brake that read another sum than the gauge each fail here.
 #[test]
 fn the_brake_and_the_report_s_gauge_read_one_count_of_standing_declarations_cut_at_the_threshold() {
     use crate::failover::report::Gauge;
@@ -2620,6 +2640,12 @@ fn the_brake_and_the_report_s_gauge_read_one_count_of_standing_declarations_cut_
     assert_eq!(standing_behind(&five[..2], false), ((3, 3), vec![]));
     assert_eq!(standing_behind(&[], true), ((0, 3), vec![]));
     assert_eq!(standing_behind(&[], false), ((1, 3), vec![]));
+    let three = &five[..3];
+    assert_eq!(standing_at(3, three, true, 1).0, (3, 3));
+    assert_eq!(standing_at(3, three, true, 2).0, (3, 3));
+    assert_eq!(standing_at(3, three, true, 3).0, (2, 3));
+    assert_eq!(standing_at(4, &five, true, 0).0, (4, 4));
+    assert_eq!(standing_at(4, three, true, 1).0, (3, 4));
     let gauge = |declaring: &[u64]| {
         let (used, limit) = standing_behind(declaring, true).0;
         Gauge::known(used as u64, limit as u64)
