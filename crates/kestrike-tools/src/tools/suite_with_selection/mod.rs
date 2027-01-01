@@ -9,10 +9,12 @@
 //! A caller runs this tool where it would run `cargo test --workspace --no-fail-fast`, from the checkout's
 //! root, with the environment it would give that command: the tool changes no variable, so the target
 //! directory, the profile and the toolchain are the caller's. Up to three `cargo test` calls then run
-//! side by side, each under the caller's settings: `RUST_TEST_THREADS`, or a `--test-threads` word
-//! behind `--`, holds for each test program, and Cargo runs up to three test programs at once where
-//! one command runs one. The tool runs four steps in order, each Cargo call with the caller's standard
-//! input:
+//! side by side, each under the caller's settings: each test program reads the caller's
+//! `RUST_TEST_THREADS`, or takes a `--test-threads` word behind `--`, and Cargo runs up to three test
+//! programs at once where one command runs one. A libtest program runs that many test threads, and
+//! the simulation host's `host` executable, which has a runner of its own, holds eight cases side by
+//! side for each thread the variable names and as many as a word gives. The tool runs four steps in
+//! order, each Cargo call with the caller's standard input:
 //!
 //! 1. The build step: `cargo test SELECTION --no-run` with the caller's words ahead of `--`, once for each
 //!    of the two selections `-p kestrike-tools` and `--workspace --exclude kestrike-tools`, one after the

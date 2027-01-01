@@ -3686,8 +3686,8 @@ error. A temporary directory that takes no file and a basename outside UTF-8 lea
 that line. Each of the five leaves the tool's end as stated above. A manifest that cannot be read or parsed ends
 `run` with exit 1 ahead of the start. Where `PEAK_RSS_THREADS` holds `<target>=<count>` and such a BINARY
 is that target's, `run` gives it the words `--test-threads` and the count behind the log's, and libtest
-refuses a count that is no positive number. Every other BINARY keeps the thread count of its environment
-and ARGS. The cases stand in
+refuses a count that is no positive number. `run` hands every other BINARY its environment and ARGS as
+they are; how many tests such a program then holds side by side is that program's own rule. The cases stand in
 `crates/kestrike-tools/tests/peak_rss/outcomes.rs` and in
 `crates/kestrike-tools/src/peak_rss/peak_rss_tests.rs`.
 
