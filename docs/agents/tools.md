@@ -1484,7 +1484,8 @@ each writes `<tool>: ... runs on Linux alone` on standard error and exits 2
 included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools --test tools` needs a
 user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
-fails, with `systemd-run`'s reason, where no delegated scope opens. A host of
+fails, with `systemd-run`'s reason, where no delegated scope opens. That host also needs Linux 6.9
+for the cases of `launcher::` that signal a call's process group. A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library
 test executable, Linux 6.9 for the cases of `restart::watcher::tests` that end a role, and a kernel
 that lets its user make a user namespace (`unshare` with `CLONE_NEWUSER`) for the third run of

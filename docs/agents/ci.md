@@ -362,7 +362,9 @@ Pull requests and pushes to `main` run, in dependency order:
    `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
    starts the built harness through a copy of the launcher with stand-ins for
    `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
-   delegated scope opens. A real launcher build needs `rustup` and the workflow's
+   delegated scope opens. The host also needs Linux 6.9 for the cases of
+   `launcher::` that signal a call's process group: on an older kernel those
+   cases fail. A real launcher build needs `rustup` and the workflow's
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the
