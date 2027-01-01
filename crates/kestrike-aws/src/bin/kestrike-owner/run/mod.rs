@@ -76,7 +76,7 @@
 //!   waiting role and one line on standard error that says what the pair states (`tenure`,
 //!   STANDBY-STATES-THEN-ENDS). Such a start can enroll a pair for a live attach that has none and publishes the
 //!   wait's statuses. It writes the shard record back with its own bytes, once as a rule, twice where a later turn
-//!   makes a write of the pair that an earlier one lost, and once at the most at the mark of a removed owner. It
+//!   renews a pair whose renewal an earlier turn lost, and once at the most at the mark of a removed owner. It
 //!   serves nothing and takes no shard over, and it refuses the takeover that that mark starts. A host in no role the
 //!   incarnation function runs ends with the same status. A store whose shard record names this host neither owner
 //!   nor standby is refused ahead of the bring-up, with status 1 (`first_records`).

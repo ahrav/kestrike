@@ -253,7 +253,7 @@ impl Outcome {
     /// How a waiting role's run ends behind its wait, by the role and the pair that the read there found
     /// (STANDBY-STATES-THEN-ENDS). `None` over a cycle that is not whole, where the incarnation's own end stands.
     pub(crate) fn found(cycle: Cycle, role: Option<Role>, pair: Pair) -> Option<Self> {
-        (cycle == Cycle::Whole).then(|| match role {
+        (cycle == Cycle::Whole).then_some(match role {
             Some(Role::Standby { .. }) | None => Self::Standby(pair),
             Some(role @ (Role::Unnamed | Role::Retired)) => Self::Waits(role),
             Some(Role::Restart | Role::Fresh) => Self::Ended {
