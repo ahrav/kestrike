@@ -19,6 +19,7 @@ use crate::failover::takeover::tests::{attach_b, fence_owner, shard_record};
 use crate::host::duties::transfer_tests::committed_transfer;
 use crate::host::recover_tests::Identity;
 use crate::host::standby_tests::{Took, takes_over};
+use crate::storage::device::sim::Captured;
 
 /// What a shard record says of its tenure: the owner, the standby and the attempts.
 type Road = (Host, Option<Host>, u32);
@@ -1006,6 +1007,8 @@ struct Acted {
     at: Cell<Option<u32>>,
     /// The readings with a medium command of C's not yet executed.
     waiting: Cell<u32>,
+    /// The device of C's incarnation.
+    device: RefCell<Option<SimControl>>,
     /// The road that A's designation answered.
     answered: RefCell<Option<Result<Road, StoreError>>>,
     taken: RefCell<Option<Taken>>,
@@ -1017,6 +1020,18 @@ impl Acted {
     /// The reading, the answer and the count of commands.
     fn readings(&self) -> (Option<u32>, Option<Result<Road, StoreError>>, u32) {
         (self.at.get(), self.answered.take(), self.faulted.get())
+    }
+
+    /// The deposing statuses that C's device delivered, in their order. The device goes with the call.
+    fn deposing(&self) -> Vec<DeviceStatus> {
+        let device = self.device.take().expect("a reading of C's turn clock");
+        let capture = device.capture();
+        assert!(!capture.overflow, "the capture holds every completion");
+        let delivered = capture.events.into_iter().filter_map(|event| match event {
+            Captured::Delivered { status, .. } => Some(status),
+            Captured::Submitted { .. } => None,
+        });
+        delivered.filter(|status| status.deposes()).collect()
     }
 }
 
@@ -1032,6 +1047,7 @@ fn acts_inside(world: &World, mut inside: Inside) -> (Reading<'static>, Rc<Acted
         Rc::clone(&acted),
     );
     let hook: Reading<'static> = Box::new(move |count, device, _| {
+        (noting.device.borrow_mut()).get_or_insert_with(|| device.clone());
         let mut waiting = device.held();
         waiting.retain(|held| !held.moved && !held.posted);
         if waiting.is_empty() {
@@ -1306,12 +1322,20 @@ struct Ruled {
     /// The medium commands that the exclusion ended, and those that the abort ended.
     excluded: usize,
     aborted: usize,
+    /// The deposing statuses that C's device delivered, in their order.
+    deposing: Vec<DeviceStatus>,
     /// The table's registrants, each with whether it holds.
     table: Vec<(Pair, bool)>,
 }
 
+/// The status that the abort gives a command of a registration that a preempt removes.
+fn preempted() -> DeviceStatus {
+    DeviceStatus::Nvme(crate::failover::evidence::PREEMPT_ABORTED << 1)
+}
+
 impl Ruled {
-    /// Behind A's takeover at the reading `at`, which completed: A's pair stands alone in the table and holds.
+    /// Behind A's takeover at the reading `at`, which completed: A's pair stands alone in the table and holds. Each
+    /// command that a rule ended completed at C's device with the rule's own status.
     fn taken_at(at: u32, waiting: u32, (excluded, aborted): (usize, usize)) -> Self {
         let designated: Road = (c_host(), Some(a_host()), 7);
         Self {
@@ -1320,6 +1344,7 @@ impl Ruled {
             taken: Some(Taken::completed((designated, a_host()), &TAKES_FROM_C)),
             excluded,
             aborted,
+            deposing: [vec![preempted(); aborted], vec![conflict(); excluded]].concat(),
             table: vec![(own(), true)],
         }
     }
@@ -1352,6 +1377,7 @@ fn loads(rules: Rules, nth: u32, act: Act) -> (World, Ends, Ruled) {
         taken: acted.taken.take(),
         excluded: table.excluded,
         aborted: table.aborted,
+        deposing: acted.deposing(),
         table: registrants
             .map(|entry| (entry.pair, entry.holder))
             .collect(),
@@ -1398,10 +1424,11 @@ fn swept_by_exclusion(length: u32) -> Vec<Swept> {
 
 /// Under the double's exclusion rule (NEW-EXCLUSION, `Registry::exclusion`) A's takeover inside the load of the
 /// successor that preempted it ends that load, with no status given by hand: the next medium command that C submits
-/// behind the takeover's preempt completes with Reservation Conflict. C ends held at its own tenure with the
-/// checkpoint kept, and its next incarnation waits unnamed. With the rule off the load goes on to its end and the
-/// tenure ends deposed. The rule reads the table alone: A's pair set as its holder by hand ends the load over a
-/// record that still names C, and the rerun behind it preempts A through its lineage arm.
+/// behind the takeover's preempt completes with Reservation Conflict, the one deposing status that C's device
+/// delivers. That no byte of such a command moves is held by the double's own cases. C ends held at its own tenure
+/// with the checkpoint kept, and its next incarnation waits unnamed. With the rule off the load goes on to its end
+/// and the tenure ends deposed. The rule reads the table alone: A's pair set as its holder by hand ends the load over
+/// a record that still names C, and the rerun behind it preempts A through its lineage arm.
 ///
 /// The rule ends no command submitted ahead of the preempt, so a takeover while the load's last command waits
 /// leaves the load to its end. The checkpoint sets the count of the load's readings with a command waiting. The case
@@ -1434,6 +1461,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
         taken: None,
         excluded: 0,
         aborted: 0,
+        deposing: Vec::new(),
         table: vec![(c_pair(), true)],
     };
     assert_eq!(ruled, quiet, "control: the rule ends nothing of its holder");
@@ -1463,6 +1491,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
         taken: None,
         excluded: 1,
         aborted: 0,
+        deposing: vec![conflict()],
         table: vec![(own(), true)],
     };
     assert_eq!(ruled, table, "A's table by hand");
@@ -1482,10 +1511,11 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
 
 /// Under the double's abort rule (END-foreign, `Registry::abort`) A's takeover inside the load of the successor that
 /// preempted it ends the command of that load that waits at the device: the takeover's preempt completes it with the
-/// status of an abort, and no byte of it moves. C ends held at its own tenure with the checkpoint kept, and its next
-/// incarnation waits unnamed. The abort cuts the load at each reading with a command waiting, the last one among
-/// them, where the exclusion alone lets the load go on to its end. Under both rules the abort acts first and leaves
-/// the exclusion nothing to end.
+/// status of an abort, the one deposing status that C's device delivers. That no byte of such a command moves is held
+/// by the double's own cases. C ends held at its own tenure with the checkpoint kept, and its next incarnation waits
+/// unnamed. The abort cuts the load at each reading with a command waiting, the last one among them, where the
+/// exclusion alone lets the load go on to its end. Under both rules the abort acts first and leaves the exclusion
+/// nothing to end.
 ///
 /// The rule models an external assumption for a reservation of type 2 and shows nothing of a device. It acts at a
 /// preempt of another host's key: the first arm's restart preempts A's registration, whose device holds no command, and
@@ -1509,6 +1539,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_the_command_in_flight
         taken: None,
         excluded: 0,
         aborted: 0,
+        deposing: Vec::new(),
         table: vec![(c_pair(), true)],
     };
     assert_eq!(ruled, quiet, "control: the rule ends nothing");
