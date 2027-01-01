@@ -110,7 +110,7 @@ commands is lost for certain; what the gate recovers is matter C's. A first
 shipped service owes the field of its configuration (D:1605), the one unit and
 run whose status the procedures read, and a status that tells a closed phase
 from a loop that no controller serves (G:211: held). The option gives no person
-a new authority, and it leaves persons the stops of matter C behind each end.
+a new authority, and it leaves persons the stops of matter C.
 *Found against it.* Coupled lives rule out a restart beside a live gate and not
 a displaced outcome: one loop shows the displacement
 (`failover/zone_loop_tests/deploy.rs`:9847-9852: held), so under every option
@@ -424,7 +424,7 @@ write. *Found against it.* The same (reasoned).
 admissions at every loss. Under (b), under (c), and under (d) between its
 writes, condition 10's pair is not met and the text says so. Under every option
 a ruling is owed on what stands for the lost gate's reading, or both ways out
-stay barred behind each loss.
+stay barred where the two reads of W step 5 are owed.
 **Proposal.** The matter goes back with one thing missing: what may stand for
 the lost gate's handover reading in W step 5's comparison. Until that is ruled,
 (c) stands only in this form: both tests of W:1390 proved from the record ahead
