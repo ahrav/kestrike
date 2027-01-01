@@ -70,22 +70,28 @@ pub fn marked_launcher(mark: &str) -> Vec<u8> {
     marked.into_bytes()
 }
 
-/// Writes [`launcher`]'s program at `program` as a file its owner can
-/// start, as a build leaves its `campaign`. A shell opens the file for
-/// writing, so no thread of this process holds a writable descriptor of
-/// it: a child that another thread forked would inherit one and keep it
-/// until its `exec`, and a start of `program` in that span would fail
-/// with `ETXTBSY`. The shell starts without the harness's `SHELLOPTS`: a
-/// Bash that reads `noexec` from an exported one runs neither the
-/// redirection nor `chmod`.
-pub fn write_launcher(program: &Path) {
-    let mut shell = std::process::Command::new("sh")
+/// The shell that writes [`launcher`]'s program at `program`, with the
+/// program's text as its input. It starts without the harness's
+/// `SHELLOPTS`: a Bash that reads `noexec` from an exported one runs
+/// neither the redirection nor `chmod`.
+pub fn writer(program: &Path) -> std::process::Command {
+    let mut shell = std::process::Command::new("sh");
+    shell
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(program)
         .env_remove("SHELLOPTS")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .expect("a shell starts");
+        .stdin(std::process::Stdio::piped());
+    shell
+}
+
+/// Writes [`launcher`]'s program at `program` as a file its owner can
+/// start, as a build leaves its `campaign`. The shell of [`writer`] opens
+/// the file for writing, so no thread of this process holds a writable
+/// descriptor of it: a child that another thread forked would inherit one
+/// and keep it until its `exec`, and a start of `program` in that span
+/// would fail with `ETXTBSY`.
+pub fn write_launcher(program: &Path) {
+    let mut shell = writer(program).spawn().expect("a shell starts");
     let written = shell
         .stdin
         .take()
