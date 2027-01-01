@@ -26,7 +26,7 @@
 //!
 //! # Several owners
 //!
-//! The driver holds one unchanged engine client for each endpoint. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
+//! The driver holds one engine client for each endpoint, to which its build declares the shard of the endpoint's slot. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
 //!
 //! - The hub (`hub`) makes the turn's one receive on the transport and files each datagram for the endpoint the transport attributed it to; a datagram of no configured endpoint reaches no client and is counted in [`Counters::strangers`]. Each client sees its endpoint as its peer 0, and the hub holds no received lease behind a turn.
 //! - During an endpoint’s poll, the driver lends the engine a range from the destination buffer of the pending GET named by the DATA frame.

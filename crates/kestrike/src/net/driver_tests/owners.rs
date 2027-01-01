@@ -463,11 +463,10 @@ impl Owners<'_> {
         self.end(id, 4_000)
     }
 
-    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it, and returns the tenure it names. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
-    fn holder(&mut self, endpoint: usize, number: u32) -> crate::net::ownership::Tenure {
-        let (datagram, tenure) = sealed_holder(number);
+    /// Queues toward the driver, on `endpoint`'s link, a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The endpoint's client takes it in the next round's poll, whether or not an owner stands.
+    fn holder(&mut self, endpoint: usize, number: u32) {
+        let datagram = sealed_holder(number);
         self.cells[endpoint].net.borrow_mut().inject(0, &datagram);
-        tenure
     }
 }
 
@@ -3366,7 +3365,7 @@ fn the_declared_shard_behind_two_others(seed: u64, holder: bool) {
         };
         if holder {
             let before = scene.driver.unrouted();
-            let _named = scene.holder(0, 11);
+            scene.holder(0, 11);
             scene.round();
             assert_eq!(
                 scene.driver.unrouted() - before,

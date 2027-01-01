@@ -1067,7 +1067,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         report.decided = u32::try_from(self.fetch.decided() - decided).unwrap_or(u32::MAX);
     }
 
-    /// When the shard route stops admitting the active session's tenure, `withhold_unrouted` ends the session's GETs and uploads. It returns `true` only on the transition to `withheld = true`. A later call clears `withheld` only where the session's shard is the client's declared one, or the client holds none, and the route binds that tenure again.
+    /// When the shard route stops admitting the active session's tenure, `withhold_unrouted` ends the session's GETs and uploads. It returns `true` only on the transition to `withheld = true`. While that session remains active, a later call clears `withheld` only where the session's shard is the client's declared one, or the client holds none, and the route binds that tenure again.
     fn withhold_unrouted(&mut self) -> bool {
         if self.withheld {
             self.withheld = match (self.shard, self.sessions.tenure(OWNER)) {

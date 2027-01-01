@@ -387,7 +387,7 @@ fn committed(owners_first: bool) {
         assert_eq!(from.len(), 3, "premise: a reply of every endpoint");
         // The old key authenticates a HOLDER ahead of the commit. No slot declares shard 21, so the client turns the frame down at its declared shard, and the poll counts it unrouted, as it counts only a frame the key authenticated; the table holds no route of the shard.
         let unrouted = scene.driver.unrouted();
-        let _named = scene.holder(1, 21);
+        scene.holder(1, 21);
         scene.round();
         assert_eq!(
             (
@@ -433,7 +433,7 @@ fn committed(owners_first: bool) {
             for (at, datagram) in &late {
                 scene.cells[*at].net.borrow_mut().inject(0, datagram);
             }
-            let _named = scene.holder(1, 23);
+            scene.holder(1, 23);
             let gap = scene.submit(key_of(0), Request::Get, &[], 400_000);
             assert_eq!(scene.end(gap, 4).outcome, Outcome::OwnerUnavailable);
             idle(&mut scene, 2 * OPEN_US / ROUND_US);
