@@ -3789,8 +3789,17 @@ impl Cell {
     /// object's removal whole where a warm load reads it ([`removal`]), the load leaves the object out: it leaves the
     /// retained set, and the history records the INVALIDATE as unanswered with that record. Any other object stays
     /// retained. The caller runs no device round of the tenure behind this read.
+    ///
+    /// The record names the entry that the first checkpoint captured. So an object that the history publishes more than
+    /// once stays retained whatever the media holds: a later entry whose INSERT is durable is the successor's to serve,
+    /// and the set that asks for no object of its key would pass a successor that dropped it. A right load that finds
+    /// the later INSERT not durable then reads short.
     fn settle_removed(&mut self, tenure: Tenure, uncovered: Vec<u8>) {
         for n in uncovered {
+            let published = |event: &&super::Event| matches!(event, super::Event::Publish { n: of, .. } if *of == n);
+            if self.world.events.iter().filter(published).count() > 1 {
+                continue;
+            }
             let Some(frozen) = removal(&self.world, tenure, n) else {
                 continue;
             };

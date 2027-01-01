@@ -5,7 +5,8 @@
 //! INVALIDATEs after the heal (`oracles::degraded`), with planted controls of the request bounds, of the count at
 //! the store double, of the acknowledgment inside an unknown-reply window and of the release. Two further runs lose the
 //! host of one shard inside the outage, with its INVALIDATEs held and their removal records on the media: a successor
-//! that left their objects out passes, and one that serves them fails.
+//! that left their objects out passes, and one that serves them fails. The same loss with one held object filled again
+//! behind its removal passes a successor that serves the later entry and fails one that drops it.
 
 use super::degraded::{FAULT_ROUNDS, GET_ROUNDS, LATENCY_ROUNDS, Mark, SETTLE_ROUNDS};
 use super::degraded_tests::{failed_at, judged, unrun};
@@ -16,7 +17,7 @@ use super::oracles;
 use super::repair_tests::planted;
 use super::volume_tests::passing;
 use super::*;
-use crate::net::takeover_history_tests::{Answer, Event, violated};
+use crate::net::takeover_history_tests::{Answer, Event, readmitted, violated};
 use crate::oracle::MAX_KEYS;
 use crate::storage::owner_fixture::set_clock;
 use crate::storage::store::Key;
@@ -199,10 +200,10 @@ pub(super) fn serving_outage_on(root: u64) {
 /// The cell of `small` whose owner is lost inside the outage: s5, the one shard that H4 holds.
 const LOST: usize = 5;
 
-/// The run of [`lost_inside_the_outage`]: its report, the two objects whose INVALIDATEs the lost tenure held, the
-/// object of each GET that a later tenure of the shard answered with a hit, and the history oracle's verdict on the
-/// shard over the objects that the checkpoint its record named at the loss lists, both held ones among them. The
-/// shard's other objects are the two FILLs of the lost tenure.
+/// The run of [`lost_behind`]: its report, the two objects whose INVALIDATEs the lost tenure held, the object of each
+/// GET that a later tenure of the shard answered with the exact bytes of one of the object's labels, and the history
+/// oracle's verdict on the shard over the objects that the checkpoint its record named at the loss lists, both held ones
+/// among them. The shard's other objects are the two FILLs of the lost tenure.
 struct Lost {
     report: Report,
     held: Vec<u8>,
@@ -210,14 +211,23 @@ struct Lost {
     listed: Result<(), crate::oracle::Verdict>,
 }
 
+/// [`lost_behind`] with nothing done ahead of the loss.
+fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
+    lost_behind(plant, |_, _, _| {})
+}
+
 /// The store outage of [`serving_outage_on`] on root 1 with the host of cell [`LOST`] lost inside it. Each tenure's
 /// storage clock follows the round, so the removal records of the phase's INVALIDATEs become durable, and the host is
-/// lost in the first round that finds the lost tenure's suffix log with no record pending. No coverage write of the
+/// lost in the first round that finds the lost tenure's suffix log with no record pending. `ahead` runs in such a round,
+/// with the two held objects, and the loss waits for the records that it leaves pending. No coverage write of the
 /// held page committed by then, and the duties acknowledged neither INVALIDATE. The outage lasts twice its rounds, past
 /// the takeover's sweep: at the heal each other owner writes the page of the INVALIDATEs it holds, which the watch of
 /// an untouched shard refuses while the loss is open. `plant` is armed from the loss to the end of the host loop, in
 /// which the successor's load is the one load.
-fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
+fn lost_behind(
+    plant: Option<DeltaReplayPlant>,
+    ahead: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &[u8]),
+) -> Lost {
     let config = Config::serving_outage(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
     let mut script = config.scenario.episodes(false);
@@ -231,15 +241,25 @@ fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
             let serving = live[LOST].as_ref().expect("the lost shard's tenure");
             serving.storage.with_suffix(|log| log.pending_records())
         };
-        while fleet.degraded.serving.holds.is_empty() || pending(live) != Ok(0) {
-            let since = fleet.round - fleet.host_start;
-            assert!(since < FAULT_ROUNDS, "premise: the records are durable");
-            fleet.episodes(live, slots)?;
-            let now_ns = fleet.round * ROUND_US * 1_000;
-            for serving in live.iter().flatten() {
-                set_clock(serving.storage, &[Some(now_ns)]);
+        let mut ahead = Some(ahead);
+        loop {
+            while fleet.degraded.serving.holds.is_empty() || pending(live) != Ok(0) {
+                let since = fleet.round - fleet.host_start;
+                assert!(since < FAULT_ROUNDS, "premise: the records are durable");
+                fleet.episodes(live, slots)?;
+                let now_ns = fleet.round * ROUND_US * 1_000;
+                for serving in live.iter().flatten() {
+                    set_clock(serving.storage, &[Some(now_ns)]);
+                }
+                fleet.turn(live);
             }
-            fleet.turn(live);
+            let Some(ahead) = ahead.take() else {
+                break;
+            };
+            let shard = fleet.cells[LOST].placement.shard.get();
+            let holds = fleet.degraded.serving.holds.iter();
+            held.extend(holds.filter(|hold| hold.shard == shard).map(|hold| hold.n));
+            ahead(fleet, live, &held);
         }
         let shard = fleet.cells[LOST].placement.shard.get();
         let holds = fleet.degraded.serving.holds.iter();
@@ -247,7 +267,6 @@ fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
             let commits = fleet.store.0.borrow().commit_count(&hold.page);
             assert_eq!(commits, hold.held.commits, "premise: no coverage write");
             assert_eq!(hold.acknowledged, None, "premise: no acknowledgment");
-            held.push(hold.n);
         }
         let world = &fleet.cells[LOST].world;
         let named = world.checkpoint_named().expect("a named checkpoint");
@@ -264,9 +283,9 @@ fn lost_inside_the_outage(plant: Option<DeltaReplayPlant>) -> Lost {
         hits.extend(world.events[from..].iter().filter_map(|event| match event {
             Event::Read {
                 n,
-                answer: Answer::Hit(..),
+                answer: Answer::Hit(label, bytes),
                 ..
-            } => Some(*n),
+            } if *bytes == content(*n, *label) => Some(*n),
             _ => None,
         }));
         let numbers = world.objects.iter().map(|object| object.n);
@@ -351,6 +370,63 @@ fn control_a_successor_that_serves_the_objects_of_two_held_invalidates_past_thei
     let revived = "a recovery-safe exclusion was revived after restart";
     assert_eq!(violated(listed).1, revived);
     assert_eq!(report.verdicts.retained.rule(), Some(revived));
+}
+
+/// The run of [`lost_behind`] with the first held object filled again at a later version behind its removal record, and
+/// the run's first held object. The later INSERT is durable ahead of the loss, and the history joins it to the cut that
+/// the shard record names, since loading that checkpoint replays the INSERT's block.
+fn lost_behind_a_refill(plant: Option<DeltaReplayPlant>) -> (Lost, u8) {
+    let lost = lost_behind(plant, |fleet, live, held| {
+        let (n, version) = (held[0], 1);
+        let label = readmitted::relabelled(n, version);
+        let serving = live[LOST].as_mut().expect("the lost shard's tenure");
+        let world = &mut fleet.cells[LOST].world;
+        assert!(
+            removal(world, serving.tenure, n).is_some(),
+            "premise: the removal stands on the media"
+        );
+        assert!(
+            readmitted::fill_as(world, serving, n, version, label),
+            "premise: the refill published"
+        );
+        let named = world.checkpoint_named().expect("a named checkpoint");
+        let cut = world.cuts.iter().find(|(of, _)| *of == named);
+        let (_, cut) = *cut.expect("the named checkpoint's cut");
+        let object = world.objects.iter().find(|object| object.n == n);
+        let (_, unit) = object.and_then(|o| o.later).expect("the refill's unit");
+        world.events.push(Event::Captured {
+            n,
+            label,
+            units: (unit, unit),
+            cut,
+            version,
+        });
+    });
+    let n = lost.held[0];
+    (lost, n)
+}
+
+/// A held object filled again behind its removal record, with the later INSERT durable: the removal ends the entry that
+/// the checkpoint lists and not the object's last one, so the object stays in the retained set. The successor serves the
+/// later entry's exact bytes, and the sweep counts six objects.
+#[test]
+fn a_successor_that_serves_a_held_object_filled_again_behind_its_removal_record_passes() {
+    let (lost, n) = lost_behind_a_refill(None);
+    assert_eq!(lost.listed, Ok(()));
+    let recoveries = &lost.report.shards[LOST].recoveries;
+    assert_eq!(recoveries.last().expect("a takeover").sweep, Some((6, 6)));
+    assert_eq!(lost.report.hosts.stale_hits, 0);
+    assert!(lost.hits.contains(&n), "{n}: {:?}", lost.hits);
+}
+
+/// The same history with a successor whose replay applies no INSERT, so that it drops the later entry: the sweep asks for
+/// the object and is served five of six.
+#[test]
+fn control_a_successor_that_drops_a_held_object_filled_again_behind_its_removal_record_fails() {
+    let (lost, n) = lost_behind_a_refill(Some(DeltaReplayPlant::DropInserts));
+    assert!(!lost.hits.contains(&n), "{n}: {:?}", lost.hits);
+    let short = Verdict::Fail(oracles::UNSERVED, "shard 6 served 5 of 6".into());
+    assert_eq!(lost.report.verdicts.retained, short);
 }
 
 /// Root 1 of [`serving_latency_on`].
