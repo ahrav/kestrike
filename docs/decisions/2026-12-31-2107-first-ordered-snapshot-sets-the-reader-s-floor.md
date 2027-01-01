@@ -3,7 +3,18 @@
 This file replaces in part the entry of 2026-12-28 of
 [Decisions](../DECISIONS.md) that opens "The segment reader does not trust the
 last snapshot that a reading found ahead of the clock". Where this file and
-that entry differ, this file holds. The reader is `Reader` of
+that entry differ, this file holds. Its rule also overrides one statement each
+of two other entries of that page, which stay as written: in the entry of
+2026-12-20 that opens "No case that starts the built probe shows its trusted
+reading", the reason that the writer's update "falls between its construction
+and its reading" and the unit case's procedure that follows from it no longer
+hold, since the update must fall at or behind the floor that the reader's
+first judged ordered snapshot sets and the unit case's reader takes that first
+reading before the case stores the fresh body through a shared mapping; and in
+the entry of 2026-12-21 that opens "The clock probe opens its two inputs
+itself", the reason that `--wait-ms 0` "could end 0 behind a writer's update"
+no longer holds, since that one reading sets its reader's floor and is trusted
+on neither target. The reader is `Reader` of
 `crates/kestrike/src/storage/portable/segment_v2.rs`.
 
 **The rule.** A reader sets its floor at the clock bracket of the first
