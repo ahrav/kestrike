@@ -88,3 +88,21 @@ Option 1. The runs take about an hour on one worker, and one sitting serves ever
 diff is the sitting's to approve, and the fifteen pairs are the sitting's to name for
 retirement. Filing this note retires no pair, starts no run and puts no edit of a frozen
 path on a pushed tip.
+
+## What has moved since, 1 January 2027
+
+The check on figures goes to `main` ahead of this change, and it needs the ref lines of row 4.
+So row 5 and the three files of row 4 come there first, each in the bytes that the diff gives
+it. Three judges allowed that order on 1 January. Two of their terms bear on this note. The
+push of that landing goes only where the contract's check prints its 45 known lines at the
+pushed tip, byte for byte: the 34 stale receipts and the eleven lines that follow from them.
+And this change lands by 3 January, 12:00 UTC. Between the two landings every run receipt on
+`main` reads `stale-receipt`, by our own change, and no run of this contract is made there.
+
+Three further diffs of frozen files land with this one, each behind a sitting of its own. In
+the first, a stop of the harness reaches its own process and the group behind it. In the
+second, a judge gives an evidence path that is absent one answer, `incomplete`. The third adds
+two lines to the list of row 3: on 1 January `verification/ledgers.txt` took in a fourth
+ledger, `verification/recovery-and-handoff/ledger.json`, and a push that changes it, or the
+project file beside it, starts the admission too. All three change the build digest that the
+receipts bind, so the same fifteen runs serve all four diffs.
