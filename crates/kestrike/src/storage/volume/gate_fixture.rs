@@ -2019,6 +2019,45 @@ fn an_injection_that_names_another_token_passes_while_the_double_holds_a_report(
     );
 }
 
+/// A `silent` pair holds back the completions of the double that issues as it and of no other. Two doubles share one
+/// table and each has a Report pending while the option names the first. A pick of each then delivers the second's
+/// Report alone, and the first's goes out once the option is lifted. A double that reads the option as its own
+/// whichever pair it names holds the second's Report back as well.
+#[test]
+fn a_silent_pair_holds_back_its_own_double_s_report_and_lets_another_issuer_s_out() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    const ROOM: usize = 2;
+    let mut pages = [[0u8; 4096]; 2];
+    let registry = registry();
+    let issuers = [(own(), 10), (foreign(), 11)];
+    let mut doubles = issuers
+        .map(|(pair, cntlid)| reserving_as(device_with(7, BUFFER).0, &registry, pair, cntlid));
+    registry.borrow_mut().silent = Some(own());
+    for (n, (double, page)) in (100..).zip(doubles.iter_mut().zip(&mut pages)) {
+        let limits = double
+            .reservation_limits()
+            .expect("premise: the double advertises reservation limits");
+        let memory = page_range(page, limits.report_bytes());
+        let report = ReservationCommand::Report { not_before: 0 };
+        // SAFETY: the page backs this Report alone, no reference to it is live behind this call, and the pages
+        // outlive `doubles`.
+        unsafe { double.submit_reservation(CommandToken::from_raw(n), report, memory) }
+            .expect("premise: the double accepts a Report");
+    }
+    let [silent, other] = &mut doubles;
+    assert_eq!(
+        [picked(silent, ROOM), picked(other, ROOM)],
+        [(Vec::new(), true), (vec![101], true)],
+        "the option names the first double's pair, so the second's Report alone goes out"
+    );
+    registry.borrow_mut().silent = None;
+    assert_eq!(
+        [picked(silent, ROOM), picked(other, ROOM)],
+        [(vec![100], true), (Vec::new(), true)],
+        "the first double's Report waited for the option to be lifted"
+    );
+}
+
 /// A reservation submit whose token an injection already posted breaks the driver's precondition, as a data submit
 /// of that token does, and the double panics on it. A double that accepts the submit has the injection delivered
 /// as the command's completion while the command can still write its memory.
