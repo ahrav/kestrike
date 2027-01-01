@@ -835,12 +835,15 @@ gate still holds, a rerun that bumps from the next `E` leaves the gate no releas
 of the gate made the reading of condition 6 before the committed bump: after this procedure go to
 [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
 
-A restart parked as `Exit::Refused` on a coverage fence of store class `codec` or `absent` waits on role reads. It
+On a shard of shared reach, a restart parked as `Exit::Refused` on a coverage fence of store class `codec` or `absent`
+waits on role reads. It
 does not retry the fence while parked. Its `Starting` status has no own entry, and the park begins without an entry
 for this refusal. A park with no status publishes nothing unless its first role read takes the parked status for a
 volume record that names another shard. That status carries no entry, and the agent seals none for it, so no report
-tells the coverage refusal. The refusal supplies no
-`hold-store` page. If the agent's last accepted sync lists this shard and volume as owned, `producer.missing` counts
+tells the coverage refusal. The refusal supplies no `hold-store` page. On single reach the park's entry states the
+check `coverage`, and `record-uncompletable` pages on a report that carries it ([a record that no host can complete
+on](#a-record-that-no-host-can-complete-on)). If the agent's last accepted sync lists this shard and volume as owned,
+`producer.missing` counts
 it in a sealed report with no matching producer entry. An entry in phase `standby`, a final held diagnostic, or an
 entry with no tenure in a phase other than `standby`, `parked` or `held` does not count as a producer. The count
 does not identify the refusal.
@@ -1361,8 +1364,9 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
   record now names owner, and route it through step 3 by its own labels. Where the record names the former standby owner
   and its entry holds under a label that this Deviation does not list, escalate to `{escalation_owner}` with the record
   and the entry. The attempt count of this record, or of another shard's record that names this host owner and the
-  same host standby, rises between two reads that show one generation: an owner process of this host runs again, and at each rise the standby's detector starts its
-  suspicion of this host anew. Rises that the standby reads two detector windows apart or less where this host's
+  same host standby, rises between two reads that show one generation: an owner process of this host has run again, or
+  an earlier bump of unknown outcome has committed, and at the sync that takes each rise the standby's detector starts
+  its suspicion of this host anew. Rises that the standby reads two detector windows apart or less where this host's
   unhealthy heartbeats reach it, or the onset count plus one window apart or less where they do not, can keep it from
   taking the shard over for as long as they go on ([RB-activation](RB-activation.md) step 1): count on no takeover
   then, and take the hold by the next sentence at the Timeout. Where the hold stands past the Timeout and the shard

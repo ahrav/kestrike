@@ -612,7 +612,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   counted from the read of the `spacing` decision then applies.
 - **Rollback or roll-forward:** before the withdrawal the owner resumes in place.
 - **Evidence:** for each submission, in this order: the request id, the shard and the `(g, E)` it names, and the
-  time; the enqueue result against that id; if you read this submission's decision, the deciding tick, its outcome time, and the decision with its detail, if any, and beside a receipt the returned action's admission time; and, if admitted, the returned action's target
+  time; the enqueue result against that id; if you read this submission's decision, the time at which you read it, on the clock that gave the submission's time, the deciding tick, its outcome time, and the decision with its detail, if any, and beside a receipt the returned action's admission time; and, if admitted, the returned action's target
   with its actual `state` in `{directory_file}`, read before the lock is released (`active` on the expected path). The gate
   takes the target from the record's standby at admission, which can differ from step 1's when the loop designated
   another standby at the same `(g, E)`; steps 3 and 4 compare against that target. A handoff that must reach the
@@ -965,11 +965,12 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   While it is unreleased the action keeps its handoff slot, and past `{wave_progress_us}` the gate
   can halt `progress-unverified` ([RB-wave](RB-wave.md) step 5), which shows no delivery either: escalate to
   `{escalation_owner}` there, and keep reading.
-  Where `{wave_progress_us}` has passed since the admission with none of these ends read and the published `gate` pair
+  Where the operator's own limit of step 4's Timeout has passed with none of these ends read and the published `gate`
+  pair
   reads no such halt or was not read, escalate to `{escalation_owner}` all the same, with the last report read,
-  the shard-record read and the pair as read or that it was not read, and keep reading. That count from the
-  admission is the operator's own limit: the gate counts the bound from the first tick behind the admission on which
-  the gate stands rebuilt with no halt and no zone hold, or from the rebuild itself for an action that it restored
+  the shard-record read and the pair as read or that it was not read, and keep reading. The gate's count is another:
+  it runs from the first tick within inventory bounds behind the admission on which the gate stands rebuilt with no
+  halt and no zone hold, or from the rebuild itself for an action that it restored
   from the controller's log
   ([RB-wave](RB-wave.md) step 3), so its halt can still lie ahead. The gate latches that
   halt for this action only on an observed tick that holds no other halt and has no resume in place recorded for this action: a tick of a rebuilt gate, or in the rebuild wait the fitting tick that decides a `Resume` of a standing halt
@@ -1051,8 +1052,9 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   session its requests end `OwnerUnavailable`, and it serves the shard from the target's first READY. It
   holds for this one move: the shard's next standby is another host at another address.
 - **Timeout:** the `{wave_progress_us}` of the handoff's action, shared with step 4, and with the operator's own limit
-  that step 4's Timeout sets. The gate counts it from the first tick behind the action's admission on which the gate
-  stands rebuilt with no halt and no zone hold, or from the rebuild itself for an action that it restored from the
+  that step 4's Timeout sets. The gate counts it from the first tick within inventory bounds behind the action's
+  admission on which the gate stands rebuilt with no halt and no zone hold, or from the rebuild itself for an action
+  that it restored from the
   controller's log
   ([RB-wave](RB-wave.md) step 3), whether or not a copy of the request has left by then, and this step reads no
   document that shows either start:
@@ -1311,7 +1313,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   [RB-wave step 5](RB-wave.md#step-5-a-halted-wave) for the reason shown: do not wait for `progress-unverified` or for
   a client's read.
 
-  A target whose load's members have all ended. Nothing is built for this state, and the gate reads it by its standing conditions. A target whose load installed nothing and omitted nothing is released behind one completed read at its current tenure, `entries.served` above 0 in its entry at the record's tenure (condition 4), which may be a read of a refill, where every other condition of the release holds. A target that nobody reads halts `progress-unverified` on the first tick past `{wave_progress_us}` from the start of the gate's count for the action, the first tick behind the admission on which the gate stands rebuilt with no halt and no zone hold, or the rebuild itself for an action that it restored from the controller's log ([RB-wave](RB-wave.md) step 3); `entries.retention.expired` above 0 beside `installed` 0 and `omitted` 0 says that its members had ended, and the same account with `omitted` above 0 halts `load-damage`, whatever the target served. Record the three counts and `entries.served` with the halt. The act is the act of RB-wave step 5 for a shard whose members have all ended, in its order: ahead of any put, `expired` read against the lifetimes that the shard's clients set, with an escalation and no put and no `Resume` where they do not explain it; a read of the shard, by its clients or by the operator's own put and get under the shard's one kept key, which no client names, in the form that step gives, with no INVALIDATE of that key behind it; a sealed report of the target that shows `entries.served` above 0 in its entry at the record's current tenure; and then the `Resume` (RB-wave step 6). At a handoff the read has to reach the target: a read that the former owner counted, a get that ends `Missing`, a put that is refused and a read that an entry at an earlier tenure counts release nothing. For a target whose load installed members the gate reads the same condition, a completed read of a recovered entry or of a refill; this step states that as the gate's behavior on this tree, and the put and the get are the act for a load that installed nothing and omitted nothing, and for no other. A release behind a read of a refill is recorded as that, and it is no warm recovery of the shard and counts as none. A member that ends behind the load counts in `installed` and is not told by `expired`, and no alarm row reads the count.
+  A target whose load's members have all ended. Nothing is built for this state, and the gate reads it by its standing conditions. A target whose load installed nothing and omitted nothing is released behind one completed read at its current tenure, `entries.served` above 0 in its entry at the record's tenure (condition 4), which may be a read of a refill, where every other condition of the release holds. A target that nobody reads halts `progress-unverified`, where no other halt stands, on the first tick past `{wave_progress_us}` from the start of the gate's count for the action, the first tick within inventory bounds behind the admission on which the gate stands rebuilt with no halt and no zone hold, or the rebuild itself for an action that it restored from the controller's log ([RB-wave](RB-wave.md) step 3); `entries.retention.expired` above 0 beside `installed` 0 and `omitted` 0 says that its members had ended, and the same account with `omitted` above 0 halts `load-damage`, whatever the target served. Record the three counts and `entries.served` with the halt. The act is the act of RB-wave step 5 for a shard whose members have all ended, in its order: ahead of any put, `expired` read against the lifetimes that the shard's clients set, with an escalation and no put and no `Resume` where they do not explain it; a read of the shard, by its clients or by the operator's own put and get under the shard's one kept key, which no client names, in the form that step gives, with no INVALIDATE of that key behind it; a sealed report of the target that shows `entries.served` above 0 in its entry at the record's current tenure; and then the `Resume` (RB-wave step 6). At a handoff the read has to reach the target: a read that the former owner counted, a get that ends `Missing`, a put that is refused and a read that an entry at an earlier tenure counts release nothing. For a target whose load installed members the gate reads the same condition, a completed read of a recovered entry or of a refill; this step states that as the gate's behavior on this tree, and the put and the get are the act for a load that installed nothing and omitted nothing, and for no other. A release behind a read of a refill is recorded as that, and it is no warm recovery of the shard and counts as none. A member that ends behind the load counts in `installed` and is not told by `expired`, and no alarm row reads the count.
 
   An operator's zone hold
   set behind the request takes nothing back: under `holds.operator` a moved shard whose next standby needs a new
@@ -1322,9 +1324,12 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   service, the new standby and every other condition of verification. No published gate pair shows when the gate's own
   count of it begins: for a new action at the first post-admission tick within inventory bounds on which the gate
   stands rebuilt with no halt and no zone hold, and for an action that the gate restored from the controller's log at
-  the rebuild, also under a hold. So the operator keeps a limit of his own, `{wave_progress_us}` from the admission
-  that step 2 recorded, of the action, or of its retry where a record gives the time of that admission; where none
-  does, the action's holds. He escalates at it as the Deviation states. The gate's bound
+  the rebuild, also under a hold. So the operator keeps a limit of his own, `{wave_progress_us}` from the time at
+  which step 2 read the admission, or from the submission's time where its record gives no such read. Both are on the
+  clock of his records; the gate's own admission time is on the clock of one run of the controller, and nobody counts
+  from it. A retry moves the limit only where a record gives the time at which its admission was read. Who takes the
+  run over takes the limit with it, and where a record gives none of these times he escalates at once. He escalates at
+  the limit as the Deviation states. The gate's bound
   does not replace a standing halt. Past that bound, on an observed tick that evaluates the progress bound, a seeded gate with no halt can latch
   `progress-unverified` for this action if it is still unverified with no resume recorded and neither an earlier
   watched action nor this action's own grade gives a halt (`Gate::action_halt` and `Gate::latch` in
@@ -1421,7 +1426,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
   `planned` does not give condition 2. If the action or its retry stays unverified at the operator's own limit that
   the Timeout names, escalate as for the takeover, whether or not the published `gate` pair reads `Halted` with
-  `progress-unverified`. That limit counts from the admission and the gate's bound does not
+  `progress-unverified`. That limit counts from the time that the Timeout names and the gate's bound does not
   ([RB-wave](RB-wave.md) step 3), so the limit can pass first, and its end proves no halt.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby

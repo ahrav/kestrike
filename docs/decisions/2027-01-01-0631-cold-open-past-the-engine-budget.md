@@ -15,6 +15,7 @@ cold open behind a committed fallback clear gives up what the refused
 checkpoint held" says so of every clear, and it holds for this one.
 
 This file judges no other sentence of that entry. No code changes. An entry
-given up so is a miss that the source refills, and no wrong byte is served.
+given up so is a miss, which a client refills that puts the object again, and no
+wrong byte is served.
 For the cause `Limit` this is a reading of the source: no case shows an entry
 of a suffix alone served ahead of this clear and missed behind it.
