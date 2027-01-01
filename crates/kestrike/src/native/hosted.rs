@@ -1350,6 +1350,15 @@ fn backing_of(value: &str, page: HugepageSize) -> Option<Option<u64>> {
     isize::try_from(bytes).is_ok().then_some(Some(pages))
 }
 
+/// The key a record holds a stage's time under: `us.` and the stage's name.
+struct TimeOf(bringup::Stage);
+
+impl Display for TimeOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "us.{:?}", self.0)
+    }
+}
+
 /// One state record: `key=value` pairs whose values hold no space, so the
 /// record's line on standard output and its file hold the same pairs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -1364,7 +1373,7 @@ impl Record {
     /// The record with each stage's time in microseconds, in the start's order.
     fn timed(mut self, times: &[(bringup::Stage, u64)]) -> Self {
         for (stage, took) in times {
-            self = self.with(format!("us.{stage:?}"), took);
+            self = self.with(TimeOf(*stage).to_string(), took);
         }
         self
     }
@@ -1561,7 +1570,7 @@ fn served(pairs: &BTreeMap<String, String>, last: &str) -> Option<Up> {
     let took = text("start_us")?;
     let timed = number::<u128>(took).is_some_and(|micros| micros.to_string() == took);
     // RECORDS: a `serve` publishes its ready record behind the bring-up's last stage, so that stage's time is the record's last pair.
-    let whole = last == format!("us.{:?}", bringup::Stage::Burst);
+    let whole = last == TimeOf(bringup::Stage::Burst).to_string();
     let run = run.to_owned();
     (served && timed && whole).then_some(Up { run, first, second })
 }
@@ -1729,7 +1738,7 @@ impl End {
     }
 
     /// `record` with the pairs that stand between the stage held and the stages' times: the page size, the backing and the counts.
-    fn counted(&self, record: Record) -> Record {
+    fn with_counts(&self, record: Record) -> Record {
         // COUNTS: the key tells a start that made a view from one that made none, and a start whose release made no reading writes `view` as unasked.
         let (key, view) = match &self.view {
             Some((false, count)) => ("noview", counted(count.as_ref())),
@@ -1758,7 +1767,7 @@ impl End {
         let named = (self.opening())
             .with("failed", &self.failed)
             .with("held", &self.held);
-        self.counted(named)
+        self.with_counts(named)
             .timed(times)
             // RECORDS: the verdict is the last pair.
             .with("ok", self.ok())
@@ -1929,9 +1938,9 @@ struct Probe {
 
 impl Probe {
     /// The counts read so far, given to the record set aside: each read stands ahead of the asking a failed start owes its network function, where the allocator may still be asked.
-    fn set_aside(&mut self) {
+    fn recount(&mut self) {
         if let Some(aside) = &mut self.aside {
-            aside.counted(&shared(&self.seen));
+            aside.recount(&shared(&self.seen));
         }
     }
 }
@@ -1949,20 +1958,20 @@ impl Observer for Probe {
             };
             *read = Some(count(&self.counts));
         }
-        self.set_aside();
+        self.recount();
     }
 
     /// Where the runtime tells that the release begins, the release has given nothing back: everything the start acquired is still held.
     fn release_begins(&mut self) {
         second_count(&self.seen, &self.counts);
-        self.set_aside();
+        self.recount();
     }
 
     /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line.
     fn ahead_of_arena_release(&mut self, view: bool) {
         let read = count(&self.counts);
         shared(&self.seen).view = Some((view, read));
-        self.set_aside();
+        self.recount();
     }
 
     fn released(&mut self, native_log: Option<String>) {

@@ -57,7 +57,7 @@ pub(super) fn link(directory: &HeldDirectory, file: &File, name: &CStr) -> io::R
         c"/proc/thread-self/fd",
         libc::O_PATH | libc::O_DIRECTORY,
     )?;
-    // A descriptor's number is a positive `c_int`: ten decimal digits at the most, and the room's last byte stays the NUL.
+    // A descriptor's number is a `c_int` that is not negative: ten decimal digits at the most, so the room's last byte stays the NUL.
     let mut digits = [0u8; 12];
     let mut left = &mut digits[..11];
     write!(left, "{}", file.as_raw_fd())?;

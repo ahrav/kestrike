@@ -3,14 +3,14 @@
 //! Invariants owned by this module:
 //!
 //! - NOTHING IS ASKED OF THE ALLOCATOR BEHIND THE NOTICE: [`SetAside::publish`] runs on the polling thread between the containment's notice and that thread's park, with the start's network function in reach of memory the process hands back at its exit. A refused allocation ends a Rust process, and the park is there to keep this one. So the record is formed in room the value was made with, from bytes it formed where the allocator could still be asked, and is published through [`Mappings::write_bytes_unowned`], which asks for nothing either. A record that passes the room, and a step of the write that fails, lose the record and nothing else.
-//! - ONE FORMAT: every pair of the record but three is formed by the parts of [`End::record`] itself, where the allocator may be asked: at the value's making, ahead of the start's first stage, and behind each count the start's observer reads, each of which stands ahead of the asking. The three formed in place are the stage that refused and the stage held, by the words the end record of a start that returns is formed by ([`FailedAt`], [`HeldAt`]), and the stages' times, in the line [`Record::timed`] writes. The verdict is formed ahead as well: a start that read no third count meets no rule for 0 whatever stage refused it and wherever its release is held, so the verdict waits for neither stage, and the record's reader holds it to the pairs it reads.
+//! - ONE FORMAT: every pair of the record but three is formed by the parts of [`End::record`] itself, where the allocator may be asked: at the value's making, ahead of the start's first stage, and behind each count the start's observer reads, each of which stands ahead of the asking. The three formed in place are the stage that refused and the stage held, by the words the end record of a start that returns is formed by ([`FailedAt`], [`HeldAt`]), and the stages' times, under the key the record's own writer gives each ([`TimeOf`]). The verdict is formed ahead as well: a start that read no third count meets no rule for 0 whatever stage refused it and wherever its release is held, so the verdict waits for neither stage, and the record's reader holds it to the pairs it reads.
 //! - NOTHING STANDS AHEAD OF THE CONTAINMENT: the value holds memory and one descriptor of the state directory. It makes no file and no name there, so a start that ends otherwise, and one whose process is ended ahead of its containment, leave the state directory as a start with no such value leaves it.
 
 use std::io::Write;
 
 use super::super::bringup::{self, ReleaseStage};
 use super::runtime::Stage;
-use super::{END, End, FailedAt, HeldAt, RECORD_BYTES, Record, Seen};
+use super::{END, End, FailedAt, HeldAt, RECORD_BYTES, Record, Seen, TimeOf};
 use crate::bind::{HeldDirectory, Mappings};
 
 /// The end record of one start, as far as it stands while the start names no stage, with what its publication needs.
@@ -47,7 +47,7 @@ impl SetAside {
     }
 
     /// Takes the counts `seen` holds and forms again the pairs they change. Its caller stands where the allocator may be asked.
-    pub(super) fn counted(&mut self, seen: &Seen) {
+    pub(super) fn recount(&mut self, seen: &Seen) {
         self.end.arena.clone_from(&seen.arena);
         self.end.environment.clone_from(&seen.environment);
         self.end.second.clone_from(&seen.second);
@@ -58,7 +58,7 @@ impl SetAside {
     /// ONE FORMAT: the pairs that name no stage and no time, by the parts of the end record's own writer.
     fn form(&mut self) {
         self.opening = self.end.opening().text() + "failed=";
-        self.counts = format!("\n{}", self.end.counted(Record::default()).text());
+        self.counts = format!("\n{}", self.end.with_counts(Record::default()).text());
         self.verdict = Record::default().with("ok", self.end.ok()).text();
     }
 
@@ -78,7 +78,7 @@ impl SetAside {
             .and_then(|()| left.write_all(self.counts.as_bytes()))
             .and_then(|()| {
                 let mut timed = times.iter();
-                timed.try_for_each(|(stage, took)| writeln!(left, "us.{stage:?}={took}"))
+                timed.try_for_each(|(stage, took)| writeln!(left, "{}={took}", TimeOf(*stage)))
             })
             .and_then(|()| left.write_all(self.verdict.as_bytes()));
         if formed.is_err() {

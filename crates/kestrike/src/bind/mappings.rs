@@ -2023,8 +2023,9 @@ impl Mappings {
     /// name as it stood. Behind the rename the record's name links the whole file: a refusal of the unlock, of
     /// the look at the record's name or of the directory's sync answers `false` beside that record.
     ///
-    /// A step can wait on its file system: the open, the write, either sync, the link and the rename. The write
-    /// bounds none of them. Its caller stands where no other thread waits on it.
+    /// A step can wait on its file system: the open of the unnamed file, the write, either sync, the link, each
+    /// look at a name, the rename and the cleanup's unlink. The write bounds none of them. Its caller stands
+    /// where no other thread waits on it.
     pub(crate) fn write_bytes_unowned(
         directory: &HeldDirectory,
         name: &OsStr,
