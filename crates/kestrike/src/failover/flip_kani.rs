@@ -12,8 +12,9 @@
 //!   the single-reach bump keeps `g`, the owner and the standby, raises `E` by one and sets the binding;
 //!   the flip raises `g` by one, names the spare and its host active and owner, sets `E = 0` and clears the spare,
 //!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's, the
-//!   account of a dropped load that its ancestry holds included, and the flip, the successor write and the drop leave
-//!   no account.
+//!   account of a dropped load that its ancestry holds included. The flip and the successor write leave no account.
+//!   The drop leaves the account it was given, of a cause that drops a checkpoint, in the place of the suffixes, and
+//!   writes at `E >= 2` alone. It is the one writer that gives a record an account.
 //! - Each refusal arm on exactly its condition: the bump and the takeover refuse `AttemptsExhausted` at
 //!   `E >= ATTEMPTS_MAX`, the takeover first refuses `Target` for another target, no standby or another standby than
 //!   the successor, or `E = 0`, the transfer refuses `Target` for another shard or tenure, `E = 0`, a standby other
@@ -41,12 +42,13 @@ mod verification {
         ATTEMPTS_MAX, Ancestry, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Reach,
         ShardRecord, TenureBinding, VolumeId,
     };
+    use super::super::report::FellBack;
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
-        accounted, binding_of_either_instance, host, shard, shard_record, target, volume,
+        account, accounted, binding_of_either_instance, host, shard, shard_record, target, volume,
     };
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
-    use crate::storage::FormatId;
+    use crate::storage::{FormatId, LoadCause};
 
     /// A tenure writer of the shard record.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,7 @@ mod verification {
         Dropped {
             target: Target,
             refused: NamedCheckpoint,
+            account: FellBack,
         },
     }
 
@@ -128,7 +131,11 @@ mod verification {
                 volume: if kani::any() { read.active } else { volume() },
                 host: named,
             },
-            9 => Writer::Dropped { target, refused },
+            9 => Writer::Dropped {
+                target,
+                refused,
+                account: account(),
+            },
             6 => Writer::LabelPending {
                 shard: labelled,
                 target,
@@ -184,9 +191,11 @@ mod verification {
             Writer::Successor { volume, host } => {
                 superseded(read, volume, host).map_err(Refused::Flip)
             }
-            Writer::Dropped { target, refused } => {
-                dropped(read, target, refused).map_err(Refused::Tenure)
-            }
+            Writer::Dropped {
+                target,
+                refused,
+                account,
+            } => dropped(read, target, refused, account).map_err(Refused::Tenure),
         }
     }
 
@@ -277,9 +286,15 @@ mod verification {
                     None
                 }
             }
-            Writer::Dropped { target, refused } => {
+            Writer::Dropped {
+                target,
+                refused,
+                account,
+            } => {
                 let (generation, epoch) = (refused.session >> 32, refused.session as u32);
+                let drops = matches!(account.cause, LoadCause::Saved | LoadCause::Limit);
                 let stale = Target::of(read) != target
+                    || !drops
                     || read.attempts == 0
                     || read.checkpoint != Some(refused)
                     || generation != read.generation.get()
@@ -364,10 +379,10 @@ mod verification {
                 binding: None,
                 ..*read
             },
-            Writer::Dropped { .. } => ShardRecord {
+            Writer::Dropped { account, .. } => ShardRecord {
                 checkpoint: None,
                 cut: 0,
-                ancestry: Ancestry::default(),
+                ancestry: Ancestry::accounting(account).unwrap(),
                 ..*read
             },
         }
@@ -376,16 +391,16 @@ mod verification {
     /// Over one write of any tenure writer over any read record: the writer refuses exactly on its rule's condition
     /// with its rule's refusal, and a written record is the one its rule names; the designation keeps `(g, owner, E)`
     /// and changes only the standby, each label writer changes only the label, the drop changes only the checkpoint,
-    /// the cut and the ancestry, and every other writer raises `(g, E)` in lexicographic order. The covers
-    /// witness reachable cases: each writer's write, the flip and the bump from a read with a full ancestry, a
-    /// checkpoint, a nonzero cut and a standby, each refusal arm, a takeover by the named successor whose stale target
-    /// and exhausted `E` overlap, a flip with no spare at the last generation, and for the transfer its stale refusal,
-    /// its refusal at `E = ATTEMPTS_MAX - 1`, where a bump still writes, its stale refusal above
-    /// `E = ATTEMPTS_MAX - 2`, which comes before its budget, and its stale refusal of an otherwise eligible record of
-    /// another shard, of a record that names no checkpoint, and of a target that is the record's owner, and for a
+    /// the cut and the ancestry, in which it leaves the account it was given, and every other writer raises `(g, E)` in
+    /// lexicographic order. The covers witness reachable cases: each writer's write, the flip and the bump from a read
+    /// with a full ancestry, a checkpoint, a nonzero cut and a standby, each refusal arm, a takeover by the named
+    /// successor whose stale target and exhausted `E` overlap, a flip with no spare at the last generation, and for the
+    /// transfer its stale refusal, its refusal at `E = ATTEMPTS_MAX - 1`, where a bump still writes, its stale refusal
+    /// above `E = ATTEMPTS_MAX - 2`, which comes before its budget, and its stale refusal of an otherwise eligible record
+    /// of another shard, of a record that names no checkpoint, and of a target that is the record's owner, and for a
     /// record with the account of a dropped load the takeover's write, which keeps it, and the flip's, which leaves
-    /// none. Bounds: one
-    /// call of one loop-free writer at the default unwinding.
+    /// none, and for the drop its write at `E = 2` and its refusal of an otherwise eligible clear for the load's cause.
+    /// Bounds: one call of one loop-free writer at the default unwinding.
     #[kani::proof]
     fn every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e() {
         let read = accounted(shard_record());
@@ -414,8 +429,10 @@ mod verification {
                         } == read
                     );
                 }
-                Writer::Dropped { .. } => {
+                Writer::Dropped { account, .. } => {
                     assert!(after == before);
+                    assert!(next.ancestry.account() == Some(account));
+                    assert!(next.ancestry.as_slice().is_empty() && next.attempts >= 2);
                     assert!(
                         ShardRecord {
                             checkpoint: read.checkpoint,
@@ -600,7 +617,12 @@ mod verification {
         let dropping = matches!(writer, Writer::Dropped { .. });
         kani::cover!(next.is_ok() && dropping && populated);
         kani::cover!(next == stale && dropping && read.checkpoint.is_some());
-        if let Writer::Dropped { target, refused } = writer {
+        if let Writer::Dropped {
+            target,
+            refused,
+            account,
+        } = writer
+        {
             let (generation, epoch) = (refused.session >> 32, refused.session as u32);
             let tenure = Target::of(&read) == target;
             let attempted = read.attempts > 0;
@@ -611,34 +633,26 @@ mod verification {
             let older = 2 * u64::from(read.attempts) > u64::from(epoch);
             let captured = own && !reserved && activated && older;
             let eligible = tenure && attempted && held;
+            let drops = matches!(account.cause, LoadCause::Saved | LoadCause::Limit);
+            let alone = next == stale && drops;
+            kani::cover!(next == stale && eligible && captured && !drops);
+            kani::cover!(next.is_ok() && read.attempts == 2);
             let renamed = read
                 .checkpoint
                 .is_some_and(|named| named != refused && named.session == refused.session);
-            kani::cover!(next == stale && !tenure && attempted && held && captured);
+            kani::cover!(alone && !tenure && attempted && held && captured);
+            kani::cover!(alone && tenure && !attempted && held && own && !reserved && activated);
+            kani::cover!(alone && tenure && attempted && read.checkpoint.is_none() && captured);
+            kani::cover!(alone && tenure && attempted && renamed && captured);
             kani::cover!(
-                next == stale && tenure && !attempted && held && own && !reserved && activated
+                alone && eligible && !own && generation != 0 && !reserved && activated && older
             );
+            kani::cover!(alone && eligible && own && reserved && activated && older);
+            kani::cover!(alone && eligible && own && !reserved && epoch == 0);
+            kani::cover!(alone && eligible && own && !reserved && epoch % 2 == 1 && older);
+            kani::cover!(alone && eligible && own && !reserved && epoch == u32::MAX - 1 && older);
             kani::cover!(
-                next == stale && tenure && attempted && read.checkpoint.is_none() && captured
-            );
-            kani::cover!(next == stale && tenure && attempted && renamed && captured);
-            kani::cover!(
-                next == stale
-                    && eligible
-                    && !own
-                    && generation != 0
-                    && !reserved
-                    && activated
-                    && older
-            );
-            kani::cover!(next == stale && eligible && own && reserved && activated && older);
-            kani::cover!(next == stale && eligible && own && !reserved && epoch == 0);
-            kani::cover!(next == stale && eligible && own && !reserved && epoch % 2 == 1 && older);
-            kani::cover!(
-                next == stale && eligible && own && !reserved && epoch == u32::MAX - 1 && older
-            );
-            kani::cover!(
-                next == stale
+                alone
                     && eligible
                     && own
                     && !reserved

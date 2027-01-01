@@ -109,23 +109,27 @@ pub(super) mod values {
     /// `record`, or `record` with the account of a load of any refusal and of either cause that drops a checkpoint,
     /// beside whatever suffixes its ancestry holds.
     pub(crate) fn accounted(record: ShardRecord) -> ShardRecord {
-        if kani::any() {
+        let Some(empty) = Ancestry::accounting(account()) else {
             return record;
-        }
-        let at: usize = kani::any();
-        kani::assume(at < LOAD_REFUSALS.len());
-        let account = FellBack {
-            refusal: LOAD_REFUSALS[at],
-            cause: if kani::any() {
-                LoadCause::Saved
-            } else {
-                LoadCause::Limit
-            },
         };
-        let empty = Ancestry::accounting(account).unwrap();
         ShardRecord {
             ancestry: empty.with_suffixes(record.ancestry.as_slice()).unwrap(),
             ..record
+        }
+    }
+
+    /// A load of any refusal and of any cause, those that drop no checkpoint included.
+    pub(crate) fn account() -> FellBack {
+        let at: usize = kani::any();
+        kani::assume(at < LOAD_REFUSALS.len());
+        FellBack {
+            refusal: LOAD_REFUSALS[at],
+            cause: match kani::any::<u8>() % 4 {
+                0 => LoadCause::Saved,
+                1 => LoadCause::Limit,
+                2 => LoadCause::Clock,
+                _ => LoadCause::Later,
+            },
         }
     }
 
