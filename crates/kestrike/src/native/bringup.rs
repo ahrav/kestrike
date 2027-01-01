@@ -2481,13 +2481,19 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// registration that refused and behind an environment that a refused
     /// page hold left live: the port's stop stage alone, under the teardown
     /// watchdog, which is asked for ahead of it and which the environment's
-    /// finish then reads. Where the arm is refused the stop is made with no
+    /// finish then reads. The stage begins only inside the deadline, as in
+    /// [`released`](Self::released): where the deadline has passed by the
+    /// arm's return, the release is held at the stage as expired and the
+    /// stop is not called. Where the arm is refused the stop is made with no
     /// watch, and the call returns the refusal for the finish, which then
-    /// does not begin. A stop that gives no proof under the watchdog leaves
-    /// through [`behind`], as every exit behind the arming does.
+    /// does not begin. A hold under the watchdog, the gate's and that of a
+    /// stop that gives no proof, leaves through [`behind`], as every exit
+    /// behind the arming that returns does.
     fn halted<E>(&mut self, env: &Environment) -> Result<Watch, Refused<E>> {
         let watch = self.watch();
-        match (self.stop_allowed(env, false), watch) {
+        let stopped = begins(watch.as_ref().ok(), ReleaseStage::PortStop)
+            .and_then(|()| self.stop_allowed(env, false));
+        match (stopped, watch) {
             (Ok(()), watch) => Ok(watch),
             (Err(refused), Ok(watchdog)) => Err(behind(&watchdog, refused)),
             (Err(refused), Err(_)) => Err(refused),

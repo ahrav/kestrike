@@ -32,7 +32,7 @@ use super::dataplane::{
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, PortReport, Unclosed};
-use super::ena_reset::tests::Card;
+use super::ena_reset::tests::{Act, Card};
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{
     EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Reservation, Unfinished,
@@ -183,6 +183,8 @@ pub(super) enum Plant {
     Late(ReleaseStage),
     /// The teardown watchdog cannot start: the release's one ask for it, ahead of its first stage, is refused.
     NoWatchdog,
+    /// The scripted clock passes the teardown watchdog's deadline inside the release's one ask for it, and the expiry is published before the arm returns: the release holds a watchdog that is due from its first stage on.
+    DueAtArm,
     /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
     NoRecoveryWorker,
     /// The calling thread's core is unreadable.
@@ -412,7 +414,7 @@ pub(super) struct Script {
     pub(super) kept: KeptLog,
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`] and [`Plant::StalledStop`].
+    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`] and [`Plant::StalledStop`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
@@ -1314,6 +1316,12 @@ impl Stages<TestPlatform> for Scripted {
                 assert!(clock.pass(), "the deadline passed where the release armed");
                 self.unheeded = Some(expired);
                 Watchdog::arm(deadline, supervisor)
+            }
+            Some(Plant::DueAtArm) => {
+                let (watchdog, clock) = scripted(supervisor);
+                assert!(clock.pass(), "the deadline passed inside the arm");
+                *self.script.deadline.borrow_mut() = Some(clock);
+                Ok(watchdog)
             }
             Some(
                 Plant::Expire(_)
@@ -3989,6 +3997,134 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: a port the release did not stop stops as its drop stops it"
         );
     }
+}
+
+/// A teardown watchdog that is due where its arm returns holds the release
+/// at its first gated stage, and that stage is not called. The scripted
+/// clock passes the deadline inside the release's one ask for the watchdog,
+/// with the expiry published before the arm returns.
+///
+/// A start whose registration refuses runs the port's stop stage alone,
+/// ahead of its environment's finish. Its release is held at the port's
+/// stop as expired with no stage run, and the script is called for nothing
+/// behind the refused registration: neither for the stop of the allowed
+/// functions nor, for a start whose case claimed its network function, for
+/// the claim's own. The scripted card's acts read as they stood where the
+/// registration's stage was called, the supervisor was asked once, by the
+/// watchdog, and the arena made no unmap call. One comparison holds those
+/// six values: the release, the asks of the claim's stop, whether the stop
+/// of the allowed functions was called, the card's acts, the askings and
+/// the unmap calls. Beside them the function's bus mastering reads as the
+/// probe left it, one watchdog was asked for and the arena stays mapped.
+///
+/// A start that reached its body and handed its transport back has its
+/// hand-back made, which gives the release its port whatever the clock
+/// reads, and is held at the caller's stop, the next stage, as expired,
+/// with the hand-back alone as ran. The hold starts no stage. The port,
+/// which still runs, is dropped there, and its drop makes the driver's
+/// stop and the function's reset under the expired watchdog, which asks no
+/// second time: the card's acts behind the hold are the hand-back, the
+/// driver's stop and the two writes of the reset, and the supervisor was
+/// asked once.
+///
+/// The case rejects a release of a refused registration that asks for its
+/// watchdog and begins its stop with no read of the deadline: the stop is
+/// then called, and the release is held behind it, at the environment's
+/// finish, where the case requires the hold at the port's stop with no
+/// stage run.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn a_watchdog_due_at_its_arm_holds_the_release_at_its_first_gated_stage_with_no_stop_called() {
+    let due = Some(Plant::DueAtArm);
+    let expired = |stage, ran: &[ReleaseStage]| -> Release<Refused> {
+        Err(Held {
+            stage,
+            cause: Cause::Expired,
+            ran: ran.to_vec(),
+        })
+    };
+    let six = "the release, the asks of the claim's stop, whether the stop of the allowed functions was called, the card's acts, the askings and the unmap calls";
+    for claim in [false, true] {
+        let row = if claim { "a claim" } else { "no claim" };
+        let mut process = Process::new();
+        if claim {
+            Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+                .expect("the scripted function is claimed");
+        }
+        // The card's acts as they stand where the registration's stage is called: the held release leaves them so.
+        let at_registration = Rc::new(RefCell::new(None));
+        let (card, seen) = (Rc::clone(&process.script.card), Rc::clone(&at_registration));
+        *process.script.watch.borrow_mut() = Some(Box::new(move |step| {
+            if step == Step::Up(Stage::Registration) {
+                *seen.borrow_mut() = Some(card.acts());
+            }
+        }));
+        let refused = Some(Stage::Registration);
+        let (left, called, process) = left_behind_the_probe(process, refused, due);
+        let stood = at_registration.take();
+        let stood = stood.expect("the registration's stage was called");
+        let script = &process.script;
+        assert_eq!(
+            (
+                left.release,
+                script.counted.clears(),
+                script.allowed.get(),
+                script.card.acts(),
+                process.supervisor.requests(),
+                process.unmaps(),
+            ),
+            (expired(ReleaseStage::PortStop, &[]), 0, false, stood, 1, 0),
+            "{row}: {six}"
+        );
+        assert!(left.mastering, "{row}: the function as the probe left it");
+        assert_eq!(called, [], "{row}: the script is called for no stop");
+        assert_eq!(*script.stops.borrow(), [], "{row}: no stop");
+        assert_eq!(process.stages.armed, 1, "{row}: one teardown watchdog");
+        assert_eq!(process.mapped(), 1, "{row}: the arena stays mapped");
+    }
+
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, due);
+    ended.body.expect("the start reached its body");
+    let back = ReleaseStage::PortBack;
+    let script = &process.script;
+    // Behind the hold the port still runs and is dropped: its drop makes the driver's stop and the reset's two writes.
+    let dropped = vec![
+        Act::Release(back),
+        Act::DriverStop,
+        Act::Control(1),
+        Act::Control(0),
+    ];
+    assert_eq!(
+        (
+            ended.release,
+            script.counted.clears(),
+            script.allowed.get(),
+            script.card.acts(),
+            process.supervisor.requests(),
+            process.unmaps(),
+        ),
+        (
+            expired(ReleaseStage::CallerStop, &[back]),
+            0,
+            false,
+            dropped,
+            1,
+            0
+        ),
+        "a returned transport: {six}"
+    );
+    assert_eq!(downs(&log), [back], "the caller's stop is not called");
+    assert_eq!(
+        *script.stops.borrow(),
+        [(StopCall::Back, true), (StopCall::Driver, true)],
+        "the hand-back and the drop's stop each read a watchdog armed"
+    );
+    assert_eq!(process.stages.armed, 1, "one teardown watchdog");
+    assert_eq!(process.mapped(), 1, "the arena stays mapped");
 }
 
 /// A served start under `plant` whose release is required held at the

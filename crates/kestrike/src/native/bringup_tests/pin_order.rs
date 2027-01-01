@@ -259,6 +259,50 @@ const PAGE_REFUSED: &str = concat!(
     "a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by_that_name",
 );
 
+/// The page whose hold the pin refuses in the cases of an environment that comes back live and not ready, and the error a start then ends with.
+const REFUSED_PAGE: (usize, usize) = (STARTED[1], LIBRARY_PAGE);
+const PAGE_ERROR: PinError = PinError {
+    step: PinStep::Page,
+    code: libc::ENOMEM,
+};
+
+/// What a start left whose environment met a refused page hold.
+struct PageRefused {
+    release: Release<Refused>,
+    /// The release stages the script was called for.
+    asked: Vec<ReleaseStage>,
+    /// The arena's range.
+    arena: (usize, usize),
+    /// The journal's events behind the arena's pin.
+    rest: Vec<Event>,
+    process: Process,
+}
+
+/// One start under `plant` whose environment meets a refused hold of [`REFUSED_PAGE`] inside its initialization and comes back live and not ready: the start ends with [`PAGE_ERROR`] behind its environment's stage.
+fn refused_page(plant: Option<Plant>) -> PageRefused {
+    let mut made = Made::new();
+    made.refuse = Some((2, libc::ENOMEM));
+    let mut process = process_over(&made);
+    let (ended, log) = process.start::<()>(None, plant, &admitting(), |_, _| {
+        panic!("the start reached its body")
+    });
+    let error = ended.body.expect_err("the environment refused");
+    assert_eq!(error, StartError::Environment(EnvError::Pin(PAGE_ERROR)));
+    assert!(format!("{error:?}").contains("limit on locked memory"));
+    assert_eq!(ups(&log), [Stage::Arena, Stage::Environment]);
+    let events = made.journal.events();
+    let [Event::Pin(base, extent), rest @ ..] = &events[..] else {
+        panic!("{events:?}");
+    };
+    PageRefused {
+        release: ended.release,
+        asked: downs(&log),
+        arena: (*base, *extent),
+        rest: rest.to_vec(),
+        process,
+    }
+}
+
 /// The library fails a page whose hold the pin refused and can go on with
 /// another, so an environment whose initialization met such a refusal and
 /// returned 0 comes back live and not ready, and the start ends by the kept
@@ -283,32 +327,17 @@ const PAGE_REFUSED: &str = concat!(
 #[test]
 fn a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by_that_name() {
     run_in_scratch(PAGE_REFUSED, CHILD, || {
-        let refused = PinError {
-            step: PinStep::Page,
-            code: libc::ENOMEM,
-        };
-        let page = (STARTED[1], LIBRARY_PAGE);
-        let ended_under = |plant: Option<Plant>| {
-            let mut made = Made::new();
-            made.refuse = Some((2, libc::ENOMEM));
-            let mut process = process_over(&made);
-            let (ended, log) = process.start::<()>(None, plant, &admitting(), |_, _| {
-                panic!("the start reached its body")
-            });
-            let error = ended.body.expect_err("the environment refused");
-            assert_eq!(error, StartError::Environment(EnvError::Pin(refused)));
-            assert!(format!("{error:?}").contains("limit on locked memory"));
-            assert_eq!(ups(&log), [Stage::Arena, Stage::Environment]);
-            let events = made.journal.events();
-            let [Event::Pin(base, extent), rest @ ..] = &events[..] else {
-                panic!("{events:?}");
-            };
-            let arena = (*base, *extent);
-            (ended.release, downs(&log), arena, rest.to_vec(), process)
-        };
+        let page = REFUSED_PAGE;
+        let ended_under = refused_page;
         let read = [Event::Pin(page.0, page.1), Event::Frame(page.0, page.1)];
 
-        let (release, asked, arena, rest, process) = ended_under(None);
+        let PageRefused {
+            release,
+            asked,
+            arena,
+            rest,
+            process,
+        } = ended_under(None);
         let down = [
             ReleaseStage::PortStop,
             ReleaseStage::EnvironmentFinish,
@@ -321,13 +350,79 @@ fn a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by
         assert_eq!(process.unmaps(), 1);
 
         let unproven = Plant::Refuse(ReleaseStage::PortStop);
-        let (release, asked, arena, rest, process) = ended_under(Some(unproven));
+        let PageRefused {
+            release,
+            asked,
+            arena,
+            rest,
+            process,
+        } = ended_under(Some(unproven));
         let held = release.expect_err("a stop with no proof holds the release");
         assert_eq!((held.stage, held.ran), (ReleaseStage::PortStop, vec![]));
         assert_eq!(asked, [ReleaseStage::PortStop]);
         assert_eq!(rest, read, "the ring stands: {rest:?}");
         assert!(pin::covers(page.0, page.1) && pin::covers(arena.0, arena.1));
         assert_eq!(process.unmaps(), 0);
+    });
+}
+
+const DUE: &str = concat!(
+    "native::bringup_tests::pin_order::",
+    "a_watchdog_due_at_its_arm_holds_a_live_environment_that_is_not_ready_ahead_of_its_stop",
+);
+
+/// An environment that came back live and not ready, behind a page hold
+/// the pin refused, has its release's teardown watchdog due where the arm
+/// returns: the scripted clock passes the deadline inside the release's
+/// one ask for it, with the expiry published. The release is held at the
+/// port's stop as expired with no stage run. One comparison holds six
+/// values: that release; no ask of a claim's stop; the stop of the
+/// functions the environment was allowed not called; no act of the
+/// scripted card; one asking of the supervisor, by the watchdog; and no
+/// unmap call. Beside them the environment is not finished, and the ring
+/// stands with the library's page and the arena's range pinned.
+///
+/// The case rejects a release that asks for its watchdog and begins that
+/// stop with no read of the deadline: its script records the port's stop.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn a_watchdog_due_at_its_arm_holds_a_live_environment_that_is_not_ready_ahead_of_its_stop() {
+    run_in_scratch(DUE, CHILD, || {
+        let page = REFUSED_PAGE;
+        let read = [Event::Pin(page.0, page.1), Event::Frame(page.0, page.1)];
+        let PageRefused {
+            release,
+            asked,
+            arena,
+            rest,
+            process,
+        } = refused_page(Some(Plant::DueAtArm));
+        let held: Release<Refused> = Err(Held {
+            stage: ReleaseStage::PortStop,
+            cause: Cause::Expired,
+            ran: Vec::new(),
+        });
+        let script = &process.script;
+        assert_eq!(
+            (
+                release,
+                script.counted.clears(),
+                script.allowed.get(),
+                script.card.acts(),
+                process.supervisor.requests(),
+                process.unmaps(),
+            ),
+            (held, 0, false, Vec::new(), 1, 0),
+            "the release, the asks of the claim's stop, whether the stop of the allowed functions was called, the card's acts, the askings and the unmap calls"
+        );
+        assert_eq!(asked, [], "the script is called for no release stage");
+        assert_eq!(*script.stops.borrow(), [], "no stop");
+        assert_eq!(rest, read, "the ring stands: {rest:?}");
+        assert!(pin::covers(page.0, page.1) && pin::covers(arena.0, arena.1));
+        assert_eq!(process.stages.armed, 1, "one teardown watchdog");
     });
 }
 
