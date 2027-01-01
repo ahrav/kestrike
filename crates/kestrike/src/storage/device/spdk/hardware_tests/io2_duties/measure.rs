@@ -276,7 +276,7 @@ pub(super) fn vacant(lock: &OwnerLock, line: &str) -> bool {
 /// # Errors
 ///
 /// The text names the file and the error.
-pub(super) fn retired(held: &Path) -> Result<(), String> {
+fn retired(held: &Path) -> Result<(), String> {
     let removed = state::remove(held, FILL_SAMPLES);
     removed.map_err(|error| format!("{FILL_SAMPLES}: {:?}", error.kind()))
 }

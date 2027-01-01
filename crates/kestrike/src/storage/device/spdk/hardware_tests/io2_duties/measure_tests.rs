@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, held_state};
+use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, Manifest, OwnerLock, held_state};
+use super::super::cell::commands::lifecycle;
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::{Stopped, Untenured, finished_held};
 use super::super::cell::owner::{Cut, cpus_of};
@@ -26,8 +27,8 @@ use super::fill_tests::filled;
 use super::hit::Left;
 use super::log::Sampling;
 use super::measure::{
-    Behind, End, Entered, Entry, FILL_SAMPLES, SERIAL, Stated, entered, probed, retaken, retired,
-    targeted, vacant,
+    Behind, End, Entered, Entry, FILL_SAMPLES, SERIAL, Stated, entered, probed, retaken, targeted,
+    to_the_bind, vacant,
 };
 use super::passes::Flight;
 use super::sizing::Plan;
@@ -206,9 +207,9 @@ fn entering(state: &Path) -> Result<Entered, String> {
 }
 
 /// A run holds its directory to its end: a second run is refused while the first one's guard stands, with nothing
-/// changed. Behind its tenure the run takes the owner lock again only where the directory's name still leads to the
-/// guarded one, and it publishes under a lock only where the directory states the run and holds none of its outputs. The
-/// fill span's samples of an earlier run go ahead of the bind, and no file of another name goes with them.
+/// changed, and so is a command of the cell that takes the lifecycle lock alone and no guard. Behind its tenure the run
+/// takes the owner lock again only where the directory's name still leads to the guarded one, and it publishes under a lock
+/// only where the directory states the run and holds none of its outputs.
 #[test]
 fn a_run_publishes_only_in_the_directory_it_entered_which_no_second_run_enters_meanwhile() {
     let state = Dir::new();
@@ -217,40 +218,149 @@ fn a_run_publishes_only_in_the_directory_it_entered_which_no_second_run_enters_m
     let second = entering(state.path()).err();
     let busy = "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
     assert_eq!(second.as_deref(), Some(busy));
+    assert!(lifecycle(state.path()).is_err(), "a second lifecycle lock");
     assert_eq!(names(state.path()), held);
     drop(run.admitted.lock);
     let lock = once_free(|| retaken(state.path(), &run.guard)).expect("the lock taken again");
     assert!(vacant(&lock, &run.line), "{held:?}");
-    assert!(!vacant(
-        &lock,
-        &run.line.replace("made-run-1", "made-run-2")
-    ));
+    assert!(!vacant(&lock, &run.line.replace(RUN, "made-run-2")));
     for name in [RECORD, SAMPLES, FILL_SAMPLES] {
         std::fs::write(state.path().join(name), "another's").unwrap();
         assert!(!vacant(&lock, &run.line), "{name}");
         std::fs::remove_file(state.path().join(name)).unwrap();
     }
-    let held = held_state(&lock);
-    let standing = names(&held);
-    assert_eq!(retired(&held), Ok(()));
-    std::fs::write(held.join(FILL_SAMPLES), "an earlier run's").unwrap();
-    let near = ["cell-samples-capture.1", SAMPLES].map(|name| held.join(name));
-    for name in &near {
-        std::fs::write(name, "another's").unwrap();
-    }
-    assert_eq!(retired(&held), Ok(()));
-    assert!(near.iter().all(|name| name.exists()));
-    for name in &near {
-        std::fs::remove_file(name).unwrap();
-    }
-    assert_eq!(names(&held), standing);
-    assert!(vacant(&lock, &run.line));
     drop(lock);
     let aside = state.path().with_extension("aside");
     std::fs::rename(state.path(), &aside).unwrap();
     let gone = retaken(state.path(), &run.guard).is_none();
     std::fs::rename(&aside, state.path()).unwrap();
     assert!(gone, "a lock of a directory that its name does not lead to");
+    drop((run.guard, run.cycle));
+    let free = once_free(|| lifecycle(state.path()).ok());
+    assert!(free.is_some(), "the lifecycle lock behind the run");
+}
+
+/// A run reaches its bind behind the sweep of an earlier run's three outputs, and a run that is refused ahead of it never
+/// does. The case's bind records what the state directory holds at its call: none of the three, and each file of another
+/// name. The refusals are a name of the fill span's samples that holds a directory, which no sweep removes, a limit that
+/// has passed, tools that did not seal and a manifest that did not read.
+#[test]
+fn a_run_binds_behind_the_sweep_of_an_earlier_run_s_outputs_or_not_at_all() {
+    let unread = |what: &str| what.to_owned();
+    let others = ["cell-samples-capture.1", "another-file"];
+    for (blocked, limit_us, tools, manifest, why) in [
+        (false, LATE_US, true, true, None),
+        (
+            true,
+            LATE_US,
+            true,
+            true,
+            Some("cell-samples-capture: IsADirectory"),
+        ),
+        (
+            false,
+            0,
+            true,
+            true,
+            Some("the limit passed ahead of the bind"),
+        ),
+        (false, LATE_US, false, true, Some("the tools")),
+        (
+            false,
+            LATE_US,
+            true,
+            false,
+            Some("wc-manifest: the manifest"),
+        ),
+    ] {
+        let state = Dir::new();
+        for name in [RECORD, SAMPLES].iter().chain(&others) {
+            std::fs::write(state.path().join(name), "an earlier run's").unwrap();
+        }
+        let fills = state.path().join(FILL_SAMPLES);
+        match blocked {
+            true => std::fs::create_dir(fills).unwrap(),
+            false => std::fs::write(fills, "an earlier run's").unwrap(),
+        }
+        let Entered { admitted, .. } = entering(state.path()).unwrap();
+        let tools = match tools {
+            true => {
+                let path = state.path().join("sh");
+                shell(&path);
+                Tools::pinned(&path).map_err(|refused| format!("{refused:?}"))
+            }
+            false => Err(unread("the tools")),
+        };
+        let manifest = match manifest {
+            true => read_manifest(state.path()),
+            false => Err(unread("the manifest")),
+        };
+        let mut bound = None;
+        let end = to_the_bind(
+            (&admitted.device, admitted.left, admitted.lock),
+            (&tools, &manifest),
+            (&mut || Some(1), limit_us),
+            |_, lock, _| {
+                bound = Some(names(&held_state(&lock)));
+                Ok(())
+            },
+        );
+        let refused = end.map(drop).map_err(|(refused, _)| refused).err();
+        assert_eq!(refused.as_deref(), why);
+        assert_eq!(bound.is_some(), why.is_none(), "{why:?}: {bound:?}");
+        let Some(bound) = bound else { continue };
+        let holds = |name: &str| bound.iter().any(|held| held == name);
+        assert!(others.iter().all(|name| holds(name)), "{bound:?}");
+        let swept = [RECORD, SAMPLES, FILL_SAMPLES];
+        assert!(!swept.iter().any(|name| holds(name)), "{bound:?}");
+    }
+}
+
+/// A manifest that reads, under `dir`.
+fn read_manifest(dir: &Path) -> Result<Manifest, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("wc-manifest");
+    let text = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    Manifest::read(&path, user())
+}
+
+/// The entry holds a candidate's own targets file to both rows of the measure, behind the cell's check of the variables and
+/// ahead of everything that the run does next. A file that lacks the fill row ends it there by that row's id.
+#[test]
+fn the_entry_of_a_candidate_s_run_is_refused_where_its_targets_file_lacks_the_fill_row() {
+    use super::super::cell::measure_tests::{cell_checked, on_low_cpus};
+    let (files, state) = (Dir::new(), Dir::new());
+    let mut variables = variables(files.path(), "candidate");
+    for (name, value) in [
+        ("KESTRIKE_CELL_STATE", state.path().to_str().unwrap()),
+        ("KESTRIKE_CELL_BYTES", "68719476736"),
+    ] {
+        variables.insert(name, value.to_owned());
+    }
+    shell(Path::new(&variables["KESTRIKE_CELL_TOOLS"]));
+    let var = |name: &str| variables.get(name).map(OsString::from);
+    let workload = small_text().into_bytes();
+    std::fs::write(&variables["KESTRIKE_CELL_WORKLOAD"], &workload).unwrap();
+    let ids = ["hit", "fill"].map(|row| format!("io2.{row}-latency-p99-duties-capture"));
+    for (held, lacks) in [(2, None), (1, Some(&ids[1]))] {
+        let rows: Vec<Value> = ids[..held].iter().map(|id| json!({"id": id})).collect();
+        let file = json!({"kind": "io2", "targets": rows}).to_string();
+        std::fs::write(&variables["KESTRIKE_CELL_TARGETS"], file).unwrap();
+        let checked = on_low_cpus(|| cell_checked(&var)).unwrap();
+        let entry = Entry::over((OWN.into(), Some(workload.clone())), checked);
+        let refused = entry.map(drop).err();
+        let why = lacks.map(|id| {
+            format!("KESTRIKE_CELL_TARGETS: no row {id}: a candidate's run prints no id ahead of its append")
+        });
+        assert_eq!(refused, why);
+    }
 }
 
 /// The release runs behind each end of a tenure whose driver's stop is proven, a refused one and one whose teardown left
