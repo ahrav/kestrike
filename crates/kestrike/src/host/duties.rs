@@ -34,7 +34,9 @@
 //! [`PossiblyNamed`]. If the record names a checkpoint and the log stays closed, the
 //! tenure retries Open with the returned read; the wait ahead of that retry is judged on the turn's sample
 //! (TURN-SAMPLE).
-//! [`Open::Stopped`] ends job submission for the open. A completion that shows the lane's client
+//! [`Open::Stopped`] ends job submission for the open. The owner's FILL admission and publication read nothing of
+//! the open, so a log that stands open behind such a stop still takes FILLs, up to its reserved end and its
+//! uncertified allowance. A completion that shows the lane's client
 //! withdrawn ends the tenure with [`Rerun::Withdrawn`]: the client issues no further request, so the next
 //! incarnation opens one from the durable watermark.
 //!
