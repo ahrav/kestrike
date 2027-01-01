@@ -4995,6 +4995,28 @@ fn a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_bui
     assert_eq!(placed, 1, "the statement stands directly ahead of the call");
 }
 
+/// The two statements by which a start builds the inputs of its sequences and of its wait: the plan's
+/// inputs, asked that a waiting role end its wait with its store cycle.
+const ASKED: &str = "let inputs = plan.inputs(shard, holder, (storage, Some(mapped))); \
+                     let Some(inputs) = inputs.map(Inputs::ending_with_cycle) else {";
+
+/// CYCLE-ENDS-THE-RUN for a waiting role: a lab owner's store ties a value to no cycle, so its start
+/// asks, where it builds its inputs, that a waiting role end its wait with its store cycle
+/// (`Inputs::ending_with_cycle`; CYCLE-ENDS-THE-WAIT of the kernel crate's `stand_by`, whose own case
+/// holds what the wait then does). The case holds the two statements as the code of the start's file,
+/// read as tokens, and that the start asks the plan for its inputs at no other place: no case starts an
+/// owner that waits over a store whose request ends unknown. A start that builds its inputs with no such
+/// word fails it: its waiting role would send a write-back of unknown outcome again and wait on behind
+/// the end of its cycle.
+#[test]
+fn a_start_asks_that_a_waiting_role_end_its_wait_with_its_store_cycle() {
+    let start = tokens(include_str!("start.rs"));
+    let asked = stands(&start, ASKED);
+    assert_eq!(asked, 1, "the statements of the start's inputs: {ASKED}");
+    let built = stands(&start, "plan.inputs(");
+    assert_eq!(built, 1, "the start asks the plan for its inputs once");
+}
+
 /// The two places of an incarnation that read a physical clock, the judgment of a planned restart's next
 /// start and the volume's attachment, take theirs from the one function that builds both by the
 /// configuration's word. The case holds each link as code, read as tokens, so a name in a comment or in a

@@ -63,9 +63,14 @@
 //!   cycle. The library answers a refused step of a renewal by enrolling the pair's limits as not
 //!   admitted, so the persist step, which every enrollment calls ahead of its first write, refuses once
 //!   an end is kept ([`persisted`]): that renewal asks its reads and writes nothing. A wait that neither
-//!   enrolls nor takes over calls no vetting step, so it waits on behind such
-//!   an end, and the shard's write-back behind an enrollment stands behind no step: the run reads those
-//!   ends when its incarnation returns.
+//!   enrolls nor takes over calls no vetting step, and the shard's write-back behind an enrollment stands
+//!   behind no step. The wait ends with the cycle all the same: the start asks for it where it builds the
+//!   incarnation's inputs (`Inputs::ending_with_cycle`, in `start`), and the library's wait then reads its
+//!   client's tally by the one reading, `CycleEnd::of`, behind each role read, ahead of the shard's
+//!   write-back and behind each period's acts (CYCLE-ENDS-THE-WAIT of the kernel crate's `stand_by`). An
+//!   end that the tally names ends the wait as a fault with the end's words, in the period whose request
+//!   made it: no write follows it, and the run reads the end from the client that its incarnation
+//!   returns.
 //! - TABLE-STAYS: a serving owner's session, its watermark log and its volume's records are one table's, the
 //!   shard's record names the owner by its host's number, and the owner's mappings, its assignment and its
 //!   watermark log stand in one state directory. Where the shard's record names no standby, the duties have

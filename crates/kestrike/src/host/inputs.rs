@@ -25,6 +25,7 @@ pub struct Inputs {
     intervals: usize,
     head: Option<Head>,
     stated: Option<crate::failover::records::StatedLimits>,
+    ends_with_cycle: bool,
 }
 
 impl Inputs {
@@ -44,6 +45,7 @@ impl Inputs {
             intervals,
             head: None,
             stated: None,
+            ends_with_cycle: false,
         })
     }
 
@@ -56,6 +58,25 @@ impl Inputs {
 
     pub fn stated(&self) -> Option<crate::failover::records::StatedLimits> {
         self.stated
+    }
+
+    /// These inputs for a caller whose store cycle ends with a store request of unknown outcome or a read
+    /// that failed as unavailable (`CycleEnd::of` of `host::cycle`), as the cycle of an owner whose store ties
+    /// a value to no cycle does: a waiting role of such a caller ends its wait with that cycle
+    /// (CYCLE-ENDS-THE-WAIT of `host::recover::stand_by`). [`Inputs::new`] leaves the word unset, and a caller
+    /// that does not ask waits as it did: its wait goes on behind such a request, and its next role read
+    /// settles a reply that was lost.
+    pub fn ending_with_cycle(self) -> Self {
+        Self {
+            ends_with_cycle: true,
+            ..self
+        }
+    }
+
+    /// Whether the caller asked that a waiting role end its wait with its store cycle
+    /// ([`Inputs::ending_with_cycle`]).
+    pub fn ends_with_cycle(&self) -> bool {
+        self.ends_with_cycle
     }
 
     pub fn shard(&self) -> Shard {

@@ -196,6 +196,9 @@ struct Standby<'t> {
     listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
     vet: &'t dyn Fn(&VolumeRecord, &ShardRecord) -> Result<(), String>,
     stated: Option<StatedLimits>,
+    /// Whether the caller asks that its wait end with its store cycle (`Inputs::ending_with_cycle`); unset
+    /// unless a case sets it.
+    ends_with_cycle: bool,
 }
 
 struct Asked<'t> {
@@ -283,6 +286,7 @@ fn standby<'t>(
         listed: None,
         vet: &|_, _| Ok(()),
         stated: None,
+        ends_with_cycle: false,
     }
 }
 
@@ -379,6 +383,10 @@ fn stood(
     };
     let inputs = Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap();
     let inputs = run.stated.map_or(inputs, |limits| inputs.stating(limits));
+    let inputs = match run.ends_with_cycle {
+        true => inputs.ending_with_cycle(),
+        false => inputs,
+    };
     let mut settling = run
         .settling
         .map_or(super::Settling::new(run.unsettled), Cell::get);
@@ -2049,6 +2057,98 @@ fn a_write_back_owed_behind_a_lost_reply_is_settled_by_the_next_read_of_the_shar
         assert_eq!(stood.status.barrier(pair), settled, "{commit}");
         assert!(stood.device == "unconnected" && commands(&registry).is_empty());
     }
+}
+
+/// CYCLE-ENDS-THE-WAIT: a caller whose inputs ask ends its wait with its store cycle, and a caller whose
+/// inputs do not ask waits on. D's enrollment write commits and its shard write-back comes back unknown and
+/// uncommitted, and the store answers every request behind it. Under inputs that ask, the wait ends in that
+/// view period as the fault of the cycle's end, and the store's requests hold the one write of the shard
+/// record that timed out and no second one. Under inputs that do not ask, the wait goes on and sends that
+/// write again in its second period, as the standing row above holds it. A role read that fails as
+/// unavailable ends the asking caller's wait in its period with no request behind it, where the other
+/// caller reads its role again. Wrong forms: a wait that reads no tally sends the second write under both
+/// callers, and a wait that reads the tally for every caller ends the wait of each caller that does not ask,
+/// the row of the lost enrollment reply and the row of the write-back owed behind a lost reply among them.
+#[test]
+fn a_caller_that_asks_ends_its_wait_with_its_store_cycle_and_sends_no_second_write() {
+    let lost = |ends_with_cycle: bool| {
+        let store = store(shard_record(), with_c());
+        fence_page_zero(&store);
+        record_d(&store);
+        let registry = own_holds();
+        let armed = store.clone();
+        let now = Cell::new(0);
+        let stood = stood(
+            &store,
+            &Standby {
+                ends_with_cycle,
+                ..standby(d_host(), d_record(), &registry, &now)
+            },
+            &mut |period, stop| {
+                if period == 1 {
+                    // The role read, the three precondition reads and the enrollment write pass; the shard
+                    // write-back times out uncommitted. The store answers each later request.
+                    for arm in [Arm::Pass; 6] {
+                        armed.schedule(arm);
+                    }
+                    armed.schedule(Arm::Timeout { commit: false });
+                }
+                stop.store(period == 4, Ordering::Release);
+                None
+            },
+            &persist_d,
+        );
+        assert!(stood.device == "unconnected" && commands(&registry).is_empty());
+        (stood.exit, stood.periods, writes(&stood.calls))
+    };
+    let (enrollment, back) = (Key::Volume(volume_id()), Key::Shard(shard()));
+    let unknown = Exit::Fault("cycle: a store request ended unknown".to_owned());
+    assert_eq!(
+        lost(true),
+        (Some(unknown), 1, vec![enrollment, back]),
+        "a caller that asks: the wait ends with the cycle, behind the one write"
+    );
+    assert_eq!(
+        lost(false),
+        (Some(Exit::Stopped), 4, vec![enrollment, back, back]),
+        "a caller that does not ask: the wait goes on and sends the write again"
+    );
+    // The named standby, enrolled, with no witness: its second role read fails as unavailable.
+    let dark = |ends_with_cycle: bool| {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let armed = store.clone();
+        let now = Cell::new(0);
+        let stood = stood(
+            &store,
+            &Standby {
+                ends_with_cycle,
+                ..standby(c_host(), c_record(), &registry, &now)
+            },
+            &mut |period, stop| {
+                if period == 2 {
+                    armed.schedule(Arm::Unavailable);
+                }
+                stop.store(period == 4, Ordering::Release);
+                None
+            },
+            &no_persist,
+        );
+        assert!(writes(&stood.calls).is_empty(), "{:?}", stood.calls);
+        let third = (stood.periods >= 3).then(|| stood.period(3).to_vec());
+        (stood.exit, stood.periods, third)
+    };
+    let unavailable = Exit::Fault("cycle: a store request failed as unavailable".to_owned());
+    assert_eq!(
+        dark(true),
+        (Some(unavailable), 2, None),
+        "a caller that asks: the wait ends in the period of the role read that failed"
+    );
+    assert_eq!(
+        dark(false),
+        (Some(Exit::Stopped), 4, Some(two_reads())),
+        "a caller that does not ask reads its role again"
+    );
 }
 
 #[test]

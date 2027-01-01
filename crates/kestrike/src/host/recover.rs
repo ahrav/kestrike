@@ -88,6 +88,7 @@
 
 use super::agent::STALE_US;
 use super::cause::Cause;
+use super::cycle::CycleEnd;
 use super::duties::STATUS_US;
 use super::exit::{Exit, Refusal, Rerun};
 use super::fencer::{Connect, Fencer, Release};
@@ -972,6 +973,15 @@ pub type Selected<'s, S, L> = (
     Vet<'s, S, L>,
 );
 
+/// The exit that ends a wait with its caller's store cycle (CYCLE-ENDS-THE-WAIT of [`stand_by`]): for
+/// inputs whose caller asked ([`Inputs::ending_with_cycle`]), the exit of the end that the tally of
+/// `client` names ([`CycleEnd::of`], [`CycleEnd::exit`]), and `None` for a tally that names no end. For
+/// every other caller it is `None`, whatever the tally holds.
+fn cycle_ended<S: Store, L: WatermarkLog>(inputs: &Inputs, client: &Client<S, L>) -> Option<Exit> {
+    let tallied = inputs.ends_with_cycle().then(|| client.outcomes())?;
+    CycleEnd::of(&tallied).map(CycleEnd::exit)
+}
+
 fn vetted<S: Store, L: WatermarkLog>(
     vet: Vet<'_, S, L>,
     client: &mut Client<S, L>,
@@ -1097,6 +1107,18 @@ pub struct Signals<'w, W, N, T> {
 /// agent sends. A set stop flag ends the period at the next call. Publishing adds no store request, no store write and
 /// no device command.
 ///
+/// CYCLE-ENDS-THE-WAIT: for a caller whose inputs ask ([`Inputs::ending_with_cycle`]), a waiting role ends its wait
+/// with its store cycle. The arm reads the client's own tally by [`CycleEnd::of`] behind each role read, ahead of the
+/// period's acts; ahead of the one call of the shard write-back; and behind the period's acts where the wait would go
+/// on. An end that the tally names ends the wait [`Exit::Fault`] with the end's words ([`CycleEnd::exit`]), in the
+/// period whose request made it: behind a write of unknown outcome no second write of it follows, and behind a role
+/// read that failed as unavailable no further request follows. The end reaches the caller's stop as every exit of the
+/// wait does, and the caller reads the end again from the client that its incarnation returns. A caller whose inputs
+/// do not ask waits on behind such a request, as the rest of this text states: the next role read settles a reply
+/// that was lost, by the enrollment once more or by the shard write-back. The reading judges no record and calls no
+/// step of the caller's: the vetting step stands where it stood, in the period that enrolls and in the period that
+/// starts a takeover.
+///
 /// LOCAL-CHECK: each view period whose role read passes [`recorded`] calls `restart::bound` once, with `local` and
 /// that read's volume record, which is the call [`Takeover::run`] makes as its step 2.
 /// The wait counts consecutive view periods in which the local check refuses, even across separate calls.
@@ -1219,7 +1241,7 @@ where
         }
     };
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
-    let act = |read: Surveyed, client: &mut Client<S, L>| {
+    let mut acts = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((_, _, shard)) = &read {
             settling.read(shard);
         }
@@ -1453,6 +1475,10 @@ where
         if let (None, Some(pair)) = (&ended, owed) {
             let stage = recovery.barrier(pair);
             if matches!(stage, Barrier::Unread | Barrier::Owed(_)) {
+                // CYCLE-ENDS-THE-WAIT: no write-back follows an end that an act of this period made.
+                if let Some(exit) = cycle_ended(inputs, client) {
+                    return Some(Err(exit));
+                }
                 let stage = write_back(client, inputs.shard(), stage);
                 recovery.settle(pair, stage);
                 if let (Barrier::Refused, Some((standing, read_us))) = (stage, stood) {
@@ -1461,6 +1487,15 @@ where
             }
         }
         ended
+    };
+    // CYCLE-ENDS-THE-WAIT: the tally is read behind the role read, ahead of the period's acts, and behind
+    // those acts where the wait would go on.
+    let act = |read: Surveyed, client: &mut Client<S, L>| {
+        if let Some(exit) = cycle_ended(inputs, client) {
+            return Some(Err(exit));
+        }
+        let acted = acts(read, client);
+        acted.or_else(|| cycle_ended(inputs, client).map(Err))
     };
     // The caller's code that the wait calls outside its boundary may unwind through this call: the view period,
     // the witness clock, the persist step, a store request of the enrollment, the lookup a takeover asks. The
