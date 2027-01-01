@@ -27,6 +27,9 @@ use std::{format, fs, io, vec};
 use crate::macro_closure::{LIMIT, Pattern, decoded, is_space, read_text, shown};
 use crate::{layout_generator, macro_closure};
 
+/// The system's number for a missing entry.
+const ENOENT: i32 = 2;
+
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
@@ -336,9 +339,9 @@ fn an_overflow_id_is_one_plain_decimal_number_and_one_line_feed() {
 }
 
 /// A private lineage passes the judgment under the host's overflow id. It is refused by the
-/// file's path and the cause where that file gives no id: one that is absent, a directory, a
-/// regular file off procfs whose text states an id, a file of procfs with another text, and a FIFO
-/// with no writer, at which an open that waits would not return.
+/// file's path and the cause where that file gives no id, ahead of the first directory: one that
+/// is absent, a directory, a regular file off procfs whose text states an id, a file of procfs
+/// with another text, and a FIFO with no writer, at which an open that waits would not return.
 #[test]
 fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
     let dir = scratch("overflow");
@@ -355,17 +358,25 @@ fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
         (other, r#"it opens with "Linux\n", which states no id"#),
         (fifo, "it is no regular file"),
     ] {
-        let refusal = format!(
-            "the kernel's overflow id is not read at {}: {cause}; an owner that the user \
-             namespace maps to no id could pass as this user or root, so run where /proc shows \
-             that file",
-            file.display()
-        );
+        let refusal = unread_refusal(&file, cause);
         let read = crate::select_tests::within(move || overflow_id_at(&file));
-        let walked = judgment_between(&dir, real_user(), read, &mut |_| {});
+        let mut judged = Vec::new();
+        let walked = judgment_between(&dir, real_user(), read, &mut |member| {
+            judged.push(member.to_path_buf());
+        });
         assert_eq!(walked, Err(refusal));
+        assert_eq!(judged, Vec::<PathBuf>::new(), "the directories judged");
     }
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The text with which [`judgment`] refuses where the file `file` gives no overflow id.
+fn unread_refusal(file: &Path, cause: &str) -> String {
+    format!(
+        "the kernel's overflow id is not read at {}: {cause}; an owner that the user namespace \
+         maps to no id could pass as this user or root, so run where /proc shows that file",
+        file.display()
+    )
 }
 
 /// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id,
@@ -630,7 +641,6 @@ fn a_root_that_is_gone_behind_its_judgment_is_named_by_its_resolved_path() {
             fs::rename(&leaf, tree.join("kept")).unwrap();
         }
     });
-    const ENOENT: i32 = 2;
     let missing = io::Error::from_raw_os_error(ENOENT);
     let gone = format!("the scratch root {}: {missing}", leaf.display());
     assert_eq!(walked, Err(gone));
@@ -740,10 +750,11 @@ const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 /// `statx` calls the C library's and, behind a read of `/`, changes the status as
 /// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
 /// plus one, under `user` its owner is the answered user id, and under `root` its owner is 0 and
-/// it has the sticky bit and a write bit for
-/// others, as a shared temporary directory has. `fs::metadata` reads a status through the C
-/// library's `statx`, so a walk in a process under this library reads `/` as changed. The
-/// process needs a loader that takes `LD_PRELOAD` and a C library with a `statx` of its own, as
+/// it has the sticky bit and a write bit for others, as a shared temporary directory has. Under
+/// `unread` it changes `/` as under `root` and finds no entry at the kernel's file of the overflow
+/// id. `fs::metadata` reads a status through the C library's `statx`, so a walk in a process under
+/// this library reads `/` as changed. The process needs a loader that takes `LD_PRELOAD` and a C
+/// library with a `statx` of its own, as
 /// glibc has from 2.28: the library calls the next `statx` and has no other read. `stx_uid` and
 /// `stx_gid` are the sixth and seventh `u32` of the kernel's `struct statx`, and `stx_mode` is
 /// its fifteenth `u16`.
@@ -768,12 +779,17 @@ pub unsafe extern "C" fn statx(
     assert!(!next.is_null(), "the C library has no statx for the child to read a status by");
     let next: unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut u32) -> c_int =
         unsafe { std::mem::transmute(next) };
+    let slash = std::env::var("SPDK_SYS_SCRATCH_SLASH");
+    let slash = slash.as_deref().unwrap_or_default();
+    let named = if path.is_null() { c"" } else { unsafe { CStr::from_ptr(path) } };
+    let hidden = slash == "unread" && named == c"/proc/sys/kernel/overflowuid";
+    let path = if hidden { c"/proc/sys/kernel/no-overflowuid".as_ptr() } else { path };
     let read = unsafe { next(dir, path, flags, mask, status) };
-    if read == 0 && !path.is_null() && unsafe { CStr::from_ptr(path) }.to_bytes() == b"/" {
-        match std::env::var("SPDK_SYS_SCRATCH_SLASH").as_deref() {
-            Ok("group") => unsafe { *status.add(6) = getuid() + 1 },
-            Ok("user") => unsafe { *status.add(5) = getuid() },
-            Ok("root") => unsafe {
+    if read == 0 && named == c"/" {
+        match slash {
+            "group" => unsafe { *status.add(6) = getuid() + 1 },
+            "user" => unsafe { *status.add(5) = getuid() },
+            "root" | "unread" => unsafe {
                 *status.add(5) = 0;
                 *status.cast::<u16>().add(14) |= 0o1002;
             },
@@ -858,6 +874,9 @@ fn a_scratch_child_does_what_its_kind_names() {
 /// - As the host's overflow id, with `/` read as owned by that id too, the child is refused by
 ///   `/`: the walk reads the id from the kernel. A walk that never read it would pass `/` as the
 ///   user's own.
+/// - As `user`, with the kernel's file of the overflow id absent and `/` read as in the third row,
+///   the child is refused by that file and not by `/`: [`judgment`] itself passes over no error of
+///   the read, and the error comes ahead of the walk.
 ///
 /// A refused child fails with the refusal's text on a line of its own, and the output directory
 /// then holds no directory of the child's label and process id that did not stand ahead of the
@@ -875,25 +894,36 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         let its = fs::metadata(directory).unwrap().uid();
         ![other, 0].contains(&its)
     });
-    let slash_refused = Some(Path::new("/"));
+    let refused = |directory: &Path| {
+        format!(
+            "another user owns or can write {:?}; build under a target directory of your own and \
+             a umask that clears 022",
+            [directory]
+        )
+    };
+    let by_slash = || Some(refused(Path::new("/")));
+    let file = Path::new("/proc/sys/kernel/overflowuid");
+    let missing = io::Error::from_raw_os_error(ENOENT);
+    let by_file = Some(unread_refusal(file, &missing.to_string()));
     // `scratch` above took this file's text for the id, so a plain read waits at nothing here. The
     // row parses the text by itself and rests on no answer of the reader that it holds.
-    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap();
+    let overflow = fs::read_to_string(file).unwrap();
     let overflow = overflow.trim_end().parse().unwrap();
     let rows = [
         ("scratch", user, "", None),
         ("standing", user, "", None),
         ("scratch", user, "group", None),
-        ("scratch", user, "root", slash_refused),
-        ("build-script", user, "root", slash_refused),
-        ("probe", user, "root", slash_refused),
-        ("tree", user, "root", slash_refused),
+        ("scratch", user, "root", by_slash()),
+        ("build-script", user, "root", by_slash()),
+        ("probe", user, "root", by_slash()),
+        ("tree", user, "root", by_slash()),
         #[cfg(not(spdk_sys_asan))]
-        ("warm", user, "root", slash_refused),
-        ("scratch", other, "", first),
-        ("scratch", overflow, "user", slash_refused),
+        ("warm", user, "root", by_slash()),
+        ("scratch", other, "", first.map(refused)),
+        ("scratch", overflow, "user", by_slash()),
+        ("scratch", user, "unread", by_file),
     ];
-    for (kind, id, slash, refused) in rows {
+    for (kind, id, slash, refusal) in rows {
         let entries = || {
             let entries = fs::read_dir(out).unwrap();
             entries.map(|entry| entry.unwrap().file_name().into_encoded_bytes())
@@ -918,7 +948,7 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
         let said = said.join("\n");
         let row = format!("{kind} as the user id {id}, `/` read as {slash:?}:\n{said}");
-        let Some(refused) = refused else {
+        let Some(refusal) = refusal else {
             let taken = out.join(&name).display().to_string();
             assert!(
                 output.status.success() && said.lines().any(|line| line.starts_with(&taken)),
@@ -926,11 +956,6 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
             );
             continue;
         };
-        let refusal = format!(
-            "another user owns or can write {:?}; build under a target directory of your own and \
-             a umask that clears 022",
-            [refused]
-        );
         assert!(
             !output.status.success() && said.lines().any(|line| line == refusal),
             "the child was not refused {row}"

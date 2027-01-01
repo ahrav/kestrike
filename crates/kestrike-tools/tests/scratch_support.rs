@@ -21,6 +21,8 @@
 //! calls [`Held::removed`], which removes the tree only where the named entry is the held
 //! directory.
 
+#[cfg(target_os = "linux")]
+use std::cell::RefCell;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -153,15 +155,24 @@ fn unmapped(owner: u32, overflow: Option<u32>) -> bool {
     overflow == Some(owner)
 }
 
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// The file at which [`overflow_id`] reads in this thread. The one case that sets another does
+    /// so in threads of its own, where [`private`] and [`judgment`] then meet a file with no id.
+    static OVERFLOW_FILE: RefCell<PathBuf> =
+        RefCell::new(PathBuf::from("/proc/sys/kernel/overflowuid"));
+}
+
 /// `overflow_id` is the id as which the kernel shows an owner that this process's user namespace
-/// maps to none, as [`overflow_id_at`] reads it at `/proc/sys/kernel/overflowuid`.
+/// maps to none, as [`overflow_id_at`] reads it at `/proc/sys/kernel/overflowuid`, the file that
+/// [`OVERFLOW_FILE`] names.
 ///
 /// # Errors
 ///
 /// The error of [`overflow_id_at`].
 #[cfg(target_os = "linux")]
 fn overflow_id() -> Result<Option<u32>, String> {
-    overflow_id_at(Path::new("/proc/sys/kernel/overflowuid")).map(Some)
+    OVERFLOW_FILE.with_borrow(|file| overflow_id_at(file).map(Some))
 }
 
 /// `overflow_id_at` is the id that [`push::overflow_id`] reads of the file at `path`. The open
@@ -864,10 +875,13 @@ fn an_owner_that_reads_as_the_overflow_id_is_unmapped_and_no_other_owner_is() {
 
 /// The read gives the id that the host's file states. [`private_under`] passes a private directory
 /// beside another id and on a host that has none, and refuses it by itself where its owner reads
-/// as the id. It refuses the same directory by the file's path and the cause where that file gives
-/// no id: one that is absent, a directory, a regular file off procfs whose text states an id, a
-/// file of procfs with another text, and a FIFO with no writer. An open that waits at the FIFO
-/// would not return, so each read has a thread of its own and a limit.
+/// as the id.
+///
+/// [`private`] and [`judgment`] then run where [`OVERFLOW_FILE`] names a file that gives no id:
+/// each refuses the same directory by that file's path and the cause, and the walk judges no
+/// member. The file is one that is absent, a directory, a regular file off procfs whose text
+/// states an id, a file of procfs with another text, and a FIFO with no writer. An open that waits
+/// at the FIFO would not return, so each row has a limit.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
@@ -905,10 +919,19 @@ fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
             file.display()
         );
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || sender.send(overflow_id_at(&file)));
-        let read = receiver.recv_timeout(std::time::Duration::from_secs(20));
-        let read = read.expect("the read returns inside its limit").map(Some);
-        assert_eq!(private_under(&own.0, read), Err(unread));
+        let root = own.0.clone();
+        std::thread::spawn(move || {
+            OVERFLOW_FILE.set(file);
+            let mut judged = Vec::new();
+            let walked = judgment_between(&root, &mut |member| judged.push(member.to_path_buf()));
+            let roots = [walked, judgment(&root)];
+            drop(sender.send((private(&root), roots, judged)));
+        });
+        let answers = receiver.recv_timeout(std::time::Duration::from_secs(20));
+        let (directory, roots, judged) = answers.expect("the calls return inside their limit");
+        assert_eq!(directory, Err(unread.clone()), "the directory");
+        assert_eq!(roots, [(); 2].map(|()| Err(unread.clone())), "the roots");
+        assert_eq!(judged, Vec::<PathBuf>::new(), "the members judged");
     }
 }
 
