@@ -238,12 +238,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_821,
+        histories: 5_909,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 172,
+        other_key_rule: 182,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -330,6 +330,13 @@ const NAMED: &[Named] = &[
     ("A1w? 0<A T<0 (1hA@1 A2?@5 )1", LIVE_ONLY, 4),
     ("A1w? 0<A T<0 A2? x2 hA", LIVE_ONLY, 6),
     ("A1w? 0<A T<0 A2? hA", LIVE_ONLY, 5),
+    // The same with an entry of the other key in the cut, so that no capture refuses the
+    // attempt. Its deadline, its sample and its cover bar it from the hit, one in each, and
+    // in the control nothing does.
+    ("A1w? C3 0<C T<0 rC A2?<5 hA@7", LIVE_ONLY, 7),
+    ("A1w? C3 0<C T<0 rC (1hA@1 A2?@5 )1", LIVE_ONLY, 6),
+    ("A1w? C3 0<C T<0 rC A2? x2 hA", LIVE_ONLY, 8),
+    ("A1w? C3 0<C T<0 rC A2? hA", PASS, 0),
     ("A1w? 0<A hA T<0 A2? hA", LIVE_ONLY, 6),
     ("A1w? 0<A eA T<0 A2? hA", LIVE_ONLY, 6),
     ("A1w?<5 0<A dA@9 T<0 A2? hA", LIVE_ONLY, 6),
