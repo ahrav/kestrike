@@ -44,7 +44,8 @@ impl Kind {
         format!("<!-- figures: {}{case} -->", self.word())
     }
 
-    fn read(line: &str) -> Option<Self> {
+    /// `read` returns the kind of the mark `line` and the case that a mark of a simulated figure names.
+    fn read(line: &str) -> Option<Mark> {
         let mark = line.strip_prefix("<!-- figures: ")?.strip_suffix(" -->")?;
         let (word, case) = mark
             .split_once(' ')
@@ -55,9 +56,11 @@ impl Kind {
             (Self::Simulated, None) => false,
             (_, case) => case.is_none(),
         };
-        held.then_some(kind)
+        held.then(|| (kind, case.unwrap_or_default().into()))
     }
 }
+
+pub type Mark = (Kind, Rc<str>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
@@ -67,7 +70,7 @@ pub struct Part {
     pub under: Rc<str>,
     pub text: String,
     pub reading: bool,
-    pub mark: Option<Kind>,
+    pub mark: Option<Mark>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -110,7 +113,7 @@ static ENDED: LazyLock<Regex> =
 #[derive(Default)]
 struct Reader {
     page: Page,
-    mark: Option<Kind>,
+    mark: Option<Mark>,
     prose: Vec<(usize, String)>,
     lead: String,
     under: Rc<str>,
@@ -123,7 +126,7 @@ impl Reader {
             under: Rc::clone(&self.under),
             text,
             reading,
-            mark: self.mark,
+            mark: self.mark.clone(),
         });
     }
 
@@ -274,7 +277,7 @@ fn closes(opener: &str, line: &str) -> bool {
 /// The block directly below it stands at its column: the lines up to the next blank line, or a fenced block up to
 /// its closing line. For a mark that stands otherwise, and for a block in which another one begins, `covers`
 /// returns none.
-fn covers(lines: &[&str], at: usize) -> Option<(Kind, usize)> {
+fn covers(lines: &[&str], at: usize) -> Option<(Mark, usize)> {
     let stands = |at: usize| placed(lines[at], 0);
     let ((_, column, line), first) = (stands(at), at + 1);
     let mark = Kind::read(line)?;

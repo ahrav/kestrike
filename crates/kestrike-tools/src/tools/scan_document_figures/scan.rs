@@ -7,16 +7,16 @@ use std::rc::Rc;
 use crate::tools::no_python::Start;
 use crate::tools::tracker_references::{Entry, Mode, entries, texts};
 
-use super::pages::{Kind, Page, Part, page};
+use super::pages::{Mark, Page, Part, page};
 use super::wording::bare;
 
 const PAGES: &[u8] = b"docs/";
 
 pub const PLACEHOLDERS: [&str; 2] = ["[held]", "[measured, record held by the campaign]"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    Marked(Kind),
+    Marked(Mark),
     Reading,
     Placeholder,
     Untaken,
@@ -68,10 +68,10 @@ fn faults(page: &mut Page) -> Vec<(usize, Verdict, String)> {
 
 /// The verdict of `part`, where it has one.
 fn verdict(part: &Part) -> Option<Verdict> {
-    match part.mark {
+    match &part.mark {
         _ if placeholder(&part.text) => Some(Verdict::Placeholder),
         _ if !part.reading => None,
-        Some(kind) => Some(Verdict::Marked(kind)),
+        Some(mark) => Some(Verdict::Marked(mark.clone())),
         None => Some(Verdict::Reading),
     }
 }
@@ -122,7 +122,8 @@ fn freed(
     }
     lines.retain(|line| {
         let stood = (held.get(&line.under)).and_then(|texts| texts.get(&line.text));
-        let free = |stood: &Option<Verdict>| stood.is_none_or(|verdict| verdict == line.verdict);
+        let free =
+            |stood: &Option<Verdict>| stood.as_ref().is_none_or(|stood| *stood == line.verdict);
         !words.contains(&line.text) && !stood.is_some_and(|stood| stood.iter().any(free))
     });
     Ok(())

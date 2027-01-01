@@ -224,8 +224,8 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
 fn report(read: &Compared, passing: bool, lines: BorrowedFd<'_>) -> u8 {
     let mut text = String::new();
     for line in &read.lines {
-        let said = match line.verdict {
-            Verdict::Marked(kind) => format!("marked {}", kind.word()),
+        let said = match &line.verdict {
+            Verdict::Marked((kind, _)) => format!("marked {}", kind.word()),
             Verdict::Reading => "refused figure".to_owned(),
             Verdict::Placeholder => "refused placeholder".to_owned(),
             Verdict::Untaken => "refused mark".to_owned(),

@@ -11,7 +11,7 @@ fn readings(text: &str) -> Vec<usize> {
 fn marks(read: &Page) -> Vec<(usize, Option<Kind>)> {
     read.parts
         .iter()
-        .map(|part| (part.line, part.mark))
+        .map(|part| (part.line, part.mark.as_ref().map(|(kind, _)| *kind)))
         .collect()
 }
 

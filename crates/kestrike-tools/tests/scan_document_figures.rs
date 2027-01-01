@@ -334,6 +334,30 @@ fn a_marked_figure_of_a_parent_frees_no_figure_that_has_lost_its_mark() {
 }
 
 #[test]
+fn a_simulated_figure_of_a_parent_frees_the_same_figure_under_the_same_named_case_alone() {
+    let text = |case: &str, head: &str| {
+        format!("# {head}\n\n<!-- figures: simulated host::{case} -->\nThe pass took 11 ms.\n")
+    };
+    for (case, lines) in [
+        ("first_case", ""),
+        (
+            "second_case",
+            "marked simulated docs/page.md:4: The pass took 11 ms.\n",
+        ),
+    ] {
+        let repo = Repo::new("figures-case");
+        repo.commit(&[(PAGE, text("first_case", "One"))]);
+        let at = repo.commit(&[(PAGE, text(case, "Two"))]);
+        repo.commit(&[(PAGE, "One.\n")]);
+        let args = ["--base", &repo.base, "--at", &at];
+        passed(
+            &finished(spawn_with_input(&mut tool(&repo, &args), "")),
+            lines,
+        );
+    }
+}
+
+#[test]
 fn a_mark_that_a_later_commit_adds_to_the_same_table_or_sentence_frees_the_figure() {
     let table =
         "The lookups took these times:\n\nMARK| Case | Time |\n| --- | --- |\n| GET | 11 ms |\n";
