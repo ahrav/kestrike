@@ -872,7 +872,8 @@ fn the_record_states_a_row_as_selected_and_claims_no_delivery() {
 
 /// `RECORD` states, each once and under its own name, what the command cannot establish by itself: the delivery of its
 /// lines, the source revision behind the commit that its caller stated, the sealed workload behind the file that its
-/// caller named, and the directory that a boot's mark reaches behind a marked refusal that handed no lock back.
+/// caller named, the directory that a boot's mark reaches behind a marked refusal that handed no lock back, and that
+/// any one hit of the row's span met a pass.
 #[test]
 fn the_record_states_what_the_command_cannot_establish() {
     let stand = Stand::new("baseline", &JUDGED, 0);
@@ -883,7 +884,7 @@ fn the_record_states_what_the_command_cannot_establish() {
         limit.split_once(": ").expect(limit).0
     });
     let names: Vec<&str> = names.collect();
-    assert_eq!(names, ["delivery", "commit", "workload", "mark"]);
+    assert_eq!(names, ["delivery", "commit", "workload", "mark", "row"]);
 }
 
 /// Reads the entry of a run whose variables are `vars`, on the CPUs that the cell's input check takes, and returns its

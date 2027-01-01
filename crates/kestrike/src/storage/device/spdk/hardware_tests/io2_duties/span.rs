@@ -6,7 +6,9 @@
 //!   it asks for no key that the load did not fill.
 //! - SHOWN-OR-NO-LINE: a span prints its row only where it ran to its end, each request that it counts succeeded, its reads
 //!   hold one line of named passes, and the storage showed a pass in flight for the share of it or more. Under any other
-//!   end it prints no line, and `RECORD` states the word of why with the span's counts.
+//!   end it prints no line, and `RECORD` states the word of why with the span's counts. The row is a percentile over
+//!   every hit of such a span. The share is the span's: a hit can start and end between two passes, and no hit is shown
+//!   by itself to have met one.
 //! - OWN-PATH: each of a span's times holds the owner's datagram path both ways. So its row is judged against its own
 //!   baseline and ceiling, and no line sets it beside a row of a direct call into the storage.
 

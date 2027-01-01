@@ -67,11 +67,12 @@ pub(super) const SERIAL: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
 
 /// What `RECORD` states of the limits of its own word, each under the name of what it limits: what the command cannot
 /// establish by itself, so that a reader takes it from elsewhere.
-const LIMITS: [&str; 4] = [
+const LIMITS: [&str; 5] = [
     "delivery: this record is written ahead of its seal and of the delivery of the run's lines, and states what the run selected: the command's exit status alone states that the lines were written",
     "commit: the id is the caller's word, and the command compares no source revision with it: executable_sha256 states the bytes that ran",
     "workload: the run is held to the file that its caller named, whose digest workload_sha256 states, and to no sealed workload of the kind",
     "mark: behind a tenure that was refused with its stop marked and that handed no lock back, the boot's mark is written through the state directory's name, which can lead to another directory than the admitted one by then",
+    "row: the row is a percentile over every hit of a span that qualified as a span, by the share of its time that the storage showed under a pass: no hit is shown by itself to have met a pass",
 ];
 
 /// The cell's variables that this entry takes a value of, each by its name behind `KESTRIKE_CELL_`.
@@ -133,7 +134,8 @@ line of a measure, io2.hit-latency-p99-duties-capture, with the lines LOAD and S
 behind it, or none of the four. LOAD states the time between the two marks of the load's phase in the samples file,
 and beside it the end of the load's last fill from the first of them. SHOWN states the longest time between the first
 and the last answer of the storage that showed one capture: a distance between two answers, and no pass's length. The
-rule file
+row is a percentile over every hit of a span that the storage showed under a pass for 95 percent of its time or more:
+no hit is shown by itself to have met a pass. The rule file
 value-rules-io2-duties.md states what the row holds. The samples file is cell-samples, with the span as its phase
 steady. An admitted run removes cell-record and cell-samples of an earlier run ahead of the bind.
 The volume stays reserved behind a run, to the pair that every run of the kind's cell issues as.";
