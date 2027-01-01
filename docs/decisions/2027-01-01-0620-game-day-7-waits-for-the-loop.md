@@ -10,17 +10,17 @@ control-plane calls are denied. They promise one behind that:
 - Once the calls are allowed again or the reconciler returns, the zone loop
   fences that host, and the named standby takes each of its shards over on the
   same volume and generation.
-- A takeover inside the window disproves the run, and so do a host that
-  activates one of those shards inside it, any owner's reply that decides a
-  request the run sends on one inside it, behind the report of the stop, and a
-  shard not taken over by the end of an observation that the filled package
-  fixes before the run while what its length assumes held. That observation is
-  no shorter than the fence and the takeover behind it need.
+- A takeover inside the window disproves the run, and so do an activation or a
+  served request on one of those shards behind its host's stop, as the package's
+  `oracle.expected` bounds both, and a shard not taken over by the end of an
+  observation that the filled package fixes before the run, where what its
+  length assumes was observed to hold. That observation is no shorter than the
+  fence and the takeover behind it need.
 - The marks have to show ahead of the takeover's ownership write. A write ahead
   of them disproves the run, and an order that is not shown leaves the clause
   unobserved. A read at the end cannot tell a late mark, and the store keeps the
   last version of a record alone, so the run reads the volume record and the
-  shard record again and again until the takeover.
+  shard record in the orders that `oracle.expected` names.
 - Each stopped host stays stopped until the observation of its phase and the
   standby repair behind it have ended. Where one of the two ends without what
   it waits for, the verdict stands, the host stays stopped, and the escalation
@@ -32,11 +32,11 @@ control-plane calls are denied. They promise one behind that:
   end or the reconciler's return to its takeover. The first is unobserved where
   the run recorded no such hit. An activation stands ahead of the device's
   readiness and of the warm load, so it does not show service.
-- A takeover whose marks stood complete ahead of the deny or of the stop, or
-  whose last mark the loop had sent by its stop, or had every provider answer
-  for by the deny, is no part of the claim. The mark's write follows its last
-  listing directly and is a store call, which the deny lets through. The run's
-  reach reads that no such mark stood.
+- A takeover whose marks stood complete ahead of the deny or of the reconciler's
+  stop, or whose last mark the loop had sent by its stop, or had every provider
+  answer for by the deny, is no part of the claim. The mark's write follows its
+  last listing directly and is a store call, which the deny lets through. The
+  run's reach reads that no such mark stood.
 
 Reason: the fence of a takeover is the loop's mark of the lost owner, and no
 standby has another. Behind its earlier checks of the record and of its own
@@ -97,11 +97,10 @@ is spent and then rightly defers (`Budget::in_tick`), and a listing can hold its
 reader's write back by that reader's own rule: `Zone::fences`, `ZoneLoop::end`,
 `ZoneLoop::release` and `Reconciler::mark_deposed` for the fence,
 `Takeover::listing_refuses` for the takeover. So the package states what its
-length assumes, as the catalog lists it. A missing takeover disproves the run
-where all of that held for every call that was made, and leaves the clause
-unobserved where a part of it failed or was not observed. What the loop or the
-standby left undone although what it waits for stood and nothing outside held
-it back is its own fault.
+length assumes, as the catalog lists it. Which missing takeover disproves the
+run, and which leaves the clause unobserved, stands in `oracle.expected`. What
+the loop or the standby left undone although what it waits for stood and nothing
+outside held it back is its own fault.
 The silent window and the stopped dwell count elsewhere: the loop reads a
 stopped host lost, and replaces it as a standby, only behind both. So the
 re-enrollment drain, whose budget is null today, has to hold both.
