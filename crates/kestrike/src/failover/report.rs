@@ -879,7 +879,8 @@ pub struct VolumeEntry {
     /// Under the phase `Parked` the state is the one the ended tenure's last turn left: it tells what that tenure
     /// did, and a reader that asks for present service reads [`VolumeEntry::in_service`] and not this field alone.
     pub serving: Option<serving::State>,
-    /// The serving gate's availability withhold, as the producer read it; bit 0 of the flags byte.
+    /// True where the serving gate denied the producer's GET by its availability withhold, behind every denial for the
+    /// state or the window; bit 0 of the flags byte.
     pub withheld: bool,
     /// Recovery readiness holds an integrity fault; bit 1. The owner producer writes false on every entry, since no
     /// readiness state records an integrity fault; the codec carries a true value under a serving state, and only false
