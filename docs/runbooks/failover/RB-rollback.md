@@ -1353,7 +1353,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   `Resume`. Record the `directory_version` and the shard list of the shard record read. That read counts for
   the `Resume` only with the controller's evidence that both stay in force, and that each record it read
   stays in a format inside the earlier artifact's shard record read range, and inside its shard record write range or under a shard of the accepted park list, until that hold ends:
-  `TBD - BLOCKS EXECUTION`. While the hold stands, it counts only under step 2's rule for a send on what was admitted before the hold, with that rule's proof. Where that evidence or proof cannot be shown or the hold is not shown to stand, the read
+  `TBD - BLOCKS EXECUTION`. While the hold stands, it counts only under step 2's rule for a send on what was admitted before the hold, with that rule's proof. Where that evidence or proof cannot be shown, the read
   counts as one that could not read
   a list. Where a
   list cannot be read or a stop holds, send no `Resume`, leave
