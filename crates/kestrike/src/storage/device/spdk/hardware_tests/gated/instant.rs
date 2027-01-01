@@ -27,19 +27,21 @@ use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::super::cell::binding::{Host, Manifest, OwnerLock, Recorded};
 use super::super::cell::channel::Call;
 use super::super::cell::commands::{
     self, BUSY, LIFECYCLE, Owner, Var, admitted_start, exit_told, exited, held_or_kept,
-    idle_with_room, launch_of, lifecycle, once_each, opened_by, own_euid, pinned, prelaunch,
-    released, spelled, stated_as, submitted, usage, within,
+    idle_with_room, inputs, launch_of, lifecycle, once_each, opened_by, outside_state, own_euid,
+    pinned, prelaunch, released, spelled, state_held, stated_as, submitted, usage, within,
 };
-use super::super::cell::exercise::{Exercise, acted, record_name, start_record};
+use super::super::cell::exercise::{Exercise, acted, last_start, record_name, start_record};
 use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{
-    bind_by, carried, clock_us, handed_serial, held_to, reused_under, tagged,
+    bind_by, carried, clock_us, handed_serial, held_to, inside, reused_under, tagged,
 };
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
@@ -47,7 +49,7 @@ use super::super::cell::tools::{Clock, Printed, PrintedWithin, window};
 use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
 use super::super::cell::{binding, measure, replace, returned, said, state};
 use super::crash::failed;
-use super::hold;
+use super::hold::{self, TRIP};
 use super::point;
 
 pub(crate) const ARM: &str = "ARM";
@@ -606,6 +608,9 @@ impl<U: Runner> Runner for Parked<'_, U> {
     }
 }
 
+/// A held fill reads for the trip record once per `WATCH`.
+const WATCH: Duration = Duration::from_millis(20);
+
 /// The gated fill's command: [`fill_under`] as root on this host, over the cell's connection.
 pub(super) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
@@ -638,37 +643,148 @@ fn fill_under<C: Call>(
     }
 }
 
-/// `held_filled` is the fill of `exercise` under the state `instant`: the cell's fill, whose acts
-/// [`held_fill`] sends.
+/// `held_filled` is the fill of `exercise` under the state `instant`, run by the user `owner`. It prints
+/// `INSTANT` with the state's name to `out` once the confirmed trip record of the cycle's last start and
+/// of that state stands: for a state whose write the open issues ([`Instant::opens`]) it sends no act and
+/// looks once ([`at_open`]), and for a state of a fill it sends the pattern through the cell's fill and
+/// reads for the record beside it ([`held_fill`]), under a limit of `clock`. It reads the state directory
+/// through the directory it holds, whatever the configured path names later.
+///
+/// It exits 2 for a state directory the cell's rules refuse and as the cell's fill does ahead of its
+/// acts, 1 with no line where the state was not reached, and 0 behind the line.
 pub(super) fn held_filled<C: Call>(
-    (exercise, _): (Exercise, u32),
+    (mut exercise, owner): (Exercise, u32),
     instant: Instant,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    out: (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+    (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
 ) -> i32 {
+    let held = outside_state(&exercise.base.state, &inputs(&exercise))
+        .and_then(|()| state_held(&exercise.base.state, owner));
+    let held = match held {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    exercise.base.state = pinned(&held);
+    if instant.opens() {
+        return match at_open(&exercise.base, instant, out) {
+            Ok(()) => 0,
+            Err(why) => failed(&why),
+        };
+    }
     let acts = |call: &mut C,
                 book: &mut Book,
                 (_, last, session): (&Opening, u64, u64),
                 pattern: &Pattern| {
         let start = (&exercise.base, last, session);
-        held_fill(call, book, start, pattern, instant, out)
+        held_fill(call, book, start, pattern, instant, (out, clock))
     };
     commands::filled_by(&exercise, connect, acts)
 }
 
-/// `held_fill` sends the pattern's acts as the cell's fill sends them, each row behind its
-/// acknowledgment, and writes no line.
+/// `unreached` is the reason of a fill that prints no line: no confirmed trip record of start `ordinal`
+/// stands.
+fn unreached(ordinal: u64, instant: Instant) -> String {
+    format!(
+        "no confirmed {TRIP} of start {ordinal} stands: the state {} was not reached",
+        instant.name()
+    )
+}
+
+/// `at_open` writes the line of `instant`, a state whose hold stands in the cycle's first start, where the
+/// confirmed trip record of the state directory's last start and of that state stands ([`point::held`]).
+/// The held start left its unit at that hold and no open record, so this fill sends no act.
 ///
 /// # Errors
 ///
-/// The error of the act that failed.
+/// The start history that does not read, the refusal of a trip record of another run, cycle, start or
+/// state, [`unreached`] where no confirmed trip record stands, and the failure of the line's write.
+fn at_open(base: &Base, instant: Instant, out: &mut impl Write) -> Result<(), String> {
+    let dir = base.state.as_path();
+    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    match point::held(dir, (base, last), instant)? {
+        Some(_) => lined("INSTANT", instant, out),
+        None => Err(unreached(last, instant)),
+    }
+}
+
+/// `Ended` raises its flag at its drop, so the reader of the trip record ends where the fill's scope
+/// unwinds.
+struct Ended<'f>(&'f AtomicBool);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// `held_fill` sends the pattern's acts as the cell's fill sends them, each row behind its
+/// acknowledgment, while a second thread reads for the confirmed trip record of start `ordinal` and of
+/// `instant` and writes the line `INSTANT` with the state's name to `out` once it stands ([`watched`]).
+/// The owner parks at its hold and answers no act behind it, so the act in flight at the hold ends with
+/// its channel or at its limit; the line is written while that call waits. Where every act was
+/// acknowledged with no line yet, the hold can still come, at a suffix block behind the last
+/// acknowledgment, and `held_fill` waits one limit of `clock` for the line.
+///
+/// # Errors
+///
+/// The refusal of the trip record and the failure of the line's write; and, with no line written,
+/// [`unreached`], behind the error of the act that failed where one did.
 pub(super) fn held_fill(
     call: &mut dyn Call,
     book: &mut Book,
-    (_, _, session): (&Base, u64, u64),
+    (base, ordinal, session): (&Base, u64, u64),
     pattern: &Pattern,
-    _: Instant,
-    _: (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+    instant: Instant,
+    (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
 ) -> Result<(), String> {
-    (pattern.acts().into_iter()).try_for_each(|act| acted(call, book, session, pattern, act))
+    let dir = base.state.as_path();
+    let done = AtomicBool::new(false);
+    let (sent, printed) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| watched(dir, (base, ordinal), instant, &done, out));
+        let _ended = Ended(&done);
+        let sent = (pattern.acts().into_iter())
+            .try_for_each(|act| acted(call, book, session, pattern, act));
+        if sent.is_ok() {
+            let end = window(clock, base.limit_s);
+            while !watcher.is_finished() && end.is_some_and(|end| inside(clock(), end)) {
+                std::thread::sleep(WATCH);
+            }
+        }
+        done.store(true, Ordering::Release);
+        (sent, watcher.join())
+    });
+    let printed = printed.map_err(|_| "the reader of the trip record panicked")??;
+    match (printed, sent) {
+        (true, _) => Ok(()),
+        (false, Ok(())) => Err(unreached(ordinal, instant)),
+        (false, Err(why)) => Err(format!("{why}; {}", unreached(ordinal, instant))),
+    }
+}
+
+/// `watched` reads for the confirmed trip record of start `ordinal` and of `instant` in `dir` once per
+/// [`WATCH`] until it stands or `done` is raised, and reads once more behind `done`. For a record that
+/// stands it writes the line `INSTANT` with the state's name to `out` and returns `true`. It returns
+/// `false` where none stands behind `done`.
+///
+/// # Errors
+///
+/// The refusal of a trip record of another run, cycle, start or state ([`point::held`]) and the failure
+/// of the line's write.
+fn watched(
+    dir: &Path,
+    start: (&Base, u64),
+    instant: Instant,
+    done: &AtomicBool,
+    out: &mut impl Write,
+) -> Result<bool, String> {
+    loop {
+        let last = done.load(Ordering::Acquire);
+        if point::held(dir, start, instant)?.is_some() {
+            return lined("INSTANT", instant, out).map(|()| true);
+        }
+        if last {
+            return Ok(false);
+        }
+        std::thread::sleep(WATCH);
+    }
 }
