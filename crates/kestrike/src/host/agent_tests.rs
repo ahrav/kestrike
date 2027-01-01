@@ -11426,6 +11426,29 @@ fn a_count_between_two_store_endings_stands_in_its_report_ahead_of_the_kept_stor
     assert_reports("a final and a count", 40, &received, &expected, &fired);
 }
 
+/// A successor serves at the seal of 10 s and reads a refused capture start, which pages from that report alone,
+/// and the tenure behind it ends with a failed write. Each stands in its report, and the store alarm of the tenure
+/// ahead of them waits for the one behind.
+#[test]
+fn a_serving_successor_s_reading_stands_in_its_report_ahead_of_a_kept_store_alarm() {
+    let [(refused, refusal), ..] = counting(serving(2));
+    let [_, _, (failed, failure), _] = counting(serving(3));
+    let received = [
+        (3, serving(1)),
+        (4, regressed(1)),
+        (5, starting(2)),
+        (8, refused),
+        (13, starting(3)),
+        (15, serving(3)),
+        (16, failed),
+        (17, starting(4)),
+    ];
+    let held = [refused, failed].map(|last| [reported(&last)]);
+    let expected: [&[_]; 4] = [&held[0], &held[1], &[kept_alarm(&regressed(1))], &[]];
+    let fired = [(refusal, 1), (failure, 1), ("withdrawn-regression", 1)];
+    assert_reports("a serving row", 10, &received, &expected, &fired);
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
