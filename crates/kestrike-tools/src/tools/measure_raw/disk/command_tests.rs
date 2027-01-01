@@ -1325,21 +1325,34 @@ thread_local! {
     /// The end of the limit of the case on this thread, on the clock that its command counts
     /// from.
     static LIMIT_END: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// The instant at which the clock of the case on this thread was last asked for a run of
+    /// no seconds, which a pass over the drive is.
+    static PASSED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// The instant at which that clock was last asked for a run of seconds.
+    static TIMED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The clock of `Cell::new`, which also notes the instant at which it is asked: in `PASSED` for
+/// a run of no seconds and in `TIMED` for a run of seconds. The command asks the clock behind
+/// each run of fio, as soon as it has that run's output, so a noted instant stands behind the
+/// run's end and ahead of every check of what the run left.
+fn clock_that_notes_each_run(_: Instant, asked: Duration) -> Duration {
+    let noted = if asked.is_zero() { &PASSED } else { &TIMED };
+    noted.set(Some(Instant::now()));
+    asked.max(Duration::from_secs(1))
 }
 
 /// The stand-in leaves the mark `late` while the point's fio runs, and the command asks for a
-/// drive's number next once it has read that fio's end. The check reads the clock as it is
-/// asked. Ahead of `LIMIT_END` the point finished ahead of its limit: the check waits for that
-/// end and moves the mark to `outlasted`. At or behind it the mark moves to `behind`.
+/// drive's number once it has read that fio's end and its counters. The check that finds the
+/// mark waits for `LIMIT_END` and takes the mark away, so the command goes on behind its
+/// limit's end.
 fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
     let root = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let late = root.parent().expect("the cell").join("late");
     if written(&late).is_some() {
         let end = LIMIT_END.get().expect("the end of the case's limit");
-        let entered = Instant::now();
-        std::thread::sleep(end.saturating_duration_since(entered));
-        let mark = if entered < end { "outlasted" } else { "behind" };
-        fs::rename(&late, late.with_file_name(mark)).expect("the mark moves");
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        fs::remove_file(&late).expect("the mark goes");
     }
     number(path)
 }
@@ -1352,14 +1365,21 @@ fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
         let mut cell = Cell::new("measure-raw-finished");
         cell.write("behavior", "touch \"$dir/late\"\n");
         cell.host.number = number_that_outlasts_the_limit;
+        cell.host.clock = clock_that_notes_each_run;
+        TIMED.set(None);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let begun = Instant::now();
-        LIMIT_END.set(Some(begun + Duration::from_secs(limit)));
-        let refusal = cell
-            .run_from(Word::Point, &line, begun)
-            .expect_err("the limit passed behind the point");
-        if written(&cell.at("outlasted")).is_none() {
-            missed(&cell, limit, begun.elapsed(), &refusal);
+        let end = begun + Duration::from_secs(limit);
+        LIMIT_END.set(Some(end));
+        let ran = cell.run_from(Word::Point, &line, begun);
+        let took = begun.elapsed();
+        let refusal = ran.expect_err("the limit passed behind the point");
+        // The event is the clock's note for the point's run, ahead of the limit's end: the
+        // command had that fio's output by then, so the point finished ahead of the limit,
+        // whenever the check of the drive's number ran behind it. An attempt with that note
+        // is taken and held to its rung.
+        if !TIMED.get().is_some_and(|finished| finished < end) {
+            missed(&cell, limit, took, &refusal);
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));
@@ -2039,21 +2059,6 @@ fn a_sustained_run_is_held_to_the_time_that_is_left_behind_the_drives_locks() {
     assert!(cell.starts() == 0 && !cell.at("asked").exists() && !cell.at("record").exists());
 }
 
-thread_local! {
-    /// The instant at which the latest pass over the drive ended in the case on this thread.
-    static PASSED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-}
-
-/// The clock of `Cell::new`, which also notes in `PASSED` the instant at which it is asked with
-/// no seconds. The command asks the clock behind each run of fio, and a pass over the drive is
-/// the one run of the sustained condition that it gives no seconds.
-fn clock_that_notes_a_pass(_: Instant, asked: Duration) -> Duration {
-    if asked.is_zero() {
-        PASSED.set(Some(Instant::now()));
-    }
-    asked.max(Duration::from_secs(1))
-}
-
 #[test]
 fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
     bounded(|bound| {
@@ -2072,7 +2077,7 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
             runs_least: 5,
             most: Duration::from_secs(most),
         };
-        cell.host.clock = clock_that_notes_a_pass;
+        cell.host.clock = clock_that_notes_each_run;
         PASSED.set(None);
         let outlasts = format!("[ \"$count\" = 8 ] && sleep {sleep}\n");
         cell.write("behavior", &outlasts);
@@ -2703,7 +2708,7 @@ fn the_fixture_s_clocks_give_their_stated_seconds_and_none_of_the_time_since_a_r
         [seconds(1), seconds(12)],
         "the seconds asked of fio, and one at the least"
     );
-    assert_eq!(given(clock_that_notes_a_pass), [seconds(1), seconds(12)]);
+    assert_eq!(given(clock_that_notes_each_run), [seconds(1), seconds(12)]);
     assert_eq!(given(twenty_seconds), [seconds(20), seconds(20)]);
     cell.timed(now_us, std::thread::sleep);
     assert_eq!(
