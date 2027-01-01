@@ -421,7 +421,7 @@ fn an_altered_session_replay_is_refused_by_its_inputs_by_its_command_and_by_the_
     };
     let setting = Refusal("connect-replay: a replay applies no settings".into());
     let edited = Refusal(
-        "connect-replay: the session replay's test reads the checkout's model, so the replay applies no mutation and no extra text"
+        "connect-replay: the session replay's test reads the staged pair, which holds the model with no alteration, so the replay applies no mutation and no extra text"
             .into(),
     );
     let outcome = Refusal(

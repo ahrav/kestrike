@@ -1175,10 +1175,16 @@ fn port_at(bdf: &str) -> Result<Standing, PortError> {
 pub(super) type Standing = (u16, sys::rte_eth_dev_info, &'static CStr, [u8; 6]);
 
 pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
-    match port_at(bdf) {
-        Ok((id, ..)) => Ok(PortRegisters(id)),
-        Err(error) => Err(io::Error::other(format!("{error:?}"))),
-    }
+    registers_of(bdf).map_err(|error| io::Error::other(format!("{error:?}")))
+}
+
+/// The device registers of the port at `bdf`, as [`registers_at`] opens them, with the port's refusal as it stands: it holds nothing owned, so a caller that has the function in reach forms no text of it.
+///
+/// # Errors
+///
+/// The error of [`port_at`].
+pub(crate) fn registers_of(bdf: &str) -> Result<PortRegisters, PortError> {
+    port_at(bdf).map(|(id, ..)| PortRegisters(id))
 }
 
 pub const LEFT: &str = "this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none";

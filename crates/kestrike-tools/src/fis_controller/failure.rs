@@ -155,7 +155,7 @@ impl From<Interrupted> for Failure {
 pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
     let named = |cause: &io::Error| cause.raw_os_error() != Some(libc::ESPIPE);
     match (error, observer.path()) {
-        (ObserverError::Written(error), _) => observer_failure(*error, observer),
+        (ObserverError::Written { error, .. }, _) => observer_failure(*error, observer),
         (ObserverError::Open(cause), Some(path)) if named(&cause) => {
             Failure::System(SystemError::of(&cause, &[path]))
         }

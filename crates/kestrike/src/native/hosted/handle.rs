@@ -42,6 +42,8 @@ pub(crate) struct Shell {
     pub(crate) tell: Arc<Tell<Told>>,
     /// The bring-up's stages the start has completed, in the start's order: what a containment's notice names as held. The polling thread writes one behind each stage, and the first containment takes the list for its notice, which leaves `None`: the thread that contains copies nothing.
     acquired: Mutex<Option<Vec<bringup::Stage>>>,
+    /// Whether the start is the client program's, whose containment ignores the terminal's signals ahead of its publication ([`Shell::contain`]). The polling thread sets it once, ahead of its bring-up, where its rig holds the starter's half of a hold.
+    program: AtomicBool,
     /// The id of the polling thread's CPU-time clock while that thread runs its body: `None` until the thread names it, behind the block of its write signals and ahead of the polling body, and from the end of the thread's body on. THE NAMED CLOCK IS A LIVE THREAD'S: the polling thread alone writes the id, of its own clock, and takes it back in a section of this lock, and [`Handle::poll_cpu_us`] reads the clock inside a section of the same lock, so the thread that the id names is running its body for the whole read. The kernel gives the id of an ended thread to a later one, and no read is made through an id whose thread has ended. No turn takes this lock.
     poll_clock: Mutex<Option<libc::clockid_t>>,
 }
@@ -150,6 +152,7 @@ impl Shell {
             noted: AtomicBool::new(false),
             tell: Arc::new(Tell::new()),
             acquired: Mutex::new(Some(Vec::new())),
+            program: AtomicBool::new(false),
             poll_clock: Mutex::new(None),
         })
     }
@@ -157,6 +160,11 @@ impl Shell {
     /// Names `clock`, the id of the calling thread's own CPU-time clock, as the polling thread's, or takes the name back with `None`. THE NAMED CLOCK IS A LIVE THREAD'S: the polling thread calls this ahead of its polling body and, with `None`, as the last act of its body, and nothing else calls it.
     pub(crate) fn clocked(&self, clock: Option<libc::clockid_t>) {
         *(self.poll_clock.lock()).unwrap_or_else(PoisonError::into_inner) = clock;
+    }
+
+    /// Names the start as the client program's, whose every containment ignores the terminal's signals ahead of its publication. The polling thread calls it ahead of its bring-up, and so ahead of every containment of the start.
+    pub(crate) fn program(&self) {
+        self.program.store(true, Ordering::SeqCst);
     }
 
     /// Notes a bring-up stage the start completed, behind the stages noted before it. Behind a containment's notice, which took the list, it notes nothing.
@@ -171,6 +179,16 @@ impl Shell {
     ///
     /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves, behind its stop's join or behind the bring-up's call, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice, so it returns behind the table's containment alone. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
     pub(crate) fn contain(&self) {
+        // THE PROGRAM'S SIGNALS FIRST: every publication of a containment passes here: a port's or a watchdog's request, the polling thread's own for a start that did not come up, a turn's caught unwind and a stop that proved nothing. For a start of the client program the terminal's interrupt, hangup and quit are set ignored ahead of the table's walk and of the notice. Both stand between the request and a park or the release's stop of the port, and the quit key's default action inside that stretch would end the process with its device's stop unproven. A service that hosts the client through the library keeps the actions it gave the signals.
+        if self.program.load(Ordering::SeqCst) {
+            crate::net::serving::ignore_terminal_signals();
+        }
+        #[cfg(test)]
+        super::runtime::AT_CONTAINMENT.with_borrow_mut(|act| {
+            if let Some(act) = act {
+                act();
+            }
+        });
         self.lock.contain();
         let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
         let held = acquired.take();

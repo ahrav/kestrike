@@ -394,7 +394,8 @@ kept can itself hold less than the native libraries wrote: where the process
 was refused memory behind that initialization, the client keeps the log
 without its unfinished last line, keeps none of it, or keeps the one line
 `kestrike: the native log's copy was refused its memory: the log is lost` in
-its place. As it parks, the client makes at most one attempt at a
+its place. As it parks, each thread of the client that parks makes at most
+one attempt at a
 line that ends `custody stays held until the host is contained`, so a
 journal without that line shows nothing, and a client that a quit did not
 end need not have parked yet. The same attempt writes a second
@@ -403,10 +404,16 @@ line:
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
-A start that its registration or its port's attach refuses has its network
-function shown stopped ahead of everything its release gives back. Where
-that stop is not shown, the start parks with its arena mapped and its
-registration standing where one was made. It attempts its `end` record ahead
+A start that its registration or its port's attach refuses, or whose
+environment a refused page hold left live and not ready, has its network
+function shown stopped, and then reset through its port with the reset read
+back, ahead of everything its release gives back. A clear of bus mastering
+alone returns no such start. Where
+that stop or that reset is not shown, and so where the function has no port
+in the start's environment, also where it reads quiet, the start parks with its arena mapped and its
+registration standing where one was made. That start ends held, and the host
+then wants a reboot by a platform reset: the process stays until the host or
+the device is confirmed contained from outside. It attempts its `end` record ahead
 of that park, and so does every other start that returned from its bring-up
 without coming up and whose network function is not shown stopped, a failed
 initialization among them. The attempt is the polling thread's: it tells the
@@ -415,18 +422,39 @@ asked of the process, since a refused request would end the process while
 the device can still write its memory, and parks whatever the attempt
 answered. The record names the stage that refused as `failed` and the stage
 the release is held at as `held`, and reads `ready=false`, `third=unread`
-and `ok=false`. The starter of such a start parks with the line of a client
-asked to contain, which it can attempt ahead of the record's first step,
-while the polling thread stands in a step of the record, or behind the
-record's rename: that line shows neither a record published nor one
-missing. Once the process is gone, a record that names a held stage refuses
-every start over its state directory, as the paragraph on the two records
-says. A record that reads `held=none`, which a start leaves whose release
-ran to its end, as behind a failed initialization, refuses none, and an
-attempt that failed ahead of the record's rename leaves no record. Every such
-start leaves the
-park's lines, where the error stream took them, and the mark of the boot in its
-bind directory, which refuses a later start in that boot.
+and `ok=false`. Such a client parks on
+both its threads: its polling thread attempts the line of a network function
+that may still reach memory, and its starter attempts the line of a client
+asked to contain, so a journal can hold both, and neither thread writes the
+native log ahead of its line. The starter's line can stand ahead of the
+record's first step, while the polling thread stands in a step of the
+record, or behind the record's rename: it shows neither a record published
+nor one missing. Two other histories ahead of coming up park
+otherwise. A start whose bring-up unwinds parks its starter alone, with the
+line of a network function that may still reach memory. A start whose port
+asks to contain parks both its threads with the line of a client asked to
+contain, the polling thread behind the native log, so a journal can hold
+that line twice. Neither publishes an `end` record. While the process lives, its
+locks hold every later start off its two directories. Once it is gone, by a
+signal or by its unit's own timeouts, the `end` record of a client that
+returned from its bring-up names the run and the stage, and where it names
+a held stage it refuses every start over its state directory, as the
+paragraph on the two records says. A client whose release ran to its end, as
+behind a failed initialization, leaves a record that reads `held=none`, and
+a client whose attempt at its record failed ahead of the record's rename,
+or that made none, leaves no record: behind the end of either, nothing in
+its state directory refuses a start. What every such client leaves is the
+park's lines, where the error stream took them, and the mark of the boot in
+its bind directory. The mark has two limits. It refuses a start that names
+that bind directory's mappings, under any state directory, and no other
+start: one under the same state directory that names another bind
+directory's mappings is admitted. And it refuses in the boot that laid it
+and in no later one: a start in a later boot removes it as another boot's,
+also where that boot began by a kexec, under which the device was not reset.
+That start then runs where a bind of the later boot wrote its mappings, and
+is refused for mappings the earlier boot wrote.
+So a start that the program admits is no leave to start: the rule of the
+next paragraph holds the host.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage

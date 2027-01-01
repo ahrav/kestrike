@@ -57,10 +57,16 @@ Place by place:
     (`Unprobed`), a refusal that is formed behind the native call's
     return: `probed` answers no for it, so the place is called and the
     record holds `noview=<count>`, as before;
-  - an environment that came back live and not ready and whose function
-    was shown stopped: the release ran the port's stop and the
-    environment's finish, so the place is called, behind the asking's
-    answer, and the record holds `noview=<count>`, as before.
+  - an environment that came back live and not ready, whose function
+    was shown stopped and then reset through the port that holds it,
+    with the reset read back, and whose finish then returned `Ok`: the
+    release ran the port's stop and the environment's finish, so the
+    place is called, behind the asking's answer, and the record holds
+    `noview=<count>`, as before. Where the reset is not shown, as for a
+    function that no port of the start holds, where the finish did not
+    run, as behind a teardown watchdog that could not be armed, or
+    where it returned an error, the release is held and the place gets
+    no call.
 
   `stop` and `check` parse the field with the rest of the record: a
   record that holds both keys, or a count the writer does not write, is
@@ -79,7 +85,8 @@ lift of a lent mark (`lifted`) needs the port's stop stage among the
 stages of a release that ran to its end. The release of a failed
 initialization never holds that stage. The release of an environment
 that came back live and not ready does report it, where the function
-was shown stopped: the lift then stands behind the asking's answer, on
+was shown stopped and its reset was read back: the lift then stands
+behind the asking's answer and the reset, on
 a function that is stopped, and a hosted start lends no mark. The stop of the
 allowed functions is the asking of a start that claimed no function; a
 hosted start claims its function, and its release asks the claim's stop
@@ -115,9 +122,9 @@ makes its one attempt at
 `kestrike: the client's network function may still reach memory: ...; custody stays held until the host is contained`,
 the starter makes its one attempt at
 `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
-and both park. The custody is the same: the process stays, with its
-locks and its memory, and the mark of the boot stands in the bind
-directory and refuses a later start in that boot. A `check` beside the
+and both park. The custody is the same while the process lives: it
+stays, with its locks and its memory, and the mark of the boot stands in
+the bind directory. A `check` beside the
 parked process answers `check:running`. Behind its end it answers
 `check:record`, as behind every park that published no record, and
 `check:count` where the host's count does not read, which `check`
@@ -139,14 +146,108 @@ goes on, decided below, and it is held by the cases of a served start
 and its neighbours). A start whose bring-up unwound arms that half as
 well and resumes its panic on the starter, as it did.
 
-**The way back** is a writer of the record that asks the allocator for
-nothing, in the bind module's record writer and in the client program's
-record, which returns the record to this road. It is a work of its own.
-Until it lands, the sentence of
-`docs/runbooks/failover/RB-bind-volume.md` that a client "attempts its
-`end` record ahead of this park where its starter did not unwind" holds
-for a start that came up alone; the same runbook already reads a missing
-record as no attempt or a failed publication, with the custody the same.
+**The sentence this replaces.** The entry of 2026-12-27 in
+`docs/DECISIONS.md` that opens "A start whose caller claimed its network
+function, as a hosted start does, and that its registration, its
+caller's attach or its port's attach refuses has that function shown
+stopped inside its release, at the stage `PortStop`" holds this
+sentence: "A start that parks on these arms keeps its arena mapped and
+its registration standing where one was made, and its `end` record names
+`PortStop` as held, so a later start in that state directory is refused
+until the record is removed: that is wanted, since the stop is
+unresolved." **This replaces that sentence**, and the rest of the entry
+stands:
+
+A start that parks on these arms keeps its arena mapped and its
+registration standing where one was made. It publishes no `end` record:
+the attempt at the record asks the allocator on both threads with the
+function in reach, and an allocation that fails there ends the process
+over a device that can still write the memory the process hands back.
+While the process lives, its locks hold a later start off its two
+directories. Once it is gone, by a signal or by its unit's own timeouts,
+nothing in its state directory does. The mark of the boot holds off a
+start over the same mappings' directory, in the same boot alone. A start
+over the same state directory with another mappings' directory is
+admitted, and so is a start in a later boot, a boot that a kexec began
+among them: the admission removes the mark as another boot's, and the
+start then runs where its mappings are that boot's and is refused for
+mappings the earlier boot wrote. No record names the run and the stage.
+The bar on the state
+directory is still wanted, since the stop is unresolved, and it is owed:
+by a writer of the `end` record that asks the allocator for nothing, in
+the bind module's record writer and in the client program's record,
+which publishes the record where the start is contained. Until that
+writer lands, the operator's rule of
+`docs/runbooks/failover/RB-bind-volume.md` stands alone in the bar's
+place: nothing is started on a host whose client parked, whatever the
+program admits.
+
+The entry of 2026-12-26 that opens "A start of `kestrike-client` refuses
+a state directory whose whole `end` record names a held release" made
+the admission's rule. Its words on the record as "the one word such a
+start leaves that names the run and the stage" hold from here for a
+start that came up.
+
+**The loss, against the tree this change started from, and no wider.**
+At that tree a failed start left a record that bars only where its
+release was held: the record then named the held stage, and the
+admission refused its state directory, whichever boot wrote the record.
+A start whose initialization failed over a live function left
+`held=none`, which bars nothing, and a start that its supervisor
+contained left no record. So this change gives up the bar of one kind of
+start: one that did not come up, whose release was held and whose
+function is not shown stopped. Where the loss falls:
+
+- In the same boot, over another mappings' directory: the harm is real.
+  A second start can take memory that the first start's function still
+  writes. The record was a partial guard of it, since it barred that
+  one state directory and no other.
+- Behind a reboot by a platform reset: no harm to memory, since the
+  reset ends the device's reach. What is lost is the one word that names
+  the run and the stage.
+- Behind a reboot by a kexec: the harm can go on. A kexec resets no
+  device, the mark reads as another boot's and is removed, and nothing
+  in the tree shows the device reset.
+
+The case
+`native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone`
+holds the three admissions behind the end of a contained start's
+process, each in a process of its own that a signal ends. The contained
+start is one whose port's attach is refused and whose release is held
+at `PortStop`, the stage its record would name: the same
+mappings' directory in the same boot is refused by the mark; the same
+state directory over another mappings' directory is admitted; the same
+directories in a later boot, under an inventory of that boot, are
+admitted, with the admission's host and the stages' host showing one
+boot ID. A control row holds the later boot under the first boot's
+inventory: the mark is removed as stale and the start is refused for
+its mappings, with no stage called. Its text calls the two admissions a
+known loss. The writer of the record turns them to refusals, and with
+them two premises of the case: the state directory then holds the
+record behind the first start's end, and the first row is refused by
+the record, which the admission reads ahead of the mark.
+
+**What the runbook says from this change on**
+(`docs/runbooks/failover/RB-bind-volume.md`, step 3's Deviation, with
+its revision raised): which thread attempts each of the two park lines;
+that a client which did not come up attempts no `end` record; the two
+limits of the mark; that the service manager can end a parked client
+with no act of anybody, so a process that is gone shows nothing
+contained; that nothing is started on the host, over these directories
+or any others, whatever the state directory holds, and that a start the
+program admits is no leave to start; that the evidence store keeps, of
+each line of a park in the journal, its time, the unit and its kind, and
+no other word of the journal, ahead of any reboot; and that a reboot is
+asked of the escalation's owner, by a platform reset and no kexec, and
+the host takes a hosted client again on that owner's word alone.
+`docs/client-host.md` and `docs/agents/hosted-client.md` state the same
+limits.
+
+One history stands beside this change and is no part of it: the
+exercise program of the C interface
+(`crates/kestrike-c/native/c_client.c`) removes the records of its state
+directory unread, an `end` record that names a held release among them,
+at the tree this change started from and behind it.
 
 The case is
 `native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused`:
@@ -177,10 +278,9 @@ This is a reading of the sources at the two pins of
   give one (`lib/env_dpdk/init.c` lines 25, 105, 298 and 299), and this
   crate's stage gives none, so nothing is mapped ahead for that request.
 - A failed contiguity check rolls the pages back through `free_seg`
-  (`malloc_heap.c` lines 325, 280 and 288; `eal_memalloc.c` line 777),
-  and the timers' finalizer frees the memzone and, under SPDK's
-  `--match-allocations`, its pages (`rte_timer.c` line 198;
-  `malloc_heap.c` lines 858, 907, 833 and 852): the release.
+  (`malloc_heap.c` lines 325, 280 and 288; `eal_memalloc.c` line 777):
+  the release. What becomes of the timers' memzone and of its pages
+  behind the end of the library's environment is not shown here.
 
 So a hold or a release can run with the function in reach, inside the
 environment's stage. The release asked the allocator for nothing since
@@ -246,6 +346,53 @@ the conversion of a raw record's name into a reference for the
 process's life is an unsafe function whose text states what its record
 has to be, so safe code cannot make such a reference from a record of
 its own.
+
+## A port whose stop is not shown, and the observer's word of a release
+
+Three further places stood between a function in reach and a
+containment or a park. The first two are cured by one form: what is
+said there is formed where it is written, and what is kept is kept by a
+request that may fail. The third is moved behind the port's stop.
+
+- **The line of a port whose clear failed**
+  (`crates/kestrike/src/native/ena.rs`). A failed restart clears its
+  function's bus mastering a second time, and where that clear fails
+  the port is lost and asks its supervisor to contain. The line of that
+  stop was an owned text, and the lost port's address a copy that could
+  not fail. The line is now formed in the frame that offers it to the
+  start's writer, and the address's copy is a growth that may fail:
+  where it is refused, the environment names the lost port by fixed
+  words, "a port whose address the allocator gave no room for", which
+  are no address. An error of the operating system reads in that line
+  as its kind's words and its code, `input/output error (os error 5)`,
+  since the standard library's own text of such an error is an owned
+  string.
+- **The refusals of a port's two resets**
+  (`crates/kestrike/src/native/ena_reset.rs`, `pci.rs`). A port's stop
+  resets its function behind the clear, through the device's registers
+  and then through the kernel, and a reset can leave the command
+  register other than the clear left it. Each refusal is now the facts
+  it names and no text. The callers that return an owned text, the
+  storage side's proof of a quiet device and the stop of the allowed
+  functions, form it from the same facts and keep their words. No rule
+  of what a reset or a clear proves changed.
+- **The observer's word of a release** (`bringup.rs`,
+  `hosted/runtime.rs`). Behind a refused attach the release's first
+  stage is the caller's own stop, ahead of the port's stop stage, and
+  the hosted runtime told its observer there that the release begins.
+  The client program's observer reads its second count of the host's
+  free hugepages at that word: directory names, a map's inserts and a
+  copy. The caller's stage is now told that the port's stop stage ran
+  (`CallerStage::port_stopped`), and for a start that did not come up
+  the runtime gives its observer the word there. Such a start reads its
+  second count behind its port's stop, and none where that stop is not
+  shown. A start that came up is told where it was.
+
+The cases are
+`native::ena_reset_log_tests::a_failed_restart_whose_second_clear_fails_asks_its_containment_with_every_allocation_refused`,
+`native::ena_reset_log_tests::a_stop_whose_reset_leaves_the_function_in_reach_asks_its_containment_with_every_allocation_refused`
+and
+`native::hosted_tests::boot_mark::a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_allocation_refused`.
 
 ## The road of a start that goes on, from the environment stage's return to the port's attach
 
@@ -405,10 +552,18 @@ process there, whatever this crate sets aside.
   fail softly. The writer is the bind module's, which forms its staging
   name and its errors on the heap, and the client's record is a list of
   owned strings: both change whole for it, in a work of their own.
+- An `end` record that names the held stop, published ahead of the
+  probe, where an allocation that fails harms nothing, and replaced at
+  the start's word that it is ready or at an orderly end. It would keep
+  the bar on the state directory with nothing asked of the allocator on
+  the road to the park. It would also bar that directory behind every
+  kill and every timeout of a start ahead of that word, across a
+  reboot, until a person removes the record, and it needs a form of the
+  record that every reader of the state directory meets during a start.
 - The park's line formed in a frame with the refused stage and the held
   stage behind the text of a function in reach. It would keep the two
-  facts the record held, and it changes a line that two runbooks quote
-  word for word.
+  facts the record held, and it changes a line that the bind runbook
+  quotes word for word in two passages.
 
 ## Limits
 
@@ -417,11 +572,15 @@ over the scripted stages, whose own lists get their room ahead of the
 scripted initialization; no case runs the native libraries under a
 refusal, and what they allocate inside their own calls is theirs. The
 hosted cases of the runtime lift their refusal where the stages have
-answered the asking; the client program's case keeps it to both parks.
+answered the asking, and the case of a live and not ready environment
+whose function no port holds where its thread enters its containment,
+behind the reset that the release asks; the client program's case keeps
+it to both parks.
 The attempt at the park's line itself, a write to the error stream
 through the standard library, is inside that refusal and is the
 standard library's. The
 road of a live and not ready environment behind an asking that answered
+and a reset that was read back
 (the teardown watchdog's thread among it) is behind a function shown
 stopped. The hardware cell's own copy of the take of held lines
 (`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/held_log.rs`)

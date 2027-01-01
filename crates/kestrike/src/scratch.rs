@@ -186,7 +186,7 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 /// [`crossed`] refuses.
 #[allow(
     dead_code,
-    reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
+    reason = "the integration targets that include this file by path reach the walk through `select` alone, which calls `walked` by `select_on`"
 )]
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
     checked_on(base, owner, &local_fs::type_of, &mount_of)
@@ -338,14 +338,14 @@ pub(crate) fn temp_base(owner: u32) -> PathBuf {
 }
 
 /// After [`distinct_owner`] accepts `owner`, `select` returns the base from
-/// [`checked_on`] if the check of `temp` succeeds. Otherwise, where `home`
-/// is absolute, `select` calls [`made_on`] with `home.join(HOME_BASE)` and
-/// returns its path on success.
+/// `walked`, which it reaches through [`select_on`], if the walk admits
+/// `temp`. Otherwise, where `home` is absolute, `select` calls [`made_on`]
+/// with `home.join(HOME_BASE)` and returns its path on success.
 ///
 /// # Errors
 ///
 /// `select` propagates an owner refusal from [`distinct_owner`]. After
-/// [`checked_on`] refuses `temp`, each error names the refused `temp` entry
+/// `walked` refuses `temp`, each error names the refused `temp` entry
 /// and reports either that `HOME` names no absolute fallback or which
 /// fallback entry [`made_on`] refuses.
 pub(crate) fn select(temp: &Path, home: Option<&Path>, owner: u32) -> Result<PathBuf, String> {

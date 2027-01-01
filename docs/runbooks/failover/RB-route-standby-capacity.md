@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 81 |
+| Revision | 82 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
@@ -45,7 +45,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   or an ended attach of the active volume). That evidence fences nothing: the record names that owner until a
   takeover commits its compare-and-swap, and a silent owner whose instance reads impaired can still serve. Read the
   shard record ([reading a store record](README.md#reading-a-store-record)) and the owner's last host report before
-  concluding that no owner serves the shard.
+  concluding that no owner serves the shard. A last report that is old or lacks the entry shows no outage.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: record it.
 - **Retry or reconcile:** read the next document. `standby-silent`, `no-standby-past-target` and

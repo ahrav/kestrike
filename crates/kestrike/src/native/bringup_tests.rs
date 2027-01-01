@@ -109,7 +109,8 @@ pub(super) const UP: [Stage; 16] = [
 /// start that claimed no function, which each start of this file's own
 /// process is unless its case claims one. For a start whose case claimed
 /// its network function the stage asks the claim's own stop in that
-/// stop's place, and speaks of that function alone.
+/// stop's place, with the function's reset behind it, and speaks of that
+/// function alone.
 const DOWN: [(ReleaseStage, Stage); 12] = [
     (ReleaseStage::PortBack, Stage::Burst),
     (ReleaseStage::CallerStop, Stage::CallerAttach),
@@ -299,7 +300,7 @@ impl Steps {
         self.clears.load(Ordering::SeqCst)
     }
 
-    /// The release steps recorded where a start first asked the stages to show the scripted function's bus mastering off: zero for an ask ahead of everything the release gives back. `None` where no start asked.
+    /// The release steps recorded ahead of the first ask of the stages to show the scripted function stopped, its bus mastering off and no request of its own pending: `Some(0)` where no release step was recorded ahead of that ask. The count holds each recorded step, a refused one among them, and not what the release gave back. `None` where no start asked.
     pub(super) fn asked_at(&self) -> Option<usize> {
         self.asked.load(Ordering::SeqCst).checked_sub(1)
     }
@@ -419,6 +420,10 @@ pub(super) struct Script {
     pub(super) at_exit: RefCell<Option<Box<dyn FnMut()>>>,
     /// A case's act on the polling thread where the scripted port's attach refuses, ahead of the refusal's return to the bring-up.
     pub(super) at_refused_attach: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the stage the script fails ([`Script::fail`]) refuses, behind the record of the stage and ahead of the refusal's return to the bring-up.
+    pub(super) at_refusal: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the scripted port's stop stage returns, with its proof or without, ahead of everything the release does behind that stop.
+    pub(super) at_port_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -438,8 +443,8 @@ struct Listed {
 impl Script {
     /// Gives the lists that record a release and its askings their room: the script's log, the scripted card's, each listed card's and the platform log of a start's arena where the script was given it. The environment's stage calls it ahead of its initialization, so a case whose allocator refuses from that initialization on meets no growth of the scripted stages' own.
     fn room(&self) {
-        // The release stages and the askings of one start.
-        let steps = DOWN.len() + 2;
+        // The acquisition stages, the release stages and the askings of one start.
+        let steps = UP.len() + DOWN.len() + 2;
         self.log.borrow_mut().reserve(steps);
         self.card.reserve(steps);
         for listed in self.listed.borrow().iter() {
@@ -469,7 +474,11 @@ impl Script {
         if self.plants(Plant::Unwinds(stage)) {
             panic!("the scripted {stage:?} stage unwinds");
         }
-        self.fail.get() == Some(stage)
+        let refuses = self.fail.get() == Some(stage);
+        if refuses && let Some(act) = self.at_refusal.borrow_mut().as_mut() {
+            act();
+        }
+        refuses
     }
 
     /// Records the release `stage` and tells whether the script refuses it.
@@ -1206,7 +1215,11 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::ForeignStop) {
             return Ok(foreign_proof());
         }
-        stop_port(port)
+        let stopped = stop_port(port);
+        if let Some(act) = self.script.at_port_stop.borrow_mut().as_mut() {
+            act();
+        }
+        stopped
     }
 
     fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
@@ -1495,6 +1508,11 @@ impl Stages<TestPlatform> for Scripted {
         }
         stopped
     }
+
+    fn reset_function(&mut self) -> std::io::Result<()> {
+        // The script's card stands for the device registers of the port at the recorded address, as it does for the stop of a start that claimed nothing.
+        self.custody.reset(|_| Ok(Rc::clone(&self.script.card)))
+    }
 }
 
 /// The caller's stage's refusal.
@@ -1755,6 +1773,12 @@ impl Process {
         self.stages.latch.load(Ordering::Acquire)
     }
 
+    /// Shows `id` as the boot ID of the scripted host, which the stages' claim reads the inventory against.
+    pub(super) fn boots(&self, id: &str) {
+        let shown = self.stages.host.0.proc.join("sys/kernel/random/boot_id");
+        std::fs::write(shown, format!("{id}\n")).expect("the scripted host's own file");
+    }
+
     /// The directory of the scripted network function, whose `config` a case reads while the process's stages stand.
     pub(super) fn function_dir(&self) -> PathBuf {
         self.stages.pci.0.clone()
@@ -1943,7 +1967,7 @@ pub(super) fn hosted_native(
     hosted::native_on(host, start, Duration::ZERO, stages, counts, None, streams)
 }
 
-/// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
+/// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base and its home directories of its own. The parent makes one directory under its own checked scratch base, gives the child two directories inside it as its `TMPDIR` and its `HOME`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
 ///
 /// The directory is removed only behind an outcome that shows the child reaped. Where no wait reaped the child, and where the spawn failed, which can leave a live child to the deferred reaper, a process may still use what stands there: the directory is kept. The panic names its path where the child's end came back unreaped and where the spawn failed; where polling the child's status failed, the panic is the child's own and names no path.
 ///
@@ -1964,15 +1988,96 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
     let kept = || format!("its scratch directory is kept at {}", root.display());
-    let started = ExactChild::spawn(id, &[("TMPDIR", root.as_os_str())]);
+    // The child's two bases: its scratch base and its home, under which the client program's cases make their private directories.
+    let scratch = private_dir(&root.join("tmp"));
+    let first = std::env::var_os("HOME").map(PathBuf::from);
+    let (home, apart) = child_home(&root, first.as_deref());
+    let kept = || match &apart {
+        Some(apart) => format!("{}, and its home at {}", kept(), apart.display()),
+        None => kept(),
+    };
+    let bases = [("TMPDIR", scratch.as_os_str()), ("HOME", home.as_os_str())];
+    let started = ExactChild::spawn(id, &bases);
     let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
     let outcome = child.finish(std::time::Instant::now() + deadline);
     if let Outcome::Unreaped { .. } = outcome {
         panic!("{id} in a fresh child: {outcome:?}; {}", kept());
     }
-    let removed = std::fs::remove_dir_all(&root);
+    let removed = [Some(&root), apart.as_ref()].map(|dir| match dir {
+        Some(dir) => std::fs::remove_dir_all(dir).map_err(|error| (dir, error)),
+        None => Ok(()),
+    });
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
-    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+    for removed in removed {
+        removed.unwrap_or_else(|(dir, error)| panic!("remove {}: {error}", dir.display()));
+    }
+}
+
+/// Makes `dir` as a directory of this user's own, mode 0700, and returns it.
+fn private_dir(dir: &Path) -> PathBuf {
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(dir).expect("a directory of the child's own");
+    dir.to_owned()
+}
+
+/// The home of a scratch child whose scratch directory is `root`, and the directory to remove beside `root` where that home stands apart from it. THE CHILD'S HOME STANDS WHERE A CLIENT'S DIRECTORIES ARE ADMITTED: a start admits a state directory only where no other user can write a directory above it, sticky or not, and a scratch base is admitted under root's sticky directory as well, as a temporary directory on disk is. So the home is `root`'s own `home` only where that stricter walk admits it. Where it does not, the home is a fresh directory of this user's own in `first`, the home this process was given, which is the first private one. With no absolute `first` the home stays under `root`, as the walk left it.
+fn child_home(root: &Path, first: Option<&Path>) -> (PathBuf, Option<PathBuf>) {
+    let under = private_dir(&root.join("home"));
+    let user = crate::bind::fixture::euid();
+    let admitted =
+        crate::bind::Trusted::read(user).is_ok_and(|trusted| trusted.canonical(&under).is_ok());
+    match first.filter(|first| first.is_absolute() && !admitted) {
+        Some(first) => {
+            let apart = crate::scratch::own_dir(first, "kestrike-child-home", 0o700);
+            (apart.clone(), Some(apart))
+        }
+        None => (under, None),
+    }
+}
+
+/// A scratch child's home stands under its scratch directory where a client's directories are admitted there, and apart from it, in the first home, where they are not. The rows stand in a private directory of this user's home, which the walk of a state directory admits. Under a scratch directory whose parent no other user can write, the home is that directory's own `home` and nothing stands apart. Under one whose parent is sticky and open to every user's write, as a temporary directory on disk is, the walk refuses a state directory under that `home`, which is the row's premise, and the home is a fresh directory in the first home, named for removal, under which the walk admits a state directory. With no first home the second row's home stays under its scratch directory.
+///
+/// The case rejects a home that stands under the scratch directory whatever stands above it: on a host whose temporary directory is root's, sticky and on disk, each case of the client program then fails in its set-up, at its private directory. The row's sticky parent is this user's own, since a worker makes none of root's; the walk refuses both for the same bits.
+#[test]
+fn a_scratch_child_s_home_stands_where_a_client_s_directories_are_admitted() {
+    use std::os::unix::fs::PermissionsExt;
+    let rows = super::hosted_tests::private_scratch("child-home-rows");
+    let user = crate::bind::fixture::euid();
+    // The walk a client's case makes for its private directory under a home.
+    let walk = |home: &Path| crate::bind::prepare_state_dir(&home.join(".tmp/private"), user);
+    let first = private_dir(&rows.join("first"));
+    let private = private_dir(&rows.join("private"));
+    let (home, apart) = child_home(&private, Some(&first));
+    assert_eq!(
+        (&home, &apart),
+        (&private.join("home"), &None),
+        "under a private parent"
+    );
+    walk(&home).expect("a private parent: a state directory under the home is admitted");
+    let shared = private_dir(&rows.join("shared"));
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let root = private_dir(&shared.join("child-scratch"));
+    let (home, apart) = child_home(&root, Some(&first));
+    let refused = walk(&root.join("home"));
+    assert!(
+        refused.is_err(),
+        "the premise: a state directory under a sticky parent that others can write is refused"
+    );
+    assert_eq!(
+        (home.parent(), apart.as_ref()),
+        (Some(&*first), Some(&home)),
+        "under a sticky parent: the home stands in the first home, named for removal"
+    );
+    walk(&home).expect("a sticky parent: a state directory under the home is admitted");
+    let lone = private_dir(&shared.join("lone"));
+    let (home, apart) = child_home(&lone, None);
+    assert_eq!(
+        (&home, &apart),
+        (&lone.join("home"), &None),
+        "with no first home"
+    );
+    std::fs::remove_dir_all(&rows).unwrap();
 }
 
 /// A body of [`run_in_scratch`] runs in a process of one case alone. The case starts its own test executable twice on this case, each time with the case's marker and a probe's word, under which the case calls [`run_in_scratch`] with a body that reports a word: once as the one case of its process, and once beside a second case, which a shell appends to the command line and which returns at once under another case's marker. The process of one case reports its entry and the body's word and passes. The process of two reports neither, fails this case and says on its error stream that the start belongs in a one-case child.
@@ -2453,13 +2558,17 @@ fn a_refused_registration_stops_the_function_the_probe_enabled() {
 /// end with the arena's one unmap, and the function's bus mastering reads
 /// off. The script's stop of the allowed functions is not called:
 /// under a claim the stage speaks of the network function
-/// alone.
+/// alone. On no arm does the script's card record a release stage that
+/// gave memory back while the device could write: the function's reset,
+/// read back, stands behind the ask and ahead of each such stage.
 ///
 /// The case rejects a release that makes no stop under a claim, which
 /// names no port's stop and leaves the register as the probe left it; one
 /// that asks behind the undo, the environment's finish or the arena's
 /// release, or on one arm alone; one that names the stage with no ask;
-/// and one that runs its stop of the allowed functions under a claim.
+/// one that runs its stop of the allowed functions under a claim; and one
+/// that takes the clear of bus mastering for the function's stop and
+/// undoes, finishes and unmaps over a device that was not reset.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2494,6 +2603,7 @@ fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_
             ],
         ),
     ];
+    let mut given = Vec::new();
     for (stage, release) in arms {
         let mut process = Process::new();
         Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
@@ -2523,7 +2633,12 @@ fn a_refused_start_that_claimed_its_function_stops_it_ahead_of_what_its_release_
         assert!(!allowed, "{stage:?}: no stop of the allowed functions");
         assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+        given.push((stage, process.script.card.given()));
     }
+    assert!(
+        given.iter().all(|(_, given)| given.is_empty()),
+        "each arm with the release stages that gave memory back while the device could write: {given:?}"
+    );
 }
 
 /// A caller's attach refused behind the registration: the start stops the
@@ -2600,7 +2715,9 @@ fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_st
 /// The script is called for nothing behind that call, so nothing is undone
 /// or finished: the arena makes no
 /// unmap call and stays mapped, the teardown watchdog stays unarmed, and
-/// nothing asks for containment. The function's bus mastering reads
+/// nothing asks for containment. The script's card records no release
+/// stage that gave memory back while the device could write. The function's
+/// bus mastering reads
 /// enabled, which is what the hold answers.
 fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>, stop: Step) {
     let arms = [
@@ -2630,6 +2747,8 @@ fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>,
         assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
         assert_eq!(process.stages.armed, 0, "{stage:?}: no teardown watchdog");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+        let given = process.script.card.given();
+        assert_eq!(given, [], "{stage:?}: given back under a live queue");
     }
 }
 

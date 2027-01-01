@@ -24,6 +24,8 @@ pub struct Mapping {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refused {
     Limits,
+    Memory,
+    Order,
     Span,
     /// An entry outside what a leaf holds: a place off a block or at 256 TiB and above, a view at 2^36 and above, or a birth of 0 or at 2^54 and above.
     Entry,

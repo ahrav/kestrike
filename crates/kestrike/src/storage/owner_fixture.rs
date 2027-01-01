@@ -5,6 +5,9 @@ use super::SlotState;
 use super::StorageCharges;
 use super::StorageConfig;
 use super::completed::Completed;
+pub(crate) use super::coverage_replay_tests::{
+    Names as CoverageNames, Replay as CoverageReplay, Step as CoverageStep,
+};
 use super::device::sim::{Capture, Captured, Event};
 use super::device::{BufferArena, CommandToken, DeviceRange, Operation};
 use super::layout::IO_UNIT;
@@ -874,16 +877,12 @@ pub(crate) fn writes_logged_from(control: &SimControl, from: u64) -> Vec<Command
 }
 
 /// Yields each write of `capture` whose device range starts at or past byte `from`, in submission order. An
-/// overflowed capture holds a prefix of the device's events alone, so the selector refuses it ahead of the first
-/// write it yields.
+/// overflowed capture lacks events the device saw, so the selector refuses it ahead of the first write it yields.
 pub(crate) fn captured_writes_from(
     capture: &Capture,
     from: u64,
 ) -> impl Iterator<Item = (CommandToken, DeviceRange)> {
-    assert!(
-        !capture.overflow,
-        "premise: the device's capture holds every event of the run"
-    );
+    assert!(!capture.overflow, "the device's capture overflowed");
     capture.events.iter().filter_map(move |event| match *event {
         Captured::Submitted {
             token,
@@ -896,8 +895,18 @@ pub(crate) fn captured_writes_from(
 }
 
 /// Write tokens the device accepted at or past byte `from`, in submission order: with `from` the payload's first byte, the payload writes alone.
+///
+/// # Panics
+///
+/// `writes_from` panics if the capture overflowed, or if it holds fewer writes than the device accepted, as one that
+/// was cleared behind an accepted write does.
 pub(crate) fn writes_from(control: &SimControl, from: u64) -> Vec<CommandToken> {
-    captured_writes_from(&control.capture(), from)
+    let capture = control.capture();
+    assert!(
+        captured_writes_from(&capture, 0).count() == control.accepted(Operation::Write),
+        "the device's capture lacks a write the device accepted"
+    );
+    captured_writes_from(&capture, from)
         .map(|(token, _)| token)
         .collect()
 }
@@ -1375,9 +1384,9 @@ pub(crate) fn arena_on<P: super::os::Platform>(
     super::volume_fixture::pools_on(platform, (read, BUFFER), (receive, BUFFER), HARDWARE_UNIT)
 }
 
-/// Registration records of `storage`, each of which a certification pass visits. The records lie in the root
-/// mapping, which a finalization releases, so this refuses a storage that is not live ahead of the accessor, whose
-/// own check of that precondition is a debug assertion.
+/// The number of registration records `storage` holds, its reader capacity, whether or not a reader is registered in
+/// each. The records lie in the root mapping, which a finalization releases, so this refuses a storage that is not
+/// live ahead of the accessor, whose own check of that precondition is a debug assertion.
 pub(crate) fn registration_records(storage: &Storage<TestPlatform>) -> usize {
     assert!(
         storage.is_live(),
@@ -1606,6 +1615,103 @@ fn writes_logged_from_reads_an_empty_suffix_at_the_log_end() {
 fn writes_logged_from_refuses_a_cursor_past_the_log_end() {
     let (_disk, control) = super::volume_fixture::device_with(7, super::volume_fixture::BUFFER);
     let _past = writes_logged_from(&control, control.logged() + 1);
+}
+
+/// The selector refuses an overflowed capture by its own text, though the capture holds no write to yield.
+#[test]
+fn captured_writes_from_refuses_an_overflowed_capture() {
+    let capture = Capture {
+        overflow: true,
+        ..Capture::default()
+    };
+    assert_eq!(
+        super::attempt_tests::refusal(|| captured_writes_from(&capture, 0).count()),
+        "the device's capture overflowed"
+    );
+}
+
+/// A capture cleared behind an accepted write has not overflowed, and an empty list read from it would say that the
+/// device accepted none.
+#[test]
+fn writes_from_refuses_a_capture_cleared_behind_an_accepted_write() {
+    let (storage, arena) = (storage(8), arena_with(4, 4));
+    let mut dev = Device::new(&storage, &arena);
+    let mut fill = reserve(&storage, &super::publish_tests::key(1), 0, 100).expect("a fill");
+    dev.fill(&mut fill, &[7; 100]);
+    let accepted = dev.control.accepted(Operation::Write);
+    assert!(accepted > 0, "premise: the device accepted a write");
+    assert_eq!(writes_from(&dev.control, 0).len(), accepted);
+    dev.control.clear_capture();
+    assert_eq!(
+        super::attempt_tests::refusal(|| writes_from(&dev.control, 0)),
+        "the device's capture lacks a write the device accepted"
+    );
+}
+
+/// `device_byte` and four helpers of the storage tests each refuse a storage that is not live by their own check,
+/// ahead of any reference into a mapping a finalization releases. An accessor's debug assertion refuses one as well,
+/// by a text that names no helper's mapping, and a build without debug assertions does not hold it.
+///
+/// The five refuse a finalizing storage whose index alone is released, in every build, and a drained one where debug
+/// assertions stand. In a build without them a helper that lost its check would read a mapping the drained storage
+/// has unmapped, which ends the test's process; the finalizing storage still owns the root and the control mapping,
+/// the two the helpers read.
+#[test]
+fn five_storage_test_helpers_refuse_a_drained_storage_ahead_of_its_released_mappings() {
+    use super::attempt_tests::{ready, refusal};
+    use super::budget::WorkBudget;
+    use super::{Finalization, Progress};
+    let mut storage = ready(2);
+    // The inspection visits each registration record, the lease credits, the eight slots under one gate and the two
+    // fill records under another. The step behind it pays one release, the index's.
+    let inspection = storage.registrations().len() + 1 + (1 + 8) + (1 + 2);
+    let closing = storage.finalize(&mut WorkBudget::new(inspection + 1));
+    assert!(
+        matches!(
+            closing,
+            Ok(Finalization::Closing(Progress {
+                released: 1,
+                remaining: 2,
+                ..
+            }))
+        ),
+        "premise: the finalization released the index and still owns the root and the control mapping, not {closing:?}"
+    );
+    let locator = super::extent::ExtentLocator::new(0, 1).expect("a locator");
+    let candidate = Identity::new(0, AllocationId::new(super::tables::SlotIndex(0), 1));
+    let media = super::device::sim::media(MEDIA);
+    let named = crate::failover::records::NamedCheckpoint {
+        slot: 0,
+        session: 1,
+        capture: 1,
+        units: 1,
+    };
+    let checkpoint = (super::store_tests::shard(), named);
+    let hold_refusals = |storage: &Storage<TestPlatform>| {
+        let refusals = [
+            refusal(|| super::volume_fixture::device_byte(storage, locator)),
+            refusal(|| super::publish_tests::resolved(storage, &candidate)),
+            refusal(|| super::warm_sim::checkpoint_entries(storage, &media, checkpoint)),
+            refusal(|| super::recovery::capture_tests::drain(storage)),
+            refusal(|| super::grace_tests::cursor(storage)),
+        ];
+        assert_eq!(
+            refusals,
+            [
+                "a live storage whose control mapping holds the geometry of a device byte",
+                "a live storage whose control mapping holds the slot a candidate resolves to",
+                "a live storage whose control mapping holds the geometry of its checkpoint entries",
+                "a live storage whose control mapping holds the slot records a capture drains",
+                "a live storage whose root mapping holds the grace cursor",
+            ]
+        );
+    };
+    hold_refusals(&storage);
+    let drained = storage.finalize(&mut WorkBudget::new(2));
+    assert_eq!(drained, Ok(Finalization::Drained));
+    if cfg!(debug_assertions) {
+        hold_refusals(&storage);
+    }
 }
 
 /// `poison_maintenance` and `registration_records` each refuse a drained storage by their own check, ahead of any

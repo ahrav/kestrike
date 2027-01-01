@@ -104,6 +104,7 @@ const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose
 const UNWOUND_CONTAINED: &str = "native::hosted_tests::a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks";
 const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held";
+const TURN_UNWOUND: &str = "native::hosted_tests::a_served_start_whose_turn_unwinds_ignores_the_terminal_s_signals_ahead_of_its_containment_and_releases";
 const CONTAINED_GUARD: &str =
     "native::hosted_tests::a_guarded_start_that_is_contained_parks_its_starter";
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -1840,7 +1841,9 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
     });
 }
 
-/// A start whose port's stop fails under the program's own supervisor returns no release: its caller is told to park, no end record stands, and the polling thread stays parked with its stages.
+/// A start whose port's stop fails under the program's own supervisor returns no release: its caller is told to park, no end record stands, and the polling thread stays parked with its stages. The port asks its supervisor from inside the bring-up, ahead of the start's word that it is ready, and the terminal's three signals, which stand at their default actions where the start begins, read ignored on the polling thread at its entry into the shell's containment: the program's supervisor ignores them only where it is asked, behind the table's walk and the notice.
+///
+/// The case rejects a containment that a port asks for and that publishes ahead of the ignore: the three signals then read as the case set them where the containment begins.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1848,6 +1851,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
 #[test]
 fn a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held() {
     run_in_scratch(CONTAINED, DEADLINE, || {
+        let signals = signals_at_the_containment_s_entry();
         let state = scratch("contained");
         let (kind, words) = start_of("start-fail", &state, UNROUTED);
         // The program's own supervisor, which parks the thread that asks it to contain; the scripted stages share no slot with it, so it has no log to write.
@@ -1859,9 +1863,11 @@ fn a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polli
         let (returns, returned) = mpsc::channel();
         let prepare = {
             let (scene, function) = (Arc::clone(&scene), Arc::clone(&function));
+            let read = Arc::clone(&signals);
             move |process: &Process| {
                 let driver_stop = Plant::Refuse(ReleaseStage::PortStop);
                 process.script.plant.set(Some(driver_stop));
+                read_at_entry(read);
                 scene.keep(process);
                 let _ = function.set(process.function_dir());
                 // This closure runs on the polling thread, where the supervisor's park writes its notice.
@@ -1907,12 +1913,110 @@ fn a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polli
         assert_eq!(notice, Ok(contained.to_owned()), "the supervisor's park");
         assert!(scene.kept(), "the parked polling thread keeps its stages");
         assert_eq!(scene.clears(), 0, "the bring-up's call has not returned");
+        assert_eq!(
+            signals.load(Ordering::SeqCst),
+            1,
+            "the three signals where the port's containment begins"
+        );
         let function = function.get().expect("the stages stand");
         let command = super::pci_tests::command_at(function);
         assert_eq!(command, Some(QUIET), "the port's own clear read back");
         let unended = check(Ok((&held(&state), trusted())), &mut || free(6)).0;
         let unread = "RESULT {\"ok\": false, \"open\": null, \"reason_code\": \"check:record\", \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
         assert_eq!(unended, unread, "a check behind a contained start");
+    });
+}
+
+/// A served start of the client program whose turn unwinds ignores the terminal's three signals ahead of the containment that turn's catch publishes, and its release then runs to its end. The start comes up over the scripted stages; behind its ready step the polling thread plants a panic in its next turn, whose catch contains the runtime through the shell with no supervisor asked, ahead of the body's return and so of the port's stop. The three signals stand at their default actions where the start begins and read ignored on the polling thread where the shell publishes that containment, the first of the start. The starter's stop returns on that notice, with no release, and its caller is told to park, and the polling thread goes on: the ordered release makes the port's own stop and runs every stage, and the thread ends with its stages dropped.
+///
+/// The case rejects a containment of a turn's unwind that publishes with the three signals as the program's start found them: the starter can then read the containment, with no release, while the quit key still ends the process ahead of the port's stop. It rejects as well a catch that asks a parking supervisor there, whose polling thread would keep its stages, and one that releases nothing.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_turn_unwinds_ignores_the_terminal_s_signals_ahead_of_its_containment_and_releases()
+ {
+    run_in_scratch(TURN_UNWOUND, DEADLINE, || {
+        let signals = signals_at_the_containment_s_entry();
+        let state = scratch("turn-unwound");
+        let (kind, words) = start_of("serve", &state, ROUTED);
+        let scene = Arc::new(Scene::default());
+        let armed = Arc::new(AtomicBool::new(false));
+        let (returns, returned) = mpsc::channel();
+        let prepare = {
+            let scene = Arc::clone(&scene);
+            let (read, armed) = (Arc::clone(&signals), Arc::clone(&armed));
+            move |process: &Process| {
+                read_at_entry(read);
+                scene.keep(process);
+                // Between two turns behind the ready step, on the polling thread: the next turn panics.
+                let between = move |_: u64| {
+                    if armed.load(Ordering::SeqCst) {
+                        let turn = super::hosted::runtime::Plant::TurnPanics;
+                        super::hosted::runtime::PLANT.set(Some(turn));
+                    }
+                };
+                Hooks {
+                    between: Box::new(between),
+                    ..Hooks::default()
+                }
+            }
+        };
+        // The counts of a serve that comes up; a stop on the containment's notice reads no third.
+        let counts = Mutex::new(VecDeque::from(no_share(free(10), free(6), free(10))));
+        let read = reader(move || counts.lock().unwrap().pop_front().expect("a count"));
+        let (served, entered) = (state.clone(), Arc::clone(&signals));
+        let start = std::thread::spawn(move || {
+            let (directory, inventory) = (held(&served), mappings(false));
+            let given = Given {
+                kind,
+                words: &words,
+                credential: &credential(),
+                run: RUN,
+                state: &directory,
+                mappings: &inventory,
+            };
+            let (_bound, lock) = Bound::locked();
+            // The ready step arms the turn's panic and returns once the shell has begun to publish the containment, so the stop behind it waits on that notice or finds it.
+            let ran = hosted_started(given, lock, prepare, &read, |_, _| {
+                armed.store(true, Ordering::SeqCst);
+                let began = Instant::now();
+                while entered.load(Ordering::SeqCst) == 0 && began.elapsed() < DEADLINE {
+                    std::thread::yield_now();
+                }
+                Ok(())
+            });
+            let _ = returns.send(ran.is_none());
+        });
+        let told_to_park = returned.recv_timeout(DEADLINE);
+        assert_eq!(
+            told_to_park,
+            Ok(true),
+            "the stop returns on the containment's notice, and the caller is told to park"
+        );
+        start.join().expect("the start's thread ends");
+        assert_eq!(
+            signals.load(Ordering::SeqCst),
+            1,
+            "the three signals where the turn's containment is published"
+        );
+        // The polling thread ends behind its release, which drops its stages.
+        let began = Instant::now();
+        while scene.kept() {
+            assert!(
+                began.elapsed() < DEADLINE,
+                "the polling thread ends behind its release"
+            );
+            std::thread::yield_now();
+        }
+        let released = (scene.clears(), scene.left(), scene.contained());
+        assert_eq!(
+            released,
+            (0, Some(QUIET), 0),
+            "the port's own stop was proven, and no supervisor was asked"
+        );
+        assert_eq!(scene.steps(), (UPS, DOWNS), "every scripted stage ran");
     });
 }
 
@@ -2005,18 +2109,18 @@ type Unstopped = (
 
 /// The failed starts that end behind the environment's probe with no port stopped, over a network function whose stop is `shown` where the start asks for it, or is not. The script runs no driver, and the two attach histories differ in the port's own error they plant. A qualification's refuses the attach as a whole, ahead of any port. A native step's, behind the driver's configure, comes out of a constructed port: the scripted attach builds its file-backed port and runs the port's own order of its last steps with a configure that refuses, so the port drops with no lease taken and the release's undo, which refuses while a leased device has not proved its stop, runs to its end. A third attach refusal has its release run the registration's undo, with no port to stop, and then hold at the arena, whose unmap the kernel refuses: an undo shows nothing of a port. The registration is refused with its cleanup failed too, so the environment counts it and its finish holds. The environment's own refusal is its initialization's, which does not say whether its probe ran.
 ///
-/// Each start is asked once for its function's stop. One refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back, so its script has recorded no release step at the ask. Where the stop is shown the release goes on as its row says. Where it is not, the release is held at the port's stop: the end record names that stage as held in the place of the row's own, the script records no release step at all, and a start refused at its port's attach reads no count ahead of the arena's release. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records, whatever the stop then shows.
+/// Each start is asked once for its function's stop. One refused at its registration or at its port's attach is asked inside its release, ahead of everything that release gives back, so its script has recorded no release step at the ask. Where the stop is shown the release goes on as its row says. Where it is not, the release is held at the port's stop: the start is contained and publishes no end record, so no case reads the stage a row names as held there; the script records no release step at all; and a start refused at its port's attach reads no second count, which its observer takes behind the port's stop stage, ahead of the pools' release, where the release reaches it. The start whose environment's initialization failed is asked behind its arena's release, the one release step its script records, whatever the stop then shows.
 fn unstopped(shown: bool) -> [Unstopped; 5] {
     let behind_configure = PortError::Native("mtu", -libc::EINVAL);
     let unqualified = PortError::Capability("offloads");
     let attach = |refusal| (Some(Stage::PortAttach), Some(Plant::Attach(refusal)));
-    // A start refused at the port's attach got behind the caller's attach and reads its second count where the release begins. Its release reaches the place ahead of the arena's release, where it reads a count more, only where its function's stop is shown.
+    // A start refused at the port's attach got behind the caller's attach and reads its second count behind its port's stop stage, ahead of the pools' release, where its function's stop is shown. Its release reaches the place ahead of the arena's release, where it reads a count more, only there as well.
     let attached = if shown {
         no_share(free(10), free(6), free(10))
     } else {
         no_share_five(free(10), free(6), free(10)).to_vec()
     };
-    // The stage a row's end record names as held: the row's own behind a stop that is shown, and the port's stop behind one that is not.
+    // The stage a row's end record names as held behind a stop that is shown: the row's own. Behind a stop that is not shown the release is held at the port's stop, and the start is contained with no end record.
     let held = |behind_the_stop: &'static str| if shown { behind_the_stop } else { "PortStop" };
     [
         (
@@ -2669,39 +2773,23 @@ fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_atte
     });
 }
 
-/// A start that did not come up and ends with its network function in reach has the terminal's three signals ignored where its containment is told, ahead of either park. Its polling thread walks the table and tells the containment ahead of its own park, and the park ignores the signals itself; a quit key's default action inside that stretch would end the process with the function in reach and no thread parked. In a child process of the case's own, SIGINT, SIGHUP and SIGQUIT are set to their default actions, and a `start-fail` is refused at its port's attach over a function whose clear is not shown. Where the polling thread has told the containment, ahead of its park, the three signals read ignored.
+/// A start that did not come up and ends with its network function in reach has the terminal's three signals ignored where its containment begins, ahead of either park. Its polling thread walks the table and tells the containment ahead of its own park, and the park ignores the signals itself; a quit key's default action inside that stretch would end the process with the function in reach and no thread parked. In a child process of the case's own the three signals stand at their default actions, a `start-fail` ends over a function whose clear is not shown, and the case reads the three on the polling thread at its entry into the shell's containment, ahead of the table's walk: each reads ignored.
 ///
-/// The case rejects a polling thread that leaves the three signals to its park: where the containment is told they then read as the case set them.
+/// The case rejects a polling thread that leaves the three signals to its park, and one that ignores them behind the containment's publication: where the containment begins they then read as the case set them.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_start_that_did_not_come_up_ignores_the_terminal_s_signals_ahead_of_its_containment_s_notice() {
-    crate::exact_child::run(UNARMED, DEADLINE, || {
-        let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
-        for signal in terminal {
-            crate::exact_child::default_action(signal);
-        }
-        assert_eq!(
-            terminal.map(handler_of),
-            [libc::SIG_DFL; 3],
-            "the premise: the three signals stand at their default actions"
-        );
+    run_in_scratch(UNARMED, DEADLINE, || {
+        let told = signals_at_the_containment_s_entry();
         let state = scratch("unarmed");
         let [(_, script, counts, ..), ..] = unstopped(false);
-        // What the three signals read where the containment was told: 1 where each read ignored, 2 where one did not.
-        let told = Arc::new(AtomicUsize::new(0));
         let read = Arc::clone(&told);
-        let at_notice = move |_: &Process| {
-            super::hosted::runtime::AT_NOTICE.set(Some(Box::new(move || {
-                let ignored = terminal.map(handler_of) == [libc::SIG_IGN; 3];
-                read.store(if ignored { 1 } else { 2 }, Ordering::SeqCst);
-            })));
-        };
         let unshown = Scene {
             function: Some(0),
-            built: Mutex::new(Some(Box::new(at_notice))),
+            built: Mutex::new(Some(Box::new(move |_: &Process| read_at_entry(read)))),
             ..Scene::default()
         };
         let counts = &counts[..3];
@@ -2723,10 +2811,33 @@ fn a_start_that_did_not_come_up_ignores_the_terminal_s_signals_ahead_of_its_cont
         assert_eq!(
             told.load(Ordering::SeqCst),
             1,
-            "the three signals where the containment was told"
+            "the three signals where the containment begins"
         );
-        let _ = std::fs::remove_dir_all(&state);
     });
+}
+
+/// The terminal's three signals set to their default actions, as the premise of a case that reads them where a containment begins, and the word that read is kept in: 0 until the read, 1 where each of the three read ignored there, 2 where one did not.
+fn signals_at_the_containment_s_entry() -> Arc<AtomicUsize> {
+    let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+    for signal in terminal {
+        crate::exact_child::default_action(signal);
+    }
+    assert_eq!(
+        terminal.map(handler_of),
+        [libc::SIG_DFL; 3],
+        "the premise: the three signals stand at their default actions"
+    );
+    Arc::new(AtomicUsize::new(0))
+}
+
+/// Has the calling thread read the terminal's three signals into `told` at its next entry into the shell's containment, as [`signals_at_the_containment_s_entry`] states the word.
+fn read_at_entry(told: Arc<AtomicUsize>) {
+    let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+    super::hosted::runtime::AT_CONTAINMENT.set(Some(Box::new(move || {
+        let ignored = terminal.map(handler_of) == [libc::SIG_IGN; 3];
+        let order = Ordering::SeqCst;
+        let _ = told.compare_exchange(0, if ignored { 1 } else { 2 }, order, order);
+    })));
 }
 
 /// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read or for a host posture that its words do not admit, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
@@ -4620,8 +4731,12 @@ struct Client {
 
 impl Client {
     fn new(step: &str, one: bool) -> Self {
+        Self::within(private_scratch("lock"), step, one)
+    }
+
+    /// [`Self::new`] within `root`, a fresh directory its caller made and owns.
+    fn within(root: PathBuf, step: &str, one: bool) -> Self {
         let live = Live::enter();
-        let root = private_scratch("lock");
         let state = root.join("state");
         let bound = if one {
             state.clone()
@@ -4648,6 +4763,21 @@ impl Client {
     }
 
     /// [`key_file`] writes `root/principal.key`.
+    /// The client whose two directories stand under `root` as a start of another process left them, with its words for `step`: nothing is made, written or planted there.
+    fn over(root: PathBuf, step: &str) -> Self {
+        let live = Live::enter();
+        let (state, bound) = (root.join("state"), root.join("bound"));
+        let (kind, start) = Self::start_in(&root, step, &state, &bound.join("mappings"));
+        Self {
+            root,
+            state,
+            bound,
+            kind,
+            start,
+            _live: live,
+        }
+    }
+
     fn start_in(root: &Path, step: &str, state: &Path, mappings: &Path) -> (Kind, Start) {
         let key_file = root.join("principal.key");
         let changed = [
