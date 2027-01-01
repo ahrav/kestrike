@@ -88,7 +88,8 @@
 //! the history with the Reservation Conflict script cleared for the held write, as the standing no-fence control
 //! clears it: the write lands after the fence, and the judgment fails "a deposed tenure's medium command, accepted
 //! after its successor's fence, succeeded". A second control runs the history over a store that commits the
-//! takeover's write without C's suffix, the version and the checkpoint of that write kept ([`Dropping`]): it fails
+//! takeover's write without C's suffix, the version and the checkpoint of that write kept, and that answers the
+//! takeover's own reads with the record as it sent it ([`Dropping`]): it fails
 //! at the reading of the record D takes over.
 //!
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
@@ -230,15 +231,26 @@ enum Carried {
 
 /// The world's store with one planted defect, for the takeover that writes through it: each shard-record write
 /// commits without the suffix of `session`. The write keeps its expected version and every other member of its
-/// record, so the record it leaves has the version and the checkpoint of the takeover's own write.
+/// record, so the record it leaves has the version and the checkpoint of the takeover's own write. A read of the
+/// shard record at that version answers with the record as the takeover sent it: the takeover holds its last read
+/// to the record its write committed and refuses the planted one there, and this double is for a takeover that
+/// completes, so that the history's own reading is what meets the record the store holds.
 struct Dropping {
     store: Shared,
     session: Option<u64>,
+    /// The version the planted write committed at, with the bytes the takeover sent for it.
+    sent: Option<(crate::storage::store::Version, Vec<u8>)>,
 }
 
 impl Store for Dropping {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.store.read(key)
+        let mut read = self.store.read(key)?;
+        if let (Key::Shard(_), Some(item), Some((version, value))) = (key, &mut read, &self.sent)
+            && item.version == *version
+        {
+            item.value.clone_from(value);
+        }
+        Ok(read)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> crate::storage::store::Outcome {
@@ -256,7 +268,11 @@ impl Store for Dropping {
             expect: *expect,
             value: ShardRecord { ancestry, ..record }.encode(),
         };
-        self.store.write(key, &planted)
+        let outcome = self.store.write(key, &planted);
+        if let crate::storage::store::Outcome::Committed(version) = outcome {
+            self.sent = Some((version, value.clone()));
+        }
+        outcome
     }
 
     fn namespace(&self) -> Namespace {
@@ -283,6 +299,7 @@ pub(super) fn takeover_around(
     let store = Dropping {
         store: world.records.clone(),
         session: dropped,
+        sent: None,
     };
     let mut client =
         StoreClient::open(store, MemLog::default()).expect("the takeover's store client");

@@ -182,6 +182,42 @@ fn count_more(
     }
 }
 
+/// Takes the requests of every page key out of incarnation `at` of `report`: out of the incarnation, out of its
+/// actor's whole-run counts and out of its actor's counts in the store window that faults the actor, wherever
+/// [`count_more`] counts a request, and drops each row and each count that then holds none. A run that ended ahead
+/// of its fence sent no request of a page key, so an alteration that logs a run which reached its fence as turned
+/// down ahead of it takes the run's page rows with its ending.
+pub(super) fn drop_pages(report: &mut Report, at: usize) {
+    use super::faults::Close;
+    let paged = |key: &Key| matches!(key, Key::Page(..));
+    let of = &report.degraded.restarts.incarnations[at];
+    let actor = of.actor;
+    let rows: Vec<_> = (of.sent.iter().filter(|(key, _)| paged(key)))
+        .copied()
+        .collect();
+    for (key, sent) in rows {
+        count_more(report, at, key, &|held| {
+            held.reads -= sent.reads;
+            held.writes -= sent.writes;
+            held.stopped -= sent.stopped;
+        });
+    }
+    let none = crate::storage::store::sim::Sent::default();
+    let log = &mut report.degraded.restarts;
+    log.incarnations[at]
+        .sent
+        .retain(|(key, sent)| !paged(key) || *sent != none);
+    log.totals
+        .retain(|((of, key), sent)| *of != actor || !paged(key) || *sent != none);
+    for window in &mut report.degraded.windows {
+        if let Close::Healed { counts, after, .. } = &mut window.close {
+            for count in [Some(counts), after.as_mut()].into_iter().flatten() {
+                count.retain(|(of, key), sent| *of != actor || !paged(key) || *sent != none);
+            }
+        }
+    }
+}
+
 /// Takes one read of `key` from incarnation `at` of `report`, from its actor's whole-run counts and from its actor's
 /// counts in the store window that faults the actor, from the snapshot that closes the span of the incarnation's
 /// round on, so the incarnation's requests, the span's and the run's stay equal.
@@ -1277,6 +1313,9 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
                 store: None,
                 held: None,
             };
+            // The run so logged ended ahead of its fence, so its page rows go with its ending.
+            let last = restarts(r).len() - 1;
+            drop_pages(r, last);
             let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
             let activations = &mut r.evidence.activations;
             let mut seen = false;
@@ -2808,7 +2847,8 @@ fn each_takeover_cell_has_its_own_identity_and_name() {
 /// the bring-up waiting the whole charge, fails the latency rule; a second Report of a restart whose bump's reply was
 /// unknown fails the device rule and its second write of the shard record fails the bump rule; one more volume-record
 /// read and one more shard-record read of the restart that serves, its read of another shard's record or of another
-/// shard's volume record, a read of a coverage page at the record's page count, and a request of the restart's actor
+/// shard's volume record, a read of the coverage page behind the key at the record's page count, a write of that key,
+/// a read of it past the rounds of a fence, and a request of the restart's actor
 /// outside every incarnation each fail the bound of their span; and one read more than the two of a role read
 /// that a regressed read ended fails the bound of the cell with no store window. That cell's bound reads the actor's
 /// whole-run counts: an incarnation logged with no request, one more request of the actor than its incarnations
@@ -2874,10 +2914,24 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         );
     }
     let pages = incarnations(&outage)[last].pages;
+    // The fence reads the key at the page count behind its last page write and never writes it: once where the
+    // store answers, and at the fleet's store, which has no clock, at most `FENCE_ROUNDS` times. So a write of that
+    // key, a read of it past those rounds and a read of the key behind it are each past the bound, and the reads up
+    // to those rounds are inside it.
+    let rounds = crate::failover::restart::FENCE_ROUNDS as u64;
+    let at_the_count = Key::Page(shard, pages);
     let past = altered(&outage, &|r| {
-        send_more(r, last, Key::Page(shard, pages), (1, 0))
+        send_more(r, last, Key::Page(shard, pages + 1), (1, 0))
     });
     assert_eq!(judged(&past), Some(oracles::RESTART_HEAL_BOUND));
+    let written = altered(&outage, &|r| send_more(r, last, at_the_count, (0, 1)));
+    assert_eq!(judged(&written), Some(oracles::RESTART_HEAL_BOUND));
+    let again = altered(&outage, &|r| send_more(r, last, at_the_count, (rounds, 0)));
+    assert_eq!(judged(&again), Some(oracles::RESTART_HEAL_BOUND));
+    let retried = altered(&outage, &|r| {
+        send_more(r, last, at_the_count, (rounds - 1, 0))
+    });
+    assert_eq!(judged(&retried), None);
     let inside = altered(&outage, &|r| {
         send_more(r, last, Key::Page(shard, pages - 1), (1, 0))
     });
@@ -4528,16 +4582,17 @@ fn a_records_refusal_that_logged_a_report_is_bounded_as_a_whole_arm() {
     let volume = Key::Volume(restart.volume);
     let record = Key::Shard(crate::net::ownership::Shard::new(SHARD).expect("s3"));
     restart.ending = refused.clone();
-    // Refused at `admit`'s reread after Report #2: the whole arm's requests, and one read past them.
+    // Refused at `admit`'s reread after Report #2, which stands ahead of the fence: the whole arm's requests of
+    // its two records, with no page key, and one read past them.
+    restart
+        .sent
+        .retain(|(key, _)| [volume, record].contains(key));
     assert_eq!(over(&outage, &restart), None);
     reads(&mut restart, volume, 5);
     assert_eq!(over(&outage, &restart), Some(volume));
     // Refused at `admit`'s reread after Report #1: the third read of the volume record, ahead of the bump and of
     // the coverage fencing.
     restart.commands.truncate(1);
-    restart
-        .sent
-        .retain(|(key, _)| [volume, record].contains(key));
     reads(&mut restart, volume, 3);
     writes(&mut restart, record, 0);
     assert_eq!(over(&outage, &restart), None);
@@ -4568,6 +4623,99 @@ fn a_records_refusal_that_logged_a_report_is_bounded_as_a_whole_arm() {
     assert_eq!(over(&committed, &takeover), None);
     reads(&mut takeover, volume, 5);
     assert_eq!(over(&committed, &takeover), Some(volume));
+}
+
+/// The page keys are a fence's: the table of an incarnation's intended requests grants a coverage page below the
+/// shard record's page count, and the key at that count, only to an incarnation whose ending shows that it reached
+/// its fence. A restart whose bump's reply was unknown returned ahead of any fence, and its own report holds no
+/// request of a page key. With one read of the key at the page count, and with one read of the page below it,
+/// that restart is past its bound in the cell whose unknown bump committed.
+///
+/// A table that grants the page keys to every incarnation it does not hold to its record reads alone passes both
+/// altered reports.
+#[test]
+fn a_restart_that_ended_at_an_unknown_bump_is_granted_no_coverage_page_and_not_the_key_at_the_page_count()
+ {
+    let report = passing(&Config::restart(1, Cell::Unknown { commit: true }));
+    let unknown = incarnations(&report)
+        .iter()
+        .position(|of| of.ending.unknown_bump());
+    let at = unknown.expect("the restart whose bump's reply was unknown");
+    let of = &incarnations(&report)[at];
+    let paged = |(key, _): &(Key, _)| matches!(key, Key::Page(..));
+    assert!(!of.sent.iter().any(paged), "{:?}", of.sent);
+    let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
+    let rules = [of.pages, of.pages - 1].map(|page| {
+        let mut fenced = report.clone();
+        send_more(&mut fenced, at, Key::Page(shard, page), (1, 0));
+        judged(&fenced)
+    });
+    assert_eq!(
+        rules,
+        [Some(oracles::RESTART_BOUND); 2],
+        "one read of the key at the page count, and one of the page below it"
+    );
+}
+
+/// The same for a takeover: one whose compare-and-swap's reply was unknown returned ahead of any fence, and its
+/// own report holds no request of a page key. With one read of the key at the page count, and with one read of
+/// the page below it, that takeover is past its bound in the cell whose unknown compare-and-swap committed.
+///
+/// A table that grants the page keys to every incarnation it does not hold to its record reads alone passes both
+/// altered reports.
+#[test]
+fn a_takeover_that_ended_at_an_unknown_compare_and_swap_is_granted_no_coverage_page_and_not_the_key_at_the_page_count()
+ {
+    use super::restarting::Takeover;
+    let report = passing(&Config::takeover(1, Takeover::Unknown { commit: true }));
+    let unknown = incarnations(&report).iter().position(|of| {
+        let swap = (Some(RecoveryCheck::TakeOver), Some(StoreClass::Unknown));
+        of.takeover
+            && matches!(of.ending, Ending::Refused { check, store, .. } if (check, store) == swap)
+    });
+    let at = unknown.expect("the takeover whose compare-and-swap's reply was unknown");
+    let of = &incarnations(&report)[at];
+    let paged = |(key, _): &(Key, _)| matches!(key, Key::Page(..));
+    assert!(!of.sent.iter().any(paged), "{:?}", of.sent);
+    let shard = crate::net::ownership::Shard::new(TAKEN).expect("s2");
+    let rules = [of.pages, of.pages - 1].map(|page| {
+        let mut fenced = report.clone();
+        send_more(&mut fenced, at, Key::Page(shard, page), (1, 0));
+        judged(&fenced)
+    });
+    assert_eq!(
+        rules,
+        [Some(oracles::TAKEOVER_BOUND); 2],
+        "one read of the key at the page count, and one of the page below it"
+    );
+}
+
+/// The fence reads the key at the page count behind its last page write, so the table grants that key only to an
+/// incarnation whose rows hold a write of every page below the count. The outage cell's serving restart reached
+/// its fence and read that key once. With its writes of the last page below the count taken out of its row, of
+/// its actor's whole-run counts and of the window's counts, and its reads of that page and of the key kept, it is
+/// past its bound.
+///
+/// A table that grants the key at the count to every incarnation that reached its fence, whatever it wrote,
+/// passes the altered report.
+#[test]
+fn a_restart_whose_report_holds_no_write_of_a_page_below_the_count_is_not_granted_the_key_at_the_page_count()
+ {
+    let outage = passing(&Config::restart(1, Cell::Outage));
+    let last = incarnations(&outage).len() - 1;
+    let of = &incarnations(&outage)[last];
+    let shard = crate::net::ownership::Shard::new(SHARD).expect("s3");
+    let below = Key::Page(shard, of.pages - 1);
+    let sent = |key: Key| {
+        let row = of.sent.iter().find(|(held, _)| *held == key);
+        row.map_or((0, 0), |(_, sent)| (sent.reads, sent.writes))
+    };
+    let (reads, writes) = sent(below);
+    assert!(reads >= 1 && writes >= 1, "{:?}", of.sent);
+    assert_eq!(sent(Key::Page(shard, of.pages)), (1, 0));
+    let mut unwritten = outage.clone();
+    count_more(&mut unwritten, last, below, &|sent| sent.writes -= writes);
+    assert_eq!(judged(&unwritten), Some(oracles::RESTART_HEAL_BOUND));
 }
 
 /// The incarnations around the uncommitted takeover bind each target they return: the refused takeover returning a

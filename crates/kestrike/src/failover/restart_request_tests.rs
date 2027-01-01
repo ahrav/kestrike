@@ -125,6 +125,7 @@ fn a_shared_restart_and_takeover_issue_the_store_requests_of_the_base_and_return
             "read page 1",
             "write page 0",
             "write page 1",
+            "read page 2",
         ],
         "the restart"
     );
@@ -164,6 +165,7 @@ fn a_shared_restart_and_takeover_issue_the_store_requests_of_the_base_and_return
             "read page 1",
             "write page 0",
             "write page 1",
+            "read page 2",
         ],
         "the takeover"
     );

@@ -4582,7 +4582,15 @@ fn an_after_window_fires_at_the_episodes_that_first_read_its_count() {
         store: None,
         held: None,
     };
-    assert_eq!(run(&|run| run.ending = refused.clone()), unfired);
+    // A run logged as refused ended ahead of its fence, so its page rows go with its ending.
+    let mut turned_down = latency.clone();
+    let of = &latency.hosts.takeovers[second];
+    let mut runs = turned_down.degraded.restarts.incarnations.iter();
+    let at = runs.position(|run| run.takeover && (run.shard, run.host) == (of.shard, of.host));
+    let at = at.expect("the takeover's incarnation");
+    turned_down.degraded.restarts.incarnations[at].ending = refused.clone();
+    super::restarting_tests::drop_pages(&mut turned_down, at);
+    assert_eq!(judged(&turned_down), unfired);
     // The fleet logs a takeover's returned row as the takeover returns its tenure, ahead of the bring-up that ends
     // its run with a session or with none: the row stays bound to a run that ended unopened, and to one logged
     // with its tenure dropped, the third ending that holds a tenure.
