@@ -1856,7 +1856,7 @@ fn retention_alone(
     rows: &[&super::row::Row],
     log: &super::tenure::ActivationLog,
 ) -> Result<Option<Inconclusive>, super::verdict::Violation> {
-    let joined = super::retention::Joined::of(rows, log, super::bounds::SEARCH_BOUND, false);
+    let joined = super::retention::Joined::of(rows, log, &mut SearchBudget::per_key(), false);
     super::retention::judge_retention(rows, log, &joined, &mut Activations::default())
 }
 

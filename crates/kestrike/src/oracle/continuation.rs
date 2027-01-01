@@ -628,7 +628,7 @@ impl Continuation {
             &all,
             self.geometry,
             Ordinals::Shared,
-            self.limits.search,
+            &mut SearchBudget::new(self.limits.search),
             search,
             ends,
             None,

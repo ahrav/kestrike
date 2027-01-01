@@ -61,19 +61,21 @@ fn judge_admitted(
     keep: Option<&mut Option<Joined>>,
 ) -> Verdict {
     let all: Vec<&Row> = admitted.rows().iter().collect();
-    let limit = budget.limit();
-    judge_rows(
+    let mut joint = SearchBudget::new(budget.limit());
+    let verdict = judge_rows(
         &all,
         geometry,
         admitted.ordinals(),
-        limit,
+        &mut joint,
         |_, ops, constrain| {
             budget.start_key();
             linearize(ops, &constrain(ops), budget)
         },
         |_, _| true,
         keep,
-    )
+    );
+    budget.beside(&joint);
+    verdict
 }
 
 /// Judges the client acceptances of `history` alone, across any number of
@@ -140,7 +142,7 @@ pub(crate) fn judge_rows(
     all: &[&Row],
     geometry: Geometry,
     ordinals: Ordinals,
-    limit: u32,
+    joint: &mut SearchBudget,
     mut search: impl FnMut(
         KeyId,
         &[&Row],
@@ -169,7 +171,7 @@ pub(crate) fn judge_rows(
     if let Err(reason) = log.reconcile(all) {
         return Verdict::Inconclusive(reason);
     }
-    let verdict = judge_in(all, geometry, &log, limit, &mut search, &ends, keep);
+    let verdict = judge_in(all, geometry, &log, joint, &mut search, &ends, keep);
     if ordinals == Ordinals::Shared || !matches!(verdict, Verdict::Pass(_)) {
         return verdict;
     }
@@ -177,7 +179,7 @@ pub(crate) fn judge_rows(
         all,
         geometry,
         &log.read(Reading::Strict),
-        limit,
+        joint,
         &mut search,
         &ends,
         None,
@@ -197,7 +199,7 @@ fn judge_in(
     all: &[&Row],
     geometry: Geometry,
     log: &ActivationLog,
-    limit: u32,
+    joint: &mut SearchBudget,
     search: &mut impl FnMut(
         KeyId,
         &[&Row],
@@ -232,7 +234,7 @@ fn judge_in(
     // One order that bears out a key's retained sets is a legal order of its
     // operations, so the key search is asked where no such order stands.
     let retained = in_order(all.iter().copied().chain(ended.iter()));
-    let joined = Joined::of(&retained, log, limit, keep.is_some());
+    let joined = Joined::of(&retained, log, joint, keep.is_some());
     let unjoined = |key, ops: &[&Row], constrain: ConstraintsOf<'_>| {
         if joined.bears_out(key) {
             return Ok(Ok(()));

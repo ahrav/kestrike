@@ -545,11 +545,11 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     fn explore(
         &self,
-        limit: u32,
+        budget: &mut SearchBudget,
         step: impl Fn(&Order, Step) -> Result<Transition<Order>, Option<Violation>>,
         complete: impl FnMut(usize, &Order) -> Result<ControlFlow<()>, Inconclusive>,
     ) -> Result<(), Inconclusive> {
-        let mut budget = SearchBudget::new(limit);
+        budget.start_key();
         let (ops, constraints) = (&self.ops, &self.constraints);
         let step = |state: &Order, i, at, done| step(state, Step { i, at, done });
         let start = [Order {
@@ -557,23 +557,15 @@ impl<'r, 'l> Orders<'r, 'l> {
             ended: vec![0; self.bounds.len()],
             ..Order::default()
         }];
-        explore(
-            ops,
-            constraints,
-            &start,
-            self.idle,
-            &mut budget,
-            step,
-            complete,
-        )?;
+        explore(ops, constraints, &start, self.idle, budget, step, complete)?;
         Ok(())
     }
 
     /// The first order that breaks no rule and assumes the fewest holds.
-    fn first(&self, limit: u32) -> Result<Option<Order>, Inconclusive> {
+    fn first(&self, budget: &mut SearchBudget) -> Result<Option<Order>, Inconclusive> {
         let mut found: Option<Order> = None;
         self.explore(
-            limit,
+            budget,
             |state, step| self.step(state, step, false, |_, _| {}),
             |_, state| {
                 let order = self.finished(state, false);
@@ -646,7 +638,7 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// What every order says. A search that stops ahead of the last one names nothing:
     /// what it read is a part.
-    fn word(&self, limit: u32) -> Result<Word, Inconclusive> {
+    fn word(&self, budget: &mut SearchBudget) -> Result<Word, Inconclusive> {
         let word = RefCell::new(Word::default());
         let step = |state: &Order, step: Step| {
             self.step(state, step, true, |from, failure| {
@@ -703,7 +695,7 @@ impl<'r, 'l> Orders<'r, 'l> {
             }
             Ok(ControlFlow::Continue(()))
         };
-        self.explore(limit, step, complete)?;
+        self.explore(budget, step, complete)?;
         Ok(word.into_inner())
     }
 
@@ -716,13 +708,13 @@ impl<'r, 'l> Orders<'r, 'l> {
     /// order bear the key out.
     pub(super) fn judge(
         &self,
-        limit: u32,
+        budget: &mut SearchBudget,
         account: bool,
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
-        self.bounded(limit)?;
+        self.bounded(budget.limit())?;
         // One order gives every claim's membership where each order gives the same.
         let early = !account || self.settled();
-        let found = if early { self.first(limit)? } else { None };
+        let found = if early { self.first(budget)? } else { None };
         if let Some(found) = &found
             && found.assumed == 0
             && !self.leaves_a_landing(found)
@@ -732,7 +724,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 claims: self.members(&found.members, &found.members),
             }));
         }
-        let word = self.word(limit)?;
+        let word = self.word(budget)?;
         let named = |(at, op, rule): Fault| (at, op, rule.rule());
         let failure = if let Some((clean, members)) = word.clean {
             let lost = word.lost.iter().filter(|of| clean & (1 << of.0) == 0);
@@ -814,7 +806,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 constraint.landings.clear();
             }
         }
-        let word = self.word(SEARCH_BOUND)?;
+        let word = self.word(&mut SearchBudget::per_key())?;
         let (_, always, ever) = word.members.unwrap_or_default();
         Ok(self.members(&always, &ever))
     }

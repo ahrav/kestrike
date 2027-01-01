@@ -131,6 +131,7 @@
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 
 use super::action::ActionKind;
+use super::bounds::SearchBudget;
 use super::candidates::{Derived, key_ops, placements, searched_keys};
 use super::history::History;
 use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
@@ -590,12 +591,17 @@ pub(super) struct Joined {
 
 impl Joined {
     /// Searches the orders of each key of `rows`, which stand in the order of their
-    /// response ordinals, in at most `limit` steps a search. With `account`, each
+    /// response ordinals, each search in the steps of `budget`. With `account`, each
     /// claim's membership is read from every order of its key.
-    pub(super) fn of(rows: &[&Row], log: &ActivationLog, limit: u32, account: bool) -> Self {
+    pub(super) fn of(
+        rows: &[&Row],
+        log: &ActivationLog,
+        budget: &mut SearchBudget,
+        account: bool,
+    ) -> Self {
         let drops = drops(rows, log);
         let keys = each_key(rows, log, &drops, None, |orders| {
-            orders.judge(limit, account)
+            orders.judge(budget, account)
         });
         Self { drops, keys }
     }

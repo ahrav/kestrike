@@ -394,6 +394,10 @@ fn a_search_that_stops_ahead_of_the_last_order_names_no_failure() {
     for limit in 5..=8 {
         assert_eq!(judged(limit), Verdict::Violation(failed));
     }
+    // The caller's budget tells how far the longest pass went.
+    let mut budget = SearchBudget::new(8);
+    check_within(&history, Geometry::GOLDEN, &mut budget);
+    assert_eq!(budget.high_water(), 5);
 }
 
 /// `history` with `misses` lookups that miss, each open from ahead of step `from` to

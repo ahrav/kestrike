@@ -48,6 +48,11 @@ impl SearchBudget {
         self.high_water
     }
 
+    /// Counts the searches of `other` in the high-water, and spends nothing for them.
+    pub(super) fn beside(&mut self, other: &Self) {
+        self.high_water = self.high_water.max(other.high_water);
+    }
+
     pub(crate) fn start_key(&mut self) {
         self.spent = 0;
     }
