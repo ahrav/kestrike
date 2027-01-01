@@ -11780,21 +11780,50 @@ fn retire_starts_no_dispose_behind_a_stop_that_follows_its_listing() {
     let case = Case::new("retire-stopped-behind-listing");
     let (first, old, confirm) = moved_state(&case);
     fs::write(case.dir.join("findings.stop"), "").expect("a stop behind the listing's exit");
-    // The listing leaves a shell that holds its output open and says when
-    // the listing has exited. `retire` then waits for the end of that
-    // output, and the case sends the stop to it, its own child that it
-    // has not waited for, and lets the shell go.
-    let mut running = Running(Some(
-        retire_command(&case, &first, Some((old.as_str(), "f1")))
-            .spawn()
-            .expect("retire starts"),
-    ));
-    case.wait_on(&mut running, "the listing's exit", |case| {
-        case.dir.join("findings.exited").exists()
-    });
-    signal(&running, libc::SIGTERM);
-    case.script("findings.release", "");
-    let (ended, _) = exited(running);
+    // The listing stands at its start until the case lets it go. The
+    // case stops `retire` there, its own child that it has not waited
+    // for, and sends it the stop, which stays pending while `retire`
+    // stands. The listing then ends, and the case lets `retire` go on
+    // once the fake's shell says that the listing has exited. So `retire`
+    // meets the stop behind its listing's exit and ahead of its dispose,
+    // whatever time the case's thread takes between two of these steps:
+    // `retire` stands through them, and when it goes on it asks first
+    // whether the listing has ended.
+    //
+    // `retire` looks at the listing's exit and then at the stop, a few
+    // instructions apart. Where the case stopped it between the two
+    // looks, it takes the stop for one that came while the listing ran
+    // and says so; the case then starts it once more, three times at the
+    // most, and holds the last start to the refusal.
+    let cut = b"sim-host retire: campaign findings stopped at a stop request\n";
+    let mut ended = None;
+    for _ in 0..3 {
+        for marker in ["held", "release", "exited", "watching"] {
+            let _ = fs::remove_file(case.dir.join(format!("findings.{marker}")));
+        }
+        let mut running = Running(Some(
+            retire_command(&case, &first, Some((old.as_str(), "f1")))
+                .spawn()
+                .expect("retire starts"),
+        ));
+        case.wait_on(&mut running, "the listing to stand", |case| {
+            case.dir.join("findings.held").exists()
+        });
+        signal(&running, libc::SIGSTOP);
+        signal(&running, libc::SIGTERM);
+        case.script("findings.release", "");
+        case.wait_on(&mut running, "the listing's exit", |case| {
+            case.dir.join("findings.exited").exists()
+        });
+        signal(&running, libc::SIGCONT);
+        let (output, _) = exited(running);
+        let between = output.stderr == cut;
+        ended = Some(output);
+        if !between {
+            break;
+        }
+    }
+    let ended = ended.expect("a start of retire");
     let printed = String::from_utf8_lossy(&ended.stderr);
     assert_eq!(
         (ended.status.code(), ended.stdout.as_slice()),

@@ -339,34 +339,56 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         eprintln!("campaign findings: no state directory");
         return 2;
     }
+    // `findings.stop` lets a case send a stop to the caller while the
+    // listing stands, so that the caller meets it behind the listing's
+    // exit. The command writes the file `findings.held` and waits for the
+    // case's `findings.release`, two minutes at the most: the case stops
+    // its own child there and sends it the signal, which stays pending.
+    // Behind its listing the command leaves a shell that signals nothing,
+    // is handed no process id and holds none of this command's output.
+    // The shell notes its parent while this command waits for it, and
+    // then waits until its parent is another process, which it is from
+    // the moment this command has exited and can be waited for; it then
+    // writes the file `findings.exited`, at which the case lets its
+    // child go on.
+    let stop = case.join("findings.stop").exists();
+    if stop {
+        fs::write(case.join("findings.held"), "").expect("the held marker is written");
+        let release = case.join("findings.release");
+        wait_until(
+            Instant::now() + Duration::from_secs(120),
+            Duration::from_millis(10),
+            || release.exists(),
+        );
+    }
     match fs::read_to_string(case.join("findings.json")) {
         Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
-    // `findings.stop` leaves a shell behind this command that inherits
-    // its output pipes and holds them open, which delays their end past
-    // this command's exit. The shell reads a pipe whose other end this
-    // command holds until it exits, so that pipe's end is this command's
-    // exit; the shell then writes the file `findings.exited` and holds
-    // the output pipes until the case writes `findings.release`, a minute
-    // at the most. It signals no process and is handed no process id: the
-    // case sends the stop to its own child once `findings.exited` stands.
-    if case.join("findings.stop").exists() {
-        let mut shell = std::process::Command::new("sh")
+    if stop {
+        let watching = case.join("findings.watching");
+        let shell = std::process::Command::new("sh")
             .args([
                 "-c",
-                "exec 3<&0; (cat <&3 >/dev/null; : >\"$0\"; n=0; \
-                 while [ ! -e \"$1\" ] && [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done) &",
+                "p=$PPID; : >\"$1\"; n=0; \
+                 while [ \"$(cut -d' ' -f4 \"/proc/$$/stat\")\" = \"$p\" ] && [ \"$n\" -lt 6000 ]; \
+                 do sleep 0.01; n=$((n + 1)); done; : >\"$0\"",
             ])
             .arg(case.join("findings.exited"))
-            .arg(case.join("findings.release"))
-            .stdin(std::process::Stdio::piped())
+            .arg(&watching)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .expect("the shell starts");
-        // The pipe's write end stays open until this process exits.
-        std::mem::forget(shell.stdin.take());
-        let started = shell.wait().expect("the shell's exit");
-        assert!(started.success(), "the shell's exit: {started}");
+        wait_until(
+            Instant::now() + Duration::from_secs(60),
+            Duration::from_millis(5),
+            || watching.exists(),
+        );
+        // The shell outlives this command, which therefore does not wait
+        // for it.
+        std::mem::forget(shell);
     }
     0
 }
