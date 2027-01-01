@@ -1207,6 +1207,24 @@ fn unobserved_entry(lines: &[&str]) -> Entry {
     (text("unobserved"), Value::Null, Value::Bool(false), lines)
 }
 
+/// The detail of an excess that origin requests in the stretch `lacking` of the baseline window `window` undo.
+fn undone(
+    interval: &str,
+    (by, lacking): (&str, &str),
+    window: &str,
+    at: &str,
+    cap: &str,
+) -> String {
+    format!(
+        "an excess of {interval} above the baseline's rate is not established: {by} leaves out {lacking} of \
+         the baseline window {window}, and requests at {at} would undo it, with {cap} on their count"
+    )
+}
+
+const LOG: &str = "the collection of origin.jsonl";
+const END: &str = "the end of observation";
+const NO_CAP: &str = "no cap";
+
 /// A bound of 0.05 requests/s lies between 2 requests in 30 s over an empty baseline and the same 2 over a
 /// baseline of 2 requests in 100 s.
 fn low_bound(fixture: &mut Fixture) {
@@ -1219,8 +1237,9 @@ fn requested_at(stamps: &[f64]) -> impl Fn(&mut Fixture) + use<> {
     origin_rows(stamps.iter().map(named).collect())
 }
 
-/// A request that the origin log lacks in the baseline window lowers the baseline's rate, so an interval
-/// above the bound contradicts `origin-load` only over a baseline window collected whole.
+/// A request that the origin log may lack ahead of every graded interval raises the baseline's rate alone, and
+/// enough of them undo any excess. Each graded interval here lies behind the baseline window, so an excess over a
+/// log collected from inside that window is withheld.
 #[test]
 fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
     let judging = Judging::blocked_alone();
@@ -1230,8 +1249,8 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
     let from_50 = collected_from("origin.jsonl", int(50));
     let from_70 = collected_from("origin.jsonl", int(70));
     let short = "the collection of origin.jsonl spans [50, 400], short of [0, 400)";
-    let unverified = "the collection of origin.jsonl covers 50 to 100 of the baseline window [0, 100), so the \
-                      excess above the baseline's rate is unverified";
+    let unverified = undone("[190, 220)", (LOG, "[0, 50)"), "[0, 100)", "0", NO_CAP);
+    let to_the_half = undone("[190, 220)", (LOG, "[0, 0.5)"), "[0, 100)", "0", NO_CAP);
     judging.assert_pair(&planted(&[&low_bound, &both]), "COMPLETED", "HELD");
     let (two_early, error) = (requested_at(&[0.1, 0.2, 200.0, 201.0]), error());
     let from_half = collected_from("origin.jsonl", float(0.5));
@@ -1239,7 +1258,7 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
         (
             "collected from inside the baseline window, without its two requests",
             vec![&low_bound, &both, &from_50],
-            unobserved_entry(&[short, unverified]),
+            unobserved_entry(&[short, &unverified]),
         ),
         (
             "collected from within the clock error behind the baseline window's start, without its two \
@@ -1247,8 +1266,7 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
             vec![&low_bound, &error, &two_early, &from_half],
             unobserved_entry(&[
                 "the collection of origin.jsonl spans [0.5, 400], short of [0, 400)",
-                "the collection of origin.jsonl covers 0.5 to 100 of the baseline window [0, 100), so the \
-                 excess above the baseline's rate is unverified",
+                &to_the_half,
             ]),
         ),
         (
@@ -1266,7 +1284,7 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
         (
             "collected from inside the baseline window under an unmet reach",
             vec![&stands_by_for_none, &low_bound, &both, &from_50],
-            unobserved_entry(&[UNMET, short]),
+            unobserved_entry(&[UNMET, short, &unverified]),
         ),
         (
             "collected from the baseline window's start, behind the run window's",
@@ -1286,8 +1304,9 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
     }
 }
 
-/// A collection covers the baseline window whole from a start at or before the window's to an end at or
-/// behind the window's. With no stop shown, `origin-load` reads its guardrail from the run window's start,
+/// A collection holds each request of the baseline window from a start at or before the window's to an end at or
+/// behind the window's, and may lack requests behind an earlier end, from the first stamp behind it on. With no
+/// stop shown, `origin-load` reads its guardrail from the run window's start,
 /// here 40, ahead of the baseline window [70, 100).
 #[test]
 fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_excess_unverified() {
@@ -1329,6 +1348,13 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
             unobserved_entry(&[
                 UNMET,
                 "the collection of origin.jsonl spans [0, 99], short of [40, 400)",
+                &undone(
+                    "[40, 70)",
+                    (LOG, "(99, 100)"),
+                    "[70, 100)",
+                    "99.00000000000001",
+                    NO_CAP,
+                ),
             ]),
         ),
         (
@@ -1344,6 +1370,13 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
             unobserved_entry(&[
                 UNMET,
                 "the collection of origin.jsonl spans [0, 99.5], short of [40, 400)",
+                &undone(
+                    "[40, 70)",
+                    (LOG, "(99.5, 100)"),
+                    "[70, 100)",
+                    "99.50000000000001",
+                    NO_CAP,
+                ),
             ]),
         ),
         (
@@ -1351,8 +1384,7 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
             vec![&low_bound, &after, &from_110],
             unobserved_entry(&[
                 "the collection of origin.jsonl spans [110, 400], short of [0, 400)",
-                "the collection of origin.jsonl covers no part of the baseline window [0, 100), so the \
-                 excess above the baseline's rate is unverified",
+                &undone("[190, 220)", (LOG, "[0, 100)"), "[0, 100)", "0", NO_CAP),
             ]),
         ),
     ];
@@ -1377,13 +1409,43 @@ fn run_in(start: i64, interval: i64) -> impl Fn(&mut Fixture) {
     }
 }
 
-/// A request of the baseline window that the evidence does not count raises the baseline's rate by one over
-/// that window's length, and an interval's rate by one over its own length where the request falls in it. So
-/// an interval's excess stands with each count of such requests only where all of them fall in the interval
-/// and the interval is no longer than the baseline window. Eight requests that the log lacks undo the excess
-/// of the second row, and one undoes that of the third. The bound is 1 request/s where no row names it.
+/// The stopped report at 90 with no stop request, so a run window from 90 is graded from its start.
+fn reported_stopped_at_90(fixture: &mut Fixture) {
+    fixture.drop_file("injection/stop.json");
+    let stopped = fixture.file("injection/stopped.json");
+    update(stopped, &[("time", int(90))]);
+}
+
+/// 2^52, from which on no stamp lies between two whole seconds.
+const FAR: i64 = 1 << 52;
+
+/// No stop, the baseline window from 2 s ahead of [`FAR`] to 2 s behind it, the run window from [`FAR`] in two
+/// intervals of 1.5 s, and three requests at [`FAR`], to which the log is collected.
+fn far(fixture: &mut Fixture) {
+    unstopped(fixture);
+    let window = |start: i64, end: i64| row(&[("start", int(start)), ("end", int(end))]);
+    let changes = [
+        ("baseline", window(FAR - 2, FAR + 2)),
+        ("run", window(FAR, FAR + 3)),
+        ("interval", float(1.5)),
+    ];
+    update(fixture.package(), &changes);
+    let sealed = fixture.file("injection/collected.json");
+    update(sealed, &[("time", int(FAR + 3))]);
+    let request = |key: &str| row(&[("time", int(FAR)), ("key", text(key))]);
+    let requests = ["img/a", "img/b", "img/c"].map(request);
+    fixture.put("origin.jsonl", Value::Array(requests.to_vec()));
+    let span = field_mut(fixture.file("coverage.json"), "origin.jsonl");
+    update(span, &[("from", int(FAR - 2)), ("to", int(FAR))]);
+}
+
+/// The evidence may lack requests of the baseline window outside the log's collection, as many as one likes, and
+/// inside it behind the end of observation, at most as many as the rows that are not read. One more request raises
+/// the baseline's rate by one over that window's length, and an interval's rate by one over its own length where
+/// its stamp is surely in the interval and behind the stop. An excess stands where no count of them, wherever they
+/// may lie, brings it within the bound. The bound is 1 request/s where no row names it.
 #[test]
-fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_interval() {
+fn an_excess_stands_where_no_request_the_baseline_may_lack_undoes_it() {
     let judging = Judging::blocked_alone();
     let confirmed = |rate: &str| {
         (
@@ -1393,35 +1455,64 @@ fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_in
             vec![UNMET.to_owned(), rate.to_owned()],
         )
     };
-    let withheld = |gap: &str| unobserved_entry(&[UNMET, gap]);
+    let withheld = |gaps: &[&str], undone: String| {
+        let lines = [&[UNMET], gaps, &[undone.as_str()]].concat();
+        unobserved_entry(&lines)
+    };
+    let ended_at = |end: &str| format!("observation ends on the restoration at {end}");
     let (from_90, from_80) = (run_in(90, 10), run_in(80, 10));
     let (at_92, at_82) = (requested_at(&[92.0; 12]), requested_at(&[82.0; 12]));
-    let to_95 = collected("origin.jsonl", "to", int(95));
-    let to_85 = collected("origin.jsonl", "to", int(85));
+    let at_92_and_99 = requested_at(&[[92.0; 12].as_slice(), &[99.0]].concat());
+    let (two, four) = (
+        requested_at(&[50.0, 51.0]),
+        requested_at(&[50.0, 51.0, 99.0, 99.5]),
+    );
+    let (to_95, to_85) = (
+        collected("origin.jsonl", "to", int(95)),
+        collected("origin.jsonl", "to", int(85)),
+    );
+    // The span alone ends at 91: the log keeps its twelve rows at 92.
+    let declared_to_91 = stale_span("origin.jsonl", "to", int(91));
+    let from_80_on = collected_from("origin.jsonl", int(80));
     let in_nineties = run_in(40, 90);
     let behind = requested_at(&[110.0, 111.0, 112.0, 113.0, 114.0]);
-    let from_80_on = collected_from("origin.jsonl", int(80));
-    let error = clock_error(int(3));
-    let (unsent_at_100, back_at_102) = (aborted("signal", None, 100), restored(int(102)));
-    let (unsent_at_95, back_at_101) = (aborted("signal", None, 95), restored(int(101)));
-    let four = requested_at(&[50.0, 51.0, 99.0, 99.5]);
-    let rows: [(&str, Plants<'_>, _); 5] = [
+    let (one, error) = (clock_error(int(1)), clock_error(int(3)));
+    let (unsent_at_100, unsent_at_95) = (aborted("signal", None, 100), aborted("signal", None, 95));
+    let (back_at_101, back_at_102) = (restored(int(101)), restored(int(102)));
+    let cut_low: Plants<'_> = vec![
+        &run_from_before_the_baseline,
+        &unstopped,
+        &low_bound,
+        &error,
+        &unsent_at_100,
+    ];
+    let cut_nineties: Plants<'_> = vec![&from_90, &unstopped, &error, &unsent_at_95, &back_at_101];
+    let rows: [(&str, Plants<'_>, _); 9] = [
         (
-            // m requests in [95, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
-            "the log lacks [95, 100), which lies in the interval [90, 100)",
+            // m requests in (95, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
+            "the log lacks (95, 100), which lies in the interval [90, 100)",
             vec![&from_90, &unstopped, &at_92, &to_95],
             confirmed(
-                "[90, 100) holds 12 origin requests in 10 s against the baseline's 12 in 100 s",
+                "[90, 100) holds 12 observed origin requests in 10 s against the baseline's 12 observed in 100 s",
             ),
         ),
         (
             // 8 requests in [90, 100) leave 12 / 10 - 20 / 100 and 8 / 10 - 20 / 100, both within 1.
-            "the log lacks [85, 100), which reaches past the interval [80, 90)",
+            "the log lacks (85, 100), which reaches past the interval [80, 90)",
             vec![&from_80, &unstopped, &at_82, &to_85],
-            withheld("the collection of origin.jsonl spans [0, 85], short of [0, 400)"),
+            withheld(
+                &["the collection of origin.jsonl spans [0, 85], short of [0, 400)"],
+                undone(
+                    "[80, 90)",
+                    (LOG, "(85, 100)"),
+                    "[0, 100)",
+                    "99.99999999999999",
+                    NO_CAP,
+                ),
+            ),
         ),
         (
-            // A bound of 0.05: 5 / 90 is above it, and a request at 75 leaves 6 / 90 - 1 / 30 below it.
+            // A bound of 0.05: 5 / 90 is above it, and a request at 70 leaves 6 / 90 - 1 / 30 below it.
             "the log lacks [70, 80), which lies in an interval longer than the baseline window",
             vec![
                 &run_from_before_the_baseline,
@@ -1431,36 +1522,71 @@ fn an_excess_stands_where_each_request_the_baseline_may_lack_falls_in_its_own_in
                 &behind,
                 &from_80_on,
             ],
-            withheld("the collection of origin.jsonl spans [80, 400], short of [40, 400)"),
+            withheld(
+                &["the collection of origin.jsonl spans [80, 400], short of [40, 400)"],
+                undone("[40, 130)", (LOG, "[70, 80)"), "[70, 100)", "70", NO_CAP),
+            ),
         ),
         (
-            // A bound of 0.05: observation ends at 99 and counts neither request behind it, and with them
-            // the interval [40, 70) and the baseline window [70, 100) hold 2 requests in 30 s each.
-            "the log is whole, and observation ends at 99, inside the baseline window",
-            vec![
-                &run_from_before_the_baseline,
-                &unstopped,
-                &low_bound,
-                &four,
-                &error,
-                &unsent_at_100,
-                &back_at_102,
-            ],
-            withheld("observation ends on the restoration at 99"),
-        ),
-        (
-            // m requests in [98, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
-            "the log is whole, and observation ends at 98, inside the interval [90, 100)",
+            // The log holds each request to 91 itself. One behind 91 is more than the clock error of 1 behind the
+            // report at 90, so m of them leave (12 + m) / 10 - (12 + m) / 100, 1.08 at the least.
+            "the log lacks (91, 100), each stamp of which follows the stop reported at 90",
             vec![
                 &from_90,
-                &unstopped,
+                &reported_stopped_at_90,
+                &one,
                 &at_92,
-                &error,
-                &unsent_at_95,
-                &back_at_101,
+                &declared_to_91,
             ],
             confirmed(
+                "[90, 100) holds 12 observed origin requests in 10 s against the baseline's 12 observed in 100 s",
+            ),
+        ),
+        (
+            // The one stamp behind 2^52 in the baseline window is 2^52 + 1, which lies in the interval, and m
+            // requests there leave (3 + m) / 1.5 - (3 + m) / 4, 1.25 at the least. The edge 2^52 + 1.5 rounds.
+            "the log lacks 1 s and more behind its end, where a second holds one stamp",
+            vec![&far],
+            confirmed(
+                "[4503599627370496, 4503599627370498.0), interval 0 with its edges rounded, holds 3 observed \
+                 origin requests in 1.5 s against the baseline's 3 observed in 4 s",
+            ),
+        ),
+        (
+            // A bound of 0.05: observation ends at 99 and leaves two rows unread. Both can lie in [99, 100), and
+            // the interval [40, 70) and the baseline window [70, 100) then hold 2 requests in 30 s each.
+            "the log is whole, and observation ends at 99 ahead of two of its rows",
+            [cut_low.as_slice(), &[&four, &back_at_102]].concat(),
+            withheld(
+                &[&ended_at("99")],
+                undone(
+                    "[40, 70)",
+                    (END, "[99, 100)"),
+                    "[70, 100)",
+                    "99",
+                    "a cap of 2",
+                ),
+            ),
+        ),
+        (
+            // A bound of 0.05: each row of the log is read, so no request lies in [99, 100).
+            "the log is whole, and observation ends at 99 behind each of its rows",
+            [cut_low.as_slice(), &[&two, &back_at_102]].concat(),
+            confirmed("[40, 70) holds 2 origin requests in 30 s against the baseline's 0 in 30 s"),
+        ),
+        (
+            "the log is whole, and observation ends at 98 behind each of its rows",
+            [cut_nineties.as_slice(), &[&at_92]].concat(),
+            confirmed(
                 "[90, 100) holds 12 origin requests in 10 s against the baseline's 12 in 100 s",
+            ),
+        ),
+        (
+            // One request in [98, 100) leaves 13 / 10 - 13 / 100, which is 1.17, and none leaves 1.08.
+            "the log is whole, and observation ends at 98 ahead of one of its rows",
+            [cut_nineties.as_slice(), &[&at_92_and_99]].concat(),
+            confirmed(
+                "[90, 100) holds 12 observed origin requests in 10 s against the baseline's 12 observed in 100 s",
             ),
         ),
     ];

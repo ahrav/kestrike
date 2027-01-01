@@ -35,7 +35,7 @@ use super::version_rules::{
 };
 use super::window::{
     no_origin_before_hit, no_origin_before_hit_over, no_replacement_receipt, no_volume_created,
-    origin_load, standby_again, unverified_excess, witness_first_hit, witness_first_hit_over,
+    origin_load, standby_again, withheld_excesses, witness_first_hit, witness_first_hit_over,
 };
 use crate::decimal::Decimal;
 use crate::json::{
@@ -173,9 +173,9 @@ pub(crate) struct Rule {
     unmet: Unmet,
     /// The rule's window can close before the run window's end.
     closes: bool,
-    /// The callback returns the sentence that stands behind the gaps of an `unobserved` result, where the collected
-    /// rows show a finding that the rows a collection lacks can undo.
-    unverified: Option<fn(&Observed<'_>, &Facts) -> Option<Text>>,
+    /// The callback returns the sentences that stand behind the gaps of an `unobserved` result, one for each
+    /// finding of the collected rows that the rows a collection lacks can undo.
+    withheld: Option<fn(&Observed<'_>, &Facts) -> Vec<Text>>,
 }
 
 impl Rule {
@@ -213,7 +213,7 @@ const fn rule(
         unmet: Unmet::Never,
         closes: false,
         proof,
-        unverified: None,
+        withheld: None,
     }
 }
 
@@ -289,7 +289,7 @@ pub(crate) const RULES: [Rule; 11] = [
         guardrail: Some(5),
         needs: Some("origin"),
         unmet: Unmet::Any,
-        unverified: Some(unverified_excess),
+        withheld: Some(withheld_excesses),
         ..rule(
             "origin-load",
             Said::Clause(4),
@@ -544,8 +544,8 @@ impl<'a> ReadSupport<'a> {
     fn reasons(self, seen: &Observed<'_>, facts: &Facts, rule: &Rule) -> Vec<Text> {
         let mut reasons = self.gaps;
         reasons.extend(
-            rule.unverified
-                .and_then(|unverified| unverified(seen, facts)),
+            rule.withheld
+                .map_or_else(Vec::new, |withheld| withheld(seen, facts)),
         );
         reasons
     }
@@ -555,7 +555,7 @@ impl<'a> ReadSupport<'a> {
 ///
 /// After the `outside` check, `graded` evaluates a safety rule under any reach and every other rule under a met
 /// reach. A supported finding disproves the rule and brings its own guardrail decision. With none, a gap leaves
-/// the rule `unobserved` with the gaps as its detail and the sentence of `rule.unverified` behind them, and
+/// the rule `unobserved` with the gaps as its detail and the sentences of `rule.withheld` behind them, and
 /// over evidence with no gap the evaluator's result stands.
 ///
 /// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`], or for
@@ -600,7 +600,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         }
         _ => {
             if met || word == Word::Unobserved {
-                detail.extend(support.gaps);
+                detail.extend(support.reasons(seen, facts, rule));
             }
             (UNOBSERVED, detail, false)
         }

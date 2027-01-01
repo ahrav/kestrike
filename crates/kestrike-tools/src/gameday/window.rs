@@ -11,6 +11,7 @@
 //! computed time or span through [`shown`], and a count of requests as a whole number in decimal digits.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Bound, RangeBounds};
 
 use super::exact::shown;
 use super::facts::{
@@ -293,13 +294,13 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// on an interval's edge joins nothing, and a stop inside the last interval leaves its rest graded alone.
 /// Each graded span's rate is its requests over its own length. A span whose origin request rate, less
 /// the baseline window's, is strictly above the origin-load budget on its requests surely at or after the
-/// stop is a finding, which meets the guardrail; one above it only with the requests within a nonzero
+/// stop is a finding, which meets the guardrail, where the excess stands with each count of requests that the
+/// baseline window may lack ([`Baseline`]); a span above the budget on the counted requests alone is an
+/// unknown. A span above it only with the requests within a nonzero
 /// clock error of the stop, each counted in its own span or the first graded span, whichever is later, is
 /// an unknown. A request stamped inside the baseline window and within the clock error of the stop
 /// counts in the baseline only for the first comparison, so a
-/// span with no undecided request of its own can be an unknown. A finding also needs its excess to stand with
-/// each count of origin requests in the parts of the baseline window that [`Baseline::of`] leaves uncounted;
-/// a span above the budget on the counted requests alone is an unknown.
+/// span with no undecided request of its own can be an unknown.
 /// With no origin-load budget the rule reads `unobserved` and reads no row.
 ///
 /// # Panics
@@ -311,97 +312,252 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         let detail = "the origin-load budget has neither a catalog value nor a working value";
         return (Word::Unobserved, vec![Text::from(detail)], false);
     };
-    let requests = rows(observed, "origin.jsonl");
-    origin_rates_over(&Baseline::of(observed), requests, observed, facts, bound)
+    observed_rates(observed, facts, bound).result()
 }
 
-fn origin_rates_over(
-    base: &Baseline<'_>,
-    requests: &[Value],
-    observed: &Observed<'_>,
-    facts: &Facts,
-    bound: &Value,
-) -> RuleResult {
+/// `withheld_excesses` gives the sentences of the excesses that [`origin_load`] withholds because requests that
+/// the baseline window may lack undo them.
+pub(super) fn withheld_excesses(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
+    let bound = facts.bound("origin-load");
+    bound.map_or_else(Vec::new, |bound| {
+        observed_rates(observed, facts, bound).withheld
+    })
+}
+
+fn observed_rates(observed: &Observed<'_>, facts: &Facts, bound: &Value) -> Rates {
     let p = observed.package();
     origin_rates(
-        base,
+        &Baseline::of(observed),
         checked_member(p, "run"),
         checked_member(p, "interval"),
-        requests,
+        rows(observed, "origin.jsonl"),
         bound,
         facts.stop(),
         facts.error(),
     )
 }
 
-/// The baseline window, and the parts of it whose origin requests the evidence does not count, each as its
-/// start and its end.
+/// The first and the last stamp of a stretch of time that holds one. The layout admits a stamp whose decimal
+/// value is the shortest form of a double of at most 2^53 in magnitude, as each whole number of that range is,
+/// so the stamps are spaced apart: from 2^52 on none lies between two whole seconds.
+struct StampRange {
+    first: Decimal,
+    last: Decimal,
+}
+
+impl StampRange {
+    /// The rank of the stamp 0 among the stamps in ascending order, and the number of stamps on each side of it.
+    /// A double's bits without its sign count the doubles between 0 and it.
+    const ZERO: u64 = 9_007_199_254_740_992_f64.to_bits();
+
+    fn stamp(rank: u64) -> Decimal {
+        let size = f64::from_bits(rank.abs_diff(Self::ZERO));
+        let stamp = if rank < Self::ZERO { -size } else { size };
+        Decimal::from_float(stamp).expect("a double of at most 2^53 is finite")
+    }
+
+    /// The rank of the first stamp that `reached` holds for, or the one past the last stamp. `reached` holds for
+    /// each stamp behind one that it holds for.
+    fn first_rank(reached: impl Fn(&Decimal) -> bool) -> u64 {
+        let (mut low, mut high) = (0, 2 * Self::ZERO + 1);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if reached(&Self::stamp(middle)) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        low
+    }
+
+    fn between(low: Bound<&Decimal>, high: Bound<&Decimal>) -> Option<Self> {
+        let first = Self::first_rank(|stamp| (low, Bound::Unbounded).contains(stamp));
+        let past = Self::first_rank(|stamp| !(Bound::Unbounded, high).contains(stamp));
+        (first < past).then(|| Self {
+            first: Self::stamp(first),
+            last: Self::stamp(past - 1),
+        })
+    }
+}
+
+/// A stretch of the baseline window, as a detail writes its edges, and the stamps in it at which the evidence may
+/// lack requests.
+struct Unread {
+    edges: Text,
+    stamps: StampRange,
+}
+
+impl Unread {
+    fn between(low: Bound<&Decimal>, high: Bound<&Decimal>) -> Option<Self> {
+        let edge = |bound: Bound<&Decimal>, closed: &'static str, open: &'static str| match bound {
+            Bound::Included(edge) => (shown(edge), closed),
+            Bound::Excluded(edge) => (shown(edge), open),
+            Bound::Unbounded => unreachable!("a stretch of the baseline window has two edges"),
+        };
+        let ((from, opening), (to, closing)) = (edge(low, "[", "("), edge(high, "]", ")"));
+        StampRange::between(low, high).map(|stamps| Self {
+            edges: said!(opening, from, ", ", to, closing),
+            stamps,
+        })
+    }
+}
+
+/// The baseline window, and where the evidence may lack requests in it. The collection holds each request
+/// stamped from its `from` to its `to`, both included, and the rows ahead of the end of observation are read,
+/// whatever span the collection declares. So the evidence lacks no request inside that span ahead of that end.
 struct Baseline<'v> {
     window: &'v Value,
-    uncounted: Vec<(Decimal, Decimal)>,
+    /// The stretches outside the collection's span. Nothing caps the requests that it lacks there.
+    outside: Vec<Unread>,
+    /// The stretch of the span at or behind the end of observation, and the count of the collected rows that are
+    /// not read. Those rows are all that the stretch can hold, so the count caps its requests at every stamp
+    /// together. `None` where no such stamp lies in the window, or each collected row is read.
+    cut: Option<(Unread, usize)>,
+}
+
+/// Requests that undo an excess: the stretch of the baseline window that may lack them, a stamp at which they do,
+/// and the cap on their count, where one stands.
+struct Undoing<'b> {
+    stretch: &'b Unread,
+    at: &'b Decimal,
+    cap: Option<usize>,
 }
 
 impl<'v> Baseline<'v> {
-    /// The evidence counts the requests from the start of the span of `origin.jsonl` to its end or to the end
-    /// of observation, whichever is earlier.
     fn of(observed: &'v Observed<'_>) -> Self {
-        let window = checked_member(observed.package(), "baseline");
-        let (start, end) = (time_at(window, "start"), time_at(window, "end"));
-        let span = span_of(observed, &Text::from("origin.jsonl"));
-        let counted_to = time_at(span, "to").min(observed.end().clone());
-        let ahead = (start.clone(), time_at(span, "from").min(end.clone()));
-        let behind = (counted_to.max(start), end);
-        let uncounted = [ahead, behind].into_iter().filter(|(from, to)| from < to);
+        let read = rows(observed, "origin.jsonl").len();
+        let sealed = observed.evidence().file("origin.jsonl");
+        let sealed = checked_list(sealed.expect("the evidence holds the file its cut holds"));
+        Self::over(
+            checked_member(observed.package(), "baseline"),
+            span_of(observed, &Text::from("origin.jsonl")),
+            observed.end(),
+            sealed.len() - read,
+        )
+    }
+
+    /// `span` holds the collection's `from` and `to`, `end` is the end of observation, and `dropped` counts the
+    /// collected rows that are not read.
+    fn over(window: &'v Value, span: &Value, end: &Decimal, dropped: usize) -> Self {
+        let (start, past) = (&time_at(window, "start"), &time_at(window, "end"));
+        let (from, to) = (&time_at(span, "from"), &time_at(span, "to"));
+        let ahead = Unread::between(Bound::Included(start), Bound::Excluded(from.min(past)));
+        let behind = if to < start {
+            Bound::Included(start)
+        } else {
+            Bound::Excluded(to)
+        };
+        let behind = Unread::between(behind, Bound::Excluded(past));
+        let last = if to < past {
+            Bound::Included(to)
+        } else {
+            Bound::Excluded(past)
+        };
+        let cut = Unread::between(Bound::Included(start.max(from).max(end)), last);
         Self {
             window,
-            uncounted: uncounted.collect(),
+            outside: [ahead, behind].into_iter().flatten().collect(),
+            cut: cut.filter(|_| dropped > 0).map(|cut| (cut, dropped)),
         }
+    }
+
+    fn whole(&self) -> bool {
+        self.outside.is_empty() && self.cut.is_none()
+    }
+
+    /// `minimum_margin` takes the margin by which an interval is above the budget on the counted requests and
+    /// `change`, what one more request at a stamp adds to that margin. It refuses the excess where some count of
+    /// the requests that the baseline window may lack leaves no margin, and names such requests.
+    ///
+    /// `change` has one value on a stretch of time and a lower one outside it, so its least value over the stamps
+    /// of a stretch is at the first or at the last of them. Without a cap, requests at a stamp of a negative
+    /// change undo any margin. Under a cap the least margin has each request at the stamp of the least change, or
+    /// none where no change is negative.
+    fn minimum_margin(
+        &self,
+        margin: &Decimal,
+        change: impl Fn(&Decimal) -> Decimal,
+    ) -> Result<(), Undoing<'_>> {
+        let zero = whole(0);
+        let least = |StampRange { first, last }: &'_ StampRange| {
+            let (at_first, at_last) = (change(first), change(last));
+            (at_last < at_first, at_first.min(at_last))
+        };
+        let stretches = self.outside.iter().map(|outside| (outside, None));
+        let cut = self.cut.iter().map(|(cut, cap)| (cut, Some(*cap)));
+        for (stretch, cap) in stretches.chain(cut) {
+            let (at_the_last, least) = least(&stretch.stamps);
+            let undone = match cap {
+                None => least < zero,
+                Some(cap) => margin + &whole(cap).product(&least.min(zero.clone())) <= zero,
+            };
+            if undone {
+                let StampRange { first, last } = &stretch.stamps;
+                let at = if at_the_last { last } else { first };
+                return Err(Undoing { stretch, at, cap });
+            }
+        }
+        Ok(())
     }
 }
 
-/// `unverified_excess` names the part of the baseline window that the span of `origin.jsonl` covers, where the
-/// evidence leaves a part of that window uncounted and an interval is above the budget on the counted
-/// requests. Under a met reach such an interval's requests follow the stop, and so the baseline window's end:
-/// observation then ends behind that window, and the span alone leaves the part uncounted.
-pub fn unverified_excess(observed: &Observed<'_>, facts: &Facts) -> Option<Text> {
-    let bound = facts.bound("origin-load")?;
-    let base = Baseline::of(observed);
-    if base.uncounted.is_empty() {
-        return None;
+impl Undoing<'_> {
+    fn sentence(&self, interval: &Text, window: &Value) -> Text {
+        let (by, cap) = match self.cap {
+            None => ("the collection of origin.jsonl", Text::from("no cap")),
+            Some(cap) => ("the end of observation", said!("a cap of ", cap)),
+        };
+        said!(
+            "an excess of ",
+            interval,
+            " above the baseline's rate is not established: ",
+            by,
+            " leaves out ",
+            self.stretch.edges,
+            " of the baseline window [",
+            shown(&time_at(window, "start")),
+            ", ",
+            shown(&time_at(window, "end")),
+            "), and requests at ",
+            shown(self.at),
+            " would undo it, with ",
+            cap,
+            " on their count"
+        )
     }
-    let counted = Baseline {
-        uncounted: Vec::new(),
-        ..base
-    };
-    let requests = rows(observed, "origin.jsonl");
-    let (word, _, _) = origin_rates_over(&counted, requests, observed, facts, bound);
-    if word != Word::Disproven {
-        return None;
+}
+
+/// What the origin load of each graded interval shows: the findings, the excesses that requests the baseline
+/// window may lack undo, the intervals above the budget only with their undecided requests, and the sentence of
+/// a load that holds.
+struct Rates {
+    over: Vec<Text>,
+    withheld: Vec<Text>,
+    maybe: Vec<Text>,
+    held: Text,
+}
+
+impl Rates {
+    fn result(self) -> RuleResult {
+        let unknown = [self.withheld, self.maybe].concat();
+        found_or_held(self.over, self.held, true, unknown)
     }
-    let at = |span, key| checked_field(span, key);
-    let (start, end) = (at(base.window, "start"), at(base.window, "end"));
-    let span = span_of(observed, &Text::from("origin.jsonl"));
-    let (from, to) = (at(span, "from"), at(span, "to"));
-    let low = if number(from) > number(start) {
-        from
-    } else {
-        start
+}
+
+/// The name of interval `i`, which spans `[lo, hi)`. [`shown`] rounds an edge that is no whole number to its
+/// nearest double, and two intervals can then read alike, or the two edges of one. So a name with a rounded edge
+/// says so and holds `i`, which counts the intervals from 0 at the run window's start.
+fn interval_name(i: &Decimal, lo: &Decimal, hi: &Decimal) -> Text {
+    let edges = said!("[", shown(lo), ", ", shown(hi), ")");
+    let rounded = |edge: &Decimal| {
+        edge.whole_digits().is_none() && Decimal::from_float(edge.nearest()).as_ref() != Some(edge)
     };
-    let high = if number(to) < number(end) { to } else { end };
-    let part = if number(low) < number(high) {
-        said!(str_of(low), " to ", str_of(high))
+    if rounded(lo) || rounded(hi) {
+        said!(edges, ", interval ", shown(i), " with its edges rounded,")
     } else {
-        Text::from("no part")
-    };
-    Some(said!(
-        "the collection of origin.jsonl covers ",
-        part,
-        " of the baseline window [",
-        str_of(start),
-        ", ",
-        str_of(end),
-        "), so the excess above the baseline's rate is unverified"
-    ))
+        edges
+    }
 }
 
 /// `origin_rates` compares each interval's origin request rate, less the baseline window's, with
@@ -411,15 +567,20 @@ pub fn unverified_excess(observed: &Observed<'_>, facts: &Facts) -> Option<Text>
 /// the stop's interval after the stop joins the next interval unless the stop's interval is the last; a
 /// stop on an interval's edge cuts no interval. A row within a nonzero clock error `error` of the stop
 /// counts apart, as undecided, in the first graded interval at the earliest; at a zero `error` a row at
-/// the stop is surely at or after it. An interval over the bound on its sure count is a finding, which meets the
-/// guardrail, where that excess stands with each count of requests in the uncounted parts of `base`;
-/// otherwise, the interval is unknown if `n + more` exceeds the budget against the baseline
+/// the stop is surely at or after it.
+///
+/// An interval of `span` seconds with `n` sure rows is above the budget over a baseline window of `base_len`
+/// seconds with `base_n` rows where `base_len * n - span * base_n - bound * span * base_len`, its margin, is
+/// positive. One more request in the baseline window takes `span` from the margin, and adds `base_len` to it where
+/// its stamp lies in the interval and surely at or after the stop. A positive margin that
+/// [`Baseline::minimum_margin`] keeps is a finding, which meets the guardrail, and one that it refuses is withheld.
+/// Otherwise, the interval is unknown if `n + more` exceeds the budget against the baseline
 /// rate computed from `base_n - blur`, even when `more` is zero. Each sentence states the baseline's
-/// whole count and, where some rows of the baseline window are undecided, their count. The sentence of a
+/// whole count and, where some rows of the baseline window are undecided, their count, and over a baseline window
+/// that may lack requests it says that its counts are of the observed ones. The sentence of a
 /// rule that holds ends with the graded interval whose rows, the undecided ones included, are the most for
 /// its length, the earliest of equals, or says that no interval holds a row. Intervals are ranked by their
-/// exact lengths. A sentence writes an edge through [`shown`], which rounds one that is no whole number to
-/// its nearest double, so a short interval at a large time can read with two equal edges.
+/// exact lengths.
 fn origin_rates(
     base: &Baseline<'_>,
     run: &Value,
@@ -428,12 +589,12 @@ fn origin_rates(
     bound: &Value,
     stop: Option<&Value>,
     error: &Decimal,
-) -> RuleResult {
+) -> Rates {
     let window = base.window;
     let step = number(interval);
     let (start, end) = (time_at(run, "start"), time_at(run, "end"));
     let since = stop.map_or_else(|| start.clone(), |stop| start.clone().max(number(stop)));
-    let one = whole(1);
+    let (zero, one) = (whole(0), whole(1));
     let cut = (&since - &start).floor_quotient(&step);
     let next = &cut + &one;
     let fold = since > &start + &cut.product(&step) && &start + &next.product(&step) < end;
@@ -467,7 +628,8 @@ fn origin_rates(
     } else {
         Text::new()
     };
-    let (mut over, mut maybe) = (Vec::new(), Vec::new());
+    let observed = if base.whole() { "" } else { " observed" };
+    let (mut over, mut withheld, mut maybe) = (Vec::new(), Vec::new(), Vec::new());
     let mut highest: Option<(usize, Decimal, Text)> = None;
     for i in indices {
         let lo = if fold && *i == next {
@@ -477,6 +639,7 @@ fn origin_rates(
         };
         let hi = &start + &(i + &one).product(&step);
         let span = &hi - &lo;
+        let name = interval_name(i, &lo, &hi);
         let n = counts.get(i).copied().unwrap_or(0);
         let more = unsure.get(i).copied().unwrap_or(0);
         let undecided = if more > 0 {
@@ -485,12 +648,10 @@ fn origin_rates(
             Text::new()
         };
         let holds = said!(
-            "[",
-            shown(&lo),
-            ", ",
-            shown(&hi),
-            ") holds ",
+            name,
+            " holds ",
             n,
+            observed,
             " origin requests in ",
             shown(&span),
             " s",
@@ -501,6 +662,7 @@ fn origin_rates(
             if more > 0 { "," } else { "" },
             " against the baseline's ",
             base_n,
+            observed,
             " in ",
             shown(&base_len),
             " s",
@@ -514,29 +676,24 @@ fn origin_rates(
         if highest.as_ref().is_none_or(higher) {
             highest = Some((n + more, span.clone(), holds));
         }
-        // `k / (hi - lo) - base_k / base_len > limit`, with both sides multiplied by the two lengths,
-        // which are positive here: the package check makes the baseline window nonempty, and `hi > lo`.
-        let exceeds = |k: usize, base_k: usize| {
-            if hi > lo {
-                &whole(k).product(&base_len) - &whole(base_k).product(&span)
-                    > limit.product(&span).product(&base_len)
-            } else {
-                k > 0
+        // `k / span - base_k / base_len - limit`, multiplied by the two lengths, which are positive: the package
+        // check makes the baseline window nonempty, and `hi` lies behind `since`.
+        let margin = |k: usize, base_k: usize| {
+            &(&whole(k).product(&base_len) - &whole(base_k).product(&span))
+                - &limit.product(&span).product(&base_len)
+        };
+        let change = |t: &Decimal| {
+            let behind = stop.is_none_or(|stop| later_exact(t, &number(stop), error) == Some(true));
+            let own = behind && lo <= *t && *t < hi;
+            &(if own { base_len.clone() } else { zero.clone() }) - &span
+        };
+        let sure = margin(n, base_n);
+        if sure > zero {
+            match base.minimum_margin(&sure, change) {
+                Ok(()) => over.push(text),
+                Err(undoing) => withheld.push(undoing.sentence(&name, window)),
             }
-        };
-        // A request in an uncounted part adds `1 / base_len` to the baseline's rate. Where it is surely
-        // behind the stop and in this interval, it adds `1 / span` to the interval's, so no count of such
-        // requests lowers the excess of a span no longer than the baseline window.
-        let stands = || {
-            base.uncounted.iter().all(|(from, to)| {
-                let behind =
-                    stop.is_none_or(|stop| later_exact(from, &number(stop), error) == Some(true));
-                behind && lo <= *from && *to <= hi && span <= base_len
-            })
-        };
-        if exceeds(n, base_n) && stands() {
-            over.push(text);
-        } else if exceeds(n + more, base_n - blur) {
+        } else if margin(n + more, base_n - blur) > zero {
             maybe.push(text);
         }
     }
@@ -558,7 +715,12 @@ fn origin_rates(
         "; ",
         highest
     );
-    found_or_held(over, held, true, maybe)
+    Rates {
+        over,
+        withheld,
+        maybe,
+        held,
+    }
 }
 
 fn time_at(span: &Value, key: &str) -> Decimal {

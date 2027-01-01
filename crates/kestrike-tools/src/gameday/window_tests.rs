@@ -2,13 +2,10 @@
 //! as Python's `repr` of its `(result, detail, guardrail met)`, but where the library differs from the
 //! script. The highest interval that ends the `held` sentence of `origin-load`, and the `held` sentence of
 //! `no-origin-before-hit`, are the library's alone and are worked by hand. The script counts no part of the
-//! baseline window as missing, so the case on the uncounted parts holds the library to its own findings over
-//! the whole window.
-
-use std::collections::BTreeSet;
+//! baseline window as missing, so the results over such a part are the library's alone as well, worked by hand.
 
 use super::{
-    Baseline, no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load,
+    Baseline, Rates, no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load,
     origin_rates, standby_again, witness_first_hit,
 };
 use crate::decimal::Decimal;
@@ -943,7 +940,7 @@ fn origin_rows<T: AsRef<str>>(times: &[T]) -> Vec<Value> {
 }
 
 /// `origin_rates` over hand-made windows, an interval and origin rows at `times`, under the bound
-/// `bound`, with each request of the baseline window counted.
+/// `bound`, with no request of the baseline window missing.
 fn rates_by(
     bound: &str,
     (base, run): (&Value, &Value),
@@ -954,19 +951,31 @@ fn rates_by(
 ) -> RuleResult {
     let base = Baseline {
         window: base,
-        uncounted: Vec::new(),
+        outside: Vec::new(),
+        cut: None,
     };
     rates_over(bound, (&base, run), interval, times, stop, error)
 }
 
 fn rates_over(
     bound: &str,
-    (base, run): (&Baseline<'_>, &Value),
+    windows: (&Baseline<'_>, &Value),
     interval: &str,
     times: &[impl AsRef<str>],
     stop: Option<&str>,
     error: &str,
 ) -> RuleResult {
+    rates_of(bound, windows, interval, times, stop, error).result()
+}
+
+fn rates_of(
+    bound: &str,
+    (base, run): (&Baseline<'_>, &Value),
+    interval: &str,
+    times: &[impl AsRef<str>],
+    stop: Option<&str>,
+    error: &str,
+) -> Rates {
     let stop = stop.map(value);
     let error = exact(&value(error)).expect("a clock error is a number");
     let rows = origin_rows(times);
@@ -1066,7 +1075,7 @@ fn an_undecided_row_counts_apart_in_the_first_graded_interval() {
 
 #[test]
 fn an_interval_index_past_three_hundred_digits_is_graded_exactly() {
-    // The row at 1e10 falls in interval 10 ** 310 of 1e-300 seconds.
+    // The row at 1e10 falls in interval 10 ** 310 of 1e-300 seconds, whose end rounds to the double of its start.
     let found = rates(
         &window("0", "1"),
         &window("0", "20000000000"),
@@ -1075,9 +1084,12 @@ fn an_interval_index_past_three_hundred_digits_is_graded_exactly() {
         None,
         "0",
     );
+    let index = format!("1{}", "0".repeat(310));
     assert_eq!(
         said(found),
-        r#"('disproven', ["[10000000000, 10000000000.0) holds 1 origin requests in 1e-300 s against the baseline's 0 in 1 s"], True)"#
+        format!(
+            r#"('disproven', ["[10000000000, 10000000000.0), interval {index} with its edges rounded, holds 1 origin requests in 1e-300 s against the baseline's 0 in 1 s"], True)"#
+        )
     );
 }
 
@@ -1266,83 +1278,72 @@ fn the_held_sentence_names_the_graded_interval_of_the_highest_rate_and_the_earli
     );
 }
 
-/// A finding over a baseline window [2, 6) with uncounted parts is a finding over the whole window with no
-/// request in those parts, with one and with 24, at either end of a part. 24 are enough: 6 requests in an
-/// interval of 6 s fall to the baseline's rate at 12 more in both, and 6 in 1 s at 24 in the baseline alone.
+/// The rows that are not read cap the requests at every stamp behind the end of observation together. The run
+/// window [0, 30) is graded in intervals of 10 s over the baseline window [8, 13), and observation ends at 9. Four
+/// requests at 1 leave [0, 10) a margin of 5 x 4 - 0.1 x 10 x 5, which is 15. A request in [9, 10) takes 10 - 5
+/// from it and one in [10, 13) takes 10.
 #[test]
-fn a_finding_over_an_uncounted_part_is_one_that_no_count_of_requests_there_undoes() {
-    let window_of = |start: f64, end: f64| window(&start.to_string(), &end.to_string());
-    let base = window_of(2.0, 6.0);
-    let exactly = |t: f64| exact(&value(&t.to_string())).expect("a time is a number");
-    let intervals = |(word, detail, _): RuleResult| -> BTreeSet<String> {
-        let over = detail.iter().filter(|_| word == Word::Disproven);
-        over.map(|line| {
-            let line = line.to_string();
-            let (interval, _) = line
-                .split_once(" holds ")
-                .expect("a finding names its interval");
-            interval.to_owned()
-        })
-        .collect()
+fn the_rows_that_are_not_read_cap_the_requests_of_every_stamp_together() {
+    let (base, run) = (window("8", "13"), window("0", "30"));
+    let graded = |bound: &str, dropped: usize| {
+        let end = Decimal::from_integer(&9_u64.into());
+        let base = Baseline::over(&base, &value(r#"{"from": 0, "to": 30}"#), &end, dropped);
+        said(rates_over(bound, (&base, &run), "10", &["1"; 4], None, "0"))
     };
-    let parts: [&[(f64, f64)]; 5] = [
-        &[(2.0, 3.0)],
-        &[(2.0, 4.0)],
-        &[(4.0, 6.0)],
-        &[(5.0, 6.0)],
-        &[(2.0, 3.0), (5.0, 6.0)],
-    ];
-    let stops = [None, Some("2"), Some("3"), Some("5")];
-    let (mut stood, mut undone) = (0, 0);
-    for (start, step) in [0.0, 2.0, 4.0, 5.0]
-        .into_iter()
-        .flat_map(|start| [1.0, 4.0, 6.0].map(|step| (start, step)))
-    {
-        let run = window_of(start, start + step * ((8.0 - start) / step).ceil());
-        for (stop, error) in stops
-            .into_iter()
-            .flat_map(|stop| ["0", "1"].map(|error| (stop, error)))
-        {
-            let graded = |times: &[f64], uncounted: &[(f64, f64)]| {
-                let base = Baseline {
-                    window: &base,
-                    uncounted: (uncounted.iter())
-                        .map(|(from, to)| (exactly(*from), exactly(*to)))
-                        .collect(),
-                };
-                let times: Vec<String> = times.iter().map(f64::to_string).collect();
-                let step = step.to_string();
-                intervals(rates_over("0.5", (&base, &run), &step, &times, stop, error))
-            };
-            for (uncounted, at, count) in parts.into_iter().flat_map(|uncounted| {
-                let counted = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]
-                    .into_iter()
-                    .filter(|at| !uncounted.iter().any(|(from, to)| from <= at && at < to));
-                counted.flat_map(move |at| [2, 6].map(|count| (uncounted, at, count)))
-            }) {
-                let times = vec![at; count];
-                let counted = graded(&times, &[]);
-                let mut kept = counted.clone();
-                for (more, added) in uncounted
-                    .iter()
-                    .flat_map(|(from, to)| [*from, to - 0.25])
-                    .flat_map(|more| [1, 24].map(|added| (more, added)))
-                {
-                    let filled = graded(&[times.clone(), vec![more; added]].concat(), &[]);
-                    kept.retain(|interval| filled.contains(interval));
-                }
-                assert_eq!(
-                    graded(&times, uncounted),
-                    kept,
-                    "{count} requests at {at}, without {uncounted:?}, run from {start} in steps of \
-                     {step}, stop {stop:?}, clock error {error}"
-                );
-                stood += kept.len();
-                undone += counted.len() - kept.len();
-            }
-        }
-    }
-    assert!(stood > 0 && undone > 0, "{stood} stood, {undone} undone");
+    let whole = r#"('disproven', ["[0, 10) holds 4 origin requests in 10 s against the baseline's 0 in 5 s"], True)"#;
+    let partial = r#"('disproven', ["[0, 10) holds 4 observed origin requests in 10 s against the baseline's 0 observed in 5 s"], True)"#;
+    let undone = |cap: usize| {
+        format!(
+            r#"('unobserved', ["an excess of [0, 10) above the baseline's rate is not established: the end of observation leaves out [9, 13) of the baseline window [8, 13), and requests at 12.999999999999998 would undo it, with a cap of {cap} on their count"], False)"#
+        )
+    };
+    assert_eq!(graded("0.1", 0), whole);
+    assert_eq!(graded("0.1", 1), partial, "15 less 10");
+    assert_eq!(graded("0.1", 2), undone(2), "15 less 20");
+    // A bound of 0.2 leaves a margin of 10, which one request brings to 0: the rate is then at the bound.
+    assert_eq!(graded("0.2", 0), whole);
+    assert_eq!(graded("0.2", 1), undone(1), "10 less 10");
+}
+
+/// The smallest positive stamp is 5e-324, so none lies between it and 0. The baseline window [-5e-324, 5e-324)
+/// holds the stamps -5e-324 and 0, and 0 and -0.0 are one of them.
+#[test]
+fn a_stretch_of_the_baseline_window_that_holds_no_stamp_lacks_no_request() {
+    let (base, run) = (window("-5e-324", "5e-324"), window("-1e-323", "1e-323"));
+    let graded = |to: &str| {
+        let span = value(&format!(r#"{{"from": -1, "to": {to}}}"#));
+        let base = Baseline::over(&base, &span, &Decimal::from_integer(&1_u64.into()), 0);
+        said(rates_over(
+            "1",
+            (&base, &run),
+            "5e-324",
+            &["-1e-323"],
+            None,
+            "0",
+        ))
+    };
+    let whole = r#"('disproven', ["[-1e-323, -5e-324) holds 1 origin requests in 5e-324 s against the baseline's 0 in 1e-323 s"], True)"#;
+    assert_eq!(graded("0"), whole);
+    assert_eq!(graded("-0.0"), whole);
+    assert_eq!(
+        graded("-5e-324"),
+        r#"('unobserved', ["an excess of [-1e-323, -5e-324) above the baseline's rate is not established: the collection of origin.jsonl leaves out (-5e-324, 5e-324) of the baseline window [-5e-324, 5e-324), and requests at 0 would undo it, with no cap on their count"], False)"#
+    );
+}
+
+/// From 2^52 on, two edges a quarter of a second apart round to one double, so a sentence names the interval by its
+/// index. Four requests in the second ahead of 2^52 are the baseline's 4 a second, and one in a quarter is as many.
+#[test]
+fn an_interval_with_a_rounded_edge_is_named_by_its_index() {
+    let (base, run) = (
+        window("4503599627370495", "4503599627370496"),
+        window("4503599627370496", "4503599627370497"),
+    );
+    let times = [["4503599627370495"; 4].as_slice(), &["4503599627370496"]].concat();
+    assert_eq!(
+        said(rates(&base, &run, "0.25", &times, None, "0")),
+        r#"('held', ["each interval from 4503599627370496 stays within 1 requests/s above the baseline's 4 requests in 1 s; the highest observed interval [4503599627370496, 4503599627370496.0), interval 0 with its edges rounded, holds 1 origin requests in 0.25 s"], False)"#
+    );
 }
 
 #[test]

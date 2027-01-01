@@ -1664,8 +1664,8 @@ const COMPLETED_INCONCLUSIVE: (&str, &str) = ("COMPLETED", "INCONCLUSIVE");
 const UNMET_INCONCLUSIVE: (&str, &str) = ("FAILED_TO_INJECT", "INCONCLUSIVE");
 
 /// For a collection that starts late, the judgment reads only the rows stamped at or after its start.
-/// Over a baseline window that `origin.jsonl` does not cover whole, an interval above the bound leaves
-/// `origin-load` unobserved and confirms no guardrail.
+/// The baseline window here lies ahead of every graded interval, so a request that `origin.jsonl` may lack in it
+/// raises the baseline's rate alone, and the excess over a log from 75 is withheld with no guardrail.
 fn partial_collections() -> Vec<Judgment> {
     let late_records = collected_from("records/s1.jsonl", 140);
     let late_witness = collected_from("witness.jsonl", 141);
@@ -1797,8 +1797,9 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
         let records = assert_judgments(&judging, &partial_collections());
         let of = |name: &str| record_of(&records, name);
         let late_baseline = "the collection of origin.jsonl spans [75, 400], short of [0, 400)";
-        let unverified = "the collection of origin.jsonl covers 75 to 100 of the baseline window \
-                          [0, 100), so the excess above the baseline's rate is unverified";
+        let unverified = "an excess of [190, 220) above the baseline's rate is not established: the \
+                          collection of origin.jsonl leaves out [0, 75) of the baseline window [0, 100), and \
+                          requests at 0 would undo it, with no cap on their count";
         let late_s1 = "the collection of records/s1.jsonl spans [140, 400], short of [0, 400)";
         let late_witness = "the collection of witness.jsonl spans [141, 400], short of [100, 400)";
         let late_blockers =
@@ -1852,7 +1853,7 @@ fn the_judgment_reads_the_rows_a_collection_holds_from_its_start_to_its_end() {
                 of("a busy baseline collected from 75 under an unmet reach"),
                 "origin-load"
             ),
-            [UNMET, late_baseline]
+            [UNMET, late_baseline, unverified]
         );
         assert_eq!(
             named(
