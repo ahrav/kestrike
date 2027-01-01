@@ -311,7 +311,8 @@ pub trait WatermarkLog {
     /// a later successful reload for the log's repair.
     ///
     /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
-    /// it: a load and a record make none of [`FileLog::reload`]'s link, path and length checks, and they lay the marks of
+    /// it: a load and a record make neither of [`FileLog::reload`]'s looks at the file it read, at its links and at
+    /// the path ahead of the exchange, and they lay the marks of
     /// a file of the other format the build reads out in a table of twice their number, which the marks of a table
     /// filled past half do not fit.
     ///
@@ -1000,7 +1001,9 @@ fn observation(entry: Entry, bytes: &[u8]) -> Result<Option<Seen>, CodecError> {
 
 /// The production watermark log: one file, mode 0600. [`WatermarkLog::record`] replaces it whole through the
 /// crate's atomic writer, which creates a fresh temporary sibling without following links, syncs it, renames it
-/// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the log keeps the
+/// over the record and syncs the directory, so a crash leaves the previous or the new watermark; the record refuses
+/// when the path then names another file than the one it wrote, or when that file has another length than its
+/// table's, and otherwise the log keeps the
 /// writer's handle on the new file for in-place raises, so a file another writer renames over the path never
 /// receives them. [`WatermarkLog::reload`] reads the file through a handle open for writing. Over a file of the
 /// format it reads, behind the same refusals, it replaces the file whole with the marks in the format this build
@@ -1365,16 +1368,22 @@ impl FileLog {
     }
 
     /// `seed` publishes the empty watermark only if the log's name is vacant. An existing entry stays unchanged.
+    /// Behind the publication it holds the new file as a record does: to the log's name and then to its table's
+    /// length, ahead of keeping it.
     ///
     /// # Errors
     ///
     /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
-    /// entry at the log's name.
+    /// entry at the log's name. With the new file published: `NotFound` where the log's name links another file
+    /// or none, and `InvalidData` that carries `Resized` where the file has another length than its table's.
+    /// Behind each error the log holds no open file.
     pub fn seed(&mut self) -> io::Result<()> {
         self.table = None;
         let (owner, mark) = (owner()?, Watermark::default());
         let (slots, create) = (mark.doubled(), Published::Create);
-        self.table = Some(written(&self.dir, &self.name, &mark, slots, create, owner)?);
+        let table = written(&self.dir, &self.name, &mark, slots, create, owner)?;
+        table.stands(&self.dir, &self.name, Resized::Behind)?;
+        self.table = Some(table);
         Ok(())
     }
 
@@ -1507,19 +1516,20 @@ impl WatermarkLog for FileLog {
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
     /// refuse, before it replaces the file. It looks up the user the log runs as ahead of the write, since the
     /// look behind the whole replacement holds the new file's owner to that user: a lookup that fails returns
-    /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
-    /// replacement (`written`), and behind each the log holds no open file.
+    /// its error with nothing staged and the log's file as it stood. Behind the whole replacement (`written`) and
+    /// ahead of keeping the new file, the record holds that file as a reload's last look does: the log's name
+    /// first, then the file's length against its table's. It returns `NotFound` where the path then names
+    /// another file than the one it wrote, or none, as after another writer renamed a file over it, and
+    /// `InvalidData` that carries `Resized` where that file has another length than its table's, as after another
+    /// writer lengthened or cut it. Neither undoes the publication. Its other errors are those of the whole
+    /// replacement, and behind each error the log holds no open file, so its next raise replaces the file whole.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         let owner = owner()?;
-        self.table = Some(written(
-            &self.dir,
-            &self.name,
-            mark,
-            mark.doubled(),
-            Published::Replace,
-            owner,
-        )?);
+        let (slots, replace) = (mark.doubled(), Published::Replace);
+        let table = written(&self.dir, &self.name, mark, slots, replace, owner)?;
+        table.stands(&self.dir, &self.name, Resized::Behind)?;
+        self.table = Some(table);
         Ok(())
     }
 
@@ -1543,7 +1553,9 @@ impl WatermarkLog for FileLog {
     /// load refuses it, and for a file with more than one hard link, before any write. Returns `NotFound`
     /// when the path no longer names the file it read ahead of the exchange, or the file it published once the
     /// directory is
-    /// synced, as after another writer renamed a file over it: a later load of the path finds another file or nothing there. A path it cannot open for reading and writing, such as a directory or a file without
+    /// synced, as after another writer renamed a file over it: a later load of the path finds another file or nothing there. The look at the published file's name comes ahead of the look at its owner, its mode and its
+    /// links: a published file that lost the log's name returns `NotFound` whatever its link count reads, and one
+    /// that the path names and that has a second name returns `PermissionDenied`. A path it cannot open for reading and writing, such as a directory or a file without
     /// owner write permission, returns the open error, and later I/O errors propagate. The reload writes a new file, so its sync
     /// sends the marks to the device even when the page cache holds the read file's bytes clean after a failed writeback.
     ///
@@ -1660,6 +1672,7 @@ impl FileLog {
                 let at = crate::bind::DISPLACED_SUFFIX;
                 let copied = Mappings::renewed_in(&self.dir, (&self.name, at), &bytes, &file);
                 let file = copied.map_err(unconverted)?;
+                named(&self.dir, &self.name, &file)?;
                 owned(&file, owner)?;
                 Table {
                     file,
@@ -1672,7 +1685,7 @@ impl FileLog {
                 step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
                 crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
                 let over = Published::Over(&file);
-                written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
+                written(&self.dir, &self.name, &mark, capacity, over, owner)?
             }
         };
         table.stands(&self.dir, &self.name, Resized::Behind)?;
@@ -1696,7 +1709,10 @@ impl FileLog {
 /// may have
 /// other names. A count of 0 passes this look: the file then has no name and the entry `name` links another
 /// file or none, which the callers' looks at the name answer. Each is read at that look and held against no
-/// change behind it.
+/// change behind it. With [`Published::Over`] the look at the log's name ([`named`]) comes ahead of that read,
+/// so a reload answers a published file that lost the name as a lost log whatever its owner, its mode and its
+/// link count read; the writer's error returns as [`unconverted`] gives it, and the two looks' errors as they
+/// are. A record and a seed look at the name behind that read, with the file's length.
 ///
 /// # Errors
 ///
@@ -1711,10 +1727,11 @@ impl FileLog {
 /// the exchange's own error on a file system that refuses it, each with the file read at the name and nothing
 /// of the record left;
 /// `PermissionDenied`, with no rename made and nothing staged, where the new file's mode did not
-/// read back as 0600 ahead of its link; `PermissionDenied`, with the new file in place at the name, where it
+/// read back as 0600 ahead of its link; with [`Published::Over`], `NotFound` where the name links another file
+/// than the new one or none behind the publication; `PermissionDenied`, with the new file in place at the name, where it
 /// is not `owner`'s with mode 0600 or it has a second name at `written`'s look; that look's own error; the
 /// writer's error
-/// otherwise.
+/// otherwise, which with [`Published::Over`] returns as [`unconverted`] gives it.
 fn written(
     dir: &crate::bind::HeldDirectory,
     name: &std::ffi::OsStr,
@@ -1728,7 +1745,12 @@ fn written(
     }
     let bytes = mark.encoded(slots);
     let file = match published {
-        Published::Over(read) => Mappings::write_kept_over(dir, name, &bytes, read)?,
+        Published::Over(read) => {
+            let exchanged = Mappings::write_kept_over(dir, name, &bytes, read);
+            let file = exchanged.map_err(unconverted)?;
+            named(dir, name, &file)?;
+            file
+        }
         Published::Replace => Mappings::kept_in(dir, name, &bytes, true, None)?,
         Published::Create => {
             Mappings::create_kept_in(dir, name, &bytes).map_err(|(error, _)| error)?
@@ -1787,6 +1809,20 @@ fn owned(file: &File, owner: u32) -> io::Result<()> {
             io::ErrorKind::PermissionDenied,
             "the recorded file is not the log's user's alone with mode 0600, or the file has a second name",
         )),
+    }
+}
+
+/// Holds the log's name in `dir` to `file`, the file a reload published, ahead of the reload's look at that
+/// file's owner, mode and links ([`owned`]): a published file that lost the log's name is a lost log whatever
+/// its link count reads.
+///
+/// # Errors
+///
+/// `NotFound` where `name` links another file or none, and the look's own error.
+fn named(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr, file: &File) -> io::Result<()> {
+    match dir.links_placed(name, file)? {
+        true => Ok(()),
+        false => Err(io::ErrorKind::NotFound.into()),
     }
 }
 

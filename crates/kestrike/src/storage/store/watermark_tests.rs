@@ -4,20 +4,26 @@ use super::watermark::Watermark;
 use super::{FileLog, Key, Version, WatermarkLog};
 use crate::bind::fixture::temp_base;
 use crate::net::ownership::Shard;
-/// A record keeps the handle of the file it wrote for in-place raises, so a raise writes that file whatever file
-/// the path names afterwards, and refuses `NotFound` once the path names another: a later load of the path reads
-/// none of the raise. Here another writer renames its file over the path during the record, at the record's
-/// directory open, after the record's own rename. The sibling renames after the record returns. Each raise refuses
-/// `NotFound` with the other file intact; the control renames nothing, and the raise is loaded.
+/// A record holds the file it published to the log's name ahead of keeping its handle. Here another writer renames
+/// its file over the path during the record, at the record's directory open, after the record's own rename: the
+/// record refuses `NotFound`, and a load of the path reads the other file and nothing of the record. In the second
+/// row the other writer first links the record's file under a name of its own, so that file keeps a name and its
+/// length, and the look at the log's name alone tells that the path names another file. A refused record keeps no
+/// open file, so the log's next raise replaces the file at the path whole. The sibling renames after the record
+/// returns: that record keeps the handle of the file it wrote for in-place raises, so its raise writes that file
+/// whatever file the path names, and refuses `NotFound` with the other file intact. The control renames nothing,
+/// and its raise in place is loaded.
 #[test]
-fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_file() {
+fn a_rename_over_the_path_refuses_the_record_it_falls_inside_and_the_raise_in_place_behind_it() {
     use std::cell::Cell;
+    use std::io::ErrorKind::NotFound;
+    use std::os::unix::fs::MetadataExt;
     use std::rc::Rc;
 
     use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 
     let directory = crate::scratch::own_dir(&temp_base(), "watermark-reopen", 0o700);
-    let (path, other) = (directory.join("mark"), directory.join("other"));
+    let [path, other, aside] = ["mark", "other", "aside"].map(|name| directory.join(name));
     let ours_key = Key::Page(Shard::new(1).unwrap(), 0);
     let theirs_key = Key::Page(Shard::new(2).unwrap(), 0);
     let marked = |key, version| {
@@ -36,8 +42,14 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
             .load()
             .map_err(|error| error.kind())
     };
+    let inode = || std::fs::metadata(&path).unwrap().ino();
     let mut seen = Vec::new();
-    for case in ["during record", "after record", "control"] {
+    for case in [
+        "during record",
+        "during record, linked aside",
+        "after record",
+        "control",
+    ] {
         std::fs::remove_file(&path).ok();
         FileLog::new(other.clone())
             .unwrap()
@@ -45,12 +57,16 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
             .unwrap();
         let renamed = Rc::new(Cell::new(false));
         let (flag, from, to) = (Rc::clone(&renamed), other.clone(), path.clone());
-        let during = case == "during record";
+        let during = case.starts_with("during record");
+        let kept = (case == "during record, linked aside").then(|| aside.clone());
         SCRIPT.set(Some(Script {
             outcomes: Vec::new(),
             reached: Vec::new(),
             observe: Box::new(move |step| {
                 if during && step == RecordStep::DirectoryOpen && !flag.get() {
+                    if let Some(kept) = &kept {
+                        std::fs::hard_link(&to, kept).unwrap();
+                    }
                     std::fs::rename(&from, &to).unwrap();
                     flag.set(true);
                 }
@@ -59,7 +75,6 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         let mut log = FileLog::new(path.clone()).unwrap();
         let recorded = log.record(&ours).map_err(|error| error.kind());
         SCRIPT.set(None);
-        assert_eq!(recorded, Ok(()), "{case}: the record");
         assert_eq!(
             renamed.get(),
             during,
@@ -68,29 +83,43 @@ fn a_rename_over_the_path_during_the_record_keeps_the_raise_out_of_the_other_fil
         if case == "after record" {
             std::fs::rename(&other, &path).unwrap();
         }
+        let (held, named) = (load(), inode());
         let raise = log
             .raise(&raised, &[ours_key])
             .map_err(|error| error.kind());
-        seen.push((case, raise, load()));
+        seen.push((case, recorded, held, raise, inode() != named, load()));
         std::fs::remove_file(&other).ok();
+        std::fs::remove_file(&aside).ok();
     }
     std::fs::remove_dir_all(&directory).unwrap();
+    let refused = |case| {
+        let (held, whole) = (Ok(theirs.clone()), Ok(raised.clone()));
+        (case, Err(NotFound), held, Ok(()), true, whole)
+    };
     assert_eq!(
         seen,
         [
+            refused("during record"),
+            refused("during record, linked aside"),
             (
-                "during record",
-                Err(std::io::ErrorKind::NotFound),
+                "after record",
+                Ok(()),
+                Ok(theirs.clone()),
+                Err(NotFound),
+                false,
                 Ok(theirs.clone())
             ),
             (
-                "after record",
-                Err(std::io::ErrorKind::NotFound),
-                Ok(theirs)
+                "control",
+                Ok(()),
+                Ok(ours),
+                Ok(()),
+                false,
+                Ok(raised.clone())
             ),
-            ("control", Ok(()), Ok(raised)),
         ],
-        "each case: the raise and a later load of the path"
+        "each case: the record, a load of the path behind it, the log's next raise, whether that raise put a new \
+         file at the path, and a load of the path behind the raise"
     );
 }
 
@@ -1360,13 +1389,14 @@ fn a_log_s_sweep_keeps_a_staged_watermark_with_marks_beside_a_log_that_decodes_a
     );
 }
 
-/// A whole record and a seed read no length of the file they publish. A file that another writer lengthens by one
-/// free slot behind the publication, here at the call's directory open, leaves the call's answer as it is. A load
-/// refuses that file, whose length its header does not state, and the log that published it refuses its next raise
-/// in place ahead of the first slot. The slot is the one that a longer table holds at its place, so its own digest
-/// passes.
+/// A whole record and a seed hold the file they publish to its table's length, behind the publication and their
+/// look at the log's name. A file that another writer lengthens by one free slot behind the publication, here at
+/// the call's directory open, refuses the call as `InvalidData` under the cause of a look behind a sync. A load
+/// refuses that file, whose length its header does not state. The refused log keeps no open file, so its next
+/// raise replaces the file whole, and a load reads the raise. The slot is the one that a longer table holds at
+/// its place, so its own digest passes.
 #[test]
-fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_place() {
+fn a_file_lengthened_inside_a_whole_record_or_a_seed_refuses_the_call_and_a_load() {
     use std::io::ErrorKind::InvalidData;
     use std::io::Write;
 
@@ -1403,28 +1433,40 @@ fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_
         });
         let left = std::fs::read(&path).unwrap() == lengthened;
         let loaded = log.load().map_err(|error| error.kind());
-        let raised = log.raise(&marked(page(0), 2), &[page(0)]);
-        let behind = std::fs::read(&path).unwrap() == lengthened;
+        let raised = marked(page(0), 2);
+        let next = log.raise(&raised, &[page(0)]).and_then(|()| log.load());
         std::fs::remove_file(&path).unwrap();
-        let raised = raised.map_err(|error| (error.kind(), error.downcast::<Resized>().ok()));
-        let answer = answer.map_err(|error| error.kind());
-        seen.push((call, answer, left, loaded, raised, behind));
+        let next = next.map(|read| read == raised);
+        let answer = answer.map_err(|error| {
+            let (kind, text) = (error.kind(), error.to_string());
+            (kind, text, error.downcast::<Resized>().ok())
+        });
+        seen.push((
+            call,
+            answer,
+            left,
+            loaded,
+            next.map_err(|error| error.kind()),
+        ));
     }
     std::fs::remove_dir_all(&directory).unwrap();
     let row = |call| {
-        let ahead = Err((InvalidData, Some(Resized::Ahead)));
-        (call, Ok(()), true, Err(InvalidData), ahead, true)
+        let text =
+            "invalid data: the watermark file has another length than its table behind the sync";
+        let refused = Err((InvalidData, text.to_owned(), Some(Resized::Behind)));
+        (call, refused, true, Err(InvalidData), Ok(true))
     };
     assert_eq!(
         seen,
         [row("record"), row("seed")],
-        "(the call, its answer, whether it left its image of 64 slots and one slot more, a load of that file, the \
-         next raise in place, whether that raise left the file as it was)"
+        "(the call, its answer, whether it left its image of 64 slots and one slot more, a load of that file, \
+         whether a load behind the log's next raise reads the raise)"
     );
 }
 
 /// A `NotFound` that a metadata read of an open descriptor answers says nothing of the log's name. The reload reads
-/// the file it published behind its directory's sync, once for its owner and once, with its entry, for its name.
+/// the file it published behind its directory's sync: with its entry for its name, then once for its owner, then
+/// with its entry once more at its last look.
 /// The sweep reads the log beside a marked stage for its links, and its entry once more behind the write-back. Each
 /// of the two then samples the links and the length of the file it wrote. Each read that fails so answers kind
 /// `Other` in the read's own words: no reload reports a lost log, no sweep a replaced one, and the sweep keeps the
@@ -1451,21 +1493,31 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
     };
     let [file, entry] = ["fstat of descriptor N", "fstat of watermark"].map(failed);
     // The steps and reads a row's failed read ends, and what the reload or the sweep then says.
-    let rows: [(_, &[&str], _); 9] = [
+    let rows: [(_, &[&str], _); 11] = [
         ("reload", &[], "the marks".to_owned()),
         (
             "reload",
-            &["DirectorySync", "file"],
-            format!("Other: {file}"),
-        ),
-        (
-            "reload",
-            &["DirectorySync", "file", "entry"],
+            &["DirectorySync", "entry"],
             format!("Other: {entry}"),
         ),
         (
             "reload",
-            &["DirectorySync", "file", "entry", "file"],
+            &["DirectorySync", "entry", "file"],
+            format!("Other: {file}"),
+        ),
+        (
+            "reload",
+            &["DirectorySync", "entry", "file", "file"],
+            format!("Other: {file}"),
+        ),
+        (
+            "reload",
+            &["DirectorySync", "entry", "file", "file", "entry"],
+            format!("Other: {entry}"),
+        ),
+        (
+            "reload",
+            &["DirectorySync", "entry", "file", "file", "entry", "file"],
             format!("Other: {file}"),
         ),
         ("sweep", &[], String::new()),
@@ -1504,6 +1556,8 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
         if *call == "sweep" {
             std::fs::copy(&path, &stage).unwrap();
         }
+        // The row whose failed read ends the sweep's look at the log beside the stage.
+        let beside = **place == ["entry", "file", "file"];
         let place: Vec<String> = place.iter().map(ToString::to_string).collect();
         let history = Rc::new(RefCell::new(Vec::new()));
         let reads = Rc::clone(&history);
@@ -1519,6 +1573,15 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
         let observe = move |step| history.borrow_mut().push(format!("{step:?}"));
         let (said, _) = scripted_run(&[], observe, || match *call {
             "sweep" => {
+                if beside {
+                    let staged = std::fs::read(&stage).unwrap();
+                    let judged = log.judged(held.as_fd(), staged, true).map(drop);
+                    assert_eq!(
+                        judged.map_err(|error| error.kind()),
+                        Err(std::io::ErrorKind::Other),
+                        "the error of the look at the log beside the stage, ahead of the sweep's report"
+                    );
+                }
                 let kept = log.swept(held.as_fd()).1;
                 kept.iter().map(ToString::to_string).collect()
             }
