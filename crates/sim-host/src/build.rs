@@ -1061,8 +1061,9 @@ mod tests {
         fs::remove_dir_all(&state).expect("cleanup");
     }
 
-    /// The planted ID of each directory is its inode number, so no two share
-    /// a mount. A check that puts the mode's cure ahead of each refusal
+    /// The reader plants one ID for `tree` and another for every other
+    /// directory, so a sticky directory above the scratch directory refuses
+    /// nothing. A check that puts the mode's cure ahead of each refusal
     /// advises a `chmod` of a directory whose mode is 0700 already.
     #[test]
     fn a_refusal_for_the_mount_names_another_place_and_one_for_the_mode_names_chmod() {
@@ -1071,8 +1072,12 @@ mod tests {
         let (sticky, tree) = (state.join("sticky"), state.join("sticky/tree"));
         crate::file::private_dir(&tree).expect("the two directories");
         fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode");
+        let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+        let target = identity(fs::metadata(&tree).expect("its metadata"));
         let apart = |path: &std::path::Path| {
-            crate::file::private_by(path, false, |held| Ok(held.metadata()?.ino()))
+            crate::file::private_by(path, false, |held| {
+                Ok(u64::from(identity(held.metadata()?) == target))
+            })
         };
         assert_eq!(
             super::held_by(&tree, apart),

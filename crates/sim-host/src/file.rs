@@ -1073,27 +1073,35 @@ mod tests {
     /// pairs with `None`. One that refuses only a greater ID below, or asks
     /// for the write bit of others, passes the pair of mode 1770. The
     /// refusal names the directory below the sticky one, also where the path
-    /// goes on below it.
+    /// goes on below it. The last two rows are of a directory that the call
+    /// makes: a walk that lets a failed read of its own ID pass takes the one
+    /// with `None`.
     #[test]
     fn a_directory_on_another_mount_below_a_sticky_one_is_refused() {
         let dir = scratch("crossing");
         let sticky = dir.join("sticky");
         let level = sticky.join("level");
         private_dir(&level).expect("the two directories");
+        let absent = sticky.join("absent");
         let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
         let [upper, lower] =
             [&sticky, &level].map(|path| identity(fs::metadata(path).expect("its metadata")));
+        let asked = std::cell::Cell::new(false);
         let refusal = |path: &Path, create: bool, above: Option<u64>, below: Option<u64>| {
             let planted = |held: &File| {
+                let made = fs::metadata(&absent).ok().map(identity);
                 let id = match identity(held.metadata()?) {
                     at if at == upper => above,
                     at if at == lower => below,
+                    at if Some(at) == made => {
+                        asked.set(true);
+                        below
+                    }
                     _ => Some(1),
                 };
                 id.ok_or_else(|| io::ErrorKind::Unsupported.into())
             };
-            let refused = private_by(path, create, planted).expect_err("the walk refuses");
-            (refused.kind(), refused.to_string())
+            private_by(path, create, planted).map_err(|error| (error.kind(), error.to_string()))
         };
         let expected = |named: &Path| {
             let text = format!(
@@ -1101,7 +1109,7 @@ mod tests {
                  its group or other users can write",
                 named.display()
             );
-            (io::ErrorKind::PermissionDenied, text)
+            Err((io::ErrorKind::PermissionDenied, text))
         };
         let deeper = level.join("state");
         for (mode, above, below) in [
@@ -1122,14 +1130,20 @@ mod tests {
             }
             assert!(!deeper.exists(), "the refusal creates nothing");
         }
-        let absent = sticky.join("absent");
         assert_eq!(refusal(&absent, true, None, Some(7)), expected(&absent));
         assert!(
             !absent.exists(),
             "an unread parent's refusal creates nothing"
         );
-        assert_eq!(refusal(&absent, true, Some(7), None), expected(&absent));
-        assert!(absent.exists(), "a child the call made stays");
+        for below in [Some(8), None] {
+            assert_eq!(
+                refusal(&absent, true, Some(7), below),
+                expected(&absent),
+                "the new child reads {below:?}"
+            );
+            assert!(asked.take(), "the new child's own ID is asked for");
+            fs::remove_dir(&absent).expect("a child the call made stays");
+        }
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }
 

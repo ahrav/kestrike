@@ -530,10 +530,12 @@ fn ancestors_by(
 /// without resolving a symlink; a missing component passes, since the
 /// caller creates it. The check runs before the caller creates anything,
 /// so a symlink in the given prefix is refused while every component below
-/// the first existing ancestor is still absent; the canonical path's check
-/// at the call site then covers the created path. The rule's mount clause
-/// holds each existing component directly beneath a sticky ancestor that
-/// its group or others can write, and an absent one is no entry there.
+/// the first existing ancestor is still absent. Nothing that the caller then
+/// creates is checked here: opening a store or a view runs [`ancestors`] on
+/// the path it opens, and `private_dir` runs no second walk. The rule's
+/// mount clause holds each existing component directly beneath a sticky
+/// ancestor that its group or others can write, and an absent one is no
+/// entry there.
 ///
 /// # Errors
 ///

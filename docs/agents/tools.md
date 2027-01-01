@@ -7245,8 +7245,8 @@ text states it whole: the real user or root owns the directory and each director
 path looks a name up, from `/` down and through the links on the way, and none of them gives its
 group or others write access without the sticky bit. A directory looked up in a sticky directory
 that its group or others can write must read one mount id with it, and is refused where the two
-differ or the kernel reports none for one of them. Under that rule no other account can
-rename or replace the directory `mktemp -d` makes, which the scripts open again by name. The
+differ or the kernel reports none for one of them. What the walk shows is each owner, each mode
+and the equal mount ids at the time it read them. The
 word, the command `row` of the receipt verifier, which holds the one temporary directory of
 a run to the rule ahead of the admission's census, and the tool `start-form-overlays`, which holds
 its scratch directory to it ahead of every row, are the reader's three callers outside the

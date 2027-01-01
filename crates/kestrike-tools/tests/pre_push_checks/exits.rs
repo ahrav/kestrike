@@ -457,11 +457,16 @@ fn host_tmp_takes_a_worktree() -> Result<(), String> {
 /// bit where it has the sticky bit, as the tool passes it, and a directory looked up in such a one
 /// passes only where the kernel reports one mount id for the two.
 fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
-    takes_a_worktree_by(tmp, mount_of)
+    takes_a_worktree_by(tmp, Path::new("/"), mount_of)
 }
 
-/// `takes_a_worktree_by` is [`takes_a_worktree`] with `mount` as the mount reader.
-fn takes_a_worktree_by(tmp: &Path, mount: impl Fn(&Path) -> Option<u64>) -> Result<(), String> {
+/// `takes_a_worktree_by` is [`takes_a_worktree`] with `mount` as the mount reader, over the directories
+/// of the resolved path from `top` down.
+fn takes_a_worktree_by(
+    tmp: &Path,
+    top: &Path,
+    mount: impl Fn(&Path) -> Option<u64>,
+) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
 
     // SAFETY: `getuid` takes no argument and touches no memory.
@@ -486,7 +491,10 @@ fn takes_a_worktree_by(tmp: &Path, mount: impl Fn(&Path) -> Option<u64>) -> Resu
             ));
         }
     }
-    let mut route: Vec<&Path> = resolved.ancestors().collect();
+    let mut route: Vec<&Path> = resolved
+        .ancestors()
+        .take_while(|at| at.starts_with(top))
+        .collect();
     route.reverse();
     let mut sticky: Option<&Path> = None;
     for at in &route {
@@ -568,7 +576,8 @@ fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
 /// The premise refuses a directory that the tool refuses for its mount: one in a sticky directory
 /// that others can write, where the two read two mount ids or the kernel reports none for one of them.
 /// The ids are planted and no mount is made. The case makes its directories in a scratch directory of its
-/// own, which the scratch helper has checked, and no answer of the premise skips it. A premise that
+/// own, which the scratch helper has checked, and no answer of the premise skips it. The premise starts
+/// at that directory, since a user namespace can show `/` as another account's. A premise that
 /// judges owner and mode alone takes the directory in each row. One that refuses only a greater id
 /// below, asks for the write bit of others or compares the last directory alone takes it in the row of
 /// mode 1770.
@@ -595,7 +604,7 @@ fn a_tmp_on_another_mount_below_a_sticky_directory_takes_no_worktree() {
             at if at == level => below,
             _ => Some(1),
         };
-        let taken = takes_a_worktree_by(tmp, planted);
+        let taken = takes_a_worktree_by(tmp, &scratch.0, planted);
         assert_eq!(taken, refused, "{above:?} {below:?}");
     }
 }

@@ -323,8 +323,7 @@ fn named_root(environ: &Environ) -> &Path {
 /// census's own directory is open to its owner alone, which protects its files and not its
 /// name. A directory that others can write with the sticky bit, as a plain `/tmp` that root
 /// owns, passes, since an entry there is renamed by its owner alone. The reader's refusals
-/// are its own: a link on the way that another user owns or that stands on procfs, a directory
-/// on another mount than the sticky directory above it that others can write, a mount it
+/// are its own: a link on the way that another user owns or that stands on procfs, a mount it
 /// cannot read, an owner that the process's user namespace does not tell from another
 /// account, and a path that names no directory. It also ends where the pre-push checks' own
 /// record holds a signal, which no run of the row command sets. [`Scratch::new`] holds
