@@ -27011,7 +27011,9 @@
         "native::watchdog_tests::an_idle_worker_never_contains_and_a_rearm_times_a_full_deadline_from_its_own_reading",
         "native::watchdog_tests::a_disarm_before_the_deadline_returns_the_worker_to_idle_for_the_next_rearm",
         "native::watchdog_tests::the_monotonic_timer_idles_past_its_deadline_and_expires_a_rearmed_one",
-        "native::watchdog_tests::a_containment_that_unwinds_still_lets_the_disarm_report_the_expiry"
+        "native::watchdog_tests::a_containment_that_unwinds_still_lets_the_disarm_report_the_expiry",
+        "native::burst_tests::late::a_stage_that_returns_at_the_deadline_ahead_of_the_worker_ends_the_episode_contained",
+        "native::burst_tests::late::a_deadline_reached_behind_the_last_stage_s_check_ends_the_episode_contained_at_its_disarm"
       ],
       "controls": [],
       "no_control": "Two source patches on aarch64 changed the arm. One ran the recovery although its watchdog could not arm, and a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call failed at its episode assertion: the episode had reached Restart and was not refused, where the case expects no stage and a refusal. The other armed it only behind the first stop, and a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer failed at its wait for the containment, since the stalled stop ran under no deadline. No patch is kept: the cases drive Burst's own recovery, and a twin would need a second one. The replay of the watchdog worker keeps a driver that drops a disarm, but it runs no recovery.",
