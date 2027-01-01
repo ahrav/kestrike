@@ -2492,6 +2492,32 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
         }
         std::fs::write(place, text).unwrap();
     }
+    let place = record.with_file_name(LEDGER);
+    let rows = std::fs::read(&place).unwrap();
+    let ledger = cell.cycle.ledger().lines;
+    let last = ledger.iter().rfind(|line| line.op == Op::Fill).unwrap();
+    let refilled = |cell: &Cell<'_>, session: u64| {
+        std::fs::write(&place, &rows).unwrap();
+        let held = Book::open(cell.cycle.dir(), &cell.cycle.exercise.header());
+        let (_, mut book) = held.unwrap().expect("a ledger");
+        let row = book.append(Op::Fill, last.key, last.version, session);
+        row.unwrap();
+    };
+    refilled(&cell, last.session + 2);
+    for word in Word::ALL {
+        let later = cell.freed(|cell| cell.stepped(word, idle(), ahead));
+        ended(
+            later,
+            2,
+            "a refill of a later session than the last start's",
+        );
+    }
+    refilled(&cell, last.session);
+    let reached =
+        |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
+    let own = cell.freed(|cell| cell.stepped(word, idle(), reached));
+    ended(own, 1, "control: a refill of the last start");
+    std::fs::write(&place, &rows).unwrap();
     cell.cycle.exercise.event = Event::Replace;
     ended(stepped(&mut cell, idle()), 2, "a cycle with an event");
     cell.cycle.exercise.event = Event::Plain;

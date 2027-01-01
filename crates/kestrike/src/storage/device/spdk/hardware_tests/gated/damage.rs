@@ -1202,18 +1202,18 @@ fn accepted(dir: &Path, base: &Base, ordinal: u64) -> Result<Opening, String> {
 }
 
 /// The ordinal of the start that follows the step, in a cycle whose last start opened as the cache's owner and in which
-/// no step went ahead of a write (ONE-DAMAGE), with the cycle's [`marks`].
+/// no step went ahead of a write (ONE-DAMAGE), with the session of that last start and the cycle's [`marks`].
 ///
 /// # Errors
 ///
 /// The reason names what the cycle holds or lacks. How the last start ended is not read: no record shows a quiet
 /// device (OWN-CONNECT).
-fn following(exercise: &Exercise) -> Result<(u64, String), String> {
+fn following(exercise: &Exercise) -> Result<(u64, Option<u64>, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     none_above(dir, last)?;
-    accepted(dir, base, last)?;
+    let session = accepted(dir, base, last)?.session;
     let next = last
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
@@ -1242,7 +1242,7 @@ fn following(exercise: &Exercise) -> Result<(u64, String), String> {
             commands::LIFECYCLE
         ));
     }
-    Ok((next, marks))
+    Ok((next, session, marks))
 }
 
 /// The step's marks of the cycle: the text that it leaves in the file of the lifecycle lock ahead of its write, one line
@@ -1269,14 +1269,31 @@ fn marks(dir: &Path) -> Result<String, String> {
 }
 
 /// The rows of the cycle's ledger, which hold every act of `pattern`: a start behind the step that serves the whole
-/// pattern then serves what its recovery kept, and no fill that it took itself.
+/// pattern then serves what its recovery kept, and no fill that it took itself. None is of a session above `session`, the
+/// last start's: the check parts the rows ahead of the step from those behind it by their sessions, so it would refuse
+/// the record's count.
 ///
 /// # Errors
 ///
-/// The refusal of the ledger, and the reason for a cycle with none and for one that lacks an act.
-fn acknowledged(exercise: &Exercise, pattern: &Pattern) -> Result<u64, String> {
+/// The refusal of the ledger, and the reason for a cycle with none, for one that lacks an act and for one that holds a
+/// row of a later session.
+fn acknowledged(
+    exercise: &Exercise,
+    pattern: &Pattern,
+    session: Option<u64>,
+) -> Result<u64, String> {
     let held = Book::open(&exercise.base.state, &exercise.header())?;
     let (ledger, _) = held.ok_or("no ledger stands: no fill of the cycle ran ahead of the step")?;
+    let later = ledger
+        .lines
+        .iter()
+        .find(|line| Some(line.session) > session);
+    if let Some(line) = later {
+        return Err(format!(
+            "the ledger holds a row on key {} under session {}, above the last start's {session:?}",
+            line.key, line.session
+        ));
+    }
     whole(pattern, &ledger).map(|()| ledger.lines.len() as u64)
 }
 
@@ -1330,10 +1347,10 @@ fn subject(exercise: &Exercise, volume: &str) -> Result<String, String> {
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with no write to the device and no record for a state directory
 /// that the cell's rule refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that
 /// another holds, an active unit of the cycle, a cycle with no accepted open ahead of the step, with a step's attempt
-/// or record in place or over a ledger or a store that a step marked, a ledger that lacks an act of the pattern, a
-/// store that it cannot read or that names another volume active than the cycle's, and a device with no target.
-/// It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and where the
-/// record or the line cannot be written.
+/// or record in place or over a ledger or a store that a step marked, a ledger that lacks an act of the pattern or
+/// holds a row of a later session than the last start's, a store that it cannot read or that names another volume
+/// active than the cycle's, and a device with no target. It exits 1 where the units do not list, where the attempt
+/// or a device step failed, with no record, and where the record or the line cannot be written.
 pub(super) fn stepped<U: Units>(
     mut exercise: Exercise,
     (owner, word): (u32, Word),
@@ -1374,8 +1391,8 @@ pub(super) fn stepped<U: Units>(
         Ok(live) => return usage(&format!("the unit {} is still active", named(&live))),
         Err(why) => return failed(&why),
     }
-    let ahead = following(&exercise).and_then(|(ordinal, marks)| {
-        let lines = acknowledged(&exercise, &pattern)?;
+    let ahead = following(&exercise).and_then(|(ordinal, session, marks)| {
+        let lines = acknowledged(&exercise, &pattern, session)?;
         let started = launched(dir, ordinal - 1).ok_or("the last start's record does not read")?;
         let lock = OwnerLock::acquire(dir).map_err(|error| unlocked(error.kind()))?;
         let stored = stored(dir, &lock)?;
@@ -2428,11 +2445,11 @@ pub(super) fn checking<C: Call>(
 /// A hit with other bytes fails the cycle ahead of every other rule and ahead of a missing account. The standing
 /// check's own failure stands ahead of the word's rule, but for its rule 3 behind damage. Its failure of a last start
 /// that opened nothing is a verdict on that start's open, so it takes each judged start's status, as the word's rule
-/// does ([`Account::stands`]). Behind a clean stop rule 3
-/// asks for a warm start that answers every fill of the ledger but one that a cut act excuses. Behind a kill it asks for
-/// a warm start at the most, where the shard record named a checkpoint or nothing tells, and admits a cold one over a
-/// record that named none. Damage rules such a start out, and the word's rule takes its place. It is the last rule that
-/// the standing check asks of a plain cycle, so no other failure stands behind it.
+/// does ([`Account::stands`]). Behind a clean stop rule 3 asks for a warm start that answers every fill of the ledger
+/// but one that a cut act excuses. Behind a kill it asks for a warm start at the most, where the shard record named a
+/// checkpoint or nothing tells, and admits a cold one over a record that named none. Damage rules such a start out,
+/// and the word's rule takes its place. It is the last rule that the standing check asks of a plain cycle, so no
+/// other failure stands behind it.
 ///
 /// # Errors
 ///
