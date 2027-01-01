@@ -1,5 +1,11 @@
 # RB-control-plane: control-plane outage or a stopped reconciler
 
+## Watermark rules
+
+**A — A known write of the watermark.** Apply this rule before every other instruction in this runbook and the reconciler guide, including a pasted block, a linked procedure, a retry and a rollback. If an outside write of the watermark is known, or a reading in [step 3](#step-3-restart-a-stopped-service) shows a sign of one under any name or by replacement, then until the settling party's record in `{evidence_store}` settles this file for the act, leave the unit, its running process and every holder of its state directory's lock as found. Do not stop, restart, signal, enable or start any of them. But for step 3's bar of the live restart and its disable, change no executable, service input, unit setting, drop-in or boot link. Do not begin or continue a repair, takeover, zone removal, zone return or planned restore. Leave a running process running. Every instruction to act yields to this rule. Record only the permitted readings for this case. Send them to `{escalation_owner}`, the party that settles the file and the party that deploys; include the table and Region if the table is in doubt. Use the escalation of step W1 for a known write. Do not stop a holder to meet W1's precondition.
+
+**B — A start needs a positive reading.** Before a start, restart or enable with a start, match the actual last run and its ending by step 3's unit, manager journal and history reads. For a used directory require evidence read after that ending that this watermark holds every raise through the final tick: the bytes the service last wrote, with successful writeback on the stated storage and outside writers excluded, or step W1's record proving every raise for this run and file. With rule A not in force and the file's other writers held as step 3 states, an ending that step 3 reads as its row 7 is that evidence on the stated storage: a run whose raise failed ends by exit 3. A run that ended by exit 2 or 126 made no raise, so the ending of the run ahead of it decides. Apply the existing table, mount, writer and hold checks as well. For the zone's first run require the first-deployment record and the recorded first watermark; a new host is not a new zone. A missing diagnostic, exit status or line of history clears nothing. Do not issue a combined restart or an enable with a start on a running unit; do not stop it to get the reading. If the final tick was interrupted, history does not reach the run's start, a reply was not read or the proof is missing, change nothing but by step 3's disable. Record the permitted readings and the unknowns and escalate to `{escalation_owner}`. Wait for a ruling in `{evidence_store}` covering this run, file and act. A ruling does not turn silence into proof or override rule A.
+
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
@@ -911,6 +917,8 @@
   `{evidence_store}`.
 
 ### Step 3: Restart a stopped service
+
+Read [the watermark rules](#watermark-rules) before taking any branch of this step.
 
 - **Effect:** REVERSIBLE while the service only reads, as on this tree: it writes no store record and sends no
   mutating provider call ([the reconciler guide](../../agents/reconciler.md)). A service that actuates continues
@@ -1853,7 +1861,9 @@
   - 4 with `the watermark file has more than one hard link`: `{state_dir}/watermark` has a second name, as `ln`,
     `cp -l` or `rsync --link-dest` gives a file. The service writes the watermark in place, which would change the
     bytes under that name too, so it refuses the file
-    ([the reconciler guide](../../agents/reconciler.md#state-directory)). An exit 3 with `Log` arrives here too
+    ([the reconciler guide](../../agents/reconciler.md#state-directory)). Apply
+    [the watermark rules](#watermark-rules) on entry to any exit-4 branch. An exit 3 with `Log` arrives here
+    too
     where its line reads `the watermark did not record: the watermark file has more than one hard link`, and ahead
     of a start that the `Log` branch allows over a file with a link count above 1. The start of an exit 3 that
     arrives here keeps that branch's three conditions: the original table
@@ -2010,7 +2020,9 @@
     takes the name `watermark`, on the escalation's word alone.
   - 4 with `another process holds the directory's lock` (`StateError::Busy` in
     `crates/kestrike-reconciler/src/state.rs`): a live process holds the directory's `flock`, and no repair of
-    the directory ends that. Leave the directory and its files unedited. Find the holder: `sudo lsof {state_dir}`
+    the directory ends that. Leave the directory and its files unedited. Apply
+    [the watermark rules](#watermark-rules) to the holder before either signal below. Find the holder:
+    `sudo lsof {state_dir}`
     lists the processes with the directory open, and `ps -o pid,lstart,unit,uunit,args -p <pid>` shows each one's
     start, unit and command. A reconciler process of this host that no service owns, by the reading of the two
     unit columns that the takeover paragraph of [Deployment](../../agents/reconciler.md#deployment) states: stop it
@@ -2549,7 +2561,7 @@ prints none ([the reconciler guide](../../agents/reconciler.md#status-output)).
 A zone that a person takes out on purpose keeps its unit stopped by a hold in `{hold_file}`. Step 3 reads that file
 ahead of each start and starts nothing under a hold, so the two tickets of the stopped unit bring no start.
 
-Take the zone out in this order:
+Subject to [the watermark rules](#watermark-rules), take the zone out in this order:
 
 1. Choose how far the drain goes. A host set `draining` returns to `active` by one edit of the directory. A host
    set `retired` returns by none, and the line that admits its retirement does not say so. Retire only a host that
@@ -2572,7 +2584,7 @@ Take the zone out in this order:
    exits 0 with the volumes as they stand then, and 5 where the listing fails. No row fires for a volume that goes
    bad while the zone is out, so `verdict` is the read that shows one.
 
-Bring the zone back in this order:
+Subject to [the watermark rules](#watermark-rules), bring the zone back in this order:
 
 1. Tell the holder of `volume-lost`: where a volume reads lost, the row pages again about one tick behind the start.
 2. End the hold and start the unit by step R1's Rollback, with no `init` and ahead of each edit below: the run
