@@ -3852,6 +3852,15 @@ by the ENI's MAC and by neither name. A bind of a device that does not hold that
 `Eni(Attribute("local-ipv4s"))`. None of these acts is an act of step 3: an operator who meets one of the
 refusals escalates, as step 3's Deviation states.
 
+On a host whose network service still configures an ENI that a release gives back, two releases stand apart: start
+the next release of an ENI no sooner than 5 seconds behind the moment at which `ip -4 -br addr show dev <name>`
+shows the address of the one given back. In each return that was watched the service took the address with its
+routes, gave them up and took them again, twice within a few seconds and the last time under another metric. A
+release reads the routes of the whole host and wants two reads that agree and hold every route of the reads before
+them. One that reads in that time can refuse with `network failed: no two runs of the settled listing run ...`, and
+its own ENI then stands on `ena` with its record kept. The wait is no bound of the service: a release that still
+refuses so runs again 5 seconds later. An ENI that the service leaves alone has no such time.
+
 ## A host whose kernel can move its huge pages
 
 With no guest IOMMU a device keeps the physical address that the start read of a huge page once. A running
