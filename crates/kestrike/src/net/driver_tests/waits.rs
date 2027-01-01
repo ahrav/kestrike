@@ -39,7 +39,7 @@ fn toward_owner(scene: &Scene<'_, '_>) -> Option<Header> {
     Message::decode(0, 1, 0, &newest).header
 }
 
-/// An INVALIDATE the engine left unsent is offered again one interval of the engine's client on. The owner takes no turn, so no datagram reaches the driver, and every send call toward it takes nothing, once by blocking and once by failing. The turn that offers the INVALIDATE leaves it unsent and returns its own time plus the interval. The link then takes sends again, which no datagram tells the driver, and the turn at the returned time sends the INVALIDATE under the second request field: the refused offer spent the first. Two more invalidates then wait behind a link that takes nothing again: the turn returns the deadline of the one that is due inside the interval, and the turn at that deadline, which ends that one `Expired` and the other by its cancel, returns the time of the sent invalidate's first WHO HOLDS question alone. A driver that asks for a turn at once behind each unsent INVALIDATE returns its own time in the first of these turns. No turn through the deadline's counts a failed poll: the send the link refused or failed in the turn that first offered the INVALIDATE was the offer's and no call of a poll, and the polls behind it count none of it.
+/// An INVALIDATE the engine left unsent is offered again one interval of the engine's client on. The owner takes no turn, so no datagram reaches the driver, and every send call toward it takes nothing, once by blocking and once by failing. The turn that offers the INVALIDATE leaves it unsent and returns its own time plus the interval. The link then takes sends again, which no datagram tells the driver, and the turn at the returned time sends the INVALIDATE under the second request field, since the refused offer spent the first, and returns the time of its first WHO HOLDS question, three intervals on. A driver that names that time only where an INVALIDATE's first offer sent it returns the deadline there. Two more invalidates then wait behind a link that takes nothing again: the turn returns the deadline of the one that is due inside the interval, and the turn at that deadline, which ends that one `Expired` and the other by its cancel, returns the time of the sent invalidate's first WHO HOLDS question alone. A driver that asks for a turn at once behind each unsent INVALIDATE returns its own time in the first of these turns. No turn through the deadline's counts a failed poll: the send the link refused or failed in the turn that first offered the INVALIDATE was the offer's and no call of a poll, and the polls behind it count none of it.
 #[test]
 fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_it_unsent() {
     for failing in [false, true] {
@@ -68,12 +68,17 @@ fn an_unsent_invalidate_is_offered_again_one_interval_behind_the_turn_that_left_
             let toward_driver = scene.net.borrow().pending(0);
             assert_eq!(toward_driver, 0, "premise: no datagram tells the driver");
             scene.turn_at(hinted);
-            scene.round();
+            let next = scene.round();
             let sent = toward_owner(&scene).map(|header| (header.kind, header.request));
             assert_eq!(
                 (scene.driver.admitted_us(id), sent),
                 (Some(hinted), Some((Kind::Invalidate, 2))),
                 "the hinted turn sends the INVALIDATE, behind the request field the refused offer spent"
+            );
+            assert_eq!(
+                next,
+                Some(hinted + 3 * INTERVAL_US),
+                "the turn whose later offer sent the INVALIDATE names its first question"
             );
             // AN EARLIER DEADLINE OR A CANCEL WINS.
             scene.net.borrow_mut().set_faults(1, no_send(failing));

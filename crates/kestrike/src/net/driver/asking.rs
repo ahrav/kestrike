@@ -10,7 +10,7 @@ pub(super) struct Asking {
     after_us: u64,
     every_us: u64,
     asked_us: Option<u64>,
-    /// The earliest admission among the requests this turn's step read as waiting unheard and the invalidates this turn sent.
+    /// The earliest admission among the requests this turn recorded as waiting unheard, in its step or at the offer that sent an invalidate.
     waits_us: Option<u64>,
     /// The earliest admission among the invalidates of those requests.
     purge_us: Option<u64>,
