@@ -29,15 +29,9 @@ pub(super) type Row = (ShardState, Option<Blocker>);
 pub(super) const BOUND: Row = (ShardState::NoCandidate, Some(Blocker::MoveBound));
 
 pub(super) fn zone(shards: u32) -> (Cell, Host) {
-    zone_beside(shards, &[])
-}
-
-/// The zone of [`zone`], whose directory lists the hosts of `drained` as draining from the loop's first tick on.
-pub(super) fn zone_beside(shards: u32, drained: &[Host]) -> (Cell, Host) {
     let mut cell = Cell::new(6, shards);
     cell.fixture.waiting = true;
     cell.fixture.owners_serve = false;
-    drained.iter().for_each(|&host| cell.drain(host));
     cell.run_until(120, enrolled);
     let owner = cell.shard(1).owner;
     (cell, owner)

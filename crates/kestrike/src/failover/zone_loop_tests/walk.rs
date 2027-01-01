@@ -31,7 +31,7 @@ use crate::host::link::{Inbound, Status};
 use crate::host::time_namespace::Source;
 
 use super::actuate::{Cell, advanced, take_over};
-use super::moves::{BOUND, Row, change_owner, enrolls, row, zone, zone_beside};
+use super::moves::{BOUND, Row, change_owner, enrolls, row, zone};
 use super::observe::S;
 use super::over_ticks::view_of;
 use super::takeover_fence::{detach_calls, marked, nominating};
@@ -717,19 +717,22 @@ const HELD: u64 = 600 * S;
 /// holds the mark of its takeover, so its heartbeats read healthy (HOST-HEALTH in `host::agent`) and `third` sends no
 /// nomination up to the hour's end. With that mark unread, `third` nominates inside one tick of the loop.
 ///
-/// Three readings rest on the run alone: which of the two hosts of equal rank the new loop names, one heartbeat a
-/// window, and one tick as enough for the last nomination.
+/// `second` takes no place as a standby: the fence ended its attach, and no owner serves behind the transfer, so no
+/// owner's Report shows its key absent and its pair stays recorded (ENDED-NEVER-RETIRES). At equal rank the loop takes
+/// the lower host number, so a new loop that read `second` as open would name it ahead of `third`.
+///
+/// Two readings rest on the run alone: one heartbeat a window, and one tick as enough for the last nomination.
 #[test]
 fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_names_sends_no_nomination()
  {
-    let [third, second] = [1, 3].map(host);
-    let others = [third, host(4), host(5), host(6)];
     let mut walk = Walk {
         first_serves: true,
-        ..Walk::over(zone_beside(1, &others), 0)
+        ..Walk::new(0)
     };
     let first = walk.owner.host;
-    assert_eq!(walk.cell.shard(1).standby, Some(second));
+    let second = walk.cell.shard(1).standby.expect("the zone's standby");
+    let third = host(3);
+    assert!(second < third && third != first);
     let shows = |survey: &Survey, of: Host, phase: Phase| {
         let report = view_of(survey, of).report.as_ref().unwrap();
         report
@@ -742,6 +745,10 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let (survey, _) = walk.tick();
     assert!(shows(&survey, first, Phase::Serving), "a served tenure");
 
+    // Placement admits `first` and this host beside `second`, and the loop ranks a former owner last.
+    let other = host(6);
+    walk.cell.drain(other);
+    walk.cell.drops = false;
     walk.hand_off(second);
     while walk.moves.len() < 2 {
         let handed = walk.moves[0].at;
@@ -750,9 +757,11 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     }
     let road: Vec<(Host, Host)> = walk.moves.iter().map(|one| (one.from, one.to)).collect();
     assert_eq!(road, [(first, second), (second, first)]);
-    for other in others {
-        walk.cell.list(other, DirectoryState::Active);
-    }
+    walk.cell.list(other, DirectoryState::Active);
+    let pinned = |walk: &Walk| -> Vec<Host> {
+        let held = walk.cell.volume(1);
+        held.ended_pairs().map(|recorded| recorded.host).collect()
+    };
 
     let last_us = walk.now;
     let count = MOVES_MAX;
@@ -782,6 +791,7 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert_eq!(held, (BOUND, moved, false), "at {at}");
         let named = (read.owner, read.standby, slot_host(&walk.cell, 1));
         assert_eq!(named, (first, None, None), "at {at}");
+        assert_eq!(pinned(&walk), [second], "at {at}");
     }
 
     walk.cell.restart();
@@ -808,6 +818,7 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert_eq!(named, (protected, first, Some(third)), "at {at}");
         let waits = (shows(&survey, third, Phase::Standby), serves(&survey));
         assert_eq!(waits, (true, false), "at {at}");
+        assert_eq!(pinned(&walk), [second], "at {at}");
     }
     let waited_us = walk.now - named_us;
     assert!(waited_us > TICK, "waited {waited_us}");
