@@ -844,7 +844,7 @@ fn sent(socket: &UnixDatagram) -> io::Result<()> {
 /// that is no descriptor alone: one with a byte or with another count of descriptors, and one that
 /// was cut, as in a process that has too few numbers left for its descriptors. Each descriptor that
 /// such a message brought is closed.
-pub(crate) fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
+fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
     let mut rights = Rights::of(-1);
     let mut message = rights.message();
     let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
@@ -882,7 +882,7 @@ pub(crate) fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
 /// returns the socket from which [`received`] takes that handle once the program runs. Where the open
 /// or the send fails, the child starts no program and the spawn returns that error. A child that is
 /// killed ahead of its send gives no handle, and its spawn can still return it as a child.
-pub(crate) fn handing_itself(command: &mut Command) -> UnixDatagram {
+fn handing_itself(command: &mut Command) -> UnixDatagram {
     let (socket, peer) = UnixDatagram::pair().expect("the socket pair is made");
     // SAFETY: between fork and exec the child calls `sent` alone, whose three system calls are
     // async-signal-safe, and which allocates nothing and takes no lock.
@@ -1827,11 +1827,6 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     }
 }
 
-/// How long a listener answers reported calls: as long as the bound of a run that holds one in a
-/// process of its own, so there the run ends first. At the bound it closes, and the kernel fails
-/// each later reported call with `ENOSYS`, so a filtered thread ends.
-const LISTENS: Duration = Duration::from_secs(60);
-
 fn value(val: i64) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         id: 0,
@@ -1971,7 +1966,8 @@ pub(crate) fn answering(
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives, and then one unit to the returned receiver. `answer` takes the
 /// call's index and the kernel's notice of it, which holds the call's number and arguments, each as
-/// the whole register, and the id of the thread that made it.
+/// the whole register, and the id of the thread that made it. The listener answers as long as a
+/// filtered thread lives.
 pub(crate) fn hearing(
     calls: &[libc::c_long],
     mut answer: impl FnMut(usize, &libc::seccomp_notif) -> libc::seccomp_notif_resp + Send + 'static,
@@ -1979,20 +1975,17 @@ pub(crate) fn hearing(
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let Ok(listener) = taken.recv_timeout(LISTENS) else {
+        let Ok(listener) = taken.recv() else {
             return;
         };
-        let begun = Instant::now();
         for index in 0.. {
-            let left = LISTENS.saturating_sub(begun.elapsed());
-            let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
             let mut reported = libc::pollfd {
                 fd: listener.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             // SAFETY: `reported` is one initialized `pollfd` that outlives the call.
-            if unsafe { libc::poll(&raw mut reported, 1, wait) } != 1 {
+            if unsafe { libc::poll(&raw mut reported, 1, -1) } != 1 {
                 return;
             }
             // SAFETY: `seccomp_notif` holds integers alone, so all-zero bytes are a value of it.
