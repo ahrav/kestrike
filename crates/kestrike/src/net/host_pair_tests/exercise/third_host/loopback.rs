@@ -183,12 +183,12 @@ pub(super) struct Relayed<'p, 'o, 's, 'a, 'r, 'n, 'm> {
     pub(super) silent: &'p std::cell::Cell<bool>,
 }
 
-impl<'m> Pump<'m, KernelUdp> for Relayed<'_, '_, '_, '_, '_, '_, 'm> {
+impl<'m, D: Datagrams<'m>> Pump<'m, D> for Relayed<'_, '_, '_, '_, '_, '_, 'm> {
     fn now_us(&self) -> u64 {
         self.owner.turn * TURN_US
     }
 
-    fn turn(&mut self, client: &mut Client<'m, KernelUdp>) {
+    fn turn(&mut self, client: &mut Client<'m, D>) {
         let now = self.owner.turn * TURN_US;
         if self.silent.get() {
             let _ = client.poll(now);
@@ -250,7 +250,7 @@ impl<'m, S: Pump<'m, KernelUdp>> Pump<'m, KernelUdp> for Paired<'_, S> {
 }
 
 /// A socket on the loopback address toward `owners`, at a port the kernel chose, with its address.
-fn client_of(owners: &[SocketAddrV4]) -> (KernelUdp, SocketAddr) {
+pub(super) fn client_of(owners: &[SocketAddrV4]) -> (KernelUdp, SocketAddr) {
     let listen = SocketAddrV4::new(LOOPBACK, 0);
     let udp = KernelUdp::bound(listen, owners, FLOWS as u16).expect("a socket");
     let local = udp.local().expect("the socket's address");
@@ -259,7 +259,7 @@ fn client_of(owners: &[SocketAddrV4]) -> (KernelUdp, SocketAddr) {
 
 /// The tagged lines of `out` in their order: each tag with its object, or with its words as text where
 /// they are no object. Each line stands behind an empty one, as a tag that opens a line does.
-fn tagged(out: &[u8]) -> Vec<(String, Value)> {
+pub(super) fn tagged(out: &[u8]) -> Vec<(String, Value)> {
     let text = std::str::from_utf8(out).expect("lines of text");
     let mut lines = text.split('\n');
     let mut tagged = Vec::new();
@@ -277,7 +277,7 @@ fn tagged(out: &[u8]) -> Vec<(String, Value)> {
 }
 
 /// The tags of `lines` in their order.
-fn tags(lines: &[(String, Value)]) -> Vec<&str> {
+pub(super) fn tags(lines: &[(String, Value)]) -> Vec<&str> {
     lines.iter().map(|(tag, _)| tag.as_str()).collect()
 }
 

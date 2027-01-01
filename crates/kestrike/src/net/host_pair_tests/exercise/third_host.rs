@@ -3,7 +3,9 @@
 //! over a socket in the place of a bound card; a `check` that can ask a former owner as well; and
 //! `load`, which keeps writing to one owner across a nomination. All three are ignored by default. The
 //! plain cases of the modules below run the same code against the module's simulated owner, over its link
-//! and behind sockets on the loopback address.
+//! and behind sockets on the loopback address. The module `reader` below holds a fourth ignored case,
+//! which asks one owner for the filled keys until that owner is silent; its own text states its words,
+//! its lines and what `check`, `load` and it need to run at one time on one host.
 //!
 //! The client needs no card and no `kestrike-bind`. It speaks the owner's wire through [`udp::KernelUdp`],
 //! from the one port that `KESTRIKE_LISTEN` names. An owner takes a client's datagram at its own base
@@ -169,6 +171,7 @@
 
 mod loopback;
 mod plain;
+mod reader;
 mod udp;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -412,22 +415,21 @@ fn session_inside<'m, D: Datagrams<'m>>(
 }
 
 /// A client of `who`, the principal and the key of the carried key file, toward the owner `transport`
-/// asks, with a session that opened inside `deadline_us`; or the transport back with `None` where none
-/// opened. A GET of this client that draws no answer stands to a wait of `deadline_us`: its resends do
-/// not run out ahead of it, since each of them waits at least one retry interval.
+/// asks, with no session asked for. A GET of this client that draws no answer stands to a wait of
+/// `deadline_us`: its resends do not run out ahead of it, since each of them waits at least one retry
+/// interval.
 ///
 /// # Panics
 ///
 /// Where the client's initialization is refused, with the cause: that is a fault of the case's own
 /// memory and no silence of an owner, so no caller counts it as one.
-fn persistent_client<'m, D: Datagrams<'m>>(
+fn waiting_client<'m, D: Datagrams<'m>>(
     (principal, key): (u32, [u8; crate::net::KEY_LEN]),
     view: &'m PacketPool<'m>,
     releases: &'m Releases,
     transport: D,
-    pump: &mut impl Pump<'m, D>,
     deadline_us: u64,
-) -> Result<Client<'m, D>, Box<D>> {
+) -> Client<'m, D> {
     let fixture = client_config(0);
     let resends = deadline_us / fixture.fetch.retry_us + 1;
     let config = ClientConfig {
@@ -450,13 +452,31 @@ fn persistent_client<'m, D: Datagrams<'m>>(
         key: &key,
     };
     let mut budget = EngineBudget::new(1 << 24);
-    let mut client = Client::initialize(config, memory, transport, &[entry], EPOCH, &mut budget)
-        .unwrap_or_else(|refusal| {
+    Client::initialize(config, memory, transport, &[entry], EPOCH, &mut budget).unwrap_or_else(
+        |refusal| {
             panic!(
                 "the client's initialization was refused: {:?}",
                 refusal.error
             )
-        });
+        },
+    )
+}
+
+/// A client of `who` toward the owner `transport` asks ([`waiting_client`]), with a session that opened
+/// inside `deadline_us`; or the transport back where none opened.
+///
+/// # Panics
+///
+/// As [`waiting_client`].
+fn persistent_client<'m, D: Datagrams<'m>>(
+    who: (u32, [u8; crate::net::KEY_LEN]),
+    view: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    transport: D,
+    pump: &mut impl Pump<'m, D>,
+    deadline_us: u64,
+) -> Result<Client<'m, D>, Box<D>> {
+    let mut client = waiting_client(who, view, releases, transport, deadline_us);
     match session_inside(&mut client, pump, deadline_us) {
         true => Ok(client),
         false => Err(Box::new(client.close(pump.now_us()).1)),

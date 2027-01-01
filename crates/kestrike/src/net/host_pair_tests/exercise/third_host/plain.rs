@@ -9,7 +9,7 @@ use super::*;
 const SIM_DEADLINE_US: u64 = 400_000;
 
 /// The words of a table as a case hands them to a reader of words.
-fn words<'w>(table: &'w [(&'w str, &'w str)]) -> impl Fn(&str) -> Option<String> + 'w {
+pub(super) fn words<'w>(table: &'w [(&'w str, &'w str)]) -> impl Fn(&str) -> Option<String> + 'w {
     move |name| {
         let row = table.iter().find(|(word, _)| *word == name);
         row.map(|(_, value)| (*value).to_owned())
