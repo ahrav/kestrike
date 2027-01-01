@@ -1125,13 +1125,14 @@ fn a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s
 
 /// Every read of a host's report fails, as in a service with no source of host reports. The directories ahead of `LISTED`
 /// list no host, so that source reads complete there. Those behind it list the host under the owner's number, whose
-/// instance has ended, as retired. The shard's live attach entry names that instance, or one that no directory of the
+/// instance has ended, as `state`. The shard's live attach entry names that instance, or one that no directory of the
 /// zone lists, as in the table of another fleet. Over that table the loop's hold stays on, and the clock runs there only
 /// once the owner's report reads.
 #[test]
 fn with_no_report_source_only_a_retired_owner_of_the_zone_s_own_table_runs_a_clock() {
     const LISTED: usize = 5;
-    for foreign in [false, true] {
+    let (retired, active) = (DirectoryState::Retired, DirectoryState::Active);
+    for (foreign, state) in [(false, retired), (false, active), (true, retired)] {
         let mut cell = Cell::new(6, 1);
         let owner = cell.shard(1).owner;
         let bound = if foreign { 900 } else { owner.get() };
@@ -1143,17 +1144,24 @@ fn with_no_report_source_only_a_retired_owner_of_the_zone_s_own_table_runs_a_clo
         cell.lose(owner.get());
         let listing = cell.fixture.listing.as_mut().unwrap();
         let mut hosts = std::mem::take(&mut listing.hosts);
-        for at in 0..LISTED + 10 {
+        let runs = !foreign && state == retired;
+        let mut parts = Vec::new();
+        for at in 0..=LISTED + BOUND_TICKS {
             if at == LISTED {
                 let listing = cell.fixture.listing.as_mut().unwrap();
                 listing.hosts = std::mem::take(&mut hosts);
-                cell.list(owner, DirectoryState::Retired);
+                cell.list(owner, state);
             }
             let tick = acted(&mut cell);
             let listed = at >= LISTED;
             let read = (clock(&tick).is_some(), tick.part.flags.warm_up);
-            let expected = (listed && !foreign, foreign || !listed);
-            assert_eq!(read, expected, "foreign {foreign}, tick {at}");
+            let expected = (runs && listed, foreign || !listed);
+            assert_eq!(read, expected, "foreign {foreign}, {state:?}, tick {at}");
+            parts.push(tick.part);
+        }
+        match runs {
+            true => fires_first_at(UNSERVED, &parts, LISTED + BOUND_TICKS),
+            false => assert_eq!(fired_on_parts(UNSERVED, &parts), 0),
         }
         if foreign {
             // The reports read from here on, and the owner's names a start of the shard that serves nobody.
