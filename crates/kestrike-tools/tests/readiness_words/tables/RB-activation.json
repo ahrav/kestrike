@@ -2323,7 +2323,7 @@
           "A key's entries stand on one page, so pages of `k` times 426 entries spread keys of `k` entries as pages of 426 spread keys of one.",
           "`create_shard` and `create_first` refuse a shard of two pages or more whose pages hold fewer than 426 entries (`SPREAD_ENTRIES` in `storage/cache/coverage.rs`), ahead of any request, and `CodecError::SmallPages` names the pages, the entries of a page and the 426.",
           "They ask no least of a shard of one page, which holds every key.",
-          "No open asks that least: an existing shard of smaller pages opens and serves as before. One page of format 1 that holds an entry or reads saturated ends the open of a shard of several pages, `Withdraw::Placement`, whatever their size.",
+          "No open asks that least: an existing shard of smaller pages opens and serves as before. One page of format 1 that holds an entry or reads saturated ends the open of a shard of several pages, `Withdraw::Placement`, whatever their size, where its fence is not above the tenure's session: a newer fence is refused first, `Withdraw::NewerFence`.",
           "The margin of one quarter is assumed: no service's rate or spread of invalidated keys is measured.",
           "It leaves the tenth at which the row `coverage-page-near-cap` warns, nine tenths of the largest page, and room for the lead of the fullest page over the mean, which grows as a page takes fewer entries.",
           "Three quarters held that lead from 426 entries a page: in 1,000 counts of evenly spread keys of one entry each by `page_of` at each of 16, 64, 256, 1,024 and 2,400 pages, no page was past its entries at three quarters of the allowance.",
