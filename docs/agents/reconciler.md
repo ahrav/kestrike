@@ -6452,10 +6452,17 @@ places:
 
 The commands stand in two blocks. In each, a line runs only behind the
 success of the line ahead of it, so a block ends at the first command that
-fails and makes no change behind it. The first block makes points 1 to 3
-and changes no file that a unit names. Its first test goes on only over a
-file of format 1, so that an entry behind the rename writes nothing over
-the kept copy:
+fails and makes no change behind it. In the `verdict` line of each first
+block, here and on the way back below, `<capture>` stands for a fresh file
+that only the operator can read, made ahead of each run of that line in
+the shell that runs the block (`mktemp` gives its owner alone access).
+Standard error goes there and never to the terminal, since a line of an
+earlier build can quote a value of the configuration file, and
+[Commands](#commands) states what of it is recorded and sent. Without that
+file enter neither block: no `verdict` runs and no start follows. The first
+block makes points 1 to 3 and changes no file that a unit names. Its first
+test goes on only over a file of format 1, so that an entry behind the
+rename writes nothing over the kept copy:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
@@ -6463,7 +6470,7 @@ config=/etc/kestrike-reconciler/config.json
   cp -p -- "$config" <the kept copy of the configuration file> &&
   cp -p -- "$config" "$config.new" &&
   jq 'del(.replacement) | .format = 2' -- "$config" > "$config.new" &&
-  { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"; echo "verdict $?"; }
+  { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new" 2> <capture>; echo "verdict $?"; }
 ```
 
 Go on only behind a line `verdict 0` or `verdict 5`. Where a loop runs,
@@ -6531,13 +6538,37 @@ leaves it, release the lock: `exec 8<&-`.
 Behind a cut, a block that ended ahead of its last line or a shell that
 was lost, read where the order stands ahead of any further command:
 `jq -r .format -- "$config"` prints the format of the file at the unit's
-path. Where it prints 1, nothing was renamed and the former pair stands:
-behind the second block's lines up to the answer, start a unit that the
-block stopped, and take the order again from its first block. Where it prints 2, the rename was
+path. That format does not show which executable stands at
+`/usr/local/bin/kestrike-reconciler`: an install that no restart followed
+leaves a third build there, and a cut between the rename and the `install`
+leaves the build that was to be replaced. So each start behind a cut, here
+and on the way back below, stands directly behind a read of that
+executable, made in the shell that holds the unit's lock, and is made only
+where the read shows the build that the branch names. For the former build
+the read is
+`d=$(sha256sum -- /usr/local/bin/kestrike-reconciler) && printf '%s\n' "$d" && [ "${d%% *}" = <the recorded digest> ]`,
+with the digest of the kept copy's running-file record
+([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
+For the new build the read is
+`cmp -- <the new file> /usr/local/bin/kestrike-reconciler`; where the staged
+file is gone, it is the former build's command with the digest that the
+status reader entry of the new build's install recorded. Each read shows
+its build by exit 0 alone. Where the read shows another file, or fails,
+start nothing and take the unit to the escalation owner of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+with what the read printed.
+
+Where `jq` prints 1, nothing was renamed and the former build's file
+stands: behind the second block's lines up to the answer, and behind the
+read of the former build, start a unit that the block stopped, and take
+the order again from its first block. Where it prints 2, the rename was
 made: enter neither block from its top, and go on from the first `install`
 line of the second block, in the shell that holds the lock or, in a new
-shell of root, behind that block's lines up to the answer. From a file of
-format 2 under the former executable the way back below leads back as
+shell of root, behind that block's lines up to the answer. Ahead of that
+block's last line, which makes the start, enter the read of the new build
+as a line of the same chain,
+`cmp -- <the new file> /usr/local/bin/kestrike-reconciler &&`. From a file
+of format 2 under the former executable the way back below leads back as
 well.
 
 Ahead of a way back, hold the `reads=` ranges of the former build's
@@ -6571,7 +6602,7 @@ kept=<the kept copy of the configuration file>
   cp -p -- "$config" "$config.kept" &&
   jq --slurpfile former "$kept" '.format = 1 | .replacement = $former[0].replacement' -- "$config" > "$config.kept" &&
   jq -n -c --slurpfile a "$kept" --slurpfile b "$config.kept" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]' &&
-  { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept"; echo "verdict $?"; }
+  { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept" 2> <capture>; echo "verdict $?"; }
 ```
 
 Read each printed name against the record of its change. Where the former
@@ -6617,12 +6648,17 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
 ```
 
 A cut of the way back leads back. Where `jq -r .format -- "$config"`
-prints 2, nothing was renamed and the new pair stands: behind this block's
-lines up to the answer, start a unit that the block stopped. Where it prints 1,
-go on from the first `install` line of this block, as stated above for
-the upgrade. Take neither the upgrade's blocks nor a kept copy of the new
-build's file there: each puts the zone back on the build that is being
-taken back.
+prints 2, nothing was renamed and the new build's file stands: behind this
+block's lines up to the answer, and behind the read of the new build that
+the upgrade's cut states, start a unit that the block stopped. Where it
+prints 1, go on from the first `install` line of this block, as stated
+above for the upgrade, and ahead of its last line enter the read of the
+former build as a line of the same chain,
+`d=$(sha256sum -- /usr/local/bin/kestrike-reconciler) && printf '%s\n' "$d" && [ "${d%% *}" = <the recorded digest> ] &&`.
+Here too a read that shows another file, or fails, starts nothing and goes
+to that escalation owner. Take neither the upgrade's blocks nor a kept copy
+of the new build's file there: each puts the zone back on the build that is
+being taken back.
 
 The directory file takes another order, since a running loop rereads it
 at each tick: the build that reads a new format of it runs on every loop
