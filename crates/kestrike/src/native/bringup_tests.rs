@@ -2503,7 +2503,9 @@ fn an_admitted_start_under_that_configuration_releases_through_its_port_s_one_st
 /// The script is called for nothing behind that call, so nothing is undone
 /// or finished: the arena makes no
 /// unmap call and stays mapped, the teardown watchdog stays unarmed, and
-/// nothing asks for containment. The function's bus mastering reads
+/// nothing asks for containment. The script's card records no release
+/// stage that gave memory back while the device could write. The function's
+/// bus mastering reads
 /// enabled, which is what the hold answers.
 fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>, stop: Step) {
     let arms = [
@@ -2533,6 +2535,8 @@ fn held_at_the_port_s_stop(prepare: impl Fn(&mut Process), plant: Option<Plant>,
         assert_eq!(process.mapped(), 1, "{stage:?}: the arena stays mapped");
         assert_eq!(process.stages.armed, 0, "{stage:?}: no teardown watchdog");
         assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
+        let given = process.script.card.given();
+        assert_eq!(given, [], "{stage:?}: given back under a live queue");
     }
 }
 

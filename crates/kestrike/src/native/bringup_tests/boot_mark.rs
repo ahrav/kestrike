@@ -266,6 +266,12 @@ fn a_start_that_ends_with_no_stop_proven_keeps_its_mark() {
     let (ended, _) = process.served(Some(Stage::Registration), None);
     let held = ended.release.expect_err("the claim's stop gives no proof");
     assert_eq!(held.stage, ReleaseStage::PortStop);
+    let given = process.script.card.given();
+    assert_eq!(
+        given,
+        [],
+        "a release held at the claim's stop gives nothing back"
+    );
     later(
         &state,
         process,
@@ -283,6 +289,8 @@ fn a_start_that_ends_with_no_stop_proven_keeps_its_mark() {
         let stages = released(ended.release);
         let stopped = stages.contains(&ReleaseStage::PortStop);
         assert!(stopped, "the premise, {refused:?}: {stages:?}");
+        let given = process.script.card.given();
+        assert_eq!(given, [], "{refused:?}: given back under a live queue");
         later(&state, process, "a claimed function beside a controller");
     }
 }
@@ -334,6 +342,8 @@ fn an_unready_environment_s_stop_lifts_the_mark_and_a_claim_beside_a_controller_
             let stages = released(ended.release);
             let stopped = stages.contains(&ReleaseStage::PortStop);
             assert!(stopped, "the premise, claims {claims}: {stages:?}");
+            let given = process.script.card.given();
+            assert_eq!(given, [], "claims {claims}: given back under a live queue");
             assert_eq!(state.mark(), left, "claims {claims}");
         }
     });
@@ -365,6 +375,11 @@ fn a_refused_start_with_no_function_left_running_lifts_its_mark() {
         let stages = released(ended.release);
         let stopped = stages.contains(&ReleaseStage::PortStop);
         assert_eq!(stopped, stops, "{fail:?}: {stages:?}");
+        // A release that stopped its function gave nothing back ahead of the function's reset; one that made no stop ran behind no probe.
+        if stops {
+            let given = process.script.card.given();
+            assert_eq!(given, [], "{fail:?}: given back under a live queue");
+        }
         assert_eq!(at(&taken, RecordStep::Link).len(), 1, "{fail:?}: the lay");
         assert_eq!(state.mark(), None, "{fail:?}: the mark is lifted");
     }
