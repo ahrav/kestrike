@@ -373,10 +373,11 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// Whose the store table reads, by the instances that the live attach entries of the active volumes' records bind:
+    /// Whose the store table reads on a survey that is [`answered`](Self::answered), by the instances that the live
+    /// attach entries of the active volumes' records bind, over the shards whose records the survey read whole:
     /// `Some(false)`, this zone's, where the directory lists one of them in its zone, and `Some(true)`, another
-    /// fleet's, where it lists none there. `None` where no entry that the survey read binds an instance, or the store
-    /// left a read of the survey unanswered.
+    /// fleet's, where it lists none there. `None` where no such entry binds an instance, and on every survey that is
+    /// not `answered`, also where it read such a binding.
     pub fn records_foreign(&self) -> Option<bool> {
         let view = self.zone.as_ref().ok().filter(|_| self.answered)?;
         view.records_foreign()

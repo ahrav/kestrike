@@ -5350,9 +5350,9 @@ pub(crate) struct Memory {
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
     own: bool,
-    /// True where the last survey that read a binding ([`Observation::records_foreign`]) read the store table as this
-    /// zone's own. A later reading of another fleet's table ends it, and `own` stands. An answered survey that reads no
-    /// binding sets `own` and leaves this as it is.
+    /// True where the last conclusive reading of the store table, a `Some` of [`Observation::records_foreign`], was as
+    /// this zone's own. A later one as another fleet's ends it, and `own` stands. A survey that gives `None` leaves this
+    /// as it is, and sets `own` where it is `answered`.
     tied: bool,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
