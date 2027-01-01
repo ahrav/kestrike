@@ -213,6 +213,23 @@ impl<'a> Cell<'a> {
         });
     }
 
+    /// Gives the one suffix of the shard record the range `lsns`, certified to its start, and the record the cut there:
+    /// the next load replays that range and nothing else, however much of it the tenure had reserved.
+    fn spanning(&self, lsns: std::ops::Range<u64>) {
+        self.restated(|record| {
+            let [last] = record.ancestry.as_slice() else {
+                panic!("the record names one suffix: {record:?}");
+            };
+            let suffix = Suffix {
+                start: lsns.start,
+                certified: lsns.start,
+                end: lsns.end,
+                ..*last
+            };
+            (record.cut, record.ancestry) = (lsns.start, Ancestry::new(&[suffix]).unwrap());
+        });
+    }
+
     /// Writes the shard record as `change` leaves it, past the client's rules.
     fn restated(&self, change: impl FnOnce(&mut ShardRecord)) {
         let read = shard_read(&self.cycle.setup);
@@ -761,8 +778,9 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 /// no newer one of its key, and it names its fill by itself where it states the whole identity. A removal that names no
 /// entry leaves the lists short of what a replay does, and the step refuses it. Behind the hole of an unflushed tail a
 /// load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged block.
-/// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on in
-/// the place of the pattern's own there, whose count hangs on the tenure's last capture.
+/// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a
+/// range that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records
+/// there, hang on the tenure's last capture.
 ///
 /// Rejects a step that takes a late removal for the end of the key's newer fill, one that leaves out a removal of an
 /// entry that it never read, one that takes a record behind a tail's hole for a refill, and one that writes beside a
@@ -775,7 +793,9 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     let Stored { shard, layout } = cell.stored();
     let suffix = shard.ancestry.as_slice()[0];
     let first = shard.cut.max(suffix.start);
-    for lsn in first..cell.cycle.acts.acts().len() as u64 {
+    let range = first..first + 16;
+    cell.spanning(range.clone());
+    for lsn in range {
         cell.placed(lsn, &[0; IO_UNIT]);
     }
     let pristine = cell.device();
