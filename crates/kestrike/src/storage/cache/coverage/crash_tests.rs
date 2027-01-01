@@ -12,8 +12,8 @@ use super::super::super::store::{
 };
 use super::super::super::store_tests::{page, record, seeded, shard};
 use super::{
-    Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
-    decode_entries, page_len, page_of,
+    Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageReply, PageRequest, Progress,
+    Withdraw, decode_entries, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord};
 use crate::net::ownership::{Shard, ShardGeneration, session_of};
@@ -1980,6 +1980,27 @@ fn reread_withdraws(
     );
 }
 
+/// Runs `fencing`'s coverage write of `covered` through `lane` and, behind the write's refusal, the re-read of its
+/// page, with `between` run once the write is refused and ahead of the re-read. Returns the re-read's reply as the
+/// fencing awaits it, with nothing of it applied, so a case judges it by [`Fencing::shown`] and then applies it. The
+/// refused write shows no evidence.
+fn refused_then_reread<S: Store>(
+    row: &str,
+    fencing: &mut Fencing,
+    lane: &mut Client<S, MemLog>,
+    covered: Entry,
+    between: impl FnOnce(),
+) -> PageReply {
+    let write = fencing.cover_begin(&[covered]).unwrap().unwrap();
+    let written = write.run(lane);
+    assert_eq!(fencing.shown(&written), None, "{row}: the refused write");
+    let Ok(Cover::Next(reread)) = fencing.cover_end(written) else {
+        panic!("{row}: the refused write re-reads its page");
+    };
+    between();
+    reread.run(lane)
+}
+
 /// A re-read of a fenced page one fence below the tenure's session is a store regression where the page's encoding
 /// exceeds the page bound: the fence is tested ahead of the form check. The page holds two entries of two keys of
 /// page 0 under a bound of one entry and is valid in every other respect.
@@ -2442,6 +2463,13 @@ fn a_reread_at_the_known_version_behind_a_malformed_one_shows_its_regression() {
 /// A second row on each road holds the bound one version below the known one, and the page that the answer names.
 /// It runs the re-read over page 1 with one commit of the same page in place of two. The answer names page 1, the page
 /// keeps its known value, no commit of it follows and the client that read is not withdrawn.
+///
+/// A third row on each road holds the version test to the reply's own page. Page 0 stays at its fence write, two
+/// commits of page 1's own bytes raise page 1 by two, the re-read behind a failed write takes it there, and the store
+/// goes back by one commit: page 1 then comes back one version below its known one and one above page 0's known
+/// one, which the second row's page equals. A test against page 0's known version takes the third row's page. In the
+/// second and third rows a client with no mark of the page carries the write and its re-read, the reply shows page
+/// 1's regression to [`Fencing::shown`] and answers it when applied, and the fencing keeps page 1's known read whole.
 #[test]
 fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression() {
     for (road, limit) in roads() {
@@ -2465,56 +2493,91 @@ fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression
         assert_eq!((known.value(), &page(&store, 0)), (&same, &same));
         reread_withdraws(road, &record(), &store, fencing, &[held], regressed());
 
-        let store = seeded();
-        let mut client = process(&store, &MemLog::default());
-        let mut fencing = fenced(&mut client, &earlier());
-        let earlier_store = store.0.borrow().clone();
-        let key = Key::Page(shard(), 1);
-        let fence_write = fencing.known(1).cloned().unwrap();
-        let same = Write::Exact {
-            expect: fence_write.version(),
-            value: fence_write.value().encode(),
-        };
-        let raised = fence_write.version().next();
-        assert_eq!(
-            Some(store.clone().write(&key, &same)),
-            raised.map(Outcome::Committed),
-            "{road}"
-        );
-        assert_eq!(
-            fencing.cover_page(&mut client, &[entry(1, 1, 2)]),
-            Ok(Progress::Unresolved),
-            "{road}"
-        );
-        *store.0.borrow_mut() = earlier_store;
-        store.0.borrow_mut().limit = limit;
-        let known = fencing.known(1).cloned().unwrap();
-        let stored = store.0.borrow().current(&key).unwrap().version;
-        assert_eq!(
-            (Some(known.version()), stored),
-            (raised, fence_write.version()),
-            "{road}: the store holds page 1 one version below the known one"
-        );
-        assert_eq!(
-            (known.value(), &page(&store, 1)),
-            (fence_write.value(), fence_write.value()),
-            "{road}: the two versions hold one page"
-        );
-        let before = commits(&store, 1);
-        let mut lane = process(&store, &MemLog::default());
-        let regression = StoreError::Regression(Regression::Value(key));
-        assert_eq!(
-            fencing.cover_page(&mut lane, &[entry(1, 5, 9)]),
-            Err(Withdraw::Store(regression)),
-            "{road}: the re-read of page 1, one version below the known one"
-        );
-        assert_eq!(fencing.known(1), Some(&known), "{road}");
-        assert_eq!(
-            commits(&store, 1),
-            before,
-            "{road}: no commit of page 1 follows"
-        );
-        assert!(!lane.withdrawn(), "{road}: the answer is the fencing's");
+        for above in [1, 2] {
+            let row = format!("{road}, page 1 raised by {above}");
+            let store = seeded();
+            let mut client = process(&store, &MemLog::default());
+            let mut fencing = fenced(&mut client, &earlier());
+            let key = Key::Page(shard(), 1);
+            let fence_write = fencing.known(1).cloned().unwrap();
+            let mut below = store.0.borrow().clone();
+            let mut raised = fence_write.version();
+            for _ in 0..above {
+                below = store.0.borrow().clone();
+                let same = Write::Exact {
+                    expect: raised,
+                    value: fence_write.value().encode(),
+                };
+                raised = raised.next().unwrap();
+                assert_eq!(
+                    store.clone().write(&key, &same),
+                    Outcome::Committed(raised),
+                    "{row}"
+                );
+            }
+            assert_eq!(
+                fencing.cover_page(&mut client, &[entry(1, 1, 2)]),
+                Ok(Progress::Unresolved),
+                "{row}"
+            );
+            *store.0.borrow_mut() = below;
+            store.0.borrow_mut().limit = limit;
+            let known = fencing.known(1).cloned().unwrap();
+            let stored = store.0.borrow().current(&key).unwrap().version;
+            assert_eq!(
+                (known.version(), stored.next()),
+                (raised, Some(raised)),
+                "{row}: the store holds page 1 one version below the known one"
+            );
+            assert_eq!(
+                (known.value(), &page(&store, 1)),
+                (fence_write.value(), fence_write.value()),
+                "{row}: the two versions hold one page"
+            );
+            let zero = fencing.known(0).unwrap().version();
+            assert_eq!(
+                (zero, stored > zero),
+                (fence_write.version(), above == 2),
+                "{row}: page 0 is known at its fence write, and the third row's page 1 comes back above that version"
+            );
+            let before = commits(&store, 1);
+            let trace = Recorder::new(&store);
+            let mut lane = Client::open(trace.clone(), MemLog::default()).unwrap();
+            let regression = Withdraw::Store(StoreError::Regression(Regression::Value(key)));
+            let covered = entry(1, 5, 9);
+            let reply = refused_then_reread(&row, &mut fencing, &mut lane, covered, || {});
+            assert!(
+                matches!(&reply.answer, Answer::Reread { read: Ok(read), .. }
+                    if (read.version(), read.value()) == (stored, fence_write.value())),
+                "{row}: the re-read returns page 1's bytes one version below the known one: {:?}",
+                reply.answer
+            );
+            assert_eq!(
+                fencing.shown(&reply),
+                Some(regression),
+                "{row}: as evidence"
+            );
+            assert_eq!(
+                fencing.cover_end(reply).err(),
+                Some(regression),
+                "{row}: applied"
+            );
+            assert!(
+                matches!(
+                    trace.take()[..],
+                    [Request::Write(written, Write::Exact { expect, .. }), Request::Read(read)]
+                        if [written, read] == [key; 2] && expect == known.version()
+                ),
+                "{row}: the store received page 1's write on the known version and then its re-read alone"
+            );
+            assert_eq!(fencing.known(1), Some(&known), "{row}");
+            assert_eq!(
+                commits(&store, 1),
+                before,
+                "{row}: no commit of page 1 follows"
+            );
+            assert!(!lane.withdrawn(), "{row}: the answer is the fencing's");
+        }
     }
 }
 
