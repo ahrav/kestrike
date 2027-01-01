@@ -3498,16 +3498,25 @@ fn a_batch_of_zero_is_refused_by_its_field_ahead_of_every_stage() {
 /// start returns the refusal that names no stage, with both observations.
 /// It calls no stage, so no environment probes a device; nothing is
 /// mapped; the release has nothing to run; and the process's one
-/// environment stays unspent. With the port back in the IOMMU posture, a
-/// second start in the same process is therefore no second start: it
-/// reaches its body and releases in order.
+/// environment stays unspent. A posture with an unreadable observation is
+/// refused the same way. The production port reads a scratch host of its
+/// own, whose IOMMU class lists a unit and whose directory of VFIO's
+/// parameters stands under a mount, with no parameter beneath: a guest
+/// IOMMU unit, and no reading of VFIO's mode. The start that reads that
+/// posture returns the refusal with both readings, calls no stage and
+/// leaves the environment unspent as well. With the port back in the IOMMU
+/// posture, a later start in the same process is therefore no second
+/// start: it reaches its body and releases in order.
 ///
 /// The case rejects a start that first holds its policy to the posture at
 /// its registration: its log then holds the arena's, the environment's and
 /// the registration's stages ahead of the registration's refusal at its
 /// mode step, and the process is latched. It rejects a refusal that keeps
-/// the start's reservation: the second start then reads
-/// [`StartError::Second`].
+/// the start's reservation: the start behind it then reads
+/// [`StartError::Second`]. It rejects a port that reads a parameter a
+/// mount hides as the mode off: the start then reads a guest IOMMU unit
+/// with VFIO out of no-IOMMU mode, which its policy admits, and runs its
+/// stages.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3535,6 +3544,32 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     assert_eq!(refused, forbidden);
     assert_eq!(ended.release, Ok(ReleaseReport::default()));
     assert_eq!(process.stages.observations, 1, "one read of the posture");
+    // A guest IOMMU unit and a parameter that a mount hides, as the production port reads them over a scratch host.
+    let (hidden, root) = host();
+    std::fs::create_dir_all(hidden.sys.join("class/iommu/dmar0")).unwrap();
+    let cover = "40 22 0:40 / /sys/module/vfio/parameters rw - tmpfs tmpfs rw\n";
+    frame_held_tests::mounted(&hidden, cover);
+    let read = DmaObserved::read(&hidden);
+    let _ = std::fs::remove_dir_all(root);
+    process
+        .stages
+        .fake
+        .observe(IovaMode::Va, read.guest_iommu, read.vfio_no_iommu);
+    let (ended, log) = process.served(None, None);
+    let refused = ended.body.expect_err("a hidden parameter admits no mode");
+    assert_eq!(log, [], "no stage ran ahead of the refusal {refused:?}");
+    let unread = StartError::Dma(DmaObserved {
+        guest_iommu: Some(true),
+        vfio_no_iommu: None,
+        movable: None,
+    });
+    assert_eq!(refused, unread);
+    assert_eq!(ended.release, Ok(ReleaseReport::default()));
+    assert!(
+        !process.latched(),
+        "the process's one environment is unspent"
+    );
+    assert_eq!(process.stages.observations, 2, "one read by each start");
     // The port back in the IOMMU posture: VA, a guest IOMMU, VFIO out of no-IOMMU mode.
     process
         .stages

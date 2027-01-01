@@ -177,18 +177,24 @@
 //!   and resets each device the inventory names, is given no address. The
 //!   read acquires nothing. Over the native binding it is a read of the
 //!   calling thread's mount table, by which no mount covers the kernel's
-//!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
-//!   a read of one byte of VFIO's module parameter
-//!   `enable_unsafe_noiommu_mode`, and under the no-IOMMU posture a read of
+//!   IOMMU class, a directory read of that class, `/sys/class/iommu`, a
+//!   second read of that table, by which no mount covers VFIO's module
+//!   parameter `enable_unsafe_noiommu_mode`, and a read of one byte of
+//!   that parameter, and under the no-IOMMU posture a read of
 //!   `/proc/meminfo` and of one or two entries of `/proc/sys/vm`, each
 //!   behind that mount table, which calls no native library:
 //!   it opens no VFIO container, group or device and no PCI resource,
-//!   changes no driver binding and writes no entry of the host. It
+//!   changes no driver binding and writes no entry of the host. A class
+//!   or a parameter that a mount covers gives no reading, and neither
+//!   does either under a table that cannot be read or fails its check.
+//!   Each cover is judged by the table as its read found it: a mount
+//!   made behind that read is outside the judgment. It
 //!   refuses nothing the registration would admit, since both ask the one
 //!   rule ([`DmaMode::select`](super::dma::DmaMode::select)). It admits
 //!   what the registration can still refuse: the environment chooses the
 //!   effective address mode, and VFIO's parameter can change between the
-//!   two reads, so the registration's own check of the mode stands.
+//!   two reads, so the registration's own check of the mode stands, on a
+//!   read of its own under the table as it stands then.
 //! - On a posture that gives a device frames the pin stands ahead of the
 //!   environment. Behind the arena's stage and ahead of the environment's,
 //!   a start whose first read showed no guest IOMMU unit and VFIO in its

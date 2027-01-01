@@ -123,7 +123,7 @@ fn each_open_road_is_refused_by_what_stood_and_its_act() {
     }
 }
 
-fn mounted(host: &Host, record: &str) {
+pub(super) fn mounted(host: &Host, record: &str) {
     let table = host.proc.join("thread-self/mountinfo");
     let own = fs::read_to_string(&table).unwrap();
     fs::write(table, format!("{own}{record}")).unwrap();

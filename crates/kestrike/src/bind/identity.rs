@@ -2707,7 +2707,7 @@ impl Host {
     ///
     /// Returns the errors listed for [`shown`](Self::shown). Reading the
     /// mount table can also fail, and [`Mounts::of`] can reject its contents.
-    pub(super) fn kernel<'a>(&self, entry: &'a Path) -> io::Result<&'a Path> {
+    pub(crate) fn kernel<'a>(&self, entry: &'a Path) -> io::Result<&'a Path> {
         self.shown(&Mounts::of(&self.mount_table()?, self)?, entry)
     }
 

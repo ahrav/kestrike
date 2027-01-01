@@ -188,8 +188,9 @@ pub struct DmaObserved {
     /// DPDK's own reader: `Some(true)` for `Y`, and
     /// `Some(false)` for another byte and where the kernel has no such
     /// parameter, which is a reading too; `None` when the parameter does not
-    /// open, other than as absent, or gives no byte. No mount is looked for
-    /// over the parameter.
+    /// open, other than as absent, or gives no byte, and when a mount covers
+    /// the parameter or the calling thread's mount table cannot be read or
+    /// fails its check.
     pub vfio_no_iommu: Option<bool>,
     /// The roads that FRAME-HELD refuses this host for under the two
     /// observations above; `None` where the rule holds, and in the reading
@@ -306,7 +307,8 @@ pub(crate) trait PosturePort {
     /// Whether the kernel's IOMMU class lists a guest IOMMU unit; `None`
     /// when the class cannot be read or a mount covers it.
     fn guest_iommu(&self) -> Option<bool>;
-    /// Whether VFIO runs in no-IOMMU mode; `None` when the mode cannot be read.
+    /// Whether VFIO runs in no-IOMMU mode; `None` when the mode cannot be
+    /// read or a mount covers its parameter.
     fn vfio_no_iommu(&self) -> Option<bool>;
     /// [`Host::contiguous_memory`] of this host, which needs no environment.
     fn contiguous_memory(&self) -> io::Result<u64>;
@@ -371,14 +373,18 @@ pub(crate) trait DmaPort: PosturePort {
 /// one, so a start calls them ahead of its environment's stage
 /// ([`DmaObserved::read`]). [`guest_iommu`](PosturePort::guest_iommu) reads the
 /// calling thread's mount table, by which no mount covers the kernel's
-/// IOMMU class, and then that class's directory. The cover is judged by
-/// that table as the bind module's readers judge it, with that module's
-/// stated limit: a table that is itself another file system's text is
-/// outside the guard.
-/// [`vfio_no_iommu`](PosturePort::vfio_no_iommu) reads one byte of VFIO's
-/// module parameter `enable_unsafe_noiommu_mode` ([`vfio_no_iommu_at`])
-/// and calls no function of the native libraries, so neither read of it,
-/// a start's ahead of its arena or the registration's, writes a log line.
+/// IOMMU class, and then that class's directory.
+/// [`vfio_no_iommu`](PosturePort::vfio_no_iommu) reads that table as well,
+/// by which no mount covers VFIO's module parameter
+/// `enable_unsafe_noiommu_mode`, and then one byte of the parameter
+/// ([`vfio_no_iommu_at`]). It calls no function of the native libraries,
+/// so neither read of it, a start's ahead of its arena or the
+/// registration's, writes a log line. Each cover is judged by the table
+/// as that read found it, as the bind module's readers judge it
+/// ([`Host::kernel`]), with that module's stated limit: a table that is
+/// itself another file system's text is outside the guard. Neither read
+/// sees a mount made behind its table's read, and the parameter's sees no
+/// value the parameter takes behind it.
 /// [`contiguous_memory`](PosturePort::contiguous_memory) and
 /// [`soft_offline`](PosturePort::soft_offline) read the kernel's own entries
 /// under `/proc`, each behind the same look at the mount table.
@@ -393,7 +399,9 @@ const VFIO_NO_IOMMU: &str = "/sys/module/vfio/parameters/enable_unsafe_noiommu_m
 /// readings of the pinned DPDK's `rte_vfio_noiommu_is_enabled` and none of
 /// its log lines. An absent parameter is the mode off. An open that fails
 /// otherwise is no reading, and so is a read that gives no byte. Else the
-/// mode is on for the byte `Y` and off for another byte.
+/// mode is on for the byte `Y` and off for another byte. The function
+/// looks for no mount: an absent parameter is the kernel's own absence
+/// only at a path its caller has held to the mount table.
 fn vfio_no_iommu_at(path: &Path) -> Option<bool> {
     let mut parameter = match File::open(path) {
         Ok(parameter) => parameter,
@@ -519,7 +527,9 @@ impl PosturePort for Host {
     }
 
     fn vfio_no_iommu(&self) -> Option<bool> {
-        vfio_no_iommu_at(&self.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/")))
+        let parameter = self.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/"));
+        // An absent parameter is the kernel's own absence only where no mount covers its place.
+        vfio_no_iommu_at(self.kernel(&parameter).ok()?)
     }
 
     fn contiguous_memory(&self) -> io::Result<u64> {
@@ -1110,9 +1120,95 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The port's read of VFIO's parameter holds the parameter's path to
+    /// the calling thread's mount table ahead of the parameter. Each row is
+    /// a scratch host of its own, whose table lists a root, a `proc` and a
+    /// whole `sysfs`. The value `Y` with no further mount reads as the mode
+    /// on, and the same value beneath a mount over the parameters'
+    /// directory, or over the parameter, gives no reading. A host with no
+    /// parameter and no further mount reads as the mode off, and beneath a
+    /// mount over the directory it gives no reading. A mount beside the
+    /// directory changes neither reading. A table that is absent, holds a
+    /// record cut short or lists one mount ID twice gives no reading of a
+    /// host with no parameter.
+    ///
+    /// The case rejects a reader that opens the parameter with no look at
+    /// the mount table: beneath a mount it reads `Some(true)` for the value
+    /// and `Some(false)` for the absent parameter, and it reads
+    /// `Some(false)` under each of the three tables. It rejects a reader
+    /// that refuses every mount below `sys`: the mount beside the directory
+    /// then gives no reading.
+    #[test]
+    fn a_mount_over_vfio_s_parameter_or_a_table_that_fails_gives_no_reading_of_it() {
+        use super::super::{dataplane_tests, frame_held_tests};
+        const DIRECTORY: &str = "40 22 0:40 / /sys/module/vfio/parameters rw - tmpfs tmpfs rw\n";
+        const PARAMETER: &str = "40 22 0:40 / /sys/module/vfio/parameters/enable_unsafe_noiommu_mode rw - tmpfs tmpfs rw\n";
+        const BESIDE: &str = "40 22 0:40 / /sys/module/vfio/holders rw - tmpfs tmpfs rw\n";
+        let read = |value: Option<&str>, edit: &dyn Fn(&Host)| {
+            let (host, root) = dataplane_tests::host();
+            if let Some(value) = value {
+                let parameter = host.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/"));
+                fs::create_dir_all(parameter.parent().unwrap()).unwrap();
+                fs::write(parameter, value).unwrap();
+            }
+            edit(&host);
+            let reading = PosturePort::vfio_no_iommu(&host);
+            let _ = fs::remove_dir_all(root);
+            reading
+        };
+        let rows = [
+            ("the value Y", Some("Y\n"), None, Some(true)),
+            (
+                "the value Y beneath a mount over the directory",
+                Some("Y\n"),
+                Some(DIRECTORY),
+                None,
+            ),
+            (
+                "the value Y beneath a mount over the parameter",
+                Some("Y\n"),
+                Some(PARAMETER),
+                None,
+            ),
+            (
+                "the value Y and a mount beside the directory",
+                Some("Y\n"),
+                Some(BESIDE),
+                Some(true),
+            ),
+            ("no parameter", None, None, Some(false)),
+            (
+                "no parameter beneath a mount over the directory",
+                None,
+                Some(DIRECTORY),
+                None,
+            ),
+            (
+                "no parameter and a mount beside the directory",
+                None,
+                Some(BESIDE),
+                Some(false),
+            ),
+        ];
+        let seen = rows.map(|(row, value, mount, _)| {
+            let mount = |host: &Host| {
+                if let Some(record) = mount {
+                    frame_held_tests::mounted(host, record);
+                }
+            };
+            (row, read(value, &mount))
+        });
+        let unread = dataplane_tests::UNSHOWN.map(|(table, _, step)| (table, read(None, &step)));
+        let required = rows.map(|(row, _, _, reading)| (row, reading));
+        let no_reading = dataplane_tests::UNSHOWN.map(|(table, _, _)| (table, None));
+        assert_eq!((seen, unread), (required, no_reading));
+    }
+
     /// On the host's own parameter the reader reads what the pinned DPDK's
     /// reader returns for it, which needs no environment: on a host with no
-    /// VFIO module both read an absent parameter, the mode off.
+    /// VFIO module both read an absent parameter, the mode off. The port's
+    /// look at the mount table changes no reading of a parameter that no
+    /// mount covers, as on a host whose `sys` is the kernel's own.
     #[test]
     fn the_parameter_s_reader_reads_the_host_s_parameter_as_dpdk_s_reader_does() {
         // SAFETY: the call takes no argument and reads one byte of a module parameter and no state of the EAL.

@@ -283,12 +283,17 @@ without one. Where it cannot, no act on the two settings above helps. The line
 then holds `guest_iommu: None`: the start could not list `/sys/class/iommu`,
 or a mount stands over it. Or it holds `vfio_no_iommu: None`:
 `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` stands and did not
-open, or gave no byte. A caller of the C library reads
+open, or gave no byte; or a mount stands over it or over a directory that
+leads to it, as a container that lays a file of its own there makes; or the
+mount table of the client's thread did not read or failed its check. A caller
+of the C library reads
 `KESTRIKE_START_STAGE_THREAD` here too. Let the client's own user list the
 directory and read the file on the host: `ls /sys/class/iommu` and
-`cat /sys/module/vfio/parameters/enable_unsafe_noiommu_mode`. An empty or
+`cat /sys/module/vfio/parameters/enable_unsafe_noiommu_mode`, and read
+`/proc/self/mountinfo` for a mount at either path or above it. An empty or
 absent class and an absent parameter are readings and refuse no start by
-themselves. Then start the client where both read. The start touched no device.
+themselves, where no mount stands over their place. Then start the client
+where both read. The start touched no device.
 
 The environment reads the two once more behind the arena. A reading that fails
 only then prints `PinError { step: Posture, code: 0, cause: ... }`, whose cause
