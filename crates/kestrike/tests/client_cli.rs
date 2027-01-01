@@ -9,7 +9,10 @@
 //! link, and waits for the state directory's lock where
 //! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
-//! comes up needs a device, and runs in the host exercise.
+//! comes up needs a device, and runs in the host exercise. One case starts
+//! `kestrike-end-to-end`, the crate's other program over a hosted client,
+//! through `CARGO_BIN_EXE_kestrike-end-to-end`: a SIGTERM that waited for
+//! that program ends its run at 1 ahead of its client's start.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 use std::ffi::OsStr;
@@ -321,6 +324,107 @@ fn a_child_is_given_sigterm_as_asked_whatever_this_process_was_given() {
             );
         }
     });
+}
+
+/// The lines of a settings file of `kestrike-end-to-end` but for its four paths, each a name,
+/// a space and a value: the values of the settings reader's own cases.
+const END_TO_END_SETTINGS: &str = "\
+adapter_slots 4
+get_wait_us 1000001
+put_wait_us 1000002
+put_ttl_ms 86400000
+pause_us 1003
+port_wait_us 1004
+start_wait_us 1005
+dataplane.pools.packet_receive.count 1024
+dataplane.pools.packet_receive.bytes 16384
+dataplane.pools.packet_header.count 508
+dataplane.pools.packet_header.bytes 4096
+dataplane.pools.read_response.count 2
+dataplane.pools.read_response.bytes 8192
+dataplane.page_bytes 2097152
+dataplane.dma.allow_no_iommu 1
+dataplane.nodes 0,3
+dataplane.reserve 64
+dataplane.descriptors 1025
+dataplane.batch 32
+dataplane.port 9000
+dataplane.hugepage_dir /dev/hugepages
+dataplane.recovery_ms 1006
+dataplane.teardown_ms 5007
+dataplane.peers 10.0.0.2:9001
+dataplane.engine_bytes 1073741824
+principal 7
+clients.endpoint 8
+clients.caps.slots 65
+clients.caps.window 66
+clients.fetch.retry_us 3000
+clients.fetch.attempts 30
+clients.fetch.window 67
+clients.fetch.boxes 4097
+clients.upload.retry_us 3001
+clients.upload.attempts 31
+clients.bootstrap_retry_us 100000
+clients.bootstrap_attempts 5
+clients.batch 33
+slots.shard 9
+key 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+key_epoch 10
+entries 68
+metadata_cap 1026
+body_cap 4194304
+idle_sleep_us 0
+backoff_ceiling_us 1000008
+silence_floor_us 100009
+owner.request_slots 69
+owner.peer_share 70
+owner.metadata_cap 1027
+owner.body_cap 4194305
+owner.read_bytes 262144
+owner.read_buffer_bytes 262145
+";
+
+/// `kestrike-end-to-end` takes its stop signals through the library's guard, which its own
+/// `main` installs. A shell that was started with SIGTERM blocked sends itself SIGTERM, which
+/// then waits, and becomes the built program, over the plan and the tape of the program's
+/// fixture and a mappings path that does not stand. The guard's install opens SIGTERM, the
+/// signal reaches the guard's handler there, and the program's read of the record ahead of
+/// its starts ends the run at 1 with the sentence of a stop asked ahead of the client's
+/// start and the signal's name. No client is started, so the case needs no device. A program
+/// whose `main` installed no guard leaves the signal waiting and goes on to its client's
+/// start, which the mappings path refuses at 2.
+#[test]
+fn a_sigterm_that_waited_for_the_end_to_end_program_ends_its_run_at_one_ahead_of_its_client_s_start()
+ {
+    let root = scratch("end-to-end-stop");
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/end_to_end/fixture");
+    let settings = root.join("settings");
+    let text = format!(
+        "plan {fixture}/plan\ntape {fixture}/tape\nsamples {}\nmappings {}\n{END_TO_END_SETTINGS}",
+        root.join("samples").display(),
+        root.join("absent/mappings").display(),
+    );
+    written(&settings, &text);
+    let program = env!("CARGO_BIN_EXE_kestrike-end-to-end");
+    let becomes = "kill -s TERM \"$$\" && exec \"$@\"";
+    let words = ["-c", becomes, "sh", program, "measure"].map(OsStr::new);
+    let words = [&words[..], &[settings.as_os_str()]].concat();
+    let shell = || spawned_as("/bin/sh".as_ref(), &words, Inherited::Blocked);
+    let (ended, output) = alone(|| ended_or_killed(shell()));
+    let said = String::from_utf8_lossy(&output.stderr);
+    // Under a hard core limit of zero the program first says, on one line, that the limit
+    // stays.
+    let said = match said.split_once('\n') {
+        Some((first, rest)) if first.starts_with("kestrike-end-to-end: the core limit: ") => rest,
+        _ => &said[..],
+    };
+    assert_eq!(ended.and_then(|ended| ended.code()), Some(1), "{said}");
+    assert_eq!(
+        said,
+        "kestrike-end-to-end: the run was asked to stop ahead of the client's start: SIGTERM\n"
+    );
+    assert!(output.stdout.is_empty());
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Pauses the calling case for `span`.

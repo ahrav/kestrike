@@ -422,9 +422,11 @@ On Linux with glibc, each process of `tools`, a case that is started again inclu
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
 executable:
 
-- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
-  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
-  to the kernel a free top of that size or more.
+- `mallopt` fixes the trim threshold at 128 KiB, glibc's built-in default, in the place of a value
+  the environment gave. The call ends glibc's raising of the mmap and trim thresholds at the free of
+  a large mapped block. Not every later free tries a trim, and a trim can return nothing: the module
+  text of `crates/kestrike-tools/src/restart/watcher.rs`, which fixes the same threshold for the
+  library's test executable, says which frees try one.
 - A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
   makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
 
@@ -914,7 +916,9 @@ makes, `pure val J = 4` by `pure val J = 3` and by `pure val J = 5`, took the SH
 module behind it. `blobs` of the two suffix heads names the blob of that module, and `PROVENANCE` of
 `tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
 at that commit. The cases that the family adds, those of the ring and of the journal command among them,
-stand in `added_cases.json` and take no row of these recordings.
+stand in `added_cases.json` and take no row of these recordings. Behind that commit, the mutations of
+`suffix-mutant-transfer-unsealed` and `suffix-mutant-transfer-with-open-block` in `suffix_recorded.json`
+lost the line feed at the end of each text, which leaves the copy of the model as it was.
 The preservation model that holds the committed coverage, with the `quint/joins.qnt` whose projection
 `coveragePreserve` commits it, was laid this way under four recordings. In `preserve_recorded.json` and
 `preserve_cli_recorded.json`: the pin and each digest of a copy of the model, mutated or not. In
@@ -6340,6 +6344,15 @@ for an ask with no answer and what the command owes, which the program cannot ch
 form: among it that the command ends at status 0 at the open only with no work of the open left
 for the span, leaves no other writer of its standard output, ends its own processes and writes
 nothing into its lines that its operator protects.
+Through the interface's ninth operation the driver asks its client, ahead of each turn, whether
+something asks the run to stop. At a name it takes no further turn and stops: the file holds the
+open phase's opening line and the rows that had ended, and neither last line. The stand-in keeps
+the provided answer of none. The adapter of `kestrike-end-to-end` answers with the name of the
+signal that asked its program to stop, `SIGTERM`, or `SIGINT` or `SIGHUP` where the program was
+not started with it ignored. The program then stops its client and ends at status 1 where that
+stop's report holds a release; where the report holds none, the program stays and gives no exit
+status. The module text of `program.rs` states where else that program reads the signal and
+where it reads none.
 The tool takes no `--help`: a
 command line it cannot read, that word among them, prints its cause and the whole usage text on
 standard error and exits 2.
@@ -6347,7 +6360,7 @@ standard error and exits 2.
 The driver's own files are `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`,
 `samples.rs`, `steady.rs` and `tape.rs` of `crates/kestrike-tools/src/tools/measure_drive/`, and
 `mod.rs`, `command.rs` and `stand_in.rs` are the tool around the driver. Each file's own text states
-its rules: the client interface of eight operations (`client.rs`), a key's content (`content.rs`), the
+its rules: the client interface of nine operations (`client.rs`), a key's content (`content.rs`), the
 plan and the tape's reader (`plan.rs`, `tape.rs`), the run with its three phases, its read-back and
 its stops (`driver.rs`, with the open loop of the steady phase in `steady.rs` and the closed loops in
 `closed.rs`), the writer of the samples file (`samples.rs`), the stand-in client (`stand_in.rs`) and
@@ -7756,7 +7769,9 @@ and a guard returns each mode to 0700 ahead of the scratch tree's removal. One c
 the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
 path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
 row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
-0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
+0600 directory fail on Linux where the lookup is taken out of `bound` of
+`crates/kestrike-tools/src/fis_controller/bound.rs`, which `resolved_by` calls and which the fault
+controller's close-out calls for the hardware manifest's path.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints and the script's `LISTED` to the tool's, the lines of `archives` and the
 digest of `patches` to the host's `sha256sum`, `apply` to a Git tree of its own and the answer of
