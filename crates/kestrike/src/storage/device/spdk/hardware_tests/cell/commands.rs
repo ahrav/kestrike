@@ -3768,30 +3768,32 @@ const CHECK_FORM: u64 = 1;
 /// it, and no command of a cycle removes it.
 const MISSED: &str = "missed";
 
-/// `unrepaired` is an error once a check of start `last` went on to refill keys that it missed: behind those
-/// refills a read no longer shows what the start lost. Any entry under the record's name counts, whatever it
-/// holds, so a record that does not read, or that names another start or session, is never taken for the record
-/// of no miss.
+/// `missed_path` is the path of the record of start `last`, where a person finds which keys missed.
+fn missed_path(dir: &Path, last: u64) -> String {
+    // A command spells the directory it holds by its descriptor, which names nothing behind its end.
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    dir.join(record_name(MISSED, last)).display().to_string()
+}
+
+/// `unrepaired` is an error where a refill by an earlier check of start `last` cannot be excluded: behind a refill
+/// a read no longer shows what the start lost. Any entry under the record's name counts, whatever it holds, so a
+/// record that does not read, or that names another start or session, is never taken for the record of no miss.
 ///
 /// # Errors
 ///
-/// Words that name the path of the entry that stands, where a person finds which keys missed, or the kind of a
-/// lookup's error that is no absent entry.
+/// Words that name the record's path and say that an entry stands there, or the kind of a lookup's error that is
+/// no absent entry.
 fn unrepaired(dir: &Path, last: u64) -> Result<(), String> {
-    let name = record_name(MISSED, last);
-    match std::fs::symlink_metadata(dir.join(&name)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("{name}: {:?}", error.kind())),
-        Ok(_) => {
-            // A command spells the directory it holds by its descriptor, which names nothing behind its end.
-            let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
-            Err(format!(
-                "{} stands: an earlier check of start {last} missed filled keys and went on to refill them, \
-                 so no later check passes that start",
-                dir.join(&name).display()
-            ))
-        }
-    }
+    let found = match std::fs::symlink_metadata(dir.join(record_name(MISSED, last))) {
+        Ok(_) => "stands".to_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => format!("is not read, {:?}", error.kind()),
+    };
+    Err(format!(
+        "{} {found}: a refill by an earlier check of start {last} cannot be excluded, so this check does not \
+         pass that start",
+        missed_path(dir, last)
+    ))
 }
 
 /// `Refilling` is the connection of a check, which sends a fill only as a refill, behind its read of every key.
@@ -3821,8 +3823,16 @@ impl<C: Call> Call for Refilling<'_, C> {
                 "session": session,
                 "keys": self.missed,
             });
-            state::lodged_first(&base.state, &name, format!("{line}\n").as_bytes())
-                .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+            state::lodged_first(&base.state, &name, format!("{line}\n").as_bytes()).map_err(
+                |error| {
+                    let path = missed_path(&base.state, last);
+                    let why = format!("{path} is not recorded, {:?}", error.kind());
+                    match unrepaired(&base.state, last) {
+                        Ok(()) => format!("{why}, so this check refills no key"),
+                        Err(stands) => format!("{why}; {stands}"),
+                    }
+                },
+            )?;
             self.lodged = true;
         }
         let reply = self.call.call(request)?;

@@ -2745,7 +2745,10 @@ fn a_check_behind_one_that_ended_between_its_refill_of_an_owed_key_and_its_repor
         "the second check prints no RESULT over the repaired key and publishes no report"
     );
     let path = dir.canonicalize().unwrap().join(record_name("missed", 2));
-    let named = format!("{} stands: ", path.display());
+    let named = format!(
+        "{} stands: a refill by an earlier check of start 2 cannot be excluded",
+        path.display()
+    );
     assert!(told.iter().any(|line| line.contains(&named)), "{told:?}");
     assert_eq!(
         stood,
@@ -2942,25 +2945,31 @@ fn a_record_of_missed_keys_that_does_not_read_or_names_another_start_or_session_
     assert_eq!(checks, withheld, "each row's check and the report it left");
 }
 
-/// A check that cannot lodge the record of the keys it missed sends no refill: it exits 1, and the loss stays
-/// for the next check to read. The case refuses a check that goes on to its refills behind that failure.
+/// A check that cannot lodge the record of the keys it missed sends no refill: it exits 1 and tells the record's
+/// path, and the loss stays for the next check to read. The case refuses a check that goes on to its refills behind that failure.
 #[test]
 fn a_check_that_cannot_record_its_missed_keys_refills_none_and_the_next_one_reads_the_loss() {
+    use super::super::cell::said::{Deferred, waiting};
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let (first, fills, again) = behind_a_cold_recovery(&cycle, |key| {
+    let (first, told, fills, again) = behind_a_cold_recovery(&cycle, |key| {
         let fills = Cell::new(0);
         let at_fill = || fills.set(fills.get() + 1);
         let held = dir.join(format!("{}.tmp", record_name("missed", 2)));
         std::fs::write(&held, b"another writer's").unwrap();
-        let loss = Loss::of([key]);
+        let (loss, said) = (Loss::of([key]), Deferred::begin());
         let first = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
+        let told = waiting();
+        drop(said);
         std::fs::remove_file(&held).unwrap();
         let sent = fills.get();
         let again = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
-        (first, sent, again)
+        (first, told, sent, again)
     });
     assert_eq!((first, fills), ((1, String::new()), 0), "the first check");
+    let path = dir.canonicalize().unwrap().join(record_name("missed", 2));
+    let path = path.display().to_string();
+    assert!(told.iter().any(|line| line.contains(&path)), "{told:?}");
     let result = tagged(&again.1, "RESULT").expect("a RESULT line");
     assert_eq!(
         (again.0, &result["reason_code"]),
