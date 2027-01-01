@@ -2,7 +2,7 @@
 //!
 //! A refused argument leaves its out-parameter as the case stood it and starts, lends and spends nothing; a loan is written, put once and released once, and a spent token names nothing again; each number of a request reaches the handle in its own place; a completion's record holds each value in the member of its name, with absence under its presence member; every call behind a stop answers the stop's cause or outcome, and what was taken or lent ahead of it stays readable; every call on a contained runtime answers the containment's cause or outcome; each result of a rekey has a record of its own, with its decision where a turn claimed it, and reaches its caller through the call; the all-zero ticket names no request; a wait blocks with the tables' lock released; and four threads' gets each reach a terminal or a refusal while a fifth stops the runtime.
 //!
-//! No case writes the value of an enumerator: the header's numbers are held in the C interface's own test targets.
+//! No case writes the value of an enumerator but the six numbers of a rekey's result: the header's numbers are held in the C interface's own test targets, and the cases here write those six out as `kestrike.h` defines them, so that no result of a rekey is held to a number the boundary's own mapper made.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ptr;
@@ -970,7 +970,7 @@ fn every_call_on_a_contained_runtime_answers_the_containment_s_cause_or_outcome(
         live: None,
         decision: None,
     };
-    assert_eq!(rekeyed, requests::rekeyed(unclaimed), "a rekey");
+    assert_eq!(rekeyed, numbered(2, unclaimed), "a rekey");
     assert_eq!((rekeyed.cause_present, rekeyed.cause), (PRESENT, refused.1));
 
     let [polled, waited_for] = pending;
@@ -1241,8 +1241,8 @@ fn each_outcome_and_each_cause_has_a_number_of_its_own() {
 /// A decision above every 32-bit number, so a record that lost its high half reads another value.
 const DECISION: u64 = (1 << 32) + 7;
 
-/// Every result the handle's rekey gives, each with whether a turn claimed it. The list is extended by hand: the match in the case below names each kind of result with no catch-all arm, so a later kind stops the cases' build until the match names it.
-fn results() -> [(Rekeyed, bool); 9] {
+/// Every result the handle's rekey gives, each with whether a turn claimed it and with the number `kestrike.h` defines for its kind: 1 done, 2 refused in each of its four forms, 3 the same epoch, 4 a refused draw, 5 expired and 6 unknown. The list is extended by hand: the match in the case below names each kind of result with no catch-all arm, so a later kind stops the cases' build until the match names it.
+fn results() -> [(Rekeyed, bool, u32); 9] {
     let (decision, error) = (DECISION, EntropyError::Zero);
     let unclaimed = |cause| Rekeyed::Refused {
         cause,
@@ -1255,25 +1255,33 @@ fn results() -> [(Rekeyed, bool); 9] {
         decision: Some(decision),
     };
     [
-        (Rekeyed::Done { decision }, true),
-        (live, true),
-        (Rekeyed::SameEpoch { decision }, true),
-        (Rekeyed::Draw { error, decision }, true),
-        (Rekeyed::Unknown { decision }, true),
-        (unclaimed(Refusal::Busy), false),
-        (unclaimed(Refusal::Stopped), false),
-        (unclaimed(Refusal::Contained), false),
-        (Rekeyed::Expired, false),
+        (Rekeyed::Done { decision }, true, 1),
+        (live, true, 2),
+        (Rekeyed::SameEpoch { decision }, true, 3),
+        (Rekeyed::Draw { error, decision }, true, 4),
+        (Rekeyed::Unknown { decision }, true, 6),
+        (unclaimed(Refusal::Busy), false, 2),
+        (unclaimed(Refusal::Stopped), false, 2),
+        (unclaimed(Refusal::Contained), false, 2),
+        (Rekeyed::Expired, false, 5),
     ]
 }
 
-/// Each result of a rekey has a record of its own: no two of the nine results the handle gives write one record, the six kinds of result have six numbers and none is zero. The decision stands present, whole, in the record of each result a turn claimed and absent, as zero, in each other; the cause stands present in a refusal's record alone, under its own number among the causes.
+/// The record the boundary forms of `answered`, with `number` in the place of the result's number it formed: the number `kestrike.h` defines for that result, which the case that calls this writes out.
+fn numbered(number: u32, answered: Rekeyed) -> RekeyResult {
+    RekeyResult {
+        result: number,
+        ..requests::rekeyed(answered)
+    }
+}
+
+/// Each result of a rekey has a record of its own: no two of the nine results the handle gives write one record, the six kinds of result have six numbers and none is zero, and each result stands under the number the header defines for its kind, a refusal in each of its four forms under one. The decision stands present, whole, in the record of each result a turn claimed and absent, as zero, in each other; the cause stands present in a refusal's record alone, under its own number among the causes.
 ///
-/// The case rejects a record that gives two kinds of result one number, one that drops the decision of a claimed refusal or writes one for a rekey no turn claimed, and one that cannot tell a refusal for a live request from one for another rekey's place.
+/// The case rejects a record that gives two kinds of result one number, one that numbers a refusal a turn claimed as a done rekey, one that drops the decision of a claimed refusal or writes one for a rekey no turn claimed, and one that cannot tell a refusal for a live request from one for another rekey's place.
 #[test]
 fn each_result_of_a_rekey_has_a_record_of_its_own_with_the_decision_of_each_claimed_one() {
     let results = results();
-    let records = results.map(|(result, _)| requests::rekeyed(result));
+    let records = results.map(|(result, ..)| requests::rekeyed(result));
     for (at, record) in records.iter().enumerate() {
         let twice = records[..at].contains(record);
         assert!(!twice, "{:?} writes another result's record", results[at]);
@@ -1281,13 +1289,13 @@ fn each_result_of_a_rekey_has_a_record_of_its_own_with_the_decision_of_each_clai
     let kinds: BTreeSet<u32> = records.iter().map(|record| record.result).collect();
     assert_eq!(kinds.len(), 6, "the kinds of result");
     assert!(!kinds.contains(&0), "zero numbers no result");
-    for ((result, claimed), record) in results.into_iter().zip(records) {
+    for ((result, claimed, number), record) in results.into_iter().zip(records) {
         let decided = match claimed {
             true => (PRESENT, DECISION),
             false => (ABSENT, 0),
         };
         assert_eq!((record.decision_present, record.decision), decided);
-        assert_eq!(record.result, abi::rekeyed(&result), "{result:?}");
+        assert_eq!(record.result, number, "{result:?}");
         let refused = match result {
             Rekeyed::Refused { cause, .. } => (PRESENT, abi::cause(cause)),
             Rekeyed::Done { .. }
@@ -1300,18 +1308,19 @@ fn each_result_of_a_rekey_has_a_record_of_its_own_with_the_decision_of_each_clai
     }
 }
 
-/// What the polling side of a rekey's case does with the rekey its turn claimed, and what the caller and the counters then read: the result, the key epoch in force and the count of decided rekeys.
-type Claimed = (fn(&Shell), Rekeyed, bool, u64);
+/// What the polling side of a rekey's case does with the rekey its turn claimed, and what the caller and the counters then read: the result, the number the header defines for its kind, the key epoch in force and the count of decided rekeys.
+type Claimed = (fn(&Shell), Rekeyed, u32, bool, u64);
 
-/// A rekey reaches its caller through the call under its result's record: the turn that claims it is handed the caller's key epoch and the 32 bytes of its key, and what that turn decides, or a containment behind the claim, is what the call writes, with the decision the counters' pair then stands at. A committed rekey leaves the new key epoch in the counters with the count at its decision; a refused one leaves the epoch as it stood ahead of the call with the count at its decision; one a containment left undecided leaves both as they stood, the count below its decision.
+/// A rekey reaches its caller through the call under its result's record: the turn that claims it is handed the caller's key epoch and the 32 bytes of its key, and what that turn decides, or a containment behind the claim, is what the call writes, under the number the header defines for that result and with the decision the counters' pair then stands at. A committed rekey leaves the new key epoch in the counters with the count at its decision; a refused one leaves the epoch as it stood ahead of the call with the count at its decision; one a containment left undecided leaves both as they stood, the count below its decision.
 ///
-/// The case rejects a call that passes another epoch or other bytes than its caller's, one that writes another result than the turn's, and a counters' record that crosses the key epoch with another member or loses the count.
+/// The case rejects a call that passes another epoch or other bytes than its caller's, one that writes another result than the turn's, one that writes a refusal the turn decided under the number of a done rekey, and a counters' record that crosses the key epoch with another member or loses the count.
 #[test]
 fn a_rekey_reaches_its_caller_under_its_result_s_record_and_the_counters_hold_its_pair() {
     let rows: [Claimed; 5] = [
         (
             |shell| shell.lock.decide_rekey(Decided::Done),
             Rekeyed::Done { decision: 1 },
+            1,
             true,
             1,
         ),
@@ -1322,12 +1331,14 @@ fn a_rekey_reaches_its_caller_under_its_result_s_record_and_the_counters_hold_it
                 live: Some(2),
                 decision: Some(1),
             },
+            2,
             false,
             1,
         ),
         (
             |shell| shell.lock.decide_rekey(Decided::SameEpoch),
             Rekeyed::SameEpoch { decision: 1 },
+            3,
             false,
             1,
         ),
@@ -1337,17 +1348,19 @@ fn a_rekey_reaches_its_caller_under_its_result_s_record_and_the_counters_hold_it
                 error: EntropyError::Zero,
                 decision: 1,
             },
+            4,
             false,
             1,
         ),
         (
             |shell| shell.contain(),
             Rekeyed::Unknown { decision: 1 },
+            6,
             false,
             0,
         ),
     ];
-    for (claimed, answer, committed, decided) in rows {
+    for (claimed, answer, number, committed, decided) in rows {
         let (tell, told) = mpsc::channel();
         let turn = move |shell: &Shell, work: &mut Vec<Work>, _: u64| {
             for next in work.drain(..) {
@@ -1370,7 +1383,7 @@ fn a_rekey_reaches_its_caller_under_its_result_s_record_and_the_counters_hold_it
             &mut result,
         );
         assert_eq!(code, OK, "{answer:?}");
-        assert_eq!(result, requests::rekeyed(answer));
+        assert_eq!(result, numbered(number, answer));
         assert_eq!(told.try_recv(), Ok((NEW_EPOCH, NEW_KEY)), "{answer:?}");
         let key_epoch = match committed {
             true => NEW_EPOCH,
@@ -1407,7 +1420,7 @@ fn a_refused_rekey_writes_nothing_and_an_expired_or_a_stopped_one_names_no_decis
     }
     assert_eq!(result, sentinel(), "a refused rekey wrote nothing");
     assert_eq!(rekey(handle, NEW_EPOCH, key, 0, &mut result), OK);
-    assert_eq!(result, requests::rekeyed(Rekeyed::Expired));
+    assert_eq!(result, numbered(5, Rekeyed::Expired));
     assert_eq!((pair(handle), stood.1), (stood, 0), "no rekey was claimed");
     ended(runtime);
     let stopped = Rekeyed::Refused {
@@ -1416,7 +1429,7 @@ fn a_refused_rekey_writes_nothing_and_an_expired_or_a_stopped_one_names_no_decis
         decision: None,
     };
     assert_eq!(rekey(handle, NEW_EPOCH, key, deadline_us, &mut result), OK);
-    assert_eq!(result, requests::rekeyed(stopped));
+    assert_eq!(result, numbered(2, stopped));
 }
 
 /// Under the allocator's scripted refusal of the thread's next allocation, each of the two tables' constructors gives no table, the refusal having fired once; with no refusal each gives a table whose first place takes a value: a first loan under generation 1, and a kept value under its ticket. The scripted refusal stands in a test build with debug assertions alone.

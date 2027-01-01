@@ -517,6 +517,35 @@ fn controller() -> u32 {
     }))
 }
 
+/// The number of a turned-away rekey in each of the four forms the header
+/// states under `KESTRIKE_REKEY_REFUSED`: claimed and refused for a live
+/// request, with its decision, and unclaimed for another rekey's place, for
+/// a stop and for a containment, with none. Zero, which numbers no result,
+/// where two of the four read two numbers.
+fn turned_away() -> u32 {
+    let unclaimed = |cause| Rekeyed::Refused {
+        cause,
+        live: None,
+        decision: None,
+    };
+    let claimed = Rekeyed::Refused {
+        cause: Refusal::Busy,
+        live: Some(1),
+        decision: Some(1),
+    };
+    let [first, rest @ ..] = [
+        claimed,
+        unclaimed(Refusal::Busy),
+        unclaimed(Refusal::Stopped),
+        unclaimed(Refusal::Contained),
+    ]
+    .map(|form| boundary::rekeyed(&form));
+    match rest.iter().all(|number| *number == first) {
+        true => first,
+        false => 0,
+    }
+}
+
 /// The rows of [`VALUES`]: `<name> = <number>;` for a row of the literal and
 /// the compilers alone, and `<name> = <number>, <Rust reading>;` otherwise.
 macro_rules! values {
@@ -660,19 +689,15 @@ const VALUES: &[Value] = values! {
     KESTRIKE_SESSION_OPENING = 2, boundary::session_state(SessionState::Opening);
     KESTRIKE_SESSION_ACTIVE = 3, boundary::session_state(SessionState::Active);
     KESTRIKE_SESSION_FAILED = 4, boundary::session_state(SessionState::Failed);
-    KESTRIKE_REKEY_DONE = 1, boundary::rekeyed(&Rekeyed::Done { decision: 0 });
-    KESTRIKE_REKEY_REFUSED = 2, boundary::rekeyed(&Rekeyed::Refused {
-        cause: Refusal::Busy,
-        live: None,
-        decision: None,
-    });
-    KESTRIKE_REKEY_SAME_EPOCH = 3, boundary::rekeyed(&Rekeyed::SameEpoch { decision: 0 });
+    KESTRIKE_REKEY_DONE = 1, boundary::rekeyed(&Rekeyed::Done { decision: 1 });
+    KESTRIKE_REKEY_REFUSED = 2, turned_away();
+    KESTRIKE_REKEY_SAME_EPOCH = 3, boundary::rekeyed(&Rekeyed::SameEpoch { decision: 1 });
     KESTRIKE_REKEY_DRAW = 4, boundary::rekeyed(&Rekeyed::Draw {
         error: EntropyError::Zero,
-        decision: 0,
+        decision: 1,
     });
     KESTRIKE_REKEY_EXPIRED = 5, boundary::rekeyed(&Rekeyed::Expired);
-    KESTRIKE_REKEY_UNKNOWN = 6, boundary::rekeyed(&Rekeyed::Unknown { decision: 0 });
+    KESTRIKE_REKEY_UNKNOWN = 6, boundary::rekeyed(&Rekeyed::Unknown { decision: 1 });
 };
 
 /// The name of the table's one number, the interface's generation: the
