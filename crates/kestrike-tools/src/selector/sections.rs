@@ -2,7 +2,10 @@
 //! `Running` line whose words name the executable to the next `Running` or `Doc-tests` line.
 //! [`judged`] rejects a run containing a NUL byte and requires a section for each named executable,
 //! exactly one complete passing result line in each section, a passing line of the `--positive` test,
-//! and a passed test for each `--filter` prefix. If the `--skipped` text occurs anywhere in the run,
+//! and a passed test for each `--filter` prefix. A test passes for those two options where its line
+//! `test NAME ... ok` stands in a section of a named executable: a line ahead of the first section, in
+//! the section of another executable or among the doc-tests counts for neither. If the `--skipped`
+//! text occurs anywhere in the run,
 //! [`judged`] rejects the run. When the run fails the section check, `sections` exits 2 and writes one line to
 //! standard error: `select-tests: <words>`.
 
@@ -31,7 +34,8 @@ const HELP: &str = concat!(
     "--lib and --test TEST builds: the library's, and the one of each TEST. Each\n",
     "needs a section, and each section exactly one complete passing result line\n",
     "with a count above zero. ID needs a passing line, TEXT occurs nowhere in the\n",
-    "run, and each PREFIX starts a passed test. --test and --filter may be given\n",
+    "run, and each PREFIX starts a passed test. A test passes for ID and PREFIX in\n",
+    "a section of one of those executables alone. --test and --filter may be given\n",
     "more than once.\n\n",
     "optional arguments:\n",
     "  -h, --help       show this help message and exit\n",
@@ -143,9 +147,10 @@ pub(super) fn judged(run: &str, asked: &Asked) -> Result<Vec<String>, Text> {
                 .results
                 .push(line.filter(|line| PASSED.is_match(line)));
         }
-        if let Some(test) = line
-            .and_then(|line| line.strip_prefix("test "))
-            .and_then(|line| line.strip_suffix(" ... ok"))
+        if current.is_some()
+            && let Some(test) = line
+                .and_then(|line| line.strip_prefix("test "))
+                .and_then(|line| line.strip_suffix(" ... ok"))
         {
             passed.push(test);
         }

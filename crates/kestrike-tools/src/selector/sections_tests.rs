@@ -4,6 +4,7 @@ use std::fs;
 use super::{Asked, judged};
 use crate::paths::tests::Scratch;
 use crate::selector::serve;
+use crate::text::Text;
 
 const LIBRARY: &str =
     "     Running unittests src/lib.rs (target/tsan/debug/deps/kestrike-0123abcd)\n";
@@ -184,6 +185,47 @@ fn the_positive_test_the_skipped_text_and_each_filter_are_judged_on_the_run_s_li
     ] {
         assert_eq!(refusal(&run, &full), words, "{run}");
     }
+}
+
+/// An `ok` line counts for `--positive` and for a `--filter` inside a section of an asked executable
+/// alone. Each refused run holds a passing section of the library and of `storage_unit`, and the test
+/// the option asks passes nowhere in them: it passes in the section of `other`, an executable that was
+/// not asked, or among the doc-tests. A filter counts the tests of the asked sections and no other.
+#[test]
+fn an_ok_line_outside_the_asked_sections_meets_neither_the_positive_test_nor_a_filter() {
+    const OTHER: &str = "     Running tests/other.rs (target/tsan/debug/deps/other-89ab)\n";
+    const DOC_TESTS: &str = "   Doc-tests kestrike\n";
+    let asked_sections = format!(
+        "{LIBRARY}test storage::a ... ok\n{THREE}\n{MOVED}test storage::hit_tests::b ... ok\n{ONE}\n"
+    );
+    let positive = Asked {
+        positive: Some(GATE.to_owned()),
+        ..asked()
+    };
+    let filter = Asked {
+        filters: vec!["index::".to_owned()],
+        ..asked()
+    };
+    let mut found = Vec::new();
+    let mut refused = Vec::new();
+    for outside in [OTHER, DOC_TESTS] {
+        let run = format!("{asked_sections}{outside}test {GATE} ... ok\n{ONE}\n");
+        found.push(judged(&run, &positive));
+        refused.push(Err(Text::from(format!(
+            "the run holds no passing line for {GATE}"
+        ))));
+        let run = format!("{asked_sections}{outside}test index::a ... ok\n{ONE}\n");
+        found.push(judged(&run, &filter));
+        refused.push(Err(Text::from(
+            "the run passed no test that starts with the filter index::",
+        )));
+    }
+    assert_eq!(found, refused);
+    let both = format!(
+        "{LIBRARY}test index::a ... ok\n{THREE}\n{MOVED}{ONE}\n{OTHER}test index::z ... ok\n{ONE}\n"
+    );
+    let lines = judged(&both, &filter).expect("the run passes");
+    assert_eq!(lines[3..], ["filter index:: 1"]);
 }
 
 fn served(args: &[&str]) -> (u8, String, String) {
