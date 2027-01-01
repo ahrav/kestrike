@@ -21,7 +21,7 @@ use serde::Deserialize;
 
 use crate::config::Target;
 use crate::file::{self, Access, FileError};
-use crate::status;
+use crate::status::{self, KeptRefusal};
 
 /// The first format of `status.json` that states `directory_held` and a refusal's `sha256`.
 pub const HELD: u32 = 14;
@@ -39,6 +39,7 @@ struct File {
     run: Run,
     directory_read: Option<Read>,
     directory_held: Option<Held>,
+    directory_refused: Option<KeptRefusal>,
     #[serde(default)]
     part: Counts,
 }
@@ -108,6 +109,8 @@ pub struct Document {
     pub succession: Option<String>,
     /// The version and the SHA-256 of `directory_held`.
     pub held: Option<(u64, String)>,
+    /// `directory_refused`, `None` as well for a document that lacks the member.
+    pub refused: Option<KeptRefusal>,
     pub(crate) counts: Counts,
 }
 
@@ -329,17 +332,24 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
     let held = file.directory_held.map(|Held { version, sha256 }| {
         digest("directory_held.sha256", sha256).map(|sha256| (version, sha256))
     });
-    match (outcome, read, held.transpose()) {
-        (Ok(outcome), Ok(read), Ok(held)) => Ok(Document {
+    let refused = file.directory_refused.map(|refused| {
+        digest("directory_refused.sha256", refused.sha256).map(|sha256| KeptRefusal {
+            sha256,
+            succession: refused.succession,
+        })
+    });
+    match (outcome, read, held.transpose(), refused.transpose()) {
+        (Ok(outcome), Ok(read), Ok(held), Ok(refused)) => Ok(Document {
             path,
             observed_at_us: file.observed_at_us,
             outcome,
             read,
             succession,
             held,
+            refused,
             counts: file.part,
         }),
-        (Err(shape), ..) | (_, Err(shape), _) | (.., Err(shape)) => {
+        (Err(shape), ..) | (_, Err(shape), ..) | (_, _, Err(shape), _) | (.., Err(shape)) => {
             Err(Unbased::Shape(path, shape))
         }
     }
@@ -347,8 +357,7 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Left {
-    pub sha256: String,
-    pub succession: String,
+    pub refused: KeptRefusal,
     pub held: status::Held,
     pub counts: Counts,
 }
@@ -363,6 +372,8 @@ impl Left {
     }
 }
 
+/// The refusal by succession that the last document keeps, with what its loop held. A document that lacks
+/// `directory_refused` keeps the one its `directory_read` states.
 pub(crate) fn left(target: &Target) -> Result<Option<Left>, Unkept> {
     let document = match read(target) {
         Ok(document) => document,
@@ -373,17 +384,21 @@ pub(crate) fn left(target: &Target) -> Result<Option<Left>, Unkept> {
         let rule = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'(' | b')');
         (1..=64).contains(&text.len()) && text.bytes().all(rule)
     };
-    let kept = move || {
-        let (version, sha256) = document.held?;
+    let read = || {
         (document.outcome == Outcome::Refused).then_some(())?;
-        Some(Left {
+        Some(KeptRefusal {
+            succession: document.succession?,
             sha256: document.read?,
-            succession: document.succession.filter(word)?,
-            held: status::Held { version, sha256 },
-            counts: document.counts,
         })
     };
-    Ok(kept())
+    let refused = (document.refused.or_else(read)).filter(|refused| word(&refused.succession));
+    Ok(refused
+        .zip(document.held)
+        .map(|(refused, (version, sha256))| Left {
+            refused,
+            held: status::Held { version, sha256 },
+            counts: document.counts,
+        }))
 }
 
 pub(crate) struct Named<'a> {
@@ -408,6 +423,7 @@ impl Document {
             read,
             held,
             succession: _,
+            refused: _,
             counts: _,
         } = self;
         let bound_us = PERIODS.saturating_mul(target.tick_us);

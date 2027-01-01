@@ -292,6 +292,7 @@ fn a_file_that_is_no_format_14_document_of_this_zone_and_directory_file_is_refus
     );
 }
 
+/// Each document here lacks `directory_refused`, as one of a build that keeps no refusal behind an unread tick.
 #[test]
 fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
     let scratch = Scratch::new("base-left");
@@ -304,8 +305,10 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
         super::left(&target).unwrap()
     };
     let taken = super::Left {
-        sha256: STANDS.to_owned(),
-        succession: "Unretired(Host(12))".to_owned(),
+        refused: crate::status::KeptRefusal {
+            succession: "Unretired(Host(12))".to_owned(),
+            sha256: STANDS.to_owned(),
+        },
         held: crate::status::Held {
             version: 5,
             sha256: HELD.to_owned(),
@@ -332,6 +335,41 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
         (Value::Null, held(HELD)),
     ] {
         assert_eq!(left(&read, &loop_holds), None, "{read} {loop_holds}");
+    }
+}
+
+#[test]
+fn a_run_takes_over_the_refusal_that_a_document_keeps_behind_any_read_and_refuses_a_malformed_one()
+{
+    let scratch = Scratch::new("base-kept");
+    let target = target(&scratch);
+    let left = |read: &Value, member: Value| {
+        let mut document = document(&scratch, read, &held(HELD), 1);
+        document["directory_refused"] = member;
+        published(&scratch, &document.to_string());
+        super::left(&target)
+            .map(|left| left.map(|left| (left.refused.succession, left.refused.sha256)))
+    };
+    let kept = |rule: &str, sha256: &str| json!({ "succession": rule, "sha256": sha256 });
+    let pair = |rule: &str, sha256: &str| Some((rule.to_owned(), sha256.to_owned()));
+    let unread = json!({ "outcome": "unread", "kind": "NotFound" });
+    let failed = json!({ "outcome": "refused", "check": "Syntax", "sha256": OTHER });
+    for read in [&unread, &failed] {
+        let taken = left(read, kept("Version", STANDS)).unwrap();
+        assert_eq!(taken, pair("Version", STANDS), "{read}");
+        assert_eq!(left(read, Value::Null).unwrap(), None, "{read}");
+        assert_eq!(
+            left(read, kept("Version\n", STANDS)).unwrap(),
+            None,
+            "{read}"
+        );
+        let shape = left(read, kept("Version", "A TEXT OF THE FILE")).unwrap_err();
+        let line = shape.to_string();
+        assert!(
+            line.contains("`directory_refused.sha256` is no 64"),
+            "{line}"
+        );
+        assert!(!line.contains("A TEXT"), "{line}");
     }
 }
 

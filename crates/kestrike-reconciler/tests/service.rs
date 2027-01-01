@@ -564,6 +564,19 @@ fn start(scratch: &Scratch, scenario: &str) -> ServiceChild {
     start_with(scratch, scenario, Stdio::from(stderr))
 }
 
+/// Starts a further run over the same state directory, behind the removal of the earlier runs' copies of their
+/// documents.
+fn start_again(scratch: &Scratch, scenario: &str) -> ServiceChild {
+    for entry in fs::read_dir(scratch.path()).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("tick-") {
+            fs::remove_file(&path).unwrap();
+        }
+    }
+    start(scratch, scenario)
+}
+
 /// Starts the child of `scenario` with `stderr` as its standard error.
 fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild {
     ServiceChild(child_command(scratch, scenario, stderr).spawn().unwrap())
@@ -5204,14 +5217,7 @@ mod runs {
                     (2, 1, Some(7_000_000))
                 );
             }
-            for entry in fs::read_dir(scratch.path()).unwrap() {
-                let path = entry.unwrap().path();
-                let name = path.file_name().unwrap().to_str().unwrap();
-                if name.starts_with("tick-") {
-                    fs::remove_file(&path).unwrap();
-                }
-            }
-            child = start(&scratch, "directory");
+            child = start_again(&scratch, "directory");
             for at in 0..2 {
                 let document = next(at);
                 assert_eq!(document["directory_read"], read, "{run}: {document}");
@@ -5247,6 +5253,97 @@ mod runs {
         assert_eq!(printed(first), 1);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
+    }
+
+    /// The last tick of the run that refused the file could not read it, so the last document states no refusal by
+    /// succession under `directory_read`. The file has the refused bytes and a private mode again at the next start.
+    #[test]
+    fn a_run_refuses_the_file_that_the_run_before_it_refused_ahead_of_a_tick_that_did_not_read_it()
+    {
+        let scratch = Scratch::new("refused-ahead");
+        let file = scratch.path().join("directory.json");
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mode = |bits: u32| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(bits);
+            fs::set_permissions(&file, mode).unwrap();
+        };
+        let mut child = spawn(&scratch, "directory");
+        let held = next(0)["directory_held"].clone();
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        let refused = |at: &usize| next(*at)["directory_read"]["succession"] == json!("Version");
+        let at = (1..).find(refused).unwrap();
+        mode(0o640);
+        let shared = |document: Value| document["directory_read"]["check"] == json!("Shared");
+        assert!((at + 1..).map(next).any(shared));
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        mode(0o600);
+        let mut child = start_again(&scratch, "directory");
+        let first = next(0);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let read =
+            json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
+        assert_eq!(first["directory_read"], read, "{first}");
+        assert_eq!(first["directory_held"], held, "{first}");
+    }
+
+    /// A refusal outlives the unread ticks of a run that only took it over, with the counts of the run that made it. A
+    /// file of other bytes is the next run's first directory and ends the refusal, so a run behind that one admits
+    /// the bytes that were refused.
+    #[test]
+    fn a_refusal_taken_over_outlasts_unread_ticks_and_ends_at_an_admitted_file_of_other_bytes() {
+        let scratch = Scratch::new("refused-kept");
+        let file = scratch.path().join("directory.json");
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mode = |bits: u32| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(bits);
+            fs::set_permissions(&file, mode).unwrap();
+        };
+        let stop = |mut child: ServiceChild| {
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+        };
+        let hold = |directory: &mut Value| directory["zone_hold"] = json!(true);
+        let child = spawn(&scratch, "directory");
+        let held = next(0)["directory_held"].clone();
+        scratch.directory(hold);
+        let refusal = json!({ "succession": "Version", "sha256": sha256sum(&file) });
+        let refused = |document: Value| document["directory_refused"] == refusal;
+        assert!((1..100).map(next).any(refused));
+        stop(child);
+        let last_path = scratch.path().join("state").join("status.json");
+        let mut last = read_json(&last_path);
+        last["part"]["volumes"]["lost"] = json!(2);
+        last["part"]["stale_serving"] = json!(1);
+        last["part"]["stale_oldest_us"] = json!(7_000_000);
+        fs::write(&last_path, last.to_string()).unwrap();
+        let child = start_again(&scratch, "directory");
+        assert_eq!(next(0)["directory_refused"], refusal);
+        mode(0o640);
+        let shared = |document: &Value| document["directory_read"]["check"] == json!("Shared");
+        let unread = (1..100).map(next).find(shared).unwrap();
+        stop(child);
+        assert_eq!(unread["directory_refused"], refusal, "{unread}");
+        assert_eq!(unread["directory_held"], held, "{unread}");
+        let part = &unread["part"];
+        let counts = [
+            &part["volumes"]["lost"],
+            &part["stale_serving"],
+            &part["stale_oldest_us"],
+        ];
+        assert_eq!(json!(counts), json!([2, 1, 7_000_000]), "{unread}");
+        let other = |directory: &mut Value| directory["version"] = json!(2);
+        for (edit, version) in [(&other as &dyn Fn(&mut Value), 2), (&hold, 1)] {
+            scratch.directory(edit);
+            let child = start_again(&scratch, "directory");
+            await_line(&scratch, 0, |_| true);
+            stop(child);
+            let last = read_json(&last_path);
+            let admitted = json!({ "outcome": "admitted", "version": version });
+            assert_eq!(last["directory_read"], admitted, "{last}");
+            assert_eq!(last["directory_refused"], Value::Null, "{last}");
+        }
     }
 
     #[test]

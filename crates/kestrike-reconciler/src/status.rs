@@ -14,8 +14,9 @@
 //!   and whether the tick ran longer than `tick_us`, the tick's wall-clock time, the directory version the tick
 //!   admitted, and the store client: `"Admitted"`, or `"ClientWithdrawn"` with the alarm that withdrew it. The
 //!   member `run` holds the facts the run read at its start ([`Run`]), `directory_read` the outcome of the
-//!   tick's read of the directory file ([`DirectoryRead`]), and `directory_held` the directory the run's loop
-//!   uses after the tick's read ([`Held`]).
+//!   tick's read of the directory file ([`DirectoryRead`]), `directory_held` the directory the run's loop
+//!   uses after the tick's read ([`Held`]), and `directory_refused` the refusal by succession that the run keeps
+//!   until it admits a directory ([`KeptRefusal`]).
 //! - `status.sealed` holds the tick's reconciler status: the zone part the loop's builder returned for the tick,
 //!   sealed by the status writer, in the encoding `failover::report::status` defines.
 //!
@@ -45,6 +46,7 @@ use kestrike::failover::zone_loop::observe::{Source, ZoneView};
 use kestrike::failover::zone_loop::status::{ShardState, ShardStatus, ZoneStatus};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::StoreError;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::check;
@@ -356,6 +358,14 @@ impl Held {
     }
 }
 
+/// The last refusal of the directory file by succession: the rule in the words of `directory_read`, and the SHA-256 of
+/// the refused bytes. A later tick that fails to read the file, or that refuses it by a check, leaves it in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptRefusal {
+    pub succession: String,
+    pub sha256: String,
+}
+
 /// What one tick's status reports beside its `ZoneStatus`.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
@@ -368,6 +378,8 @@ pub struct Context<'a> {
     pub read_sha256: Option<&'a str>,
     /// The directory the run's loop uses after the tick's read, `None` while the run has admitted none.
     pub held: Option<&'a Held>,
+    /// The refusal by succession the run keeps after the tick's read, `None` while it keeps none.
+    pub refused: Option<&'a KeptRefusal>,
     /// The tick's start on the loop's clock.
     pub now_us: u64,
     /// The tick's end on the loop's clock: the reading after the tick's survey and seal.
@@ -488,6 +500,7 @@ pub fn document(status: &ZoneStatus, part: &ZonePart, context: &Context) -> Valu
         "directory_version": context.read.version(),
         "directory_read": context.read.member(context.read_sha256),
         "directory_held": context.held.map(Held::member),
+        "directory_refused": context.refused,
         "client": client(alarm),
         "store_alarm": format!("{alarm:?}"),
         "census": status.census,

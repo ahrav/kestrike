@@ -394,6 +394,7 @@ where
         Err(unkept) => (None, Some(unkept)),
     };
     let mut held = left.as_ref().map(|left| left.held.clone());
+    let mut kept = left.as_ref().map(|left| left.refused.clone());
     let mut below: Option<CapBelowShards> = None;
     cli::report(format_args!("{}", service.opening()));
     cli::report(format_args!(
@@ -439,8 +440,9 @@ where
         }
         let wall_us = wall();
         let (read_sha256, read) = read_directory(&directory_path, zone);
-        let refused_before = (left.as_ref())
-            .filter(|left| read.is_ok() && read_sha256.as_deref() == Some(left.sha256.as_str()));
+        let refused_before = (left.as_ref()).filter(|left| {
+            read.is_ok() && read_sha256.as_deref() == Some(left.refused.sha256.as_str())
+        });
         let (read, keys, rejected) = match read {
             Ok(_) if refused_before.is_some() => (Err(Unreachable), None, None),
             Ok((directory, keys)) => (Ok(directory), Some(keys), None),
@@ -448,15 +450,15 @@ where
         };
         let version = read.as_ref().ok().map(Directory::version);
         let mut tick = zone_loop.tick(read, sources, now_us);
-        if let Some(before) = refused_before {
-            before.count(&mut tick.part);
-        }
         // The loop admits the directory before reading the stores, so a store read failure still updates `held`
         // with the admitted directory's version and SHA-256.
         let unadmitted = matches!(
             tick.survey.observation().zone,
             Err(Source::Directory | Source::Succession(_))
         );
+        if let (true, Some(left)) = (unadmitted, &left) {
+            left.count(&mut tick.part);
+        }
         if let (false, Some(version), Some(sha256)) = (unadmitted, version, &read_sha256) {
             let sha256 = sha256.clone();
             held = Some(status::Held { version, sha256 });
@@ -465,11 +467,18 @@ where
         let spans = marks.spans();
         let directory_read = match (&rejected, refused_before) {
             (Some(unread), _) => DirectoryRead::failed(unread),
-            (None, Some(before)) => DirectoryRead::Left(before.succession.clone()),
+            (None, Some(before)) => DirectoryRead::Left(before.refused.succession.clone()),
             (None, None) => DirectoryRead::observed(&tick.survey.observation().zone),
         };
+        if let (DirectoryRead::Succession(refusal), Some(sha256)) = (&directory_read, &read_sha256)
+        {
+            kept = Some(status::KeptRefusal {
+                succession: format!("{refusal:?}"),
+                sha256: sha256.clone(),
+            });
+        }
         if !unadmitted {
-            left = None;
+            (left, kept) = (None, None);
         }
         let report_failed = || {
             let number = tick.survey.status().tick;
@@ -540,6 +549,7 @@ where
             read: &directory_read,
             read_sha256: read_sha256.as_deref(),
             held: held.as_ref(),
+            refused: kept.as_ref(),
             now_us,
             ended_us,
             tick_us,

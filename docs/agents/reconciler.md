@@ -229,9 +229,11 @@ configuration, and no command ends by that signal.
   `version` with every edit; a restart starts the chain again from the file
   on disk: a new run admits its first directory with no comparison, and
   stops with exit 2 on a file that fails a check. It refuses one file as the
-  run before it did: where the state directory's `status.json` reads a
+  run before it did: where the state directory's `status.json` keeps a
   refusal by succession of the very bytes at the directory file, by the
-  document's `sha256`, the new run reads them refused under the same rule,
+  `sha256` of its `directory_refused` or, in a document that lacks that
+  member, of its `directory_read`, the new run reads them refused under
+  the same rule,
   states that run's `directory_held` as its own, reads no store record and
   prints `tick 1: directory file <path>: refused by succession (Version) in the run before this one, which held version 7, ...`,
   until the file's bytes are others. Where a `status.json` stands and the
@@ -4457,7 +4459,8 @@ The files:
   `directory_version` (the directory the tick admitted, `null` when it
   admitted none), `directory_held` (the directory that the run's loop
   holds behind the tick's read, `null` while the run has admitted none and
-  carries no refusal of the run before it),
+  carries no refusal of the run before it), `directory_refused` (the
+  refusal by succession that the run keeps, `null` while it keeps none),
   `census` (the census length, `null` when unread), `cap`,
   `cap_below`, `inflight` (the in-flight count, `null` when the census was
   unread), `unit_holders` (the shard and host of each unit the tick's
@@ -4768,9 +4771,20 @@ The files:
   file it replaces, and `check` and `install` hold the copy that `--prior`
   names to it ([Commands](#commands)). A document carries `directory_held`
   and a refusal's `sha256` from format 14 on, and those two commands refuse
-  a document of a lower format by its `format`. The document is a report: the zone loop, the gates and a
+  a document of a lower format by its `format`.
+
+  The member `directory_refused` states the last refusal by succession:
+  `succession`, the rule as `directory_read` prints it, and `sha256`, the
+  SHA-256 of the refused bytes. A tick that refuses the file by succession
+  sets it, and it stands until the run admits a directory: a tick that
+  reads `unread`, or `refused` under a `check`, leaves it, and the next run
+  takes it over ([Commands](#commands)). A build that does not keep it
+  writes format 14 as well and prints no such member, so a reader takes an
+  absent member as unread and `null` as no refusal kept.
+
+  The document is a report: the zone loop, the gates and a
   takeover read the store and the loop's sources, and `status.sealed`, the
-  status line and the alarm rows hold none of the three members.
+  status line and the alarm rows hold none of the four members.
 
 
   The members `limit` and `unit_holders`: the plan admits a new start
