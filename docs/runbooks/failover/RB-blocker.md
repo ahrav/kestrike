@@ -4153,8 +4153,8 @@ of `Exit::Refused`, HOST-LOSS-KEEPS-VOLUME): the process releases the device, ke
   layout's position reads `other-device` or `format-mismatch` as above). For a range above the first of a split drive whose own two slots were read and hold no root, the code also stands where the drive's first two slots read zero and the first range's label is committed, whatever bytes the range's own slots hold. In each other case the open read zeros alone, which a zeroing of the recorded device also
   leaves, so the label proves no physical loss and names no device as gone or wiped. Retain both root slots and
   the record, and escalate to `{escalation_owner}` with the owner entry and the shard record item, as the item
-  above states. The parked entry of either label is evidence of a lost disk: in a build whose gate is open the zone
-  loop starts a new generation on it, and no shipped build is one
+  above states. The zone loop takes the parked entry of either label for a lost disk, without that proof: in a build
+  whose gate is open it starts a new generation on it, and no shipped build is one
   ([RB-retirement](RB-retirement.md#a-single-reach-shard)).
 
 A new device that a provider hands out can end the open `slot-unreadable` in place of `blank-device`. The first bytes
