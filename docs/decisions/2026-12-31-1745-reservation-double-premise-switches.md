@@ -17,25 +17,26 @@ two switches.
 With both off the double passes each medium command in every state of its
 table and lets each queued command complete in its own order, as it did.
 
-A rule ends a command at the device, so its two words hold for each input
-that the device takes, but for a later part whose name is held, which the
-first bullet states last:
+A rule ends a command at the device, so its two words hold for each input that
+the device takes, but for a later part that reaches the submit with a name
+that a pending command or a posted completion bears, which the first bullet
+states last:
 
 - A command that the device runs in parts ends in every part that the device
   holds waiting without a fault when the rule acts, and completes once on
   final delivery. The count of a rule counts those parts. A part that executed
   ahead of an abort keeps the bytes it moved. Where the device refused a later
   part, the command completes with `Unsent` in the place of the rule's status.
-  One kind of input is not modeled: where the name that a later part takes
-  is still held, as by a completion that a case posted for no command, the
-  submit of that part fails the
-  device's assertion, the parts ahead of it stay queued, and no record of the
-  double names them. Behind a caught failure of that kind the exclusion misses
-  them. An abort reaches them only by the table's note of the device, which an
-  accepted medium command of a host double makes: where that note stands for a
-  pair that the abort removes, the abort ends each such part that waits
-  without a fault. A part that no rule ended can still move its bytes. No
-  standing case does this.
+  One kind of input is not modeled: where a command that is still pending or a
+  completion that is still posted bears the name with which a later part
+  reaches the submit, the submit of that part fails the device's assertion,
+  the parts ahead of it stay queued, and no record of the double names them.
+  Behind a caught failure of that kind the exclusion misses them. An abort
+  reaches them only by the table's note of the device, which an accepted
+  medium command of a host double makes: where that note stands for a pair
+  that the abort removes, the abort ends each such part that waits without a
+  fault. A part that no rule ended can still move its bytes. No standing case
+  does this.
 - A write that a rule ended lands no byte at a power cut ahead of its
   completion. The device keeps the end on the command
   (`SimControl::try_end`), where a scripted `Fault::Status` alone leaves a
