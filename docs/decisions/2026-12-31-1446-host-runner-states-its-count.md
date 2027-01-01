@@ -34,7 +34,7 @@ executable's bytes behind each build, more cases side by side would
 bring more of those writes to one volume at once. Two programs stay
 longer than the launcher, each in one place: one case publishes the
 test executable itself, so that a native program of several digest
-chunks is published, fetched and started once a run, and one helper's
+chunks is published, fetched and started in one case, and one helper's
 second `campaign` of a build is the launcher with a mark ahead of its
 `exec` and a comment of more than two megabytes behind it.
 
@@ -58,6 +58,10 @@ the launcher. The host's `PATH` is that directory ahead of the caller's
 own, which the harness reads and hands on; the shell that writes the
 launcher finds `sh`, `cat` and `chmod` through the caller's. No case
 checks whether the caller's own `PATH` holds a `campaign`. A host that
-starts another build's `campaign` reaches the same fake, so the cases
-in which two builds run compare the program the fake logs with the
-whole path of the build's own `campaign`.
+starts another build's `campaign` reaches the same fake, so two cases
+compare the program the fake logs with the whole path of a build's own
+`campaign`: `a_changed_build_opens_a_new_root` for each sweep of its
+two roots, and
+`an_old_root_is_confirmed_after_its_build_changes_and_then_deleted` for
+the confirm of its old root. The other cases in which two builds run
+do not.
