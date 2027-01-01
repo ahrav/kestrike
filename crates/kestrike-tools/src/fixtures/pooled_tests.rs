@@ -851,13 +851,69 @@ fn gated(quint: &Path, token: &str, rest: &str) -> fs::File {
 
 /// The wait for the marker of a member. It spans the start of the member by the stand-in's shell
 /// and, for a case that pins from a thread beside the job's start, the stand-in's own start; beside
-/// other cases either can outlast a job's limit, so the wait runs far past any such start. It stays
-/// under the 300 seconds after which `rerun` ends a case's child, so that the case itself reports a
-/// marker that stays away. A marker that stands ends the wait at once.
+/// other cases either can outlast a job's limit, so the wait runs far past any such start. A
+/// marker that stands ends the wait at once. A role that `rerun` started waits [`setup`] in its
+/// place, which ends inside the role's budget.
 #[cfg(target_os = "linux")]
 const STARTED: Duration = Duration::from_secs(240);
 
-/// `member` waits up to [`STARTED`] for `marker` and pins the one process it names through a
+/// The variable in which a case hands its role a reading of the host's monotonic clock, in
+/// nanoseconds, that the case took ahead of the role's start.
+#[cfg(target_os = "linux")]
+const BEGAN: &str = "KESTRIKE_POOL_ROLE_BEGAN";
+
+/// What a role's setup leaves of the role's budget: the bounds of the role's assertions behind
+/// the setup, which come to thirty seconds where they are longest, and as much again for the
+/// role's own start and end.
+#[cfg(target_os = "linux")]
+const KEPT: Duration = Duration::from_secs(60);
+
+/// The host's monotonic clock in nanoseconds, which the processes of a host read alike.
+#[cfg(target_os = "linux")]
+fn monotonic() -> u64 {
+    use crate::hardware_host::Clocks as _;
+
+    crate::hardware_host::System
+        .monotonic_ns()
+        .expect("the monotonic clock reads")
+}
+
+/// `timed` is the launcher of a role, with the clock's reading at this call in [`BEGAN`].
+/// `rerun` counts the role's budget from a reading of its own, which it takes behind this one.
+#[cfg(target_os = "linux")]
+fn timed() -> std::process::Command {
+    let mut launcher =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    launcher.env(BEGAN, monotonic().to_string());
+    launcher
+}
+
+/// `setup` is the bound of a role's setup: what is left of the budget `rerun` gives the role,
+/// less [`KEPT`]. The time spent counts from the reading in [`BEGAN`], which stands at or ahead
+/// of the budget's start, so the bound ends inside what is left of the budget, and a setup that
+/// fails at it leaves the role the time to report that itself. A spent budget gives zero.
+///
+/// # Panics
+///
+/// `setup` panics in a process whose [`BEGAN`] holds no reading, as one that [`timed`] did not
+/// start.
+#[cfg(target_os = "linux")]
+fn setup() -> Duration {
+    let began = std::env::var(BEGAN).ok().and_then(|text| text.parse().ok());
+    let began: u64 = began.expect("the case hands its role the reading ahead of its start");
+    let spent = Duration::from_nanos(monotonic().saturating_sub(began));
+    crate::restart::RERUN
+        .saturating_sub(spent)
+        .saturating_sub(KEPT)
+}
+
+/// `member` is [`member_within`] with [`STARTED`] as the wait for the marker.
+#[cfg(target_os = "linux")]
+fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+    member_within(marker, token, STARTED)
+}
+
+/// `member_within` waits up to `wait` for `marker` and pins the one process it names through a
 /// process descriptor. The pin holds where the process carries `token`, runs, and still has the
 /// record it wrote, in the process group its parent leads. Every later read of the member, and
 /// the SIGKILL of the pin's drop, goes through that descriptor.
@@ -867,12 +923,16 @@ const STARTED: Duration = Duration::from_secs(240);
 /// A sentence that opens with `setup:` for a marker that stays away and for a process that is
 /// another than the case's running member. A refused process keeps running.
 #[cfg(target_os = "linux")]
-fn member(marker: &Path, token: &str) -> Result<crate::process_support::Pinned, String> {
+fn member_within(
+    marker: &Path,
+    token: &str,
+    wait: Duration,
+) -> Result<crate::process_support::Pinned, String> {
     use crate::process_support::{Pinned, records};
 
     let begun = std::time::Instant::now();
     while !marker.exists() {
-        if begun.elapsed() >= STARTED {
+        if begun.elapsed() >= wait {
             return Err(format!("setup: no member published {}", marker.display()));
         }
         thread::sleep(Duration::from_millis(1));
@@ -1087,17 +1147,22 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
 /// and then sends the role SIGTERM. The writer records the signal, stops the job's process
 /// group, so the member ends by the group's SIGKILL, claims no second job, publishes no trace
 /// and returns 128 plus SIGTERM.
+///
+/// The writer's answer is timed from the signal: the thread reads the clock ahead of the
+/// signal, and the writer returns inside twenty seconds of that reading, however long the
+/// member's marker took. A writer that returns ahead of the signal gave no answer to it. The
+/// wait for the marker is the role's setup and has [`setup`] as its bound, so a marker that
+/// stays away is the role's own report.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code() {
     use crate::restart::{rerun, started_again};
+    use std::time::Instant;
 
     const START: &str = "KESTRIKE_POOL_SIGNAL_START";
     let Some(directory) = started_again(START) else {
-        let command =
-            std::process::Command::new(std::env::current_exe().expect("the test executable"));
         return rerun(
-            command,
+            timed(),
             module_path!(),
             "a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code",
             START,
@@ -1131,18 +1196,19 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
             .map(|name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
             .into())
     };
-    let (code, elapsed, pinned) = thread::scope(|scope| {
+    let (code, answered, pinned) = thread::scope(|scope| {
         let pin = scope.spawn(|| {
-            let pinned = member(&marker, &token);
+            let pinned = member_within(&marker, &token, setup());
+            let sent = Instant::now();
             // SAFETY: `kill` takes two integers and touches no memory of the caller.
-            let sent = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
-            assert_eq!(sent, 0, "the role signals itself");
-            pinned
+            let signalled = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+            assert_eq!(signalled, 0, "the role signals itself");
+            (pinned, sent)
         });
-        let at = std::time::Instant::now();
         let code = write_pooled(&pool, &directory, &args, traces, accept);
-        let elapsed = at.elapsed();
-        (code, elapsed, pin.join().expect("the pin's thread ends"))
+        let returned = Instant::now();
+        let (pinned, sent) = pin.join().expect("the pin's thread ends");
+        (code, returned.checked_duration_since(sent), pinned)
     });
     let pinned = pinned.expect("the member is pinned ahead of the signal");
     assert!(
@@ -1151,8 +1217,8 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
         pinned.pid
     );
     assert!(
-        elapsed < Duration::from_secs(20),
-        "the writer waited {elapsed:?}, as long as the job's own end takes"
+        answered.is_some_and(|answered| answered < Duration::from_secs(20)),
+        "the writer returned {answered:?} behind the signal, as long as the job's own end takes"
     );
     assert_eq!(i32::from(code), 128 + libc::SIGTERM);
     assert!(out.join("first").is_dir(), "the first job started");
@@ -1373,9 +1439,7 @@ fn a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal() {
     const NAME: &str = "a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal";
     const START: &str = "KESTRIKE_POOL_REFUSED_UNREAD";
     if started_alone(START, &case_id(module_path!(), NAME)).is_none() {
-        let command =
-            std::process::Command::new(std::env::current_exe().expect("the test executable"));
-        return rerun(command, module_path!(), NAME, START);
+        return rerun(timed(), module_path!(), NAME, START);
     }
     let scratch = Scratch::new("pool-refused-unread");
     let quint = scratch.0.join("quint");
@@ -1383,7 +1447,7 @@ fn a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal() {
     let _gate = gated(&quint, &token, "wait");
     let mut child = leader(&quint, &scratch.0);
     let held = Pinned::child(&child);
-    let pinned = member(&scratch.0.join("member"), &token);
+    let pinned = member_within(&scratch.0.join("member"), &token, setup());
     let kills = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&kills);
     let _answers = answering(libc::SYS_kill, move |_| {

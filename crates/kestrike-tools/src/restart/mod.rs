@@ -346,7 +346,7 @@ fn a_token_is_created_with_mode_0600_under_a_umask_of_0() {
 }
 
 #[cfg(target_os = "linux")]
-const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
+pub(crate) const RERUN: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// `/proc/self/fd/0` names the file the child holds as its standard input.
 #[cfg(target_os = "linux")]
