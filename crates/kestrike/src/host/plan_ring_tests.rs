@@ -1572,28 +1572,54 @@ fn a_second_session_s_invalidate_of_an_entry_that_is_held_is_answered_behind_the
     );
 }
 
-struct BesidePass {
-    /// The checkpoint pass's unit command at the device in the stop's round: whether it writes, and its unit.
-    out: Option<(bool, u64)>,
-    exits: (Exit, Exit),
-    tail: Option<crate::net::Tail>,
-    /// Each key with the last version its client read as published.
-    wanted: Vec<(u64, u64)>,
-    /// The key and version of the PUT awaiting an outcome at the stop request.
-    open: Option<(u64, u64)>,
-    read: Vec<(crate::net::Outcome, Vec<u8>)>,
-    /// Rounds through the stop round when the device held a checkpoint pass's unit command.
-    units: Vec<u64>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct UnitCommand {
+    pass: u32,
+    ordinal: u64,
+    writes: bool,
+    unit: u64,
 }
 
-fn stopped_beside_a_pass(stop: u64, flush_ns: u64, patience_us: u64) -> BesidePass {
+fn unit_commands(round: &Round<'_, '_>, volume: &Volume) -> Vec<UnitCommand> {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::device::sim::Stage;
+
+    let slots = FIRST_SLOT_UNIT..super::journal_units(&round.layout).start;
+    let pass = volume.shard().checkpoint.map_or(0, |named| named.capture);
+    (round.control.candidates(Stage::Execute).into_iter())
+        .map(|candidate| {
+            let [_, _, ordinal @ .., write, _, _, high, mid, low] = candidate.0;
+            UnitCommand {
+                pass,
+                ordinal: u64::from_be_bytes(ordinal),
+                writes: write == 1,
+                unit: u64::from(u32::from_be_bytes([0, high, mid, low])),
+            }
+        })
+        .filter(|command| slots.contains(&command.unit))
+        .collect()
+}
+
+struct BesidePass {
+    met: Vec<UnitCommand>,
+    owed: bool,
+    exits: (Exit, Exit),
+    kept: bool,
+    tail: Option<crate::net::Tail>,
+    published: (Option<u64>, u64),
+    /// Each key with the last version its client read as published.
+    wanted: Vec<(u64, u64)>,
+    open: Option<(u64, u64)>,
+    read: Vec<(crate::net::Outcome, Vec<u8>)>,
+    units: Vec<(u64, UnitCommand)>,
+}
+
+fn stopped_beside_a_pass(stop: Option<u64>, flush_ns: u64, patience_us: u64) -> BesidePass {
     use std::collections::BTreeMap;
 
-    use super::{get, journal_units, put, single_reach_served};
-    use crate::failover::records::FIRST_SLOT_UNIT;
+    use super::{get, put, single_reach_served};
     use crate::host::recover::Role;
     use crate::net::UploadOutcome;
-    use crate::storage::device::sim::Stage;
 
     const KEYS: u64 = 8;
     const MOST: u64 = 1_000;
@@ -1608,39 +1634,43 @@ fn stopped_beside_a_pass(stop: u64, flush_ns: u64, patience_us: u64) -> BesidePa
         limits,
         ..super::SUFFIX_SMALL
     });
-    super::PATIENCE.set(Some(patience_us));
     let mut versions = BTreeMap::new();
-    let (mut upload, mut sent, mut open_put) = (None, 0_u64, None::<(u64, u64)>);
+    let mut upload: super::Upload = None;
+    let (mut sent, mut open_put) = (0_u64, None::<(u64, u64)>);
     let (mut rounds, mut open) = (0_u64, false);
-    let (mut stopped, mut units) = (None, Vec::new());
+    let (mut stopped, mut units) = (None, Vec::<(u64, UnitCommand)>::new());
+    let mut unsettled = None;
     let script = &mut |round: &mut Round<'_, '_>| {
-        if stopped.is_some() {
-            return;
+        let durable = |round: &Round<'_, '_>| {
+            let read = (round.storage).with_suffix(|log| (!log.idle()).then(|| log.durable()));
+            read.ok().flatten()
+        };
+        if stopped.is_none() {
+            rounds += 1;
+            if !open {
+                open = rounds.is_multiple_of(50) && opened(&volume);
+                return;
+            }
+            let met = unit_commands(round, &volume);
+            for &command in &met {
+                if units
+                    .iter()
+                    .all(|(_, seen)| seen.ordinal != command.ordinal)
+                {
+                    units.push((rounds, command));
+                }
+            }
+            if stop.map_or(sent == MOST, |stop| rounds == stop) {
+                stopped = Some((met, unsettled.is_some() && unsettled == durable(round)));
+                round.stop.store(true, Ordering::Relaxed);
+            }
         }
-        rounds += 1;
-        if !open {
-            open = rounds.is_multiple_of(50) && opened(&volume);
-            return;
-        }
-        let slots = FIRST_SLOT_UNIT..journal_units(&round.layout).start;
-        let out = (round.control.candidates(Stage::Execute).into_iter())
-            .map(|candidate| {
-                let [.., write, _, _, high, mid, low] = candidate.0;
-                let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
-                (write == 1, unit)
-            })
-            .find(|(_, unit)| slots.contains(unit));
-        if out.is_some() {
-            units.push(rounds);
-        }
-        if rounds == stop || sent == MOST {
-            stopped = Some(out);
-            round.stop.store(true, Ordering::Relaxed);
+        let client = &mut round.clients[0];
+        if stopped.is_some() && upload.is_none_or(|(id, ..)| client.put_outcome(id).is_none()) {
             return;
         }
         let (n, version) = (sent % KEYS, 1 + sent / KEYS);
         let object = ring_object(n, version);
-        let client = &mut round.clients[0];
         match put(
             client,
             &mut upload,
@@ -1654,6 +1684,7 @@ fn stopped_beside_a_pass(stop: u64, flush_ns: u64, patience_us: u64) -> BesidePa
             Some(UploadOutcome::Published) => {
                 versions.insert(n, version);
                 (sent, open_put) = (sent + 1, None);
+                unsettled = durable(round);
             }
             Some(other) => panic!("PUT {sent} ended {other:?}"),
         }
@@ -1661,12 +1692,17 @@ fn stopped_beside_a_pass(stop: u64, flush_ns: u64, patience_us: u64) -> BesidePa
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
     let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
     let fresh = (Role::Fresh, &volume);
+    super::TAIL.set(None);
+    super::OWNER_KEPT.set(false);
+    super::PUBLISHED.set((0, None));
+    super::PATIENCE.set(Some(patience_us));
     let first = single_reach_served(device, &plan, bytes, fresh, serving, script);
     super::PATIENCE.set(None);
-    let tail = super::TAIL.take();
-    super::OWNER_KEPT.set(false);
-    let out = stopped.expect("the tenure was asked to stop");
+    let (kept, tail) = (super::OWNER_KEPT.get(), super::TAIL.get());
+    let published = (super::PUBLISHED.get().1, sent);
+    let (met, owed) = stopped.expect("the tenure was asked to stop");
     let wanted: Vec<(u64, u64)> = versions.into_iter().collect();
+    assert_eq!(wanted.len() as u64, KEYS, "premise: each key was published");
     let (mut fetch, mut read) = (None, Vec::new());
     let script = &mut |round: &mut Round<'_, '_>| {
         let Some(&(n, _)) = wanted.get(read.len()) else {
@@ -1680,9 +1716,12 @@ fn stopped_beside_a_pass(stop: u64, flush_ns: u64, patience_us: u64) -> BesidePa
     let restart = (Role::Restart, &volume);
     let second = single_reach_served(device, &plan, bytes, restart, serving, script);
     BesidePass {
-        out,
+        met,
+        owed,
         exits: (first, second),
+        kept,
         tail,
+        published,
         wanted,
         open: open_put,
         read,
@@ -1709,35 +1748,54 @@ fn served_otherwise(left: &BesidePass) -> Vec<(u64, u64, crate::net::Outcome)> {
         .collect()
 }
 
-fn rounds_beside_two_passes(flush_ns: u64) -> Vec<u64> {
-    let survey = stopped_beside_a_pass(u64::MAX, flush_ns, 40_000);
-    let writes: Vec<u64> = survey.units.iter().copied().step_by(2).take(2).collect();
-    assert_eq!(
-        writes.len(),
-        2,
-        "premise: two passes sent a unit's write and its read-back: {:?}",
-        survey.units
-    );
-    (writes.iter())
-        .flat_map(|write| write - 12..=write + 15)
-        .collect()
+fn beside_two_passes(flush_ns: u64) -> (Vec<UnitCommand>, Vec<u64>) {
+    let units = stopped_beside_a_pass(None, flush_ns, 40_000).units;
+    let passes: Vec<_> = (units.chunk_by(|(_, one), (_, next)| one.pass == next.pass))
+        .take(2)
+        .collect();
+    for pass in &passes {
+        let of = |writes: bool| {
+            let commands = pass
+                .iter()
+                .filter(move |(_, command)| command.writes == writes);
+            commands
+                .map(|(_, command)| command.unit)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !of(true).is_empty() && of(true) == of(false),
+            "premise: a pass reads back each unit that it wrote: {pass:?}"
+        );
+    }
+    assert_eq!(passes.len(), 2, "premise: two passes: {units:?}");
+    let commands = passes.concat().into_iter().map(|(_, command)| command);
+    let stops = (passes.iter()).flat_map(|pass| pass[0].0 - 12..=pass[pass.len() - 1].0 + 12);
+    (commands.collect(), stops.collect())
 }
 
 #[test]
 fn a_stop_in_each_round_beside_a_pass_s_unit_commands_ends_stopped_and_leaves_no_record() {
     for flush_ns in [1, 250_000] {
-        let mut beside = Vec::new();
-        for stop in rounds_beside_two_passes(flush_ns) {
-            let left = stopped_beside_a_pass(stop, flush_ns, 40_000);
-            beside.extend(left.out.map(|(writes, _)| writes));
+        let (commands, stops) = beside_two_passes(flush_ns);
+        let (mut met, mut owed) = (std::collections::BTreeSet::new(), 0);
+        for stop in stops {
+            let left = stopped_beside_a_pass(Some(stop), flush_ns, 40_000);
+            met.extend(left.met.iter().copied());
+            owed += u32::from(left.owed);
             assert_eq!(
-                (&left.exits, left.tail),
+                (&left.exits, left.kept, left.tail),
                 (
                     &(Exit::Stopped, Exit::Stopped),
+                    false,
                     Some(crate::net::Tail::Records(0))
                 ),
                 "flush {flush_ns}, stop {stop}: with {:?} at the device",
-                left.out
+                left.met
+            );
+            assert_eq!(
+                left.published.0,
+                Some(left.published.1),
+                "flush {flush_ns}, stop {stop}: the client read each publication that the owner counted"
             );
             assert_eq!(
                 served_otherwise(&left),
@@ -1745,10 +1803,13 @@ fn a_stop_in_each_round_beside_a_pass_s_unit_commands_ends_stopped_and_leaves_no
                 "flush {flush_ns}, stop {stop}: the restart serves each published version"
             );
         }
-        assert_eq!(
-            beside,
-            [true, false, true, false],
-            "premise: flush {flush_ns}: the stops met each pass's unit write and its read-back at the device"
+        assert!(
+            met.iter().eq(&commands),
+            "premise: flush {flush_ns}: the stops met {met:?} at the device, and the two passes sent {commands:?}"
+        );
+        assert!(
+            flush_ns != 250_000 || owed > 0,
+            "premise, at 250 us alone: a stop came ahead of the durability of a published version"
         );
     }
 }
@@ -1756,16 +1817,17 @@ fn a_stop_in_each_round_beside_a_pass_s_unit_commands_ends_stopped_and_leaves_no
 #[test]
 fn a_stop_of_no_patience_beside_a_pass_ends_as_the_fault_that_counts_the_block_it_left() {
     let (mut whole, mut short) = (0, 0);
-    for stop in rounds_beside_two_passes(250_000) {
-        let left = stopped_beside_a_pass(stop, 250_000, 0);
-        match (&left.exits.0, left.tail) {
-            (Exit::Stopped, Some(crate::net::Tail::Records(0))) => whole += 1,
-            (Exit::Fault(fault), Some(crate::net::Tail::Records(count)))
+    for stop in beside_two_passes(250_000).1 {
+        let left = stopped_beside_a_pass(Some(stop), 250_000, 0);
+        match (&left.exits.0, left.kept, left.tail) {
+            (Exit::Stopped, false, Some(crate::net::Tail::Records(0))) => whole += 1,
+            (Exit::Fault(fault), false, Some(crate::net::Tail::Records(count)))
                 if count > 0 && *fault == format!("{} {count}", crate::host::serve::TAIL_LEFT) =>
             {
                 short += 1;
             }
-            other => panic!("stop {stop}: the exit and the tail's count disagree: {other:?}"),
+            (Exit::Stopped, true, None) => {}
+            other => panic!("stop {stop}: the exit, the custody and the tail disagree: {other:?}"),
         }
         assert_eq!(left.exits.1, Exit::Stopped, "stop {stop}: the restart");
     }
