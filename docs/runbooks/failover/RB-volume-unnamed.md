@@ -366,10 +366,14 @@ the record again (`stepped` in `host/duties.rs`).
   watermark log, as one in which no `reset --config FILE` has come as far as its last act, ends it with status 1 and a line that
   names that word, with no record read. A state directory whose mappings another instance wrote, as one copied
   from another host, ends it with status 1 and `the mappings were written on another instance than this host's`,
-  ahead of the table's open: run the word on the host whose bind wrote that state directory, which the line
-  `record: instance=` of `kestrike-inspect bind-record` over that directory names
-  ([RB-bind-volume step 3](RB-bind-volume.md#step-3-bind)), and escalate to `{escalation_owner}` where no host
-  of that instance stands, as behind a replaced instance over a restored disk. A host whose
+  ahead of the table's open: run the word on the host whose bind wrote that state directory. That host's
+  instance stands in the line `record: instance=` of the read of
+  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind), which prints it ahead of every comparison, so its
+  volume and its address need only be well formed: as root,
+  `kestrike-inspect bind-record --state-dir DIR --volume vol-0123456789abcdef0 --address 0000:00:00.0`,
+  with DIR the state directory. Escalate to `{escalation_owner}` with its output where it prints no such line,
+  as over a record that is refused, unread or none, and where no host of that instance stands, as behind a
+  replaced instance over a restored disk. A host whose
   instance or boot does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the
   word again in the host's own mount namespace, and escalate where the line stays. The word holds the mappings
   to no boot: behind a restart of the host it runs with no new bind. Its line gives the version at which it read

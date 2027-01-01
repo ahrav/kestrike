@@ -2208,7 +2208,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// `reset` open no table and create no record of it, and the reset leaves the watermark log's first
 /// record. Under a held lock the seed word fails with nothing
 /// changed and the table sent no request for an item, and over a table whose open is refused it fails ahead of the lock
-/// with the local record in its place. On a host whose instance does not read, on one whose mappings
+/// with the local record in its place. On a host whose instance or boot does not read, on one whose mappings
 /// another instance wrote, and over a configuration whose `attachment` and own `host.<n>` lines agree on
 /// another instance than the host's, as a copy of another host's file does, it ends ahead of the table's
 /// open with nothing removed. A configuration whose keys have no coverage pages that the shard
@@ -2802,19 +2802,22 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     assert_eq!((snapshot([&files, &state]), table.calls()), before);
     drop(held);
     // On a host that reads as another instance the state directory's mappings are not this host's, as in a
-    // directory copied from another host, which carries another boot as well: each word ends with status 1
-    // and a line that says another instance wrote the mappings, ahead of the table's open. A word that held
-    // the mappings to no host would open a session on the table both hosts read, and so would one that
-    // compared the instance only under the mappings' own boot.
+    // directory copied from another host, where the host shows another boot as well: under the mappings'
+    // own boot and under a later one each word ends with status 1 and a line that says another instance
+    // wrote the mappings, ahead of the table's open. A word that held the mappings to no host would open a
+    // session on the table both hosts read, and so would one that compared the instance only under the
+    // mappings' own boot, or only under another.
     let later = "6f2a9a1c-0000-4000-8000-000000000002";
     let opens = table.opens();
-    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
-        let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
-        let unheld =
-            format!("{word}: the mappings were written on another instance than this host's");
-        let copied = Some(("i-0fedcba9876543210", later));
-        let ended = invoked_in(&[&line, count].concat(), copied);
-        assert_eq!(ended, failed(&unheld), "{word}");
+    for boot in [BOOT, later] {
+        for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+            let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+            let unheld =
+                format!("{word}: the mappings were written on another instance than this host's");
+            let copied = Some(("i-0fedcba9876543210", boot));
+            let ended = invoked_in(&[&line, count].concat(), copied);
+            assert_eq!(ended, failed(&unheld), "{word}, on boot {boot}");
+        }
     }
     // A host whose instance or boot does not read gives the word nothing to hold the mappings to: each word
     // ends with status 1 and says so.
