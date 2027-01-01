@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::fs::Permissions;
+use std::mem::ManuallyDrop;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -820,6 +821,33 @@ pub(super) fn stop_returned<T>(gate: &Gate, stopper: thread::JoinHandle<T>) -> T
         thread::sleep(Duration::from_micros(200));
     }
     stopper.join().expect("the stop returns")
+}
+
+/// Runs `then` over `given` on a thread of its own, where `given` is a case's runtime, alone or with a completion that thread keeps across the stop. `given` reaches that thread's closure inside a `ManuallyDrop` and leaves it on that thread alone. Where the system refuses the thread, `thread::spawn` drops the closure on the thread that called it and panics. A runtime dropped there joins its polling thread, which a shut gate holds, or parks the thread under a containment, and a completion dropped there waits for the table's lock; so a refused thread leaks `given`, and the spawn's panic fails the case.
+pub(super) fn handed<G: Send + 'static, T: Send + 'static>(
+    given: G,
+    then: impl FnOnce(G) -> T + Send + 'static,
+) -> thread::JoinHandle<T> {
+    let given = ManuallyDrop::new(given);
+    thread::spawn(move || then(ManuallyDrop::into_inner(given)))
+}
+
+/// Waits for the close of admission that a stop or a drop on another thread makes, from where a lend through `handle` is refused `Stopped`. A thread of its own asks: a lend waits for the table's lock, and a stop that stalled with that lock held would hold the thread that asks. The calling thread waits within [`PROMPT`] for that thread's one word and fails the case with `unmet` where none comes. The asking thread gives up at the same bound, and lets its handle go ahead of its word. A case calls this behind the handoff of its runtime, so a thread the system refuses here unwinds a case that owns no runtime.
+pub(super) fn admission_closed(handle: &Handle, unmet: &str) {
+    let (tell, told) = mpsc::channel();
+    let asking = handle.clone();
+    thread::spawn(move || {
+        let began = Instant::now();
+        while asking.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+            if began.elapsed() >= PROMPT {
+                return;
+            }
+            thread::yield_now();
+        }
+        drop(asking);
+        let _ = tell.send(());
+    });
+    assert!(told.recv_timeout(PROMPT).is_ok(), "{unmet}");
 }
 
 /// The contract's order of a completion's instants, for a request whose submitting call was entered at `attempted_us` and whose deadline `deadline_us` lies behind its end: where present, the admission stands between the attempt and the decision, and each instant is a reading of the clock and not the deadline copied, so each stands before that deadline.
@@ -2430,24 +2458,25 @@ fn a_stop_with_requests_pending_ends_each_stopped_and_leaves_completions_readabl
     let handle = runtime.handle();
     // Two requests the dark owner ends: one stays unread, the other's completion is held across the stop.
     let (unread, read) = (get(&handle, KEY), get(&handle, KEY));
-    let held = done(handle.wait(read));
+    // The held completion and the loan stand in a `ManuallyDrop` until the stop has returned: the drop of each takes the table's lock, which this thread's unwind behind a failed bound would wait for where the stop held it.
+    let held = ManuallyDrop::new(done(handle.wait(read)));
     let _shut = scene.gate.stall();
     let pending = [get(&handle, KEY), get(&handle, KEY)];
-    let mut lent = handle.lend().expect("an entry is free");
+    let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
     assert!(lent.write(b"body"));
-    let stopper = thread::spawn(move || runtime.stop());
+    let stopper = handed(runtime, Runtime::stop);
     // Admission closes ahead of everything else the stop does; a loan taken before that goes back.
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    admission_closed(&handle, "the stop closes admission");
     assert!(
         matches!(handle.take(pending[0]), Taken::Pending),
         "the release is not through"
     );
     scene.gate.open();
     let report = stop_returned(&scene.gate, stopper);
+    let (held, lent) = (
+        ManuallyDrop::into_inner(held),
+        ManuallyDrop::into_inner(lent),
+    );
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(
         report
@@ -2496,12 +2525,8 @@ fn a_dropped_runtime_stops_as_the_stop_does_and_ends_its_pending_request_stopped
     let handle = runtime.handle();
     let _shut = scene.gate.stall();
     let pending = get(&handle, KEY);
-    let dropper = thread::spawn(move || drop(runtime));
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the drop closes admission");
-        thread::yield_now();
-    }
+    let dropper = handed(runtime, drop);
+    admission_closed(&handle, "the drop closes admission");
     assert!(
         matches!(handle.take(pending), Taken::Pending),
         "the release is not through"
@@ -2530,16 +2555,21 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     let published = put(&handle, KEY, 1, b"mheld-body", 1);
     assert_eq!(published.outcome(), Outcome::Published);
     drop(published);
-    let held = fetched(&handle, KEY);
+    // The taken completion and the loan stand in a `ManuallyDrop` until the stop has returned: the drop of each takes the table's lock, which this thread's unwind behind a failed bound would wait for where the stop held it.
+    let held = ManuallyDrop::new(fetched(&handle, KEY));
     assert_eq!(held.outcome(), Outcome::Complete);
     // The turns behind the get retire it, so its entry waits for the held completion alone.
     gate.passed(8);
     let before_us = handle.now_us();
-    let mut lent = handle.lend().expect("an entry is free");
+    let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
     let after_us = handle.now_us();
     assert!(lent.write(b"ab"));
     assert_eq!(handle.counters().entries_in_use, 2);
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
+    let (held, mut lent) = (
+        ManuallyDrop::into_inner(held),
+        ManuallyDrop::into_inner(lent),
+    );
     assert_eq!(report.outcome, Outcome::Stopped);
     let stages = report
         .release
@@ -2591,12 +2621,8 @@ fn a_stop_with_no_proven_port_stop_contains_the_runtime_and_ends_its_request_con
     // Eight turns, and no more, offer the first get to the engine and publish its admission; the second get meets no turn.
     (0..8).for_each(|_| gate.step());
     let ticket = get(&handle, KEY);
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     let report = stop_returned(&gate, stopper);
     let unproven = StopReport {
@@ -2646,12 +2672,8 @@ fn stopped_over(fault: bringup_tests::Plant) -> (StopReport, Outcome) {
     let handle = runtime.handle();
     let _shut = scene.gate.stall();
     let ticket = get(&handle, KEY);
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     scene.gate.open();
     let report = stop_returned(&scene.gate, stopper);
     (report, done(handle.take(ticket)).outcome())
@@ -3538,7 +3560,8 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     assert!(written.write(b"driven"));
     let submitted = written.put(KEY, 1, 0, 6, 60_000, 0, deadline_us);
     let put = submitted.expect("the table takes the put").ticket;
-    let loan = handle.lend().expect("an entry is free");
+    // The loan stands in a `ManuallyDrop` until the stop has returned: its drop takes the table's lock, which this thread's unwind behind a failed bound would wait for where the stop held it.
+    let loan = ManuallyDrop::new(handle.lend().expect("an entry is free"));
     // Eight turns behind the submits, and no more, offer all three to the engine and publish their admissions.
     (0..8).for_each(|_| gate.step());
     let driven = [gets[0], gets[1], put];
@@ -3549,14 +3572,11 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         );
     }
     assert_eq!(handle.counters().entries_in_use, 4);
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     let report = stop_returned(&gate, stopper);
+    let loan = ManuallyDrop::into_inner(loan);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
     let mut held = 4;
     assert_eq!(
@@ -3599,12 +3619,8 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     gate.passed(8);
     let _shut = gate.stall();
     let queued = get(&handle, KEY);
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
@@ -3648,12 +3664,8 @@ fn stopped_put(plant: Option<Plant>, custody: Custody) -> (Outcome, bool, u64) {
         Custody::Unproven => Outcome::Contained,
         _ => Outcome::Stopped,
     };
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, ended);
@@ -3807,12 +3819,8 @@ fn stopped_upload(granted: bool) -> (Outcome, bool, u64) {
     gate.silent.store(true, Ordering::SeqCst);
     gate.step();
     assert!(matches!(handle.take(ticket), Taken::Pending));
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped, "a proven stop");
@@ -3894,12 +3902,8 @@ fn stopped_get(history: &History, plant: Option<Plant>, fails: bool) {
         "the premise: the get has no terminal ahead of the stop"
     );
     gate.failing.store(fails, Ordering::SeqCst);
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     let report = stop_returned(&gate, stopper);
     assert_eq!(
@@ -4099,7 +4103,7 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> (Outcome, u64, u64) {
     gate.passed(4);
     let refused = runtime.refused_reports();
     let returned = runtime.returned_starts();
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     assert_eq!(report.outcome, Outcome::Stopped);
     (outcome, refused, returned)
 }
@@ -4207,7 +4211,7 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
         "no other entry is lost"
     );
     assert_eq!(runtime.refused_reports(), 1, "and no other report refused");
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
@@ -4367,7 +4371,7 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
             "the premise: the thread held the get through every turn"
         );
         gate.open();
-        let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+        let report = stop_returned(&gate, handed(runtime, Runtime::stop));
         assert_eq!(report.outcome, Outcome::Stopped);
     }
 }
@@ -4405,7 +4409,7 @@ fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_per
         "the premise: the invalidate waited through every turn"
     );
     gate.open();
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
@@ -4599,7 +4603,7 @@ fn two_hundred_turns_beside_one_get_read_at_most_402_records_of_a_table_of_1_024
         "no turn allocated"
     );
     gate.open();
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
@@ -4968,7 +4972,7 @@ fn get_answered_in_a_recovering_turn(offers: bool) {
     assert_eq!(handle.counters().late_results, 0);
     // With `offers`, each invalidate whose ticket the case let go still holds its entry of the table, so that stop runs on a thread and its return is bounded. Without, nothing is in use and the stop keeps its plain call.
     let report = if offers {
-        stop_returned(&gate, thread::spawn(move || runtime.stop()))
+        stop_returned(&gate, handed(runtime, Runtime::stop))
     } else {
         runtime.stop()
     };
@@ -5231,7 +5235,7 @@ fn a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_
     drop(shut);
     (told.recv_timeout(PROMPT)).expect("the INVALIDATE met the uncertain post");
     // The polling thread stands inside the turn that made the post, so this stop closes admission inside that turn. The get in flight and the invalidate each hold an entry of the table, so the stop runs on a thread and its return is bounded.
-    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(
         gate.cancels.load(Ordering::SeqCst),

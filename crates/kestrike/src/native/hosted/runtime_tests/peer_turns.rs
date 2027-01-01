@@ -11,10 +11,11 @@ use super::super::handle::{Handle, Shell};
 use super::super::lock::SIMULATED_US;
 use super::port_counts::{SIX, over_endpoints};
 use super::{
-    Custody, FAR_US, Gate, KEY, PROMPT, link_config, link_start, one_row, settled, stop_returned,
+    Custody, Gate, PROMPT, admission_closed, handed, link_config, link_start, one_row, settled,
+    stop_returned,
 };
 use crate::native::mock::{self, Counted};
-use crate::net::driver::{Outcome, Refusal};
+use crate::net::driver::Outcome;
 
 /// The count of turns is the polling thread's own: at each stalled pass it equals the passes the fixture counted at the gate, one behind each turn that ended. With no request submitted it stands above zero; a second read, through a clone and behind a pause, with no turn between, gives the same number; and each step adds exactly one, the step whose turn activates the session and the step behind it among them. Behind the stop and the thread's join a kept handle reads the fixture's last count, which holds every turn that reported and not the pass that found admission closed, and reads it again.
 ///
@@ -112,16 +113,8 @@ fn a_turn_s_length_ends_at_its_return_and_holds_no_time_at_the_gate_and_no_wait(
         "time behind a turn's return stands in a turn's length: {longest_us}"
     );
 
-    let stopper = thread::spawn(move || runtime.stop());
-    let closed = || {
-        let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
-        matches!(refused, Err(refused) if refused.cause == Refusal::Stopped)
-    };
-    let began = Instant::now();
-    while !closed() {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::sleep(Duration::from_micros(200));
-    }
+    let stopper = handed(runtime, |runtime| runtime.stop());
+    admission_closed(&handle, "the stop closes admission");
     gate.open();
     assert_eq!(stop_returned(&gate, stopper).outcome, Outcome::Stopped);
     let ended = handle.counters();

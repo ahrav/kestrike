@@ -11,8 +11,8 @@ use super::super::contained;
 use super::super::handle::{Handle, Refusal, Shell, Taken, Ticket};
 use super::super::runtime::{Plant, Runtime, StartError, StopReport};
 use super::{
-    Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done, get,
-    link_up, stop_returned,
+    Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, admission_closed, config,
+    dark_start, done, get, handed, link_up, stop_returned,
 };
 use crate::native::bringup::{self, ReleaseStage};
 use crate::native::bringup_tests::{self, UP, run_in_scratch};
@@ -96,15 +96,6 @@ fn held_over(staged: bringup_tests::Plant) -> (Arc<Scripted>, LetGo) {
     (Arc::new(scene), LetGo(supervisor))
 }
 
-/// Runs `then` over `runtime` on a thread of its own. The runtime reaches that thread's closure inside a `ManuallyDrop` and leaves it on that thread alone. Where the system refuses the thread, `thread::spawn` drops the closure on the thread that called it and panics; a contained runtime dropped there would park that thread, so a refused thread leaks the runtime and the spawn's panic fails the case.
-fn handed<T: Send + 'static>(
-    runtime: Runtime,
-    then: impl FnOnce(Runtime) -> T + Send + 'static,
-) -> thread::JoinHandle<T> {
-    let runtime = ManuallyDrop::new(runtime);
-    thread::spawn(move || then(ManuallyDrop::into_inner(runtime)))
-}
-
 /// `stopping` moves `runtime.stop()` to a spawned thread, so a case bounds its wait for the report with `recv_timeout`. The runtime reaches that thread through [`handed`], for that function's reason.
 fn stopping(runtime: Runtime) -> mpsc::Receiver<StopReport> {
     let (tell, told) = mpsc::channel();
@@ -145,6 +136,17 @@ fn released(scene: &Scripted) -> (usize, usize, usize) {
 fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let (scene, held) = held_over(bringup_tests::Plant::Refuse(ReleaseStage::PortStop));
     let wakes = plant.is_none();
+    // Each waiter's thread is made ahead of the runtime and is given its handle and its ticket by a channel: a thread the system refused behind the start would unwind this thread through the runtime, whose drop parks it under the holding supervisor. A waiter that is given nothing ends where its channel closes.
+    let waiters = [(); 3].map(|()| {
+        let (gives, given) = mpsc::channel::<(Handle, Ticket)>();
+        let (ends, ended_as) = mpsc::channel();
+        thread::spawn(move || {
+            if let Ok((handle, ticket)) = given.recv() {
+                let _ = ends.send(done(handle.wait(ticket)).outcome());
+            }
+        });
+        (gives, ended_as)
+    });
     let mut roomy = config();
     roomy.entries = 8;
     let runtime = (scene.start(roomy, None, plant)).expect("the start needs no owner");
@@ -163,11 +165,8 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let submitted = [queued(), queued(), put];
     let tickets = submitted.iter().flatten().map(|taken| taken.ticket);
     let tickets: Vec<_> = tickets.collect();
-    let ended_as = tickets.iter().map(|&ticket| {
-        let (handle, (ends, ended_as)) = (handle.clone(), mpsc::channel());
-        thread::spawn(move || {
-            let _ = ends.send(done(handle.wait(ticket)).outcome());
-        });
+    let ended_as = (tickets.iter().zip(waiters)).map(|(&ticket, (gives, ended_as))| {
+        let _ = gives.send((handle.clone(), ticket));
         ended_as
     });
     let ended_as: Vec<_> = ended_as.collect();
@@ -185,7 +184,8 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         }
         thread::yield_now();
     };
-    let mut lent = handle.lend().expect("an entry is free");
+    // The loan stands in a `ManuallyDrop` until the stop has returned: its drop takes the table's lock, which this thread's unwind behind a failed bound would wait for where the stop held it.
+    let mut lent = ManuallyDrop::new(handle.lend().expect("an entry is free"));
     assert!(lent.write(b"body"));
     let stopped = stopping(runtime);
     let refused = submitted.map(|taken| taken.err().map(|refused| refused.cause));
@@ -195,11 +195,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     );
     // The control's waiters read `Expired` parked or not, so the control asserts no park.
     assert!(parked || !wakes, "each waiter parks in its wait");
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    admission_closed(&handle, "the stop closes admission");
     drop(shut);
     let found = held.0.asked();
     for ended_as in ended_as {
@@ -219,6 +215,7 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let report = stopped.recv_timeout(PROMPT);
     let expected = Ok(on_the_notice());
     assert_eq!(report, expected, "the stop joined no held thread");
+    let lent = ManuallyDrop::into_inner(lent);
     let standing = scene.steps().function();
     assert_eq!(standing, None, "the polling thread stands in its release");
     let kept = (0, 0, 1);
@@ -468,12 +465,8 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
     let handle = runtime.handle();
     let shut = gate.stall();
     let ticket = get_in_flight(&handle, &gate);
-    let stopper = thread::spawn(move || runtime.stop());
-    let began = Instant::now();
-    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
-        assert!(began.elapsed() < PROMPT, "the stop closes admission");
-        thread::yield_now();
-    }
+    let stopper = handed(runtime, Runtime::stop);
+    admission_closed(&handle, "the stop closes admission");
     drop(shut);
     let report = stop_returned(&gate, stopper);
     assert_eq!(report.outcome, Outcome::Stopped);
@@ -613,7 +606,7 @@ fn a_runtime_dropped_behind_a_contained_stop_parks_the_thread_that_drops_it() {
     let (scene, held) = held_over(bringup_tests::Plant::Refuse(ReleaseStage::PortStop));
     let runtime = (scene.start(config(), None, None)).expect("the start needs no owner");
     let (told, heard) = mpsc::channel();
-    let dropping = thread::spawn(move || {
+    let dropping = handed(runtime, move |runtime| {
         let parks = told.clone();
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
             let _ = parks.send(Some(why.to_owned()));
