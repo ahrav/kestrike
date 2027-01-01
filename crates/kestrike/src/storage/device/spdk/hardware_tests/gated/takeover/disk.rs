@@ -64,7 +64,7 @@ use super::super::super::cell::commands::told;
 use super::super::super::cell::measure::inside;
 use super::super::super::cell::tools::sha256_of;
 use super::super::successor::Report;
-use super::block::{Block, Tag, extents};
+use super::block::{Block, Tag, extents, start_of};
 use super::desk::Shared;
 use super::fence::{Issuer, Noted};
 use super::form::{EXTENTS, UNIT};
@@ -487,11 +487,13 @@ impl<'a, D: Disk> Recorder<'a, D> {
             }
             Act::Overwrite => {
                 self.sequence += EXTENTS as u64;
+                let start = start_of(&of.started);
                 let block = |extent| Block {
                     tag: Tag::Verified,
                     session: of.session,
                     extent: extent as u64,
                     sequence: first + extent as u64,
+                    start,
                 };
                 let blocks = std::array::from_fn(block);
                 self.begun(of, act, (blocks, Due::Write));
@@ -631,7 +633,8 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// `streamed` submits the next write of each extent whose last one ended, states the record for an ask that waits
     /// (LIVE-ANSWER), and has a stream that ceased state its end.
     fn streamed(&mut self, sink: &mut CompletionSink<'_>) -> thread::Result<()> {
-        let Some(session) = self.stream.as_ref().map(|stream| stream.of.session) else {
+        let of = self.stream.as_ref().map(|stream| &stream.of);
+        let Some((session, start)) = of.map(|of| (of.session, start_of(&of.started))) else {
             return Ok(());
         };
         for extent in 0..EXTENTS {
@@ -647,6 +650,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
                 session,
                 extent: extent as u64,
                 sequence: self.sequence,
+                start,
             };
             if !self.written(extent, &block) {
                 self.sequence -= 1;
@@ -704,6 +708,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             together: stream.together,
             ended: ended.then(left),
             store_files: None,
+            ledger: None,
         };
         self.desk.borrow_mut().put(&record);
     }
@@ -870,7 +875,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
         });
         let sends = idle && confirms && !self.halted;
         let tried = match sends {
-            true => catch_unwind(AssertUnwindSafe(|| self.tried(of.session))).unwrap_or_else(Err),
+            true => catch_unwind(AssertUnwindSafe(|| self.tried(&of))).unwrap_or_else(Err),
             false => Ok(()),
         };
         if let Some(Trying { rows: extents, .. }) = self.late.take() {
@@ -885,7 +890,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
     }
 
     /// `tried` submits the four late writes, and behind their wait a read of each extent whose write ended inside it.
-    fn tried(&mut self, session: u64) -> thread::Result<()> {
+    fn tried(&mut self, of: &Of) -> thread::Result<()> {
         if !self.lent() {
             return Ok(());
         }
@@ -893,9 +898,10 @@ impl<'a, D: Disk> Recorder<'a, D> {
             self.sequence += 1;
             let block = Block {
                 tag: Tag::Late,
-                session,
+                session: of.session,
                 extent: extent as u64,
                 sequence: self.sequence,
+                start: start_of(&of.started),
             };
             self.attempted(
                 extent,

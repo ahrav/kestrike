@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i3-nvme-released-volume-refuses-reads",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i3-nvme-released-volume-refuses-reads",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/spdk/reach_tests.rs": "fcea09db444c2907ea32f674e0dd32a2070d22db40921c921d64b4f4a2a3c66b"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:18:24Z",
+    "seconds": 22.34,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

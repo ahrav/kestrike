@@ -3,18 +3,18 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3's live restart bar, permission on that host to make the named runtime directory, create and remove its named drop-in and run `sudo systemctl daemon-reload`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 1's read of `status.sealed`, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick` as `{reconciler_user}`, which the read role's one sudo rule does not; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's check of the store table requires `{store_read_role}` for each run of step R1 whose rollback left the unit under another run's hold and for which no later checked start of that unit on that host is recorded. The record reads ahead of a removal from the list `disks` (step 3) require it as well. `{host_change_record}`, with the right to read it, for each condition of steps 2 and 3 that rules out a mount, by the reading that [Parameters](README.md#parameters) states. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3's live restart bar, permission on that host to make the named runtime directory, create and remove its named drop-in and run `sudo systemctl daemon-reload`; for the journal, which every branch of step 3 reads, membership of a group that reads the system journal on that host (`systemd-journal`, or `adm` where the host grants it), under which each `journalctl` command of the steps runs as printed and reads every unit's journal; `{ec2_read_role}`; `{report_viewer}`; for step 1's read of `status.sealed`, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler sealed --config {config} --field zones.tick` as `{reconciler_user}`, which the read role's one sudo rule does not; for step 2's own read of the volume listing, a sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}` as `{reconciler_user}`, which the read role's one sudo rule does not, and, to route a run of it that exits 2 and to read whether `{config}` changed after the unit's start, the right to read the owner, group, mode and change time of `{config}` and the owner, group, mode, type and size of `{directory_file}` and of the files that `directory` and `status_key` of `{config}` name, with no read of the content of any of those three; for step 3's check of a kept copy of the configuration file behind an exit 2, a second sudo rule on `{reconciler_host}` that allows exactly `/usr/local/bin/kestrike-reconciler verdict --config {config}.kept` as `{reconciler_user}`, with the right to read `{config}` and that copy; for step 2's comparison of the listing counts with `pages` and for the paths that `directory` and `status_key` name, the right to read `{config}`, which holds no key, where a run loaded it: a `{config}` that a run refused is read by `stat` alone, since what stands at that path is then not known to be a configuration; for each repair and each start of step 3, write access to `{hold_file}`, the unit's lock and the record of its holds; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content, or the right to read and set the owner and mode of `{state_dir}`, or the right to list the names of the file `{state_dir}/watermark` on its mount and to remove one other than the entry `{state_dir}/watermark`, inside `{state_dir}` or outside it; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2; for the running-file record that step 3 takes behind a start, the access that the status reader entry of [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares) states for that record. Step 3's table check requires `{store_read_role}` for each outstanding R1 return identified in step 3's Action, including a documented return skipped for an unknown disposition that has since been resolved. The record reads ahead of a removal from the list `disks` (step 3) require it as well. `{host_change_record}`, with the right to read it, for each condition of steps 2 and 3 that rules out a mount, by the reading that [Parameters](README.md#parameters) states. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. On a host with no such install the read stops, as that section states. |
 | Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, and for the removal of a second name of the watermark file there; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
 | Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file or of the state directory in step 3, or the removal of a second name of the watermark file there); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
 | Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. After step 3's stop of the unit: the unit reads stopped, also where step 3 found it restarting after an exit 1, another exit outside 2 to 4 and 126 or a signal (the unit file's `Restart=always` beside `RestartPreventExitStatus=2 3 4 126`); `status.json` is the document step 1 read or a later one, and the record states which: a run this procedure started or waited for replaces the document only by the rename at the end of its publish, so a run that ended before that rename, whatever its status, leaves the document step 1 read, and a run that reached it leaves a later one, whether or not the journal holds the run's status line for the tick (the run prints that line only behind a publish that returned, and a failed write of the line stops nothing); and the escalation to `{escalation_owner}` is acknowledged. A refused report (steps F1 and F2): the host's reports are accepted, which `status.json` shows on a tick at the new `directory_version` whose `complete.instances` reads true: `live` under `verdicts` equals the number of this zone's hosts that `{directory_file}` lists short of `retired`. Where another host of the zone does not read live the counts name no host, and the record states the acceptance as not read. At its second accepted report the loop also takes the host out of the count `zones.hosts.silent`, and `zones.events.refused.tag` stands still. `status.json` prints those two fields as `part.hosts.silent` and `part.events.refused.tag` ([reading the reconciler status](README.md#reading-the-reconciler-status)); or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
-| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 2, a listing's `failed at Connect` beside a passing CLI listing; step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
+| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_store}` for a `TableId` that step 3's table check reads and that is not the one the run recorded, and for an overrun whose store reads took the tick's time ([a late status](#a-late-status)); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (step 2, a listing's `failed at Connect` beside a passing CLI listing; step 3, exit 1); `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule and for a `{state_dir}` that step 3's repair refuses. |
 | Entry points | `enumeration-unlisted`, `status-absent`, `status-late`, `surveys-late` (ticket, this slug); the control-plane guide's rows `sources-unread`, `instances-unread` and `volumes-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`); `moved-unserved` (page, through the standby-capacity guide `RB-route-standby-capacity`), to step 3. |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. For a refused report: the directory versions and the alarm record of step F1, and both persons of step F2 with both version numbers, a SHA-256 of each key, never the key, and the `verdicts` readings of that step. |
 
@@ -951,26 +951,48 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
   [the directory-file edit rules](README.md#editing-the-directory-file), and the unit's lock second, and then
   runs the edit as a caller that holds the directory lock. The
   unit's own fields show neither a hold nor its end: a clean stop exits 0 and leaves a `status.json` whose
-  `client` reads `Admitted`. Before each intended start, find in `{hold_file}`, in step R1's evidence and in
-  this step's evidence each run of step R1 whose rollback left the unit under another run's hold, an `end`
-  line that reads `left` and that the run wrote while the `hold` line of another run stood without that
-  run's `end` line, and for which no later checked start of that unit on that host is recorded; if the
-  records show no such run, a unit under no hold takes this step by exit status without the table check.
-  Keep each such line unchanged. A checked start has a matching table reply for that run and start in this
-  step's evidence, the subsequent start time and that start's `status_schema=` or first status line. If the
-  records cannot show whether a start followed such a line or, if it did, whether it was checked for that
-  run, or any such run or its recorded `TableId` cannot be identified, leave the unit stopped, record what
-  could not be identified and escalate to `{escalation_owner}`. Otherwise, before the final read of the
-  holds for that start, read `Table.TableId` once per such run for that run's table with
+  `client` reads `Admitted`. For a unit R1 left disabled on refusal, keep its prior enablement deferred through every
+  check, including a table refusal that ends this Action early. Record `disabled` only if read; if it reads `enabled`
+  or cannot be read, record that result and escalate to `{escalation_owner}`. Make no change under a standing hold or
+  without the unit's lock. Before each intended start, find in `{hold_file}`, in step R1's evidence and in this step's
+  evidence each run of step R1 with an outstanding return for this unit on this host. Read each `end` line
+  marked `left` with R1's evidence of what was not returned. Count a return left under another run's hold, a
+  documented return skipped for an unknown disposition once the records identify the acting run and resolve that
+  disposition, and a refused return, including a boot setting recorded as withheld. Each stays outstanding until a
+  later checked start of this unit on this host is recorded for that run. A refusal does not establish a written
+  `end`; a standing hold still blocks the start. A run shown to have written no `hold` made no act on the unit. An
+  unread file stands as a hold. If the records cannot resolve a skipped return, including the prior state needed for
+  it, leave the unit stopped, record what is unknown and escalate to `{escalation_owner}`; do not treat it as a
+  cleared return. If the records show no such run, a unit under no hold takes this step by exit status without the
+  table check. Keep each such line unchanged. A checked start has, in this step's evidence or the R1 Rollback's
+  evidence, the matching table reply for that skipped run and this unit on this host, the subsequent start time and
+  that start's `status_schema=` or first status line. A matching reply without the corresponding start does not
+  discharge the skip. If the records cannot show whether a start followed such a line or, if it did, whether it was
+  checked for that run, or any such run or its recorded `TableId` cannot be identified, leave the unit stopped, record
+  what
+  could not be identified and escalate to `{escalation_owner}`. Otherwise, before the locked read for that start, read
+  `Table.TableId` once per such run for that run's table. `{store_table}` and `{region}` name the `table` and `region`
+  fields of this zone's `{config}` for the intended start, as [Parameters](README.md#parameters) defines them. A check
+  for a different table or region does not count; if the correspondence is unread, leave the unit stopped and escalate
+  to `{escalation_owner}`. Make the read with
   `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb describe-table --profile {store_read_profile} --region {region} --table-name {store_table} --output json`,
   the command of step R1, which reads the table at the provider's own endpoint whatever endpoint the profile
-  or the environment configures. A reply is read only where it is one JSON object with a `Table` object.
-  If any read fails or its reply does not show the `TableId` that run recorded, do not start the unit; record
-  the run, its recorded `TableId`, the attempt's time and the returned `Table.TableId` or why none was read,
-  and escalate to `{escalation_owner}`. Even if all match, start only where the read of the holds under the
-  unit's lock immediately ahead of the start shows no hold and this step calls for a start. If that final
-  read shows a further such line not checked for this start, or a different or no recorded `TableId` for a
-  checked run, do not start. Take the lock and read the file again immediately ahead of each repair, among
+  or the environment configures. A reply is read only where it is one JSON object with a `Table` object. A matching
+  `TableId` identifies the table at the time of that read. The unit's lock does not hold the provider's name binding:
+  a change between the reply and the service's own open at start is not seen by this check.
+  If a usable reply names a different `TableId`, do not start; record the run, the recorded and returned IDs and the
+  attempt's time and escalate to `{escalation_store}`. If the read fails or yields no usable ID, do not start the
+  unit; record the run, its recorded `TableId`, the attempt's time and the returned `Table.TableId` or why none was
+  read, and escalate to `{escalation_owner}`. If the locked read for that start shows a further outstanding return not
+  checked for this start, or a different or missing recorded `TableId`, do not start. At that read consult R1's
+  evidence and step 3's checked-start records again and compare both with the locked file; if they do not account for
+  every required run and reply, record the reason and escalate to `{escalation_owner}`. Do the same for a new line or
+  a changed or missing recorded ID. For each required table check, reread `table` and `region` from `{config}` under
+  the final lock. If either is unreadable or differs from the value used in that request, withhold enable and start,
+  record the difference or failed read, and escalate to `{escalation_owner}`.
+  Do not add a check and start on the earlier reading: a later attempt checks the
+  newly identified run from the beginning of the Action and repeats the locked read. Take the lock and read the file
+  again immediately ahead of each repair, among
   which this rule counts each removal of a second name of the watermark file, and of each start
   that a responder
   issues in this step, by whatever road the responder reached the step: each repair that this step gives, the
@@ -995,8 +1017,8 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
   read, and escalate to `{escalation_owner}`. Ahead of
-  each start that a responder issues in this step, behind the read of step R1's evidence that stands ahead of
-  that start, read whether another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
+  each start that a responder issues in this step, with the locked read for that start still required, read whether
+  another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
   ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
   directory's lock refuses a second run on the same directory alone. Read the deployment's record of the
   zone's reconciler units, which names each unit by its host and its unit name, and for each unit it names
@@ -1082,8 +1104,19 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     reply, make the read once more: a reply that still reads `auto-restart` under the same `InvocationID`
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
 
-    The start rule, for every start of this step. Where a branch calls for a start, make the read
-    again directly ahead of it, under the lock that the Action takes for a start. Start the unit
+    The start rule, for every start of this step. While a return of R1 that an exit refused is outstanding, a later
+    exit does not clear that exit: start only where the branches of both permit it. If R1 recorded a boot setting
+    withheld on refusal, include that run
+    in the table check while its return for this unit on this host is outstanding. For that return, keep the setting
+    deferred through the hold, table, other-reconciler and branch checks. If the saved setting is unknown, do not
+    enable or start; record this and escalate to `{escalation_owner}`. A saved `disabled` stays disabled. Restore a
+    saved `enabled` only for a start this Action permits, under the unit's lock, by R1's enable, sync and read-back of
+    `enabled`. Then make the unit read below, with its required journal read, directly ahead of the start under that
+    lock. If enable, sync or read-back fails, do not start. If enable was made but the start is refused or not shown
+    made, use R1's disable, sync and read-back of `disabled` under the lock; this does not establish that the unit
+    stopped. Record the saved setting, the result of each act and read, and the start, refusal or unconfirmed start.
+    Escalate a failed setting change, sync or read-back to `{escalation_owner}`. Where a branch calls for a start,
+    make the read again directly ahead of it, under the lock that the Action takes for a start. Start the unit
     (`sudo systemctl start kestrike-reconciler`) only where that reply reads `inactive` or `failed` with an
     empty `Job` and holds the `InvocationID`, the `ExecMainCode` and the `ExecMainStatus` of the recorded
     reply that selected the branch. A start behind a repair of row 6 takes the same read and goes only
@@ -1323,10 +1356,12 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
       service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, apart
       from the one of a file cut short that is stated below, and a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
       with the line. A file of another format takes no change of a field and has a repair of its own. Its
-      line reads `format N, expected M`, where M is the one format that the installed executable reads
+      line names M, the one format that the installed executable reads
       (`kestrike-reconciler --version`, run from the installed file, prints it on the line
-      `family=configuration`), and behind `format 1, expected 2` the line goes on
-      `` , which states no `replacement` ``. The line says that `{config}` holds the file of another build
+      `family=configuration`): from this build on it reads `a format other than M`, with the file's number
+      left out, or over a file of format 1
+      `` format 1, expected 2, which states no `replacement` ``, and a line that an earlier build wrote reads
+      `format N, expected M`, with the file's number N. The line says that `{config}` holds the file of another build
       than the installed one: an install or a return of the executable left the other build's file in place,
       or the file was changed under the unit that ran. A changed `format` alone leads to errors that each
       name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
@@ -1382,16 +1417,18 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
       on `{reconciler_host}` can read it (`systemd-journal`, or `adm` where the host grants it): no record,
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
-      `not a regular file`, `larger than 65536 bytes`, `format N, expected 2` with the words on `replacement`
-      behind it, the lines on the file's owner
+      `not a regular file`, `larger than 65536 bytes`, `a format other than 2`,
+      `` format 1, expected 2, which states no `replacement` ``,
+      the lines on the file's owner
       and write permission, the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
       and `run` refuse for each of the three files and that has no repair in this step. A
       `zone configuration refused: ...` line carries the name of the first check of the zone's values that
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
-      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)`
-      it holds the nested refusal, behind `owner`. `Zero(<field>)`, `FreshPeriods`,
+      ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(Zero(...))`
+      and `Bounds(Overflow)` it holds the nested refusal, behind `owner`, and behind `Bounds(WindowTooShort)`
+      the relation that the owners' `window` fails. `Zero(<field>)`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `ReportPeriod`, `EnrollStuck`, `CreateAttempts`, `HostHold`, `PopulationCap` and
       `PairCap` each name one field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
@@ -1413,9 +1450,11 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
       repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
       `WindowSettle` (the owners' `window` times 1,226,000 at or above `detach_settle_us` times 774,000),
-      `Bounds(WindowTooShort { ... })` (the owners' `window` at or below the line's `needed_above`, which is
-      the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
-      `window` that an earlier executable admitted can read so),
+      `Bounds(WindowTooShort)` (the owners' `window` at or below the larger of `report_period` and
+      `report_deadline`, plus `report_deadline` plus `clock_error`; a
+      `window` that an earlier executable admitted can read so; a line that an earlier build wrote names the
+      two as `WindowSettle { ... }` and `Bounds(WindowTooShort { ... })`, with numbers of the refused
+      configuration between the braces),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
       `Overflow` and every other `Bounds(...)`. The line states the relation, or the nested
       refusal, and neither it nor this host
@@ -1739,15 +1778,22 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     replies that print different `InvocationID`s: the unit stopped or restarted inside the interval, and no
     reading of this branch counts. Classify the unit anew by step 1's Action.
   - A running unit that the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
-    sent here: record from `status.json` the shard, its owner and the row's `moved`;
-    [the watermark rules](#watermark-rules) permitting, stop the unit and then start it by the start rule
-    above, behind passing R1, running-unit, `part.owners_ended` and wave readings. The new loop holds no count
-    of a shard's
+    sent here: record from `status.json` the shard, its owner and the row's `moved`. Only behind a read of
+    `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for
+    this tree's service, behind the answer that the paragraph on a wave at work asks, and behind the locked read of
+    the holds, as ahead of every start, and the read of a running unit's restart above: where
+    [the watermark rules](#watermark-rules) permit, stop the unit, and then start it by the start rule above. The new
+    loop holds no count of a shard's
     owner changes, no mark and no reading of that row, for the named shard and for every other shard of the
     zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart stops no owner
     process and ends no attach.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run
-    (`journalctl -u kestrike-reconciler -n 50`); a `status.json` that disagrees is stale. `Regression`,
+    (`journalctl -u kestrike-reconciler -n 50`); the line decides the stopped run's withdrawal. For a document that
+    step 1 permits reading, record a disagreement, its label, invocation, `tick` and `observed_at_us` with the line's
+    time. The times do not identify the invocation. Take a later-timed disagreement to `{escalation_store}`; without
+    the stopped run's withdrawal line, record the exit's alarm as unread, with the file label and its invocation if
+    the document was read. Do not select a repair or start from the file: start, stop and repair nothing, escalate the
+    unread alarm and any label kept from a firing to `{escalation_store}`, and end this branch. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
     `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of the stopped run and of each run that the
     journal holds ahead of it, with each run's line of the times in force
@@ -2199,9 +2245,9 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
   unit would not open the table when the cause ends.
   Every end of this step that leaves the unit of an actuating service stopped: name the stopped unit in the
   escalation, and say that no lost host's shard is taken over until a run of the loop has fenced its owner.
-- **Retry or reconcile:** at most one start per repair, each under the Action's lock and read of the unit's
-  holds.
-  Each start that this step issues, the start of a stopped unit and the one further start behind a failed run
+- **Retry or reconcile:** at most one start per repair. For a retry's intended start begin the Action again, including
+  the table check for each run that requires it and the locked read of the unit's holds immediately ahead of the
+  start. Each start that this step issues, the start of a stopped unit and the one further start behind a failed run
   among them, starts the file that the unit's `ExecStart=` names as it stands on disk, and it waits for no
   reader check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
@@ -2242,8 +2288,11 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
   where the file could not be read, the words that step R1's disposition of the unit is unknown, the exit
   status and the escalation; for each intended start subject to the table check, each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
-  time and the returned `Table.TableId` or why none was read; on refusal by that check, the escalation.
-  Each reply of the Action's read and of its journal read, whole, with its time and the row it fit; each passed
+  time and the returned `Table.TableId` or why none was read; on refusal by that check, the reason and the escalation,
+  to the store contact for a different returned ID and to the service contact for an unread or unidentified check.
+  For a setting deferred by R1, the R1 record, the prior and resulting enablement, the enable or disable, sync and
+  read-back results where attempted, and the start or refusal. Each reply of the Action's read and of its journal
+  read, whole, with its time and the row it fit; each passed
   reply of the history read, whole, with its time; for each earlier exit 4 whose row gives no start, the W1
   record or ruling matched to that run, or the escalation with that run's lines; where no
   start followed, the row or the branch's sentence that gave none; for a failed open

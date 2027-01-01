@@ -25,19 +25,30 @@
 //! a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
 //! whole on a record, on a reload, on a raise that brings two or more new marks, and when a new mark finds no free
-//! slot. Behind a first record whose directory sync returned, and outside a failed writeback and another writer's
-//! change of the file or its name, either the path names the file the log last published and that file's bytes
-//! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
-//! record or a reload whose directory sync was unconfirmed; either way the file loads a watermark whose every mark
-//! is its value
-//! before or after that raise or record. A slot at a
-//! multiple of 128 bytes lies inside one 512-byte sector of the file,
+//! slot. Behind a first record whose directory sync returned, and outside a failed writeback, a write call that
+//! lands in part and another writer's change of the file or its name, either the path names the file the log last
+//! published, with each raise that succeeded since, and its bytes differ from that at most in the slots of the one
+//! raise that was interrupted or failed, or the path names the previous file of a record or a reload whose
+//! directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value before or
+//! after that raise or record. A slot at a multiple of 128 bytes lies inside one 512-byte sector of the file,
 //! and the log relies on the device writing a sector atomically: NVMe specifies atomic writes in whole logical
-//! blocks of at least 512 bytes. A crash during a raise then leaves each written slot's previous or new bytes, and
-//! the one new mark a raise writes in place takes the next free slot, so the marks still fill a prefix and the file
-//! loads each raised mark before or after the raise. A load refuses a header or slot that fails its digest, a torn or
-//! zeroed slot included, and a mark after a free slot. The file format carries its own format version, so the store
-//! records' format and the watermark's change independently.
+//! blocks of at least 512 bytes. The log relies on writeback as well. Another process's sync or the kernel's own
+//! writeback can send a cached block to the device ahead of the raise's sync, and a device that requires no stable
+//! pages can read the block while a later call changes it. A raise therefore changes each 4,096-byte block of the
+//! file by one write call, which holds the slots between the changed ones as the file holds them. The sync behind
+//! each raise and each whole record leaves no writeback of the file running, and the log relies on the kernel making
+//! one call's change of a cached block under the lock that the start of the block's writeback takes, so no writeback
+//! reads a block while a raise changes it. Where a file system writes back in units larger than 4,096 bytes, as one
+//! with a larger block does, two calls of one raise can change one unit: a crash can then leave a slot of the later
+//! call half changed, and the load refuses the file on that slot's digest. The log takes one write call inside a
+//! cached block as one change that lands whole. That fails where the process's limit on a file's size was lowered
+//! into the file behind its open, which cuts the call short at the limit, and where the kernel takes the copy into
+//! the cached block in two halves and lets writeback in between them. Either can leave a slot half written, and the
+//! next load then refuses the file on that slot's digest. Under these premises a crash during a raise leaves each
+//! written slot's previous or new bytes, and the one new mark a raise writes in place takes the next free slot, so
+//! the marks still fill a prefix and the file loads each raised mark before or after the raise. A load refuses a
+//! header or slot that fails its digest, a torn or zeroed slot included, and a mark after a free slot. The file
+//! format carries its own format version, so the store records' format and the watermark's change independently.
 //!
 //! This build also reads format 2: a 64-byte header and 64-byte slots, each an entry and the digest of the index
 //! and those 52 bytes, with no place for a presence. One decoder reads both, dispatched on the header's version,
@@ -102,6 +113,8 @@ const WRITTEN_SLOT: usize = match width(FORMAT) {
     Some(bytes) => bytes,
     None => panic!("the written format has a layout"),
 };
+/// An in-place raise changes each aligned block of this many bytes of the file by one write call.
+const BLOCK: usize = 4096;
 /// One entry: the key's kind, shard and page, the version, the value, the checkpoint after its flag and its
 /// generation.
 const ENTRY: usize = 1 + 4 + 2 + 8 + 8 + 4 + 1 + CHECKPOINT + 4;
@@ -277,8 +290,8 @@ pub trait WatermarkLog {
     ///
     /// The I/O error of the first failed step, as for [`WatermarkLog::record`]: the log holds the previous
     /// watermark, the new one with its durability unconfirmed, or, after an in-place write, each raised mark's
-    /// previous or new value. A log whose file another writer changed can hold none of these. The client withdraws
-    /// on any error.
+    /// previous or new value. Two logs can hold none of these: one whose file another writer changed, and one whose
+    /// in-place write call landed in part, whose next load can refuse the file. The client withdraws on any error.
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
         let _ = keys;
         self.record(mark)
@@ -1022,10 +1035,10 @@ pub struct FileLog {
     table: Option<Table>,
 }
 
-/// The file a [`FileLog`] last recorded or reloaded, open for writing, and the slot of each mark it holds. The file
-/// is in the format this build writes, which the in-place raise's slot offsets rest on: a record and a reload each
-/// keep the new file they wrote. The marks fill a prefix of the slots, so a new mark's slot is the
-/// number of marks.
+/// The file a [`FileLog`] last recorded or reloaded, open for reading and writing, and the slot of each mark it
+/// holds. The file is in the format this build writes, which the in-place raise's slot offsets rest on: a record
+/// and a reload each keep the new file they wrote. The marks fill a prefix of the slots, so a new mark's slot is
+/// the number of marks.
 struct Table {
     file: File,
     slots: BTreeMap<Entry, usize>,
@@ -1393,15 +1406,19 @@ impl FileLog {
     }
 
     /// Writes `mark`'s mark of each of `entries` into the entry's slot, and a new entry's mark into the next free
-    /// slot, and syncs the file's data once. Returns `false`, having written nothing, when the log holds no open file,
-    /// `entries` holds two or more new entries, a new entry finds no free slot, or `mark` holds no mark of an entry.
+    /// slot, and syncs the file's data once. Each [`BLOCK`] of the file that holds such a slot takes one write call,
+    /// from its first changed slot to its last. Where unchanged slots lie between those, the call writes them as a
+    /// read ahead of the raise's first write returned them. Returns `false`, having written nothing, when the log
+    /// holds no open file, `entries` holds two or more new entries, a new entry finds no free slot, or `mark` holds no
+    /// mark of an entry.
     ///
     /// # Errors
     ///
     /// `InvalidData`, with nothing written, when the path names the open file and the file has more than one hard
-    /// link or another length than its table's, a header and `capacity` slots. The write's, the sync's or
-    /// a metadata read's error, whose `NotFound` becomes kind `Other`, or `NotFound` when the path no longer names
-    /// the written file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
+    /// link or another length than its table's, a header and `capacity` slots. With nothing written, the error of the
+    /// read of a block's slots, `UnexpectedEof` where the file was cut behind the look at its length. The write's, the
+    /// sync's or a metadata read's error, whose `NotFound` becomes kind `Other`, or `NotFound` when the path no longer
+    /// names the written file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
     /// `InvalidData`, with the slots written, when the path names the written file and the file's length behind the
     /// sync is not its table's. A refusal of the length carries [`Resized`], which tells the two looks apart. Each
@@ -1428,11 +1445,28 @@ impl FileLog {
             slots.push((entry, index, held));
         }
         table.stands(&self.dir, &self.name, Resized::Ahead)?;
-        for &(entry, index, held) in &slots {
-            let offset = WRITTEN_SLOT * (1 + index);
-            table
-                .file
-                .write_all_at(&slot(index, entry, held), offset as u64)?;
+        slots.sort_unstable_by_key(|&(_, index, _)| index);
+        let at = |index: usize| WRITTEN_SLOT * (1 + index);
+        let mut blocks = Vec::new();
+        for changed in slots.chunk_by(|a, b| at(a.1) / BLOCK == at(b.1) / BLOCK) {
+            let (first, last) = (at(changed[0].1), at(changed[changed.len() - 1].1));
+            let mut bytes = vec![0; last + WRITTEN_SLOT - first];
+            if bytes.len() > WRITTEN_SLOT * changed.len() {
+                sized();
+                let read = table.file.read_exact_at(&mut bytes, first as u64);
+                read.map_err(unstated)?;
+            }
+            for &(entry, index, held) in changed {
+                let slot = slot(index, entry, held);
+                bytes[at(index) - first..][..WRITTEN_SLOT].copy_from_slice(&slot);
+            }
+            blocks.push((first as u64, bytes));
+        }
+        // No writeback meets a block half changed: each block takes one call between two data syncs.
+        for (offset, bytes) in &blocks {
+            step(RecordStep::Write, || {
+                table.file.write_all_at(bytes, *offset)
+            })?;
         }
         // One data sync persists all slots the raise wrote, including any checkpoint presence changes.
         step(RecordStep::FileSync, || table.file.sync_data())?;
@@ -1908,7 +1942,8 @@ fn replaced(dir: &crate::bind::HeldDirectory, name: &std::ffi::OsStr) -> io::Err
 #[cfg(test)]
 thread_local! {
     pub(crate) static DECODED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-    /// A change a case makes behind the reload's look at its file's metadata and ahead of its read.
+    /// A change a case makes behind the reload's look at its file's metadata and ahead of its read, or behind a raise's
+    /// look at its file's length and ahead of its first read of the slots between two changed ones.
     pub(crate) static SIZED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     /// An in-place raise runs the `WRITTEN` test hook once after `sync_data` succeeds and before `dir.links_placed` rechecks the path.
     pub(super) static WRITTEN: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };

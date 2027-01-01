@@ -1726,3 +1726,181 @@ fn a_change_of_the_file_s_length_ahead_of_an_in_place_raise_or_behind_its_sync_r
          1 for a file cut to nothing, `None` where its length or another byte differs"
     );
 }
+
+/// A watermark of the coverage pages 1 to 70 of one shard, at version 2 for each page of `raised` and at version 1
+/// for the others, with page 0 where `raised` names it. A whole record of the 70 pages lays page `n` out at the
+/// file's byte `128 * n`, behind the header, in a table of 140 slots. A raise that brings page 0 gives it the next
+/// free slot, at byte 9,088, behind every page that follows it in key order.
+fn paged(raised: &[u16]) -> Watermark {
+    let pages: std::collections::BTreeSet<u16> = (1..=70).chain(raised.iter().copied()).collect();
+    let mut mark = Watermark::default();
+    for page in pages {
+        let version = Version::new(1 + u64::from(raised.contains(&page))).unwrap();
+        assert_eq!(mark.observe(page_key(page), (version, (7, 0))), Ok(true));
+    }
+    mark
+}
+
+fn page_key(page: u16) -> Key {
+    Key::Page(Shard::new(1).unwrap(), page)
+}
+
+/// The offset of each 128-byte slot in which `before` and `after`, two images of one length, differ.
+fn changed_slots(before: &[u8], after: &[u8]) -> Vec<usize> {
+    assert_eq!(before.len(), after.len());
+    let slots = before.chunks(128).zip(after.chunks(128)).enumerate();
+    let changed = slots.filter(|(_, (before, after))| before != after);
+    changed.map(|(at, _)| 128 * at).collect()
+}
+
+/// The write calls this thread has made and the bytes it passed to them, by the kernel's count. A kernel that gives
+/// no such count fails the case with a message that says so.
+fn thread_writes() -> (usize, usize) {
+    const COUNTED: &str = "premise: /proc/thread-self/io counts this thread's write calls as `syscw` and their \
+                           bytes as `wchar`; without that count the case cannot count the calls of a raise";
+    let io = std::fs::read_to_string("/proc/thread-self/io").expect(COUNTED);
+    let count = |name: &str| -> usize {
+        let count = io.lines().find_map(|line| line.strip_prefix(name));
+        count.expect(COUNTED).parse().expect(COUNTED)
+    };
+    (count("syscw: "), count("wchar: "))
+}
+
+/// A raise changes each 4,096-byte block of the file by one call between two data syncs, from the block's first
+/// changed slot to its last, and leaves every slot between them as it stood. The header takes the first 128 bytes,
+/// so page 31 ends the first block and page 32 begins the second.
+///
+/// An image of the file ahead of each call and ahead of the sync gives the span of the slots that each call
+/// changed, and the kernel counts the calls and their bytes. The case shows those spans, that count and that sum. A
+/// call whose ends lie on bytes that it leaves unchanged can differ from its span and pass.
+#[test]
+fn a_raise_writes_each_block_of_the_file_by_one_call_and_keeps_the_slots_between_the_changed_ones()
+{
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{RecordStep, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-blocks", 0o700);
+    let path = directory.join("mark");
+    type Row = (&'static [u16], &'static [(usize, usize)]);
+    let rows: [Row; 6] = [
+        (&[6], &[(768, 128)]),
+        (&[3, 6, 10], &[(384, 1_024)]),
+        (&[3, 6, 10, 34, 37], &[(384, 1_024), (4_352, 512)]),
+        (&[31, 32, 33], &[(3_968, 128), (4_096, 256)]),
+        (&[1, 63, 64, 70], &[(128, 128), (8_064, 128), (8_192, 896)]),
+        (&[68, 0], &[(8_704, 512)]),
+    ];
+    for (pages, calls) in rows {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        log.record(&paged(&[])).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(before.len(), 128 * 141, "premise: the table's length");
+        let raised = paged(pages);
+        let keys: Vec<Key> = pages.iter().copied().map(page_key).collect();
+        let images = Rc::new(RefCell::new(Vec::new()));
+        let (taken, file) = (Rc::clone(&images), path.clone());
+        let image = move |_| taken.borrow_mut().push(std::fs::read(&file).unwrap());
+        let started = thread_writes();
+        let (raise, reached) = scripted_run(&[], image, || log.raise(&raised, &keys));
+        let ended = thread_writes();
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        let mut expected = vec![RecordStep::Write; calls.len()];
+        expected.push(RecordStep::FileSync);
+        assert_eq!(raise.map_err(|error| error.kind()), Ok(()), "{pages:?}");
+        assert_eq!(steps, expected, "{pages:?}: each call, then the one sync");
+        let spans: Vec<(usize, usize)> = (images.borrow().windows(2))
+            .map(|pair| {
+                let changed = changed_slots(&pair[0], &pair[1]);
+                let (first, last) = (changed[0], changed[changed.len() - 1]);
+                (first, last + 128 - first)
+            })
+            .collect();
+        let bytes: usize = calls.iter().map(|(_, length)| length).sum();
+        let slots: Vec<usize> = (pages.iter())
+            .map(|&page| match page {
+                0 => 9_088,
+                page => 128 * usize::from(page),
+            })
+            .collect();
+        assert_eq!(
+            (ended.0 - started.0, ended.1 - started.1),
+            (calls.len(), bytes),
+            "{pages:?}: the write calls and their bytes, by the kernel's count"
+        );
+        assert_eq!(
+            spans, calls,
+            "{pages:?}: the offset and length of the span of the slots that each call changed"
+        );
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(
+            changed_slots(&before, &after),
+            slots,
+            "{pages:?}: the slots that changed, each other slot with the bytes it held"
+        );
+        let loaded = FileLog::new(path.clone()).unwrap().load();
+        assert_eq!(loaded.map_err(|error| error.kind()), Ok(raised));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A raise reads the slots between the changed ones of every block ahead of its first write. Here the file loses
+/// its bytes past 4,400 behind the raise's look at the length, so the first block's read returns its bytes and the
+/// second's ends early: the raise fails with nothing written to either block. The refusal drops the open file, so the
+/// log's next raise replaces the file whole.
+#[test]
+fn a_raise_whose_read_of_a_later_block_fails_writes_no_block() {
+    use super::watermark::SIZED;
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-block-read", 0o700);
+    let path = directory.join("mark");
+    let pages = [3, 10, 34, 37];
+    let (raised, keys) = (paged(&pages), pages.map(page_key));
+    let mut log = FileLog::new(path.clone()).unwrap();
+    log.record(&paged(&[])).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    SIZED.set(Some(Box::new(move || file.set_len(4_400).unwrap())));
+    let raise = log.raise(&raised, &keys).map_err(|error| error.kind());
+    let read = SIZED.take().is_none();
+    let left = std::fs::read(&path).unwrap();
+    let next = (log.raise(&raised, &keys).and_then(|()| log.load())).map_err(|error| error.kind());
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(read, "premise: the raise read the slots it keeps");
+    assert_eq!(raise, Err(std::io::ErrorKind::UnexpectedEof));
+    assert!(left == before[..4_400], "a byte of the file changed");
+    assert_eq!(next, Ok(raised), "a load behind the log's next raise");
+}
+
+/// A raise whose write of its second block fails leaves the first block written and no sync made: the file loads
+/// each mark of the first block after the raise and each of the second before it. A failure of the first write
+/// leaves every mark before the raise.
+#[test]
+fn a_raise_whose_write_of_a_later_block_fails_leaves_each_mark_before_or_after_it() {
+    use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
+
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-block-write", 0o700);
+    let path = directory.join("mark");
+    let pages = [3, 6, 10, 34, 37];
+    let (raised, keys) = (paged(&pages), pages.map(page_key));
+    let failed = (RecordStep::Write, Scripted::Errno(libc::EIO));
+    let passed = (RecordStep::Write, Scripted::Pass);
+    let rows: [(&[_], &[u16]); 2] = [(&[failed], &[]), (&[passed, failed], &[3, 6, 10])];
+    for (outcomes, landed) in rows {
+        let mut log = FileLog::new(path.clone()).unwrap();
+        log.record(&paged(&[])).unwrap();
+        let (raise, reached) = scripted_run(outcomes, |_| (), || log.raise(&raised, &keys));
+        let expected: Vec<_> = (outcomes.iter())
+            .map(|&(step, outcome)| (step, Some(outcome)))
+            .collect();
+        let loaded = FileLog::new(path.clone()).unwrap().load();
+        assert_eq!(
+            raise.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EIO))
+        );
+        assert_eq!(reached, expected, "the raise ends at the failed write");
+        assert_eq!(loaded.map_err(|error| error.kind()), Ok(paged(landed)));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
