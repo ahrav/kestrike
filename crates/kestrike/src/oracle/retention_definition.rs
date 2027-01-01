@@ -59,9 +59,12 @@
 //! - Each capture row of a cut is an obligation of its own: an end or damage behind
 //!   one capture takes nothing from a later one, and a cover takes the entry out for
 //!   each. Of two that are lost the earlier names the failure.
-//! - Damage excuses an entry that is owed, up to the activated tenure's first
-//!   lookup that got a reply, whatever the reply says. A lookup that timed out, was
-//!   cancelled or was dropped got none.
+//! - Damage of a unit excuses an entry that is owed where its row begins ahead of the
+//!   activation, which is recorded behind the end of the load, and was recorded under
+//!   the hypothesis, or under the profile and the identity of the device, of the
+//!   activation's row. Damage of the whole volume does up to the activated tenure's
+//!   first lookup that got a reply, whatever the reply says. A lookup that timed
+//!   out, was cancelled or was dropped got none.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
 //! without the witness under which an order loses an entry and breaks nothing
@@ -96,6 +99,7 @@
 
 use super::action::ActionKind;
 use super::coverage::Cover;
+use super::evidence::Scope;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::outcome::{NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
@@ -190,6 +194,7 @@ struct Started {
     at: u32,
     tenure: Tenure,
     cut: Option<CutId>,
+    scope: Option<Scope>,
     op: OpId,
 }
 
@@ -298,6 +303,7 @@ impl<'r> Judge<'r> {
             at: 0,
             tenure: Tenure::INITIAL,
             cut: None,
+            scope: None,
             op: OpId(0),
         }];
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
@@ -317,6 +323,7 @@ impl<'r> Judge<'r> {
                 at: instant(row),
                 tenure: row.tenure.unwrap_or(next),
                 cut: row.cut,
+                scope: row.evidence.scope(),
                 op: row.op,
             });
         }
@@ -426,9 +433,9 @@ impl<'r> Judge<'r> {
     }
 
     /// Whether damage excuses the omission of a held capture, where the activation is
-    /// held to the captures of `owed`: a damage row behind it, at or below the activated
-    /// tenure and ahead of that tenure's first answered lookup, on a unit that the
-    /// capture names or on the whole volume.
+    /// held to the captures of `owed`: a damage row behind it on a unit that the capture
+    /// names, begun ahead of the activation and on its device, or one of the whole volume, at
+    /// or below the activated tenure and ahead of that tenure's first answered lookup.
     ///
     /// The row units that a restore can have read are those of every capture of the
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
@@ -462,14 +469,21 @@ impl<'r> Judge<'r> {
                 && (row.outcome).is_some_and(Outcome::is_answer)
         };
         let first = rows.iter().filter(answered).map(instant).min();
+        let started = &self.started[by];
         let damage: Vec<&Row> = (rows.iter())
             .filter(|row| {
                 row.kind == ActionKind::Damaged
                     && row.records_event()
                     && self.tag(row) <= by
-                    && first.is_none_or(|first| instant(row) < first)
+                    && match row.damaged_unit {
+                        Some(_) => {
+                            row.interval().0 < started.at && row.evidence.scope() == started.scope
+                        }
+                        None => first.is_none_or(|first| instant(row) < first),
+                    }
             })
             .collect();
+        let counts = |row: &&Row| self.tag(row) == by || instant(row) < started.at;
         let struck = |unit: u32, behind: u32| {
             (damage.iter()).any(|row| {
                 behind < instant(row) && row.damaged_unit.is_none_or(|damaged| damaged == unit)
@@ -500,7 +514,6 @@ impl<'r> Judge<'r> {
                     && row.records_event()
                     && (row.label, row.cut) == (Some(label), cut)
             };
-            let counts = |row: &&Row| self.tag(row) == by || instant(row) < self.started[by].at;
             (rows.iter().filter(of_entry).filter(counts)).any(|row| retires(row, unit, damaged))
         };
         damage.iter().any(|row| {

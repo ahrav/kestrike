@@ -4,6 +4,7 @@
 //! damage row of the journal block it names.
 
 use super::checker::check;
+use super::evidence::Hypothesis;
 use super::golden::*;
 use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
@@ -21,6 +22,8 @@ const ROW: u32 = 0;
 /// The unit of the journal block that `T1`'s refusal row names, and one of another journal block.
 const BLOCK: u32 = 20;
 const OTHER_BLOCK: u32 = 21;
+/// Another scope than the activation's, as another device has under a qualified profile.
+const OTHER_SCOPE: Hypothesis = Hypothesis("another device");
 
 /// `CUT` captures the published entries `(K, A)` and `(J, C)`, each on a row unit and a payload unit of its own.
 /// Returns the two captures.
@@ -170,7 +173,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
     // names the row unit of `(K, A)` alone, where `(K, A)` is restored, and where an invalidation removed it.
     type Rows = fn(&mut Script) -> OpId;
-    let cases: [(&str, Rows); 16] = [
+    let cases: [(&str, Rows); 17] = [
         ("no damage row", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
@@ -203,6 +206,13 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             activated(s, T1);
             s.recovered_lookup(RECOVERED, K, MISSING, None);
             damaged(s);
+            refused(s);
+            first
+        }),
+        ("damage of the block under another scope", |s| {
+            let [first, _] = captured(s);
+            s.damaged(OTHER_SCOPE, Some(BLOCK));
+            activated(s, T1);
             refused(s);
             first
         }),

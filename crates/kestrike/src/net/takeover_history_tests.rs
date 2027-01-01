@@ -1758,6 +1758,12 @@ impl World {
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
     /// no object ([`World::key_groups`]).
     ///
+    /// The damage row of a read that lied to a load's bootstrap begins ahead of the load's activation, where the load
+    /// met it, and ends behind it, tagged with the load's tenure: the lie explains what that load left out and nothing
+    /// of an earlier tenure. The world's list holds it directly behind the `Activate` row ([`activate`]), as it would
+    /// hold a fault that fell on the media behind the load, so the load's note tells the two apart
+    /// ([`report_match::Load::lied`]).
+    ///
     /// # Panics
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
@@ -1775,8 +1781,30 @@ impl World {
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
         let mut used = self.used_drops().into_iter();
+        let lied = self.loads.iter().filter_map(|load| load.lied(&self.events));
+        let lied: Vec<_> = lied.collect();
         let mut script = Script::new();
         for (at, event) in self.events.iter().enumerate() {
+            if let Some((tenure, rows)) = lied.iter().find(|(_, rows)| rows.contains(&at)) {
+                if at == rows.start {
+                    script.in_tenure(Some(*tenure));
+                    let lies = self.events[rows.clone()]
+                        .iter()
+                        .filter_map(|row| match row {
+                            Event::Damaged { unit } => {
+                                Some(script.begin_damaged(EVIDENCE, Some(*unit)))
+                            }
+                            _ => None,
+                        });
+                    let lies: Vec<_> = lies.collect();
+                    script.in_tenure(None);
+                    event.record(&mut script);
+                    for lie in lies {
+                        script.close(lie, None);
+                    }
+                }
+                continue;
+            }
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
             let used = row && used.next() == Some(true);
             if event

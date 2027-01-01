@@ -237,7 +237,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_138,
+        histories: 5_144,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -259,7 +259,7 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 1_751,
+        other_key_rule: 1_779,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -536,10 +536,10 @@ const NAMED: &[Named] = &[
     ("A1 0<A uA 0<A T<0", LOST, 4),
     ("A1 0<A 0<A uA T<0", PASS, 0),
     ("A1 0<A 0<A+ uA T<0", LOST, 3),
-    // A reply that refuses the lookup closes the time for damage, and no reply
-    // leaves it open.
+    // Damage behind the activation explains nothing that the load left out, whether a
+    // lookup ahead of it got a reply or none.
     ("A1 0<A T<0 m! qA", LOST, 2),
-    ("A1 0<A T<0 m? qA", PASS, 0),
+    ("A1 0<A T<0 m? qA", LOST, 2),
     // A clock that read unavailable: no publication and no unanswered invalidation
     // takes hold by it.
     ("A1@-<10 hA", UNSAMPLED, 1),
@@ -576,8 +576,8 @@ const NAMED: &[Named] = &[
     // it answered behind that one. So the eviction ended the first two captures for good,
     // and the restore may have read the row unit that the last capture does not name. The
     // twin has one row unit, which the restore read behind the damage.
-    ("A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", PASS, 0),
-    ("A1 0<A 1<A T<0 T<1 eA 0<A qA 1'rA T<0", LOST, 7),
+    ("A1 0<A 0<A+ 1<A+ T<0 qA+ T<1 eA 0<A+ qA+ 1'rA T<0", PASS, 0),
+    ("A1 0<A 1<A T<0 qA T<1 eA 0<A qA 1'rA T<0", LOST, 8),
     // One capture of a unit that nothing excuses is enough, wherever it stands.
     ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4),
     ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5),

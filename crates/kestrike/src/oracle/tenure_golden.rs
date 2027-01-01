@@ -1877,19 +1877,20 @@ pub(super) enum Retained {
     EvictedAfterRestore,
     /// T1 restores C, and its restore of A carries no information.
     RefusedRestore,
-    /// Damage in A's payload unit; T1 restores C.
+    /// T0's volume takes damage in A's payload unit; T1 restores C.
     Damaged,
-    /// Damage in the row unit A and C share; T1 restores nothing.
+    /// T0's volume takes damage in the row unit A and C share; T1 restores nothing.
     DamagedRowUnit,
-    /// Damage in A's payload unit carries no information; T1 restores C.
+    /// T0's damage in A's payload unit carries no information; T1 restores C.
     RefusedDamage,
-    /// Damage in A's payload unit; T1 restores A and loses C.
+    /// T0's volume takes damage in A's payload unit; T1 restores A and loses C.
     DamagedOtherLost,
     /// T1 restores C and answers lookups before recording damage in A's
     /// payload unit.
     DamagedAfterServing,
     /// T1 restores C, a lookup of K times out, and T1 records damage in
-    /// A's payload unit before answering any lookup.
+    /// A's payload unit before answering any lookup. The fault fell behind the
+    /// load that left A out.
     DamagedAfterUnansweredLookup,
     /// T0 evicts A; T1 restores A and C.
     RestoredNotRequired,
@@ -2386,6 +2387,12 @@ pub(super) fn retained(retained: Retained) -> History {
             let again = s.begin_publish(K, A, BODY, None);
             s.close_custody(again, TIMED_OUT);
         }
+        Retained::Damaged | Retained::DamagedOtherLost => s.damaged(RECOVERED, Some(1)),
+        Retained::DamagedRowUnit => s.damaged(RECOVERED, Some(0)),
+        Retained::RefusedDamage => {
+            s.without_information_next();
+            s.damaged(RECOVERED, Some(1));
+        }
         _ => {}
     }
     let cut = match retained {
@@ -2601,18 +2608,10 @@ pub(super) fn retained(retained: Retained) -> History {
             s.without_information_next();
             s.restore(K, A, CUT);
         }
-        Retained::Damaged => {
-            s.damaged(RECOVERED, Some(1));
-            s.restore(J, C, CUT);
-        }
-        Retained::DamagedRowUnit => s.damaged(RECOVERED, Some(0)),
-        Retained::RefusedDamage => {
-            s.without_information_next();
-            s.damaged(RECOVERED, Some(1));
+        Retained::Damaged | Retained::RefusedDamage => {
             s.restore(J, C, CUT);
         }
         Retained::DamagedOtherLost => {
-            s.damaged(RECOVERED, Some(1));
             s.restore(K, A, CUT);
         }
         Retained::ColdStartAfterWholeLoss => s.damaged(RECOVERED, None),
@@ -2625,6 +2624,7 @@ pub(super) fn retained(retained: Retained) -> History {
         Retained::Lost
         | Retained::ColdStart
         | Retained::ColdStartDamagedAfterServing
+        | Retained::DamagedRowUnit
         | Retained::UnrecordedCut
         | Retained::AllCapturesRefused
         | Retained::RecordedCutLost

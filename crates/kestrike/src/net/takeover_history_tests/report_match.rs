@@ -390,6 +390,19 @@ impl Load {
         }
     }
 
+    /// The load's tenure, and the rows of `events` from the load's `Activate` row to the last damage row of its lies,
+    /// which `activate` wrote directly behind it. `None` for a load that no read lied to, and where the rows no longer
+    /// stand so.
+    pub(super) fn lied(&self, events: &[Event]) -> Option<(Tenure, Range<usize>)> {
+        let own = |event: &Event| matches!(event, Event::Activate { tenure, cut } if (*tenure, *cut) == (self.tenure, self.cut));
+        let at = events.iter().position(own)?;
+        let end = at + 1 + self.lies.len();
+        let mut rows = events.get(at + 1..end)?.iter().zip(&self.lies);
+        let lies =
+            |(row, lie): (&Event, &u32)| matches!(row, Event::Damaged { unit } if unit == lie);
+        (!self.lies.is_empty() && rows.all(lies)).then_some((self.tenure, at..end))
+    }
+
     /// For a refused load, `unread_on` returns the needed units the device failed when the report counts exactly those
     /// units.
     pub(super) fn unread_on(&self, outcome: MetadataOutcome) -> Option<Vec<u32>> {

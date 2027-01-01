@@ -463,7 +463,6 @@ fn retained_set_after_host_loss() {
         Retained::PendingPublicationCovered,
         Retained::Damaged,
         Retained::DamagedRowUnit,
-        Retained::DamagedAfterUnansweredLookup,
         Retained::LaterDuplicateThenPendingInvalidation,
         Retained::EarlierPendingTwinOmitted,
         Retained::UnorderedThroughMiss,
@@ -619,6 +618,11 @@ fn retained_set_after_host_loss() {
         (Retained::RefusedDamage, Obligation::Restart, lost),
         (Retained::DamagedOtherLost, Obligation::Restart, lost),
         (Retained::DamagedAfterServing, Obligation::Restart, lost),
+        (
+            Retained::DamagedAfterUnansweredLookup,
+            Obligation::Restart,
+            lost,
+        ),
         (Retained::EvictedAfterRestore, Obligation::Restart, lost),
         (Retained::StaleRefusal, Obligation::Restart, stale),
         (Retained::StaleVisibilityEnd, Obligation::Restart, stale),
@@ -1083,10 +1087,10 @@ enum Shape {
     DamageBeforeCapture,
     /// Damage after T1's lookups.
     DamageAfterLookups,
-    /// Damage in T2, which activates from the cut after T1's lookups,
+    /// Damage that T2's load met, which activates from the cut after T1's lookups,
     /// restores C and serves it.
     DamageInLaterTenure,
-    /// Damage in T2, which activates from the cut after T1's restores and
+    /// Damage that T2's load met, which activates from the cut after T1's restores and
     /// before T1's lookups, restores C and serves it.
     LaterTenureDamageBeforeLookups,
     /// Damage after T1's lookups, followed by a second miss of A.
@@ -1119,6 +1123,19 @@ enum Shape {
     /// header check fails. The damage follows that lookup and precedes T1's
     /// lookup of each key.
     CandidateBeforeDamage,
+}
+
+/// `tenure` activates from `cut`, and the reads of its load lied about each unit of `damaged`: the rows begin ahead of
+/// the activation, end behind it and carry the tenure.
+fn lied_to(s: &mut Script, damaged: &[Option<u32>], tenure: Tenure, cut: CutId) {
+    s.in_tenure(Some(tenure));
+    let lies: Vec<_> = (damaged.iter())
+        .map(|&unit| s.begin_damaged(RECOVERED, unit))
+        .collect();
+    s.activate(RECOVERED, Some(tenure), Some(cut));
+    for lie in lies {
+        s.close(lie, None);
+    }
 }
 
 /// T0 publishes A and C, both captured in the cut at units `(0, 1)` and
@@ -1165,9 +1182,7 @@ fn recovered_and_read(
         }
     }
     if shape == Shape::LaterTenureDamageBeforeLookups {
-        s.activate(RECOVERED, Some(t2), Some(cut));
-        s.in_tenure(Some(t2));
-        damage(&mut s, Shape::LaterTenureDamageBeforeLookups);
+        lied_to(&mut s, damaged, t2, cut);
         s.restore(J, C, cut);
         hit(&mut s, J, C);
         s.in_tenure(Some(t1));
@@ -1231,9 +1246,7 @@ fn recovered_and_read(
         s.by_client(None);
     }
     if shape == Shape::DamageInLaterTenure {
-        s.activate(RECOVERED, Some(t2), Some(cut));
-        s.in_tenure(Some(t2));
-        damage(&mut s, Shape::DamageInLaterTenure);
+        lied_to(&mut s, damaged, t2, cut);
         s.restore(J, C, cut);
         hit(&mut s, J, C);
     }
@@ -1937,6 +1950,110 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
     );
 }
 
+/// The one cut of [`judge_two`]'s histories.
+const JUDGED: CutId = CutId(1);
+
+/// The evidence of a row that was recorded of the attached device `identity`.
+const fn attached(identity: u64) -> Qualified {
+    Qualified {
+        identity,
+        ..qualified(1, None, 0)
+    }
+}
+
+/// Judges the history of `(K, A)` and `(J, C)`, which `rows` captures in [`JUDGED`] and loses or keeps, with a miss of
+/// each key behind it, by the check, by the second judge and by the account of preservation. The three agree that the
+/// entries of the keys `lost` are lost, or that none is and the last activation's account excuses `excused`.
+fn judge_two(what: &str, rows: fn(&mut Script), lost: &[KeyId], excused: &[(KeyId, Label)]) {
+    use super::preservation::preserved;
+    use super::retention_definition::definition;
+    const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.publish(J, C, BODY);
+    rows(&mut s);
+    s.lookup(K, MISSING, None);
+    s.lookup(J, MISSING, None);
+    let history = s.finish();
+    let defined = [K, J].map(|key| definition(history.rows(), key).map(|fault| fault.text));
+    let due = [K, J].map(|key| lost.contains(&key).then_some(LOST));
+    assert_eq!(defined, due, "{what}");
+    let failed = (!lost.is_empty()).then_some((Obligation::Restart, LOST));
+    assert_eq!(check(&history).violated(), failed, "{what}");
+    let last = preserved(&history).map(|accounts| accounts.last().unwrap().excused.clone());
+    let owed = match failed {
+        Some(_) => Err(failed),
+        None => Ok(excused.to_vec()),
+    };
+    assert_eq!(last.map_err(|verdict| verdict.violated()), owed, "{what}");
+}
+
+/// `JUDGED` captures both entries on row unit 10, each on a payload unit of its own, as read from device 7.
+fn on_one_row_unit(s: &mut Script) {
+    s.captured(attached(7), (K, A), JUDGED, (10, 40));
+    s.captured(attached(7), (J, C), JUDGED, (10, 41));
+}
+
+/// The next tenure loads `JUDGED` from device 7.
+fn load(s: &mut Script, g: u64) {
+    s.activate(attached(7), Some(Tenure { g, a: 0 }), Some(JUDGED));
+}
+
+/// A fault behind the load, whose end the activation's row records, explains nothing that the load left out. The same
+/// fault ahead of the load excuses both entries of the unit, and a fault of a payload behind a load that restored its
+/// entry explains that no lookup served it.
+#[test]
+fn a_fault_behind_the_load_excuses_no_entry_that_the_load_left_out() {
+    let behind = |s: &mut Script| {
+        on_one_row_unit(s);
+        load(s, 1);
+        s.damaged(attached(7), Some(10));
+    };
+    judge_two("behind the load", behind, &[K, J], &[]);
+    let ahead = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+    };
+    judge_two("ahead of the load", ahead, &[], &[(K, A), (J, C)]);
+    let restored = |s: &mut Script| {
+        on_one_row_unit(s);
+        load(s, 1);
+        s.restore(K, A, JUDGED);
+        s.restore(J, C, JUDGED);
+        s.damaged(attached(7), Some(40));
+        hit(s, J, C);
+    };
+    judge_two("behind the restores", restored, &[], &[(K, A)]);
+}
+
+/// A unit has its number on one device alone: a fault of block 10 of device 8 excuses no entry with its row on block 10
+/// of device 7, which the load read, and a fault of device 7's own block does. A fault of one payload of device 7
+/// beside the other device's fault excuses the one entry on it.
+#[test]
+fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
+    let other = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(8), Some(10));
+        load(s, 1);
+    };
+    judge_two("another device", other, &[K, J], &[]);
+    let own = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(8), Some(10));
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+    };
+    judge_two("the load's device", own, &[], &[(K, A), (J, C)]);
+    let payload = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(8), Some(10));
+        s.damaged(attached(7), Some(40));
+        load(s, 1);
+    };
+    judge_two("one payload beside it", payload, &[J], &[]);
+}
+
 /// A hit or a complete delivery the client rejected serves no member, though
 /// its bytes are whole: a rejected lookup, a rejected delivery and both fail
 /// the unserved rule, and the same answer accepted serves the member.
@@ -2101,6 +2218,8 @@ enum Step {
     /// one of the judged tenure from another cut, which captured no entry.
     Activated,
     ActivatedAbove,
+    /// The later tenure's activation from the same cut, whose load a read of the entry's payload unit lied to.
+    ActivatedLied,
     ActivatedElsewhere,
     Restored,
     Hit,
@@ -2373,8 +2492,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Missed,
                 TimedOut,
                 Bound,
-                ActivatedAbove,
-                Damaged,
+                ActivatedLied,
                 Missed,
             ],
             Err(None),
@@ -2473,6 +2591,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     s.activate(RECOVERED, Some(tenure), Some(from));
                     s.in_tenure(Some(tenure));
                 }
+                ActivatedLied => lied_to(&mut s, &[Some(1)], t2, cut),
                 Restored => shown = Some(s.restore(K, A, cut)),
                 Hit => {
                     s.in_tenure(Some(t1));

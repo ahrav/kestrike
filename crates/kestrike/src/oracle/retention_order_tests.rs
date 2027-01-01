@@ -218,17 +218,18 @@ fn a_hit_in_a_tenure_that_no_cut_started_restores_no_live_only_entry() {
 /// behind the second one's eviction and restores ahead of it in every order, so that
 /// eviction takes the two earlier captures out, and the restore may have read a unit
 /// that no capture left asks for. Where the eviction leaves a capture on each unit, or
-/// there is none, both units are asked, and the damage is retired.
+/// there is none, both units are asked, and the damage is retired. The fault ahead of
+/// the second activation accounts for the entry that its tenure leaves out.
 #[test]
 fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation() {
     for (history, due) in [
-        ("A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", None),
+        ("A1 0<A 0<A+ 1<A+ T<0 qA+ T<1 eA 0<A+ qA+ 1'rA T<0", None),
         (
-            "A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A 0<A+ qA qA+ 1'rA T<0",
-            Some((LOST, 8)),
+            "A1 0<A 0<A+ 1<A+ T<0 qA+ T<1 eA 0<A 0<A+ qA qA+ 1'rA T<0",
+            Some((LOST, 9)),
         ),
         (
-            "A1 0<A 0<A+ 1<A+ T<0 T<1 0<A+ qA+ 1'rA T<0",
+            "A1 0<A 0<A+ 1<A+ T<0 qA+ T<1 0<A+ qA+ 1'rA T<0",
             Some((LOST, 2)),
         ),
     ] {

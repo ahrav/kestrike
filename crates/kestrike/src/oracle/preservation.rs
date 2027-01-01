@@ -77,18 +77,23 @@
 //! judged the delivered bytes against the label's content. An entry is one
 //! member, by its key and label, however many capture rows of the cut name it:
 //! the account counts it, its service and the bytes of that delivery once. A
-//! member is excused when damage excuses each of its capture rows. A damage
+//! member is excused when damage excuses each of its capture rows, or when the
+//! activation's load refused the whole cut on recorded damage of a unit that one
+//! of its `LoadRefused` rows names, which excuses each member (the retention
+//! module states that rule, [`refused_on_damage`]). A damage
 //! row excuses a capture row when it names that row's row unit or its payload
-//! unit, or the unit that a `LoadRefused` row of the activation names (the
-//! retention module states the rule, [`damages`]), is
+//! unit, in the scope of the activation's row ([`damages`]), is
 //! recorded after the capture, is tagged at or below the activated tenure,
-//! and precedes the first lookup of the member's key answered at or above
-//! that tenure after the activation, or the tenure's first such lookup when
+//! and begins ahead of the activation, whose row is recorded behind the end of
+//! the load. Behind the activation it excuses no member that the load left out.
+//! It excuses one that the tenure restored where it precedes the first lookup
+//! of the member's key answered at or above that tenure after the activation,
+//! or the tenure's first such lookup when
 //! the key was never looked up. The bound is the member's own key's first
 //! lookup because damage recorded after that lookup cannot explain what it
-//! answered; retention's bound, the tenure's first lookup of any key, is a
-//! conservative tenure-wide choice, and it bounds here as well a damage row
-//! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
+//! answered; retention's bound for a refused load and for the loss of the whole
+//! volume, the tenure's first lookup of any key, is a
+//! conservative tenure-wide choice. A damage row stops excusing a member by
 //! the member's own unit once a read behind the row must have read that unit
 //! whole: a restore from the judged cut read the row unit, or a complete
 //! delivery read the payload unit, and each copy that can have supplied the
@@ -128,7 +133,9 @@ use super::ids::{KeyId, Label, Ordinal, Tenure};
 use super::ledger::{EXCLUSION_REVIVED, judge_ledger};
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::{captured_in, damaged_before, damages, dropped_count, refusals, refusing};
+use super::retention::{
+    captured_in, damaged_before, damages, dropped_count, refused_on_damage, refusing, scope_of,
+};
 use super::retention_order::Member;
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -241,7 +248,6 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             excused: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
-        let refused = refusals(&rows, &log, activation);
         let mut counted = HashSet::new();
         for &entry in &members {
             // A further capture row of a counted entry is judged and counts nothing.
@@ -254,7 +260,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     account.served += 1;
                     account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
                 }
-            } else if excused_by_damage(&rows, &log, activation, &refused, (entry, &members)) {
+            } else if refused_on_damage(&rows, &log, activation, entry.responded)
+                || excused_by_damage(&rows, &log, activation, (entry, &members))
+            {
                 if first {
                     account.excused.push(named);
                 }
@@ -325,9 +333,7 @@ fn observed(
     entry: &Row,
     fact: DurableFact,
 ) -> Option<Observed> {
-    let activated =
-        |row: &&&Row| row.kind == ActionKind::Restart && row.responded == Some(activation.at);
-    let scope = rows.iter().find(activated)?.evidence.scope();
+    let scope = scope_of(rows, activation);
     let of_load = facts(counted, activation, entry, fact)
         .filter(|row| [entry.evidence.scope(), scope] == [row.evidence.scope(); 2]);
     let at = of_load.filter_map(|row| row.responded).max()?;
@@ -450,13 +456,11 @@ fn served_by<'r>(
     .next()
 }
 
-/// Whether a damage row excuses unserved `entry`, as the module states, where `refused` holds the activation's
-/// [`refusals`].
+/// Whether a damage row on a unit of its own excuses unserved `entry`, as the module states.
 fn excused_by_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
-    refused: &[&Row],
     (entry, members): (&Row, &[&Row]),
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
@@ -480,15 +484,7 @@ fn excused_by_damage(
         |row, all| {
             let named = all.iter().copied().filter(|row| row.damaged_unit.is_some());
             let named: Vec<&Row> = named.collect();
-            damages(
-                rows,
-                log,
-                activation,
-                refused,
-                row,
-                &named,
-                (entry, members),
-            )
+            damages(rows, log, activation, row, &named, (entry, members))
         },
     )
 }

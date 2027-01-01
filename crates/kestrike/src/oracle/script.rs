@@ -697,10 +697,28 @@ impl Script {
 
     /// Damage found in `unit`, or in the whole volume when `None`.
     pub(crate) fn damaged(&mut self, evidence: impl Into<Evidence>, unit: Option<u32>) {
+        let row = self.damage(evidence, unit);
+        self.instant(row);
+    }
+
+    /// A damage row open until the returned `Open` closes, as of a fault that a load met before its activation was
+    /// recorded.
+    pub(crate) fn begin_damaged(
+        &mut self,
+        evidence: impl Into<Evidence>,
+        unit: Option<u32>,
+    ) -> Open {
+        let mut row = self.damage(evidence, unit);
+        self.stamp(&mut row);
+        row.invoked = Some(self.history.tick());
+        Open(row)
+    }
+
+    fn damage(&mut self, evidence: impl Into<Evidence>, unit: Option<u32>) -> Row {
         let mut row = self.evidence(ActionKind::Damaged, evidence, KeyId(0), None);
         row.subject = None;
         row.damaged_unit = unit;
-        self.instant(row);
+        row
     }
 
     pub(crate) fn recovered_lookup(
