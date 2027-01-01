@@ -287,7 +287,8 @@ fn returned(shape: Shape) -> (Seen, Vec<(usize, u32)>, Seen) {
     };
     let rollback = Command::Rollback {
         order,
-        authorization: approval(&release, authorization.wave, authorization.until_us),
+        authorization: approval(&release, authorization.wave(), authorization.until_us())
+            .returning(),
         release,
     };
     cell.zone.phased(rollback).unwrap();

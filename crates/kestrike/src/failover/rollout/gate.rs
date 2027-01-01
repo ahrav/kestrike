@@ -179,6 +179,7 @@ use crate::failover::report::{
     Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
     WriterId,
 };
+use crate::failover::rollout::decision::Authorization;
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, Lineage, Pairs, admitted_entries, at_tenure, covered, ended_exit, entry_of, exiting,
@@ -207,15 +208,6 @@ const ANSWERED_MIN: u64 = 1_000;
 pub struct Wave {
     pub zone: Zone,
     pub color: Color,
-}
-
-/// The controller's authorization of one wave toward one target digest, valid while the gate's clock reads below
-/// `until_us`. The controller mints `until_us` on the clock of the gate that evaluates it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Authorization {
-    pub wave: Wave,
-    pub target: [u8; 32],
-    pub until_us: u64,
 }
 
 /// A release descriptor: the target artifact, its configuration and policy, the color order, and the format set of
@@ -556,7 +548,7 @@ pub enum Reason {
     /// The authorization names another wave or target or has expired, the release's color order lacks the wave's
     /// color or repeats a color, or the release id is already bound to another target or, for the installed release,
     /// to another descriptor.
-    /// The gate also refuses an authorization whose `until_us` lies more than `authorization_us` above its clock.
+    /// The gate also refuses an authorization whose end lies more than `authorization_us` above its clock.
     /// `Gate::advance` holds with reason `Authorization` while the installed wave's zone differs from
     /// `observation.zone`.
     Authorization,
@@ -899,7 +891,7 @@ pub enum BoundsError {
 impl Bounds {
     /// The host cap, the handoff cap, the observation window, the progress bound, the hold-alarm bound, the retry
     /// backoff and the spacing, each time in microseconds.
-    /// `authorization_us` is the longest life of an authorization, counted from the gate's clock to its `until_us`.
+    /// `authorization_us` is the longest life of an authorization, counted from the gate's clock to its end.
     ///
     /// # Errors
     ///
@@ -1599,7 +1591,7 @@ impl Decided {
 
 impl Started {
     fn current(&self, now_us: u64) -> bool {
-        !self.lapsed && now_us < self.authorization.until_us
+        !self.lapsed && now_us < self.authorization.until_us()
     }
 
     /// Whether the release's last color is recorded done.
@@ -1613,7 +1605,7 @@ impl Started {
 
     /// Whether the installed color is recorded done.
     fn settled(&self) -> bool {
-        self.done.contains(&self.authorization.wave.color)
+        self.done.contains(&self.authorization.wave().color)
     }
 }
 
@@ -2320,7 +2312,7 @@ impl Gate {
     }
 
     fn settled(&self) -> bool {
-        let done = |started: &Started| started.done.contains(&started.authorization.wave.color);
+        let done = |started: &Started| started.done.contains(&started.authorization.wave().color);
         self.halt.is_none()
             && self.unreleased().next().is_none()
             && self.wave.as_ref().is_none_or(done)
@@ -3252,7 +3244,7 @@ impl Gate {
                         complete: restarted.contains(&(owner, shard)),
                     })
                     .collect();
-                (started.authorization.wave.color, members)
+                (started.authorization.wave().color, members)
             })
             .collect();
         let canary = self.short(release);
@@ -4344,7 +4336,7 @@ impl Gate {
 
     fn follow(&mut self, observation: &Observation<'_>) {
         if let Some(started) = self.wave.as_mut() {
-            let color = started.authorization.wave.color;
+            let color = started.authorization.wave().color;
             for (shard, host) in &mut started.members {
                 if let Some(owner) = owner_of(observation, *shard, color) {
                     *host = owner;
@@ -4430,7 +4422,7 @@ impl Gate {
         observation: &Observation<'_>,
     ) -> BTreeMap<Shard, Host> {
         let installed = (self.wave.as_ref()).filter(|started| {
-            started.release.id == release && started.authorization.wave.color == color
+            started.release.id == release && started.authorization.wave().color == color
         });
         if let Some(started) = installed {
             return started.members.clone();
@@ -4592,13 +4584,13 @@ impl Gate {
         if self.halt.is_some() && !rollback {
             return Head::Decided(Decision::Refused(Reason::Halted));
         }
-        let wave = authorization.wave;
-        let held =
-            (self.wave.as_ref()).is_none_or(|started| started.authorization.wave.zone == wave.zone);
-        let life = authorization.until_us.saturating_sub(observation.now_us);
+        let wave = authorization.wave();
+        let held = (self.wave.as_ref())
+            .is_none_or(|started| started.authorization.wave().zone == wave.zone);
+        let life = (authorization.until_us()).saturating_sub(observation.now_us);
         let current = held
             && wave.zone == observation.zone
-            && authorization.target == release.target
+            && *authorization.target() == release.target
             && (1..=self.bounds.authorization_us).contains(&life);
         let colors = &release.colors;
         let repeated = (1..colors.len()).any(|at| colors[..at].contains(&colors[at]));
@@ -4616,7 +4608,7 @@ impl Gate {
         let installed = (self.wave.as_ref())
             .filter(|started| started.release.id == release.id)
             .and_then(|started| {
-                let color = started.authorization.wave.color;
+                let color = started.authorization.wave().color;
                 started.release.colors.iter().position(|&at| at == color)
             });
         if installed.is_some_and(|at| order < at) {
@@ -4636,7 +4628,7 @@ impl Gate {
             Head::Install(order) => order,
             Head::Decided(decision) => return decision,
         };
-        let wave = authorization.wave;
+        let wave = authorization.wave();
         let compared = rolls_back(self.commanded(), &release, rollback);
         if let Err((reason, _)) = own_build(&release, rollback && compared) {
             return Decision::Refused(reason);
@@ -4657,7 +4649,7 @@ impl Gate {
             }
         }
         let renewed = (self.wave.as_ref()).is_some_and(|started| {
-            (started.release.id, started.authorization.wave) == (release.id, wave)
+            (started.release.id, started.authorization.wave()) == (release.id, wave)
         });
         let renewal = renewed && !rollback && self.wave.as_ref().is_some_and(|held| held.lapsed);
         let other = (self.actions.iter())
@@ -4955,7 +4947,7 @@ impl Gate {
     }
 
     fn foreign(&self, observation: &Observation<'_>) -> bool {
-        let other = |started: &Started| started.authorization.wave.zone != observation.zone;
+        let other = |started: &Started| started.authorization.wave().zone != observation.zone;
         self.wave.as_ref().is_some_and(other)
     }
 
@@ -5113,7 +5105,7 @@ impl Gate {
         if started.settled() {
             return self.done(observation);
         }
-        let color = authorization.wave.color;
+        let color = authorization.wave().color;
         let settled = self.color_done(observation, release, color)
             && (self.unreleased()).all(|action| action.release() != Some(release.id));
         if settled {
@@ -5339,7 +5331,7 @@ impl Gate {
             return Vec::new();
         };
         let release = &started.release;
-        let color = started.authorization.wave.color;
+        let color = started.authorization.wave().color;
         let mut out = Vec::new();
         for fact in &observation.hosts {
             if fact.placement.color != color {
@@ -5460,7 +5452,7 @@ impl Gate {
         let Some(started) = self.wave.as_ref().filter(|started| !started.settled()) else {
             return;
         };
-        let (id, color) = (started.release.id, started.authorization.wave.color);
+        let (id, color) = (started.release.id, started.authorization.wave().color);
         // Each host is recorded as it is judged: a host's judgment reads its own place in the set and no other
         // host's, so a host recorded here changes nothing for the hosts after it.
         for fact in &observation.hosts {
@@ -5658,7 +5650,7 @@ impl Gate {
         let Some(started) = self.wave.as_ref().filter(|started| !started.settled()) else {
             return false;
         };
-        if color != started.authorization.wave.color {
+        if color != started.authorization.wave().color {
             return false;
         }
         let id = started.release.id;

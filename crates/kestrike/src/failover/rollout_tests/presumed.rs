@@ -178,7 +178,7 @@ fn rollback_until(until_us: u64) -> Command {
     Command::Rollback {
         order: mint(),
         release: release(1, NEW),
-        authorization: granted(until_us),
+        authorization: granted(until_us).returning(),
     }
 }
 
@@ -223,7 +223,7 @@ fn a_start_that_would_renew_a_lapsed_wave_reads_halted_behind_a_presumed_halt_un
         ),
     ];
     let read = |gate: &mut Gate, world: &mut World| {
-        let end = gate.installed().map(|(_, granted)| granted.until_us);
+        let end = gate.installed().map(|(_, granted)| granted.until_us());
         (
             gate.halt(),
             end,

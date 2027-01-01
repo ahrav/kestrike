@@ -30,6 +30,7 @@ mod cap_rolls;
 mod changed;
 mod complete;
 mod debt;
+mod decision_file;
 mod detail;
 mod ended;
 mod ends;
@@ -613,11 +614,7 @@ pub(crate) fn release(id: u64, target: [u8; 32]) -> Release {
 /// The authorization of `wave` toward `release`, current while the gate's clock reads below `until_us`. Every test
 /// that commands a `Start` or a `Rollback` takes its authorization here.
 pub(crate) fn approval(release: &Release, wave: Wave, until_us: u64) -> Authorization {
-    Authorization {
-        wave,
-        target: release.target,
-        until_us,
-    }
+    Authorization::made(release, wave, until_us)
 }
 
 pub(crate) fn start(color: Color, release: Release) -> Command {

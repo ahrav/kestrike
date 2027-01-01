@@ -9,7 +9,7 @@ fn rollback(color: Color, release: Release) -> Command {
             order,
         } => Command::Rollback {
             release,
-            authorization,
+            authorization: authorization.returning(),
             order,
         },
         other => other,

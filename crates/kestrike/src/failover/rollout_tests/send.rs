@@ -47,7 +47,7 @@ fn command(send: Sent, rollback: bool) -> Command {
         true => Command::Rollback {
             order: mint(),
             release,
-            authorization,
+            authorization: authorization.returning(),
         },
         false => Command::Start {
             order: mint(),
@@ -148,8 +148,25 @@ fn held(gate: &Gate) -> Option<(Release, Authorization)> {
     (gate.installed()).map(|(release, authorization)| (release.clone(), *authorization))
 }
 
+/// The wave that `command` installs.
+fn carried(command: &Command) -> Option<(Release, Authorization)> {
+    match command {
+        Command::Start {
+            release,
+            authorization,
+            ..
+        }
+        | Command::Rollback {
+            release,
+            authorization,
+            ..
+        } => Some((release.clone(), *authorization)),
+        _ => None,
+    }
+}
+
 fn brief(wave: &Option<(Release, Authorization)>) -> Option<(u64, Color, u64)> {
-    (wave.as_ref()).map(|(release, granted)| (release.id, granted.wave.color, granted.until_us))
+    (wave.as_ref()).map(|(release, granted)| (release.id, granted.wave().color, granted.until_us()))
 }
 
 fn walk(table: &[Entry]) -> Vec<String> {
@@ -172,6 +189,7 @@ fn walk(table: &[Entry]) -> Vec<String> {
                 (Again, Some(installed)) => installed,
                 _ => command(send, back),
             };
+            let carried = carried(&sent);
             let decided = tick(&mut gate, &mut world, vec![sent]).decisions;
             let latched = gate.halt().is_some();
             if decided != [*decision] || latched != (at == Some(Halted) && !installs) {
@@ -179,7 +197,7 @@ fn walk(table: &[Entry]) -> Vec<String> {
                 failures.push(format!("{pair}: {stated}, halt {latched}"));
             }
             let (stated, wave) = match installs {
-                true => ("an install", Some(grant(send))),
+                true => ("an install", carried),
                 false => ("no install", ahead.clone()),
             };
             if held(&gate) != wave {

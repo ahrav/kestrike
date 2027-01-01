@@ -26,7 +26,7 @@ pub(super) fn rollback(color: Color, release: Release) -> Command {
     Command::Rollback {
         order: mint(),
         release,
-        authorization,
+        authorization: authorization.returning(),
     }
 }
 

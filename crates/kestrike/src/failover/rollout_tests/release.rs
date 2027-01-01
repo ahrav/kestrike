@@ -283,7 +283,7 @@ fn back(release: Release, authorization: Authorization) -> Command {
     Command::Rollback {
         order: mint(),
         release,
-        authorization,
+        authorization: authorization.returning(),
     }
 }
 
@@ -341,7 +341,7 @@ fn a_renewal_beyond_the_longest_life_is_refused_and_leaves_the_authorization_the
     let first = under(release(1, NEW), granted(A, NEW, world.now_us + HOUR_US));
     let shown = run(&mut gate, &mut world, vec![first], 1, World::complete);
     assert_eq!(shown.decisions, [Decision::Accepted]);
-    let held = gate.installed().map(|(_, granted)| granted.until_us);
+    let held = gate.installed().map(|(_, granted)| granted.until_us());
     let far = under(
         release(1, NEW),
         granted(A, NEW, world.now_us + STEP_US + LIFE_US + 1),
@@ -351,7 +351,10 @@ fn a_renewal_beyond_the_longest_life_is_refused_and_leaves_the_authorization_the
         refused.decisions,
         [Decision::Refused(Reason::Authorization)]
     );
-    assert_eq!(gate.installed().map(|(_, granted)| granted.until_us), held);
+    assert_eq!(
+        gate.installed().map(|(_, granted)| granted.until_us()),
+        held
+    );
     let near = world.now_us + STEP_US + LIFE_US;
     let renewed = run(
         &mut gate,
@@ -362,7 +365,7 @@ fn a_renewal_beyond_the_longest_life_is_refused_and_leaves_the_authorization_the
     );
     assert_eq!(renewed.decisions, [Decision::Accepted]);
     assert_eq!(
-        gate.installed().map(|(_, granted)| granted.until_us),
+        gate.installed().map(|(_, granted)| granted.until_us()),
         Some(near)
     );
 }
@@ -457,7 +460,7 @@ fn a_rollback_of_a_new_release_id_installs_past_an_absent_first_color_and_past_n
     let grant = |color: Color| granted(color, NEW, 1_000_000_000);
     let installed = |gate: &Gate| {
         let held = gate.installed();
-        held.map(|(release, granted)| (release.id, granted.wave.color))
+        held.map(|(release, granted)| (release.id, granted.wave().color))
     };
     let another = |gate: &mut Gate, world: &mut World| {
         let earlier = vec![start(A, release(7, NEW))];
@@ -607,7 +610,7 @@ fn successor_of(gate: &Gate, now_us: u64) -> Gate {
 }
 
 fn installed_of(gate: &Gate) -> Option<(u64, u64)> {
-    (gate.installed()).map(|(release, granted)| (release.id, granted.until_us))
+    (gate.installed()).map(|(release, granted)| (release.id, granted.until_us()))
 }
 
 #[test]

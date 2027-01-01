@@ -1,0 +1,14 @@
+wave-decision=1
+kind=rollback
+zone=7
+color=any
+release=40
+target=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+release-sha256=3da5098e1e94a973f61e866b85f3d0290450fe7e2c89df1d1ea19009a13e3ac5
+rollback=none
+receipt-sha256=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+register-sha256=e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9
+launch-agent=launch
+change-author=author
+issued=1799053200
+until=1799658000

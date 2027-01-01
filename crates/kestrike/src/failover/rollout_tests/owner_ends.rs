@@ -174,7 +174,8 @@ fn the_count_runs_over_the_release_s_colors_and_ends_at_an_accepted_resume_and_a
                 color: A,
             },
             1_000_000_000,
-        ),
+        )
+        .returning(),
         release: release(3, OLD),
     };
     let roads = [
@@ -368,7 +369,7 @@ fn no_install_of_the_same_release_sets_the_count_back() {
     };
     let again = Command::Rollback {
         release,
-        authorization,
+        authorization: authorization.returning(),
         order: mint(),
     };
     let read = step(&mut gate, &mut world, vec![again]);

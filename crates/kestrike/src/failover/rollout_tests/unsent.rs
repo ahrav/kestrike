@@ -13,7 +13,8 @@ fn back() -> Command {
                 color: A,
             },
             1_000_000_000,
-        ),
+        )
+        .returning(),
     }
 }
 
@@ -172,15 +173,23 @@ fn a_rollback_that_the_gate_refuses_ends_no_unsent_restart() {
     };
     let refusals = [
         (
-            changed(|_, authorization| authorization.until_us = 1),
+            changed(|_, authorization| *authorization = authorization.ending(1)),
             Reason::Authorization,
         ),
         (
-            changed(|release, _| release.formats.retain(|(digest, _)| *digest == NEW)),
+            changed(|release, _| {
+                release.formats.retain(|(digest, _)| *digest == NEW);
+            }),
             Reason::Digest,
         ),
         (
-            changed(|_, authorization| authorization.wave.color = B),
+            changed(|release, authorization| {
+                let wave = Wave {
+                    zone: ZONE,
+                    color: B,
+                };
+                *authorization = approval(release, wave, authorization.until_us()).returning();
+            }),
             Reason::Order,
         ),
     ];

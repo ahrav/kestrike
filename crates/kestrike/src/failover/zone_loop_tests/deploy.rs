@@ -2150,7 +2150,7 @@ fn a_start_under_a_finite_authorization_sends_its_restart_inside_the_longest_lif
                 ..
             } => Command::Start {
                 order: mint(),
-                authorization: approval(&release, authorization.wave, until_us),
+                authorization: approval(&release, authorization.wave(), until_us),
                 release,
             },
             other => other,
@@ -8144,7 +8144,7 @@ fn rollback_of(color: Color) -> Command {
     };
     Command::Rollback {
         order: mint(),
-        authorization: approval(&release, Wave { zone: ZONE, color }, u64::MAX - 1),
+        authorization: approval(&release, Wave { zone: ZONE, color }, u64::MAX - 1).returning(),
         release,
     }
 }
@@ -8854,7 +8854,7 @@ fn a_reopen_over_a_latched_halt_admits_no_second_restart_under_an_identity_the_r
     assert_eq!(halt_of(&zone), halted.1);
     let mut renewed = rollback_of(zone.owner_color());
     if let Command::Rollback { authorization, .. } = &mut renewed {
-        authorization.until_us = u64::MAX;
+        *authorization = authorization.ending(u64::MAX);
     }
     zone.fixture.zone.phased(renewed).unwrap();
     zone.fixture.zone.command(abandon).unwrap();
@@ -8899,7 +8899,7 @@ fn a_reopen_over_a_latched_halt_abandons_a_restart_that_the_rebuild_s_log_leaves
     );
     let mut renewed = rollback_of(zone.owner_color());
     if let Command::Rollback { authorization, .. } = &mut renewed {
-        authorization.until_us = u64::MAX;
+        *authorization = authorization.ending(u64::MAX);
     }
     let abandon = Command::Abandon { id: restart.id };
     zone.fixture.zone.phased(renewed).unwrap();

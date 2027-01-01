@@ -35,7 +35,7 @@ fn rolled(start: &Command) -> Command {
     };
     Command::Rollback {
         release,
-        authorization,
+        authorization: authorization.returning(),
         order,
     }
 }
@@ -143,7 +143,7 @@ fn a_copy_of_the_highest_command_reads_its_first_answer_behind_ticks_that_change
     assert_eq!(early, order);
     let (reads, _) = run(&mut gate, &mut world, installed.admitted, 12);
     assert_eq!(reads.last(), Some(&DONE));
-    let color = |gate: &Gate| gate.installed().map(|(_, granted)| granted.wave.color);
+    let color = |gate: &Gate| gate.installed().map(|(_, granted)| granted.wave().color);
     for (name, mut gate) in lineage(&gate, &world) {
         let mut world = world.clone();
         let copied = decided(&mut gate, &mut world, next.clone());

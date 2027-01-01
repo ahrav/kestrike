@@ -717,7 +717,7 @@ impl Day {
         let command = match release.target {
             OLD => Command::Rollback {
                 release,
-                authorization,
+                authorization: authorization.returning(),
                 order,
             },
             _ => Command::Start {

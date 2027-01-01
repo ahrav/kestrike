@@ -48,7 +48,7 @@ fn as_rollback(command: Command) -> Command {
     Command::Rollback {
         order: mint(),
         release,
-        authorization,
+        authorization: authorization.returning(),
     }
 }
 

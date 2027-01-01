@@ -44,7 +44,7 @@ fn rolled(rolls: Rolls) -> Read {
     let lasting = |color| {
         let mut command = start(color, release(1, NEW));
         if let Command::Start { authorization, .. } = &mut command {
-            authorization.until_us = u64::MAX;
+            *authorization = authorization.ending(u64::MAX);
         }
         command
     };

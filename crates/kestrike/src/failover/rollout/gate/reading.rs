@@ -112,10 +112,10 @@ impl Gate {
             Installed {
                 release: id,
                 target,
-                until_us: started.authorization.until_us,
+                until_us: started.authorization.until_us(),
                 on_target: view.map(built),
                 canary_released: canary.is_some_and(|row| row.progress != Progress::Unverified),
-                color: started.authorization.wave.color,
+                color: started.authorization.wave().color,
                 done: started.done.clone(),
             }
         });

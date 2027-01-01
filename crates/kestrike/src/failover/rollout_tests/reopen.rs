@@ -26,7 +26,7 @@ fn rebuilt(bounds: Bounds) -> Gate {
 fn rollback(color: Color, until_us: u64) -> Command {
     Command::Rollback {
         order: mint(),
-        authorization: approval(&release(1, NEW), Wave { zone: ZONE, color }, until_us),
+        authorization: approval(&release(1, NEW), Wave { zone: ZONE, color }, until_us).returning(),
         release: release(1, NEW),
     }
 }
@@ -667,7 +667,7 @@ fn the_gate_of_a_reopen_installs_no_earlier_color_of_the_release_it_carries_behi
     };
     let colored = |color: Color| Command::Rollback {
         order: mint(),
-        authorization: approval(&colors, Wave { zone: ZONE, color }, u64::MAX),
+        authorization: approval(&colors, Wave { zone: ZONE, color }, u64::MAX).returning(),
         release: colors.clone(),
     };
     let mut world = World::new();
@@ -1094,7 +1094,7 @@ fn commands(halted: &Halted) -> Vec<Command> {
                 out.push(Command::Rollback {
                     order: mint(),
                     release: release.clone(),
-                    authorization,
+                    authorization: authorization.returning(),
                 });
                 out.push(Command::Start {
                     order: mint(),
@@ -3969,7 +3969,7 @@ fn a_gate_built_anew_counts_an_omitted_shard_under_the_host_its_predecessor_read
     };
     let rollback = Command::Rollback {
         release,
-        authorization,
+        authorization: authorization.returning(),
         order,
     };
     world.later(1);

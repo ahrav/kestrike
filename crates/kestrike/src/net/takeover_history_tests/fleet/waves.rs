@@ -862,7 +862,7 @@ impl<'c> Fleet<'c> {
         let opens = (self.waves.records.get(&zone.0)).map_or(0, |record| record.opens);
         let until_us = u64::MAX - u64::from(u32::MAX) + u64::from(opens);
         let granted = (zone_loop.gate().and_then(|gate| gate.installed()))
-            .is_some_and(|(_, held)| held.until_us == until_us);
+            .is_some_and(|(_, held)| held.until_us() == until_us);
         controller.renew &= !granted;
         let next = match controller.started {
             None if booted && shown => Some(0),

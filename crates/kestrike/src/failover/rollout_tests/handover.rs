@@ -1080,7 +1080,8 @@ fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_i
                 color: A,
             },
             until_us,
-        ),
+        )
+        .returning(),
         release: release(1, NEW),
     };
     let mut world = solo();

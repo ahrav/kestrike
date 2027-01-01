@@ -182,7 +182,7 @@ fn lasting(mut command: Command) -> Command {
     if let Command::Start { authorization, .. } | Command::Rollback { authorization, .. } =
         &mut command
     {
-        authorization.until_us = u64::MAX;
+        *authorization = authorization.ending(u64::MAX);
     }
     command
 }

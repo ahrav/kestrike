@@ -1776,7 +1776,7 @@ fn a_later_color_sent_inside_a_hold_leaves_the_installed_color_to_the_tick_that_
                 true => Command::Rollback {
                     order: mint(),
                     release,
-                    authorization,
+                    authorization: authorization.returning(),
                 },
                 false => Command::Start {
                     order: mint(),
@@ -1860,7 +1860,7 @@ fn a_later_color_of_the_installed_release_waits_for_the_published_done_of_a_colo
                 true => Command::Rollback {
                     order: mint(),
                     release,
-                    authorization,
+                    authorization: authorization.returning(),
                 },
                 false => Command::Start {
                     order: mint(),
@@ -1911,7 +1911,7 @@ fn a_later_color_of_the_installed_release_waits_for_the_published_done_of_a_colo
         world.later(1);
         let last = tick(&mut gate, &mut world, vec![command(A)]);
         assert_eq!(last.decisions, [Decision::Accepted], "{rollback}");
-        let color = gate.installed().map(|(_, granted)| granted.wave.color);
+        let color = gate.installed().map(|(_, granted)| granted.wave().color);
         assert_eq!(
             color,
             Some(A),

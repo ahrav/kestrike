@@ -317,7 +317,8 @@ fn a_rollback_behind_an_abandon_is_installed_and_restarts_the_held_host_only_beh
                 color: A,
             },
             1_000_000_000,
-        ),
+        )
+        .returning(),
         release: release(2, OLD),
     };
     let abandon = Command::Abandon { id: action.id };

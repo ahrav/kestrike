@@ -264,6 +264,12 @@
 //! alone. A `cfg` attribute on an enclosing `impl` or module only narrows the builds that compile a function, so
 //! the rule reads the function's own.
 //!
+//! Beside the clauses [`authorization_findings`] holds the deploy gate's `Authorization` to one construction in a
+//! build that ships, in `Authorization::read` of `failover/rollout/decision.rs`, which takes it from a decision file.
+//! The tests' own constructor stands under `#[cfg(test)]` alone, and no lab build has one. The type is no subject of
+//! the rule: its file writes text through macros that row R6 refuses, and another type of that name stands in the
+//! device's hardware tests.
+//!
 //! Each case that plants in a copy of [`tree`] holds `ONE_TREE` of the closed-clients guard from its first
 //! statement to its end: it holds a copy of the workspace's sources of its own, and the lock bounds how many of
 //! those copies stand at once in the test process, whose peak resident memory the workspace lane holds to
@@ -5011,10 +5017,11 @@ const RECONCILER: &str = "crates/kestrike-reconciler/src/lib.rs";
 const DEPLOY: &str = "crates/kestrike/src/failover/zone_loop/deploy.rs";
 
 /// The four test-only constructors, each with its attribute and with its doc comment where it has one, and the
-/// ten `compile_fail` blocks that name a gate type's literal, test-only constructor or default value: the gate
+/// twelve `compile_fail` blocks that name a literal, a test-only constructor or a default value of a gate type or of
+/// the deploy gate's `Authorization`: the
 /// type, the file and the text as it stands there. The row of `HostGate::serving` starts at the close of
 /// `HostGate::qualified`, so no line stands between the two.
-const STANDING: [(&str, &str, &str); 14] = [
+const STANDING: [(&str, &str, &str); 16] = [
     (
         "HostGate",
         GATE,
@@ -5163,7 +5170,138 @@ const STANDING: [(&str, &str, &str); 14] = [
             "/// ```\n",
         ),
     ),
+    (
+        "Authorization",
+        DECISION,
+        concat!(
+            "/// ```compile_fail,E0451\n",
+            "/// use kestrike::failover::rollout::{Authorization, Wave};\n",
+            "/// fn forge(read: Authorization, wave: Wave) -> Authorization {\n",
+            "///     Authorization { wave, ..read }\n",
+            "/// }\n",
+            "/// ```\n",
+        ),
+    ),
+    (
+        "Authorization",
+        DECISION,
+        concat!(
+            "/// ```compile_fail,E0599\n",
+            "/// let _ = kestrike::failover::rollout::Authorization::made;\n",
+            "/// ```\n",
+        ),
+    ),
 ];
+
+const DECISION: &str = "crates/kestrike/src/failover/rollout/decision.rs";
+
+/// The functions of `Authorization` that a build without `test` compiles: its one constructor, then its readers.
+const AUTHORIZED: [&str; 9] = [
+    "read",
+    "wave",
+    "until_us",
+    "kind",
+    "target",
+    "digest",
+    "rollback",
+    "issued_s",
+    "describes",
+];
+
+/// The findings on the deploy gate's `Authorization` in `files`, read over what a build without `test` compiles of its
+/// file: a field that is not private, a function that [`AUTHORIZED`] does not list, a construction outside
+/// `Authorization::read` or another count of them than one, and a module, which could construct the type below it.
+fn authorization_findings(files: &Files) -> Vec<String> {
+    let source = &files[DECISION];
+    let shipped = without(source, |_, predicate| *predicate == ["test"]);
+    let functions = functions(source, &shipped);
+    let mut found = Vec::new();
+    let declared = (shipped.windows(3)).position(|at| at == ["struct", "Authorization", "{"]);
+    let fields = declared.map(|at| at + 2..closing(&shipped, at + 2));
+    if fields.is_none_or(|fields| shipped[fields].contains(&"pub")) {
+        found.push(format!(
+            "{DECISION}: a field of Authorization is not private"
+        ));
+    }
+    for function in &functions {
+        let name = function.qualified();
+        let own = name.strip_prefix("Authorization::");
+        if own.is_some_and(|own| !AUTHORIZED.contains(&own)) {
+            found.push(format!(
+                "{DECISION}: {name} stands in a build without `test`"
+            ));
+        }
+    }
+    let named = |at: usize, name: &str| shipped[at] == name && shipped.get(at + 1) == Some(&"{");
+    let made: Vec<String> = (1..shipped.len())
+        .filter(|&at| !["struct", "impl", "for", ">"].contains(&shipped[at - 1]))
+        .filter_map(|at| {
+            let holder = enclosing(&functions, at).map(|function| function.qualified());
+            let holder = holder.unwrap_or_default();
+            let own = holder.starts_with("Authorization::") && named(at, "Self");
+            (own || named(at, "Authorization")).then_some(holder)
+        })
+        .collect();
+    if made != ["Authorization::read"] {
+        found.push(format!("{DECISION} constructs Authorization in {made:?}"));
+    }
+    if shipped.contains(&"mod") {
+        found.push(format!("{DECISION} declares a module"));
+    }
+    found
+}
+
+/// The gate takes its authorization from a decision file alone: [`authorization_findings`] finds nothing over the
+/// tree, and each plant of a second way to make one is found: a lab constructor, the tests' constructor outside
+/// `#[cfg(test)]`, a field that any module can state, and a function of another type of the file that constructs one.
+#[test]
+fn the_gate_s_authorization_is_made_by_the_reader_of_a_decision_file_alone() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
+    let files = tree();
+    stands("Authorization", 2);
+    assert_eq!(authorization_findings(files), [""; 0]);
+    let lab = "#[cfg(kestrike_lab)]\nimpl Authorization {\n    pub fn lab(read: Self) -> Self {\n        Self { ..read }\n    }\n}\n";
+    let other =
+        "fn forged(read: Authorization) -> Authorization {\n    Authorization { ..read }\n}\n";
+    let at = "#[cfg(test)]\nimpl Authorization {\n";
+    let unlisted =
+        |name: &str| format!("{DECISION}: Authorization::{name} stands in a build without `test`");
+    let constructs = |holders: &str| format!("{DECISION} constructs Authorization in {holders}");
+    let plants = [
+        (
+            at,
+            format!("{lab}{at}"),
+            vec![
+                unlisted("lab"),
+                constructs(r#"["Authorization::read", "Authorization::lab"]"#),
+            ],
+        ),
+        (
+            at,
+            "impl Authorization {\n".to_owned(),
+            vec![unlisted("made"), unlisted("returning"), unlisted("ending")],
+        ),
+        (
+            "pub struct Authorization {\n    wave: Wave,\n",
+            "pub struct Authorization {\n    pub wave: Wave,\n".to_owned(),
+            vec![format!(
+                "{DECISION}: a field of Authorization is not private"
+            )],
+        ),
+        (
+            at,
+            format!("{other}{at}"),
+            vec![constructs(r#"["Authorization::read", "forged"]"#)],
+        ),
+    ];
+    for (stands, plant, findings) in plants {
+        assert_eq!(files[DECISION].matches(stands).count(), 1, "{stands}");
+        let planted = edited(files.clone(), DECISION, |text| {
+            text.replacen(stands, &plant, 1)
+        });
+        assert_eq!(authorization_findings(&planted), findings, "{plant}");
+    }
+}
 
 const HOST_LAB_BLOCK: &str = concat!(
     "//! ```compile_fail,E0599\n",

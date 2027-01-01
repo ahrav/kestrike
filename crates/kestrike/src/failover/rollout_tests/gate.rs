@@ -272,7 +272,8 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
                     color: A,
                 },
                 u64::MAX,
-            ),
+            )
+            .returning(),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -639,7 +640,8 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
                     color: A,
                 },
                 u64::MAX,
-            ),
+            )
+            .returning(),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -754,7 +756,8 @@ fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
                     color: A,
                 },
                 u64::MAX,
-            ),
+            )
+            .returning(),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -2059,7 +2062,8 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
                     color: A,
                 },
                 u64::MAX,
-            ),
+            )
+            .returning(),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);

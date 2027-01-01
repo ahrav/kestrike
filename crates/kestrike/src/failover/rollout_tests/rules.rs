@@ -240,7 +240,8 @@ fn a_latched_halt_refuses_a_start_and_a_handoff_and_a_rollback_clears_it() {
                 color: A,
             },
             u64::MAX,
-        ),
+        )
+        .returning(),
     };
     let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
@@ -3871,7 +3872,8 @@ fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_
                 color: A,
             },
             u64::MAX,
-        ),
+        )
+        .returning(),
     };
     let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
     assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
@@ -4710,7 +4712,8 @@ fn a_refused_rollback_leaves_the_halt_latched() {
                 color: A,
             },
             world.now_us,
-        ),
+        )
+        .returning(),
     };
     let refused = tick(&mut gate, &mut world, vec![expired]);
     assert_eq!(
@@ -6945,7 +6948,7 @@ fn a_start_of_the_installed_release_under_a_new_authorization_keeps_its_evidence
     else {
         unreachable!("only_color_a builds a Start");
     };
-    authorization.until_us += 1;
+    authorization = authorization.ending(authorization.until_us() + 1);
     let command = Command::Start {
         order: mint(),
         release,
@@ -7303,7 +7306,8 @@ fn rollback_to_old(id: u64) -> Command {
                 color: A,
             },
             u64::MAX,
-        ),
+        )
+        .returning(),
     }
 }
 

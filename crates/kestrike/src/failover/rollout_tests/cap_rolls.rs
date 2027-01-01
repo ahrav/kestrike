@@ -297,7 +297,7 @@ fn a_rollback_restarts_each_owner_whose_roll_outlasted_its_longest_time() {
         match target == OLD {
             true => Command::Rollback {
                 release,
-                authorization,
+                authorization: authorization.returning(),
                 order: mint(),
             },
             false => Command::Start {

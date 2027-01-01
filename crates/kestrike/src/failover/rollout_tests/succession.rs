@@ -477,7 +477,7 @@ impl Run {
                     true => Command::Rollback {
                         order,
                         release,
-                        authorization,
+                        authorization: authorization.returning(),
                     },
                     false => Command::Start {
                         order,

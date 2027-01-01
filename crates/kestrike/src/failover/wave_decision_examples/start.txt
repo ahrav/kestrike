@@ -1,0 +1,14 @@
+wave-decision=1
+kind=start
+zone=7
+color=2
+release=41
+target=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+release-sha256=abfe6a5e7bcd453e194011ef1d55c1e7e81a19af495b0ca38c8da7cdf05eb1a3
+rollback=f9e43f99c02cf39cc562cbe4cf98fe928f85f3038b43e09cf57098dbe1d0b541
+receipt-sha256=5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+register-sha256=e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9
+launch-agent=launch
+change-author=author
+issued=1799053200
+until=1799056800

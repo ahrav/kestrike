@@ -102,7 +102,7 @@ fn wave(id: u64, color: Color, rollback: bool) -> Command {
             order,
         } if rollback => Command::Rollback {
             release,
-            authorization,
+            authorization: authorization.returning(),
             order,
         },
         command => command,

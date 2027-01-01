@@ -602,7 +602,8 @@ fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
                 color: A,
             },
             until_us,
-        ),
+        )
+        .returning(),
         release: release(1, NEW),
     };
     let standing = (State::Halted, Some(Reason::StoreRegression));
