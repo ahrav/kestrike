@@ -387,7 +387,7 @@ fn serial_file(fixture: &Fixture) -> PathBuf {
 
 /// Lays the controller's record and puts the controller back on `nvme` under it, where the controller shows
 /// the serial of another volume. Returns the record's path and bytes and the serial that it states.
-fn on_nvme_as_another(fixture: &Fixture, marked: bool) -> (PathBuf, Vec<u8>, String) {
+pub(super) fn on_nvme_as_another(fixture: &Fixture, marked: bool) -> (PathBuf, Vec<u8>, String) {
     let record = recorded(fixture, CONTROLLER, marked);
     let bytes = fs::read(&record).unwrap();
     let restored = new_binder(fixture).release(&[]);

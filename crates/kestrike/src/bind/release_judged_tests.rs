@@ -9,10 +9,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::binder::{BindError, Binder, Released, mappings_path};
-use super::binder_tests::{LATER_BOOT, bind_eni, new_binder, observed};
-use super::fixture::{BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, record_at};
+use super::binder_tests::{CONTROLLER, LATER_BOOT, bind_eni, exchanged, new_binder, observed};
+use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, record_at};
 use super::held_directory::PINNED;
+use super::host::SysfsKernel;
 use super::mappings::Unconfirmed;
+use super::release_identity_tests::on_nvme_as_another;
 use super::replay_control::ahead_of;
 
 /// The entries of `directory` by name, each with its inode and, for a file, its bytes.
@@ -123,4 +125,50 @@ fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_r
     );
     assert_eq!(stands(), [None, None], "behind the release");
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+/// Another PCI function takes the recorded address between the release's last comparison of the address with the
+/// function it holds and the open of `driver_override`. The other function's override keeps its bytes, the write
+/// reaches the function that the release held, and the release refuses with its record kept.
+///
+/// The controller is back on `nvme`, so the override is the release's one write. In the first row the other
+/// function has an override of its own, which the closing read refuses. In the second it shows all that the
+/// closing read asks for, and the comparison behind that read refuses it. The kernel is the shipped one: it opens
+/// the file through the function's directory, where a kernel that judges a write by its path goes by the address.
+#[test]
+fn a_function_exchanged_behind_the_last_comparison_keeps_its_override_and_the_release_refuses() {
+    for (stated, expected) in [("pci-stub", "restore"), ("(null)", "changed")] {
+        let fixture = Fixture::new(4096);
+        let (record, bytes, _) = on_nvme_as_another(&fixture, true);
+        let binder = Binder {
+            host: fixture.host.clone(),
+            kernel: SysfsKernel,
+            state_dir: fixture.state_dir(),
+        };
+        let (root, host) = (fixture.root.clone(), fixture.host.clone());
+        let ahead = ahead_of("controlOpen", move || {
+            exchanged(&root, &host, CONTROLLER, ("nvme", stated));
+        });
+        let released = binder.release(&[]);
+        drop(ahead);
+        let stands = |function: PathBuf| fs::read_to_string(function.join("driver_override")).ok();
+        let overrides = (
+            stands(fixture.host.pci(BDF)),
+            stands(fixture.root.join("left")),
+        );
+        assert_eq!(
+            overrides,
+            (Some(format!("{stated}\n")), Some("\n".to_owned())),
+            "{stated}: the override of (the function at the address, the one the release held)"
+        );
+        let refused = match &released {
+            Err(BindError::Step {
+                step, error: None, ..
+            }) => *step,
+            Err(BindError::Changed) => "changed",
+            other => panic!("{stated}: a release whose function left its address: {other:?}"),
+        };
+        assert_eq!(refused, expected, "{stated}");
+        assert_eq!(fs::read(&record).unwrap(), bytes, "{stated}");
+    }
 }

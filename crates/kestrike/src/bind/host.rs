@@ -65,6 +65,21 @@ pub trait Kernel {
     /// The kernel's refusal.
     fn write(&self, path: &Path, value: &str) -> io::Result<()>;
 
+    /// Writes `value` to the control file of the PCI function that `function` holds open, whose path by the
+    /// function's address is `path`. An implementation that opens the file through `function` writes to that
+    /// function or fails, whatever function the address names at the open.
+    ///
+    /// The provided body writes `path` by [`write`](Self::write), for an implementation that judges a write by
+    /// the path it names. There a function that takes the address ahead of the open takes the write.
+    ///
+    /// # Errors
+    ///
+    /// As [`write`](Self::write).
+    fn write_held(&self, function: &HeldDirectory, path: &Path, value: &str) -> io::Result<()> {
+        let _ = function;
+        self.write(path, value)
+    }
+
     /// Starts `program` with `args`. An implementation that starts a
     /// process starts it at once, with a pipe as its standard input that
     /// holds no input yet: the program runs from its start, and only what
@@ -1285,6 +1300,8 @@ impl Kernel for SysfsKernel {
     /// The write opens `path` with `O_NOFOLLOW`, so a symbolic link at the path's last name fails the open
     /// with `ELOOP`.
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("controlOpen");
         let mut file = File::options()
             .write(true)
             .create(true)
@@ -1292,6 +1309,13 @@ impl Kernel for SysfsKernel {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;
         io::Write::write_all(&mut file, value.as_bytes())
+    }
+
+    /// The file is the entry of `function`'s own directory at the last name of `path`, opened as
+    /// [`write`](Kernel::write) opens a path.
+    fn write_held(&self, function: &HeldDirectory, path: &Path, value: &str) -> io::Result<()> {
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        self.write(&function.anchored().join(name), value)
     }
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {

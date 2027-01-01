@@ -657,7 +657,8 @@ enum VfioUnbind<'g> {
     /// each write of the restore requires that the device's address still
     /// names that directory, and the restore returns `Changed` otherwise.
     Moved(&'g HeldDirectory),
-    /// The devices whose VFIO group guard release holds.
+    /// The devices whose VFIO group guard release holds. The `HeldDirectory` binds each write of the restore as it
+    /// does for `Moved`, and the override is written by [`Kernel::write_held`].
     Guarded(&'g [&'g String], &'g HeldDirectory),
 }
 
@@ -1498,11 +1499,15 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(), BindError> {
         self.kernel
             .write(&path, value)
-            .map_err(|error| BindError::Step {
-                step,
-                error: Some(error),
-                state: self.state(bdf),
-            })
+            .map_err(|error| self.unwritten(step, bdf, error))
+    }
+
+    fn unwritten(&self, step: &'static str, bdf: &str, error: io::Error) -> BindError {
+        BindError::Step {
+            step,
+            error: Some(error),
+            state: self.state(bdf),
+        }
     }
 
     fn expect(
@@ -3072,6 +3077,11 @@ impl<K: Kernel> Binder<K> {
     /// The unbind goes to that driver's own
     /// [unbind file](Host::unbind_file), which the kernel refuses when
     /// another actor has moved the device off it before the write arrives.
+    ///
+    /// Ahead of each write, and once more behind the closing read, the address has to name the function that
+    /// `unbind` holds, and the restore refuses with `Changed` otherwise. The override is written through that
+    /// function's directory. The `unbind` and `bind` files take an address, so a function that takes the address
+    /// between a comparison and one of those two writes takes the write.
     fn restore(
         &self,
         bdf: &str,
@@ -3079,26 +3089,36 @@ impl<K: Kernel> Binder<K> {
         original_override: Option<&str>,
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
-        let (held, override_file) = match unbind {
-            VfioUnbind::Moved(held) => (held, held.anchored().join("driver_override")),
-            VfioUnbind::Guarded(_, held) => (held, self.host.pci(bdf).join("driver_override")),
+        let held = match unbind {
+            VfioUnbind::Moved(held) | VfioUnbind::Guarded(_, held) => held,
+        };
+        let named = || match self.names(bdf, held) {
+            true => Ok(()),
+            false => Err(BindError::Changed),
         };
         let written = |step, path, value: &str| {
-            if !self.names(bdf, held) {
-                return Err(BindError::Changed);
-            }
+            named()?;
             self.write(step, bdf, path, value)
+        };
+        let overridden = |value: &str| {
+            named()?;
+            let file = Path::new("driver_override");
+            let write = match unbind {
+                VfioUnbind::Moved(held) => self.kernel.write(&held.anchored().join(file), value),
+                // A kernel that judges a release's writes by their paths reads the address here.
+                VfioUnbind::Guarded(_, held) => {
+                    let by_address = self.host.pci(bdf).join(file);
+                    self.kernel.write_held(held, &by_address, value)
+                }
+            };
+            write.map_err(|error| self.unwritten("override", bdf, error))
         };
         let refuse = || {
             // A failed bind's own `vfio-pci` override goes back to the recorded one before the refusal.
             if matches!(unbind, VfioUnbind::Moved(_))
                 && self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
             {
-                written(
-                    "override",
-                    override_file.clone(),
-                    original_override.unwrap_or("\n"),
-                )?;
+                overridden(original_override.unwrap_or("\n"))?;
             }
             Err(BindError::Changed)
         };
@@ -3113,16 +3133,17 @@ impl<K: Kernel> Binder<K> {
         }
         match self.host.driver_link(bdf) {
             Some(None) => {
-                written("override", override_file.clone(), original_driver)?;
+                overridden(original_driver)?;
                 written("bind", self.host.bind_file(original_driver), bdf)?;
             }
             Some(Some(driver)) if driver == original_driver => {}
             // Another actor bound the device after the unbind, or its driver cannot be read.
             _ => return refuse(),
         }
-        let recorded = original_override.unwrap_or("\n");
-        written("override", override_file, recorded)?;
-        self.expect("restore", bdf, original_driver, original_override)
+        overridden(original_override.unwrap_or("\n"))?;
+        self.expect("restore", bdf, original_driver, original_override)?;
+        // The closing read goes by the address, so it tells of this function only while the address names it.
+        named()
     }
 
     /// Restores every recorded device once the application stopped, the
@@ -3191,7 +3212,9 @@ impl<K: Kernel> Binder<K> {
     /// `VfioGroup` when a guard cannot be verified; `Changed` when a device
     /// sits at its restore on a driver release may not unbind it from,
     /// `vfio-pci` without a guard or any third driver, which then writes
-    /// nothing for it; `Network` when the device of an ENI selected for restoration fails to
+    /// nothing for it, and when its address names another function than the
+    /// one release holds, ahead of a write or behind the closing read of its
+    /// restore; `Network` when the device of an ENI selected for restoration fails to
     /// return; or the failed step with the device's actual state. The
     /// unlink runs only after the restore or the clear returns `Ok`, and it
     /// takes the file whose bytes the release decoded and no other: where
@@ -3287,11 +3310,13 @@ impl<K: Kernel> Binder<K> {
     ///
     /// On each of these drivers the record of a volume whose serial follows from its ID has to state that serial.
     ///
-    /// The restore writes the driver files by address, and the kernel looks the address up at each write. The
-    /// release compares the address with the function that it holds ahead of each write, so a function that took
-    /// the address ahead of a comparison takes no write behind it, and one that takes it between the comparison
-    /// and the write takes that write. Neither the held directory nor a VFIO guard reserves the address. The
-    /// caller attaches and detaches nothing until the release has returned.
+    /// The restore writes `driver_override` through the function that the release holds open, and the `unbind`
+    /// and `bind` files by address, which the kernel looks up at each write. The release compares the address
+    /// with the function that it holds ahead of each write, so a function that took the address ahead of a
+    /// comparison takes no write behind it, and one that takes it between the comparison and an `unbind` or a
+    /// `bind` takes that write. The release compares once more behind its closing read and refuses with
+    /// `Changed` where the address names another function. Neither the held directory nor a VFIO guard reserves
+    /// the address. The caller attaches and detaches nothing until the release has returned.
     ///
     /// The clear of a record of an earlier boot writes no driver and asks for no live identity: it compares
     /// the record alone.
