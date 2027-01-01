@@ -1789,9 +1789,10 @@ fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_end
     let second = second.expect("the nomination ran");
     assert_eq!((second.ended, second.owned), (Version::new(5), None));
     // Every other failure of such a read ends the nomination by its own variant: a store that holds
-    // no record, which the client reads as a record below its mark, at the read at the service and
-    // at the read behind the end, where a seam that gave no version for each error, or took the
-    // read's `.ok()`, returns a nomination; and bytes that do not decode.
+    // no record, which the client reads as a record below its mark, at the read at the service,
+    // where a seam that gave no version for each error returns a nomination, and at the read behind
+    // the end, where a form that took the read's `.ok()` goes on to the mark and ends there by the
+    // client's withdrawal; and bytes that do not decode.
     let (gone, torn, cut, fired) = (served(), served(), served(), Cell::new(false));
     let third = served_with(&gone, over(&gone, Ok(None)), &takes);
     let (version, value) = (Version::new(6).expect("a version"), b"no record".to_vec());
