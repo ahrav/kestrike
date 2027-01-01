@@ -774,13 +774,14 @@ const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 /// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
 /// plus one, under `user` its owner is the answered user id, and under `root` its owner is 0 and
 /// it has the sticky bit and a write bit for others, as a shared temporary directory has. Under
-/// `unread` it changes `/` as under `root` and finds no entry at the kernel's file of the overflow
-/// id. `fs::metadata` reads a status through the C library's `statx`, so a walk in a process under
-/// this library reads `/` as changed. The process needs a loader that takes `LD_PRELOAD` and a C
-/// library with a `statx` of its own, as
-/// glibc has from 2.28: the library calls the next `statx` and has no other read. `stx_uid` and
-/// `stx_gid` are the sixth and seventh `u32` of the kernel's `struct statx`, and `stx_mode` is
-/// its fifteenth `u16`.
+/// `absent` it finds no entry at the kernel's file of the overflow id, and under `unread` it finds
+/// none there and changes `/` as under `root`. `fs::metadata` reads a status through the C
+/// library's `statx`, so a walk in a process under this library reads `/` as changed. Ahead of
+/// each call, `statx` and `realpath`, by which `fs::canonicalize` resolves a path, write
+/// `looked up ` and the path to standard error. The process needs a loader that takes
+/// `LD_PRELOAD` and a C library with a `statx` of its own, as glibc has from 2.28: the library
+/// calls the next `statx` and has no other read. `stx_uid` and `stx_gid` are the sixth and
+/// seventh `u32` of the kernel's `struct statx`, and `stx_mode` is its fifteenth `u16`.
 const ANSWERED: &str = r#"
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 unsafe extern "C" {
@@ -789,6 +790,14 @@ unsafe extern "C" {
 #[unsafe(no_mangle)]
 pub extern "C" fn getuid() -> u32 {
     std::env::var("SPDK_SYS_SCRATCH_USER").unwrap().parse().unwrap()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char {
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"realpath".as_ptr()) };
+    let next: unsafe extern "C" fn(*const c_char, *mut c_char) -> *mut c_char =
+        unsafe { std::mem::transmute(next) };
+    eprintln!("looked up {}", unsafe { CStr::from_ptr(path) }.to_string_lossy());
+    unsafe { next(path, resolved) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn statx(
@@ -805,8 +814,10 @@ pub unsafe extern "C" fn statx(
     let slash = std::env::var("SPDK_SYS_SCRATCH_SLASH");
     let slash = slash.as_deref().unwrap_or_default();
     let named = if path.is_null() { c"" } else { unsafe { CStr::from_ptr(path) } };
-    let hidden = slash == "unread" && named == c"/proc/sys/kernel/overflowuid";
+    let hidden = ["absent", "unread"].contains(&slash);
+    let hidden = hidden && named == c"/proc/sys/kernel/overflowuid";
     let path = if hidden { c"/proc/sys/kernel/no-overflowuid".as_ptr() } else { path };
+    eprintln!("looked up {}", named.to_string_lossy());
     let read = unsafe { next(dir, path, flags, mask, status) };
     if read == 0 && named == c"/" {
         match slash {
@@ -897,9 +908,11 @@ fn a_scratch_child_does_what_its_kind_names() {
 /// - As the host's overflow id, with `/` read as owned by that id too, the child is refused by
 ///   `/`: the walk reads the id from the kernel. A walk that never read it would pass `/` as the
 ///   user's own.
-/// - As `user`, with the kernel's file of the overflow id absent and `/` read as in the third row,
-///   the child is refused by that file and not by `/`: [`judgment`] itself passes over no error of
-///   the read, and the error comes ahead of the walk.
+/// - As `user`, with the kernel's file of the overflow id absent, the child is refused by that
+///   file, with `/` read as in the third row and with every directory as it stands: [`judgment`]
+///   itself passes over no error of the read, also where the lineage is private. In these two
+///   rows the child looks up no directory of the lineage, the root among them, so the error comes
+///   ahead of the root's first lookup; in every other row it looks one up.
 ///
 /// A refused child fails with the refusal's text on a line of its own, and the output directory
 /// then holds no directory of the child's label and process id that did not stand ahead of the
@@ -948,7 +961,8 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         ("warm", user, "root", by_slash()),
         ("scratch", other, "", first.map(refused)),
         ("scratch", overflow, "user", by_slash()),
-        ("scratch", user, "unread", by_file),
+        ("scratch", user, "unread", by_file.clone()),
+        ("scratch", user, "absent", by_file),
     ];
     for (kind, id, slash, refusal) in rows {
         let entries = || {
@@ -975,6 +989,15 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
         let said = said.join("\n");
         let row = format!("{kind} as the user id {id}, `/` read as {slash:?}:\n{said}");
+        let in_the_lineage = |line: &str| {
+            let path = line.strip_prefix("looked up ").map(fs::canonicalize);
+            path.is_some_and(|path| path.is_ok_and(|path| out.starts_with(path)))
+        };
+        assert_eq!(
+            said.lines().any(in_the_lineage),
+            !["absent", "unread"].contains(&slash),
+            "a lookup of the output directory's lineage by the child {row}"
+        );
         let Some(refusal) = refusal else {
             let taken = out.join(&name).display().to_string();
             assert!(
