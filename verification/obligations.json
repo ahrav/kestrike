@@ -11590,6 +11590,14 @@
         {
           "test": "route-mutant-ready-on-bound-keeps-binder",
           "violation": "violation WithdrawalOrdered"
+        },
+        {
+          "test": "detect-mutant-repeated-number-merges-health",
+          "violation": "violation DuplicateChangesNothing"
+        },
+        {
+          "test": "detect-mutant-gap-counts-an-empty-window",
+          "violation": "violation GapUnobserved"
         }
       ],
       "reference": "quint/detect.qnt and quint/route.qnt; explicit legal witness schedules and planted controls"
