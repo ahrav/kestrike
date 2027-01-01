@@ -189,7 +189,13 @@ mod deployed {
 /// calling thread and goes on without the thread where they leave none, as a start of the host does. The refusal of the
 /// thread's affinity, and the plan's refusal of the shape or the rates, in its words.
 /// Sizes at which the cell's record of the rates is another attach than the plan's.
+/// A record with an engine budget of its own, which neither this storage nor the tenure's would keep.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
+    if let Some(bytes) = shape.record.as_ref().and_then(Record::budget) {
+        return Err(format!(
+            "engine budget: the shape's record states {bytes} bytes, and no storage of a plan is held to them"
+        ));
+    }
     let node = shape.cpus.and_then(|cpus| cpus.node()).unwrap_or(0);
     if node != 0 {
         return Err(format!(
@@ -439,6 +445,7 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 mod deployed_tests {
     use super::super::super::cell::ops::Op;
     use super::super::super::cell::owner::{Shape, cpus_of};
+    use super::super::super::cell::shape::Record;
     use super::super::super::cell::timed::Row;
     use super::super::client_tests::{WAIT_US, mixed, request, standing_over, watched};
     use super::super::front::{Front, Tape};
@@ -551,6 +558,26 @@ mod deployed_tests {
         );
         assert!(record.contains("table_depth: 192"), "{why}");
         assert_eq!(over(64 << 20, 24), Ok(192));
+    }
+
+    /// A shape whose record states an engine budget is refused ahead of each other step, and so ahead of the two storages,
+    /// neither of which would keep it. The case gives the shape a CPU pair on node 1 as well, whose refusal comes ahead of
+    /// any plan, and the budget is named all the same.
+    #[test]
+    fn a_shape_with_an_engine_budget_of_its_own_is_refused_ahead_of_any_storage() {
+        let pair = cpus_of(Ok(CpuSet::from_cpus(&[3, 7, 11]).unwrap()), Ok(7)).unwrap();
+        let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+        let shape = Shape {
+            record: Some(Record::budgeted(shape.record.clone(), 8, 4096)),
+            cpus: Some(pair.on(Some(1))),
+            ..shape
+        };
+        let why = Plan::new(&shape, &[24], 24, 8).map(drop);
+        let why = why.expect_err("a budget that no storage keeps");
+        assert!(
+            why.starts_with("engine budget: ") && why.contains("4096"),
+            "{why}"
+        );
     }
 
     /// The low watermark of a tenure at the workload's sizes is the floor that its owner asks at its start, by the owner's own
