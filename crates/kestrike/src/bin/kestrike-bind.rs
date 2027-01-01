@@ -2776,6 +2776,13 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
             "--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits",
         ));
     }
+    // The unit that runs a bind with this word starts in `/`. A relative directory names another one there than
+    // in the shell its author copied it from, and a directory with no record refuses nothing.
+    if earlier_boot && others.iter().any(|other| other.is_relative()) {
+        return Err(usage(
+            "--other-state-dir with --earlier-boot needs an absolute path",
+        ));
+    }
     // Every argument is checked before the privilege check and any effect.
     let action = match manifest {
         None if release => Action::Release,
@@ -8373,7 +8380,7 @@ mod tests {
         );
     }
 
-    const OWN: [(&str, &str); 38] = [
+    const OWN: [(&str, &str); 39] = [
         (
             "`owners: <refusal>`",
             "eprintln!(\"kestrike-bind: owners: {}\", printable(&refused));",
@@ -8418,6 +8425,10 @@ mod tests {
         (
             "`--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`",
             "\"--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits\",",
+        ),
+        (
+            "`--other-state-dir with --earlier-boot needs an absolute path`",
+            "\"--other-state-dir with --earlier-boot needs an absolute path\",",
         ),
         (
             "`--wc-manifest is required`",
@@ -8536,7 +8547,7 @@ mod tests {
                     .matches("usage(&format!(\"{name} needs UTF-8\"))")
                     .count(),
             ),
-            (11, 17, 1),
+            (11, 18, 1),
             "(the binary's sites of a line on standard error, of a usage line with its definition, and of a \
              value outside UTF-8): a new site names its line in the list above and in the help"
         );

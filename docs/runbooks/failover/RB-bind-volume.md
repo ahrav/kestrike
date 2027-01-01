@@ -4175,8 +4175,8 @@ is stopped stays down.
    that the file lacks, the command takes the value that the service manager's own environment holds for
    it, where `systemctl show-environment` prints one (What has been run). Write each path of the file as an
    absolute path, each `--other-state-dir` among them: the service manager starts the tool in `/`, the tool
-   takes a relative path from its working directory, and a relative `--other-state-dir` then names another
-   directory than it named in the shell of the bind by hand, whose record the consult does not read.
+   takes a relative path from its working directory, and a relative `--other-state-dir` would name another
+   directory than it named in the shell of the bind by hand. The tool refuses such a one with exit 2.
 
    Each line also reaches the tool as one string of its environment, the name, `=` and the value, and on a host
    of 4,096-byte pages the kernel takes no such string above 131,072 bytes with its end byte: a longer line ends
