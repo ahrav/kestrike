@@ -54,6 +54,17 @@ const SUPERVISOR: &str = "#!/bin/sh\n\
 /// for that command. A start that reads the configuration or the host, by its first word, is
 /// recorded in `cargo.probes` alone, with its working directory, and answered by the plan `config`
 /// or `host`, or with an empty table and the line `host: first-host-linux`.
+///
+/// A check of a package with no plan gives the good answer of a build, the function `good`, which
+/// a plan calls for the same answer. It is three functions of the stand-in in their order, and a
+/// plan calls one of them alone for a part of it. `record` writes the dependency file of the
+/// package's library test target under the target directory, beside the place of the unit's
+/// `.rmeta` file, with a rule for that file and one for each file of its words; `artifact` prints
+/// the unit's artifact line for the library root, the test profile's mark and the debug
+/// assertions of its three words; and `closing` prints the closing line of a build that
+/// succeeded. The good answer names the library root `src/lib.rs` of the working directory and
+/// the exchanged file of the fixture's rows, at the test profile, with the debug assertions that
+/// the last word of the start asked for.
 const CARGO: &str = "#!/bin/sh\n\
     case \"$1\" in -Zunstable-options|-vV)\n\
     printf '%s: %s\\n' \"$(pwd)\" \"$*\" >> \"$0.probes\"\n\
@@ -66,9 +77,26 @@ const CARGO: &str = "#!/bin/sh\n\
     pwd >> \"$0.cwd\"\n\
     printf '%s\\n' \"$CARGO_TARGET_DIR\" \"$CARGO_BUILD_BUILD_DIR\" \"$CARGO_RESOLVER_LOCKFILE_PATH\" \
     >> \"$0.places\"\n\
-    plan=$1\n\
-    while [ $# -gt 0 ]; do [ \"$1\" = -p ] && plan=$2; shift; done\n\
-    [ -f \"$0.$plan\" ] || exit 0\n\
+    word=$1; plan=$1\n\
+    while [ $# -gt 0 ]; do [ \"$1\" = -p ] && plan=$2; asked=${1##*=}; shift; done\n\
+    unit=$CARGO_TARGET_DIR/debug/deps/lib$plan-0123456789abcdef.rmeta\n\
+    record() {\n\
+    mkdir -p \"${unit%/*}\"\n\
+    { printf '%s: %s\\n\\n' \"$unit\" \"$*\"; printf '%s:\\n' \"$@\"; } \
+    > \"${unit%/*}/$plan-0123456789abcdef.d\"\n\
+    }\n\
+    artifact() {\n\
+    printf '{\"reason\":\"compiler-artifact\",\"target\":{\"src_path\":\"%s\"},' \"$1\"\n\
+    printf '\"profile\":{\"debug_assertions\":%s,\"test\":%s},' \"$3\" \"$2\"\n\
+    printf '\"filenames\":[\"%s\"]}\\n' \"$unit\"\n\
+    }\n\
+    closing() { printf '%s\\n' '{\"reason\":\"build-finished\",\"success\":true}'; }\n\
+    good() {\n\
+    record src/lib.rs src/kind/form.rs\n\
+    artifact \"$(pwd)/src/lib.rs\" true \"$asked\"\n\
+    closing\n\
+    }\n\
+    [ -f \"$0.$plan\" ] || { [ \"$word\" != check ] || good; exit 0; }\n\
     . \"$0.$plan\"\n";
 
 fn leaked(text: String) -> &'static str {
@@ -419,9 +447,7 @@ fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
     );
     let keeps = format!(
         "for file in src/tests.rs src/kind/form.rs src/volume.rs golden/tape.txt; do \
-         cat \"$file\"; done > \"$0.tree\"\ncat <<'MESSAGES'\n{warned}\n\
-         {{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"one\"}}}}\n\
-         {{\"reason\":\"build-finished\",\"success\":true}}\nMESSAGES\n"
+         cat \"$file\"; done > \"$0.tree\"\ncat <<'MESSAGES'\n{warned}\nMESSAGES\ngood\n"
     );
     fixture.plan("one", &keeps);
     let rows = [fixture.row("one"), fixture.row("two")];
@@ -602,12 +628,13 @@ fn a_row_compiles_where_both_of_its_passes_do() {
         Some(("src/kind/measure.rs", 4)),
         None,
     );
-    // A build that fails with that error in the pass whose last word ends with `value`.
+    // A build that fails with that error in the pass whose last word ends with `value`, and
+    // gives the good answer in the other.
     let failing_at = |value: &str| {
         let _ = fs::remove_file(fixture.root.join("bin/cargo.args"));
         let plan = format!(
-            "case \"$(tail -n 1 \"$0.args\")\" in *={value})\n{}esac\n",
-            failing(std::slice::from_ref(&unasserted))
+            "case \"$(tail -n 1 \"$0.args\")\" in *={value})\n{};;\n*) good;;\nesac\n",
+            failing(std::slice::from_ref(&unasserted)).trim_end()
         );
         fixture.plan("one", &plan);
         fixture.run(&rows)
@@ -627,7 +654,7 @@ fn a_row_compiles_where_both_of_its_passes_do() {
         "no second pass behind a first one that failed"
     );
     fs::remove_file(fixture.root.join("bin/cargo.args")).unwrap();
-    fixture.plan("one", "");
+    fixture.plan("one", "good\n");
     let passed = format!("one: compiles over {}\n", fixture.start);
     assert_eq!(fixture.run(&rows), (0, passed, String::new()), "both pass");
     assert_eq!(fixture.recorded("cargo.args"), format!("{on}{off}"));
