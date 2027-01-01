@@ -341,7 +341,12 @@ Pull requests and pushes to `main` run, in dependency order:
    of another package it places nothing, and one whose command the check does
    not read is refused; the entry of 2026-12-21 on `select-tests check` in
    `docs/DECISIONS.md` gives examples of the commands the check reads, what
-   it reads as no path, and its limits. The path of a documentation step is
+   it reads as no path, and its limits. Two decisions of 2027-01-01 replace
+   limits of that entry: the one on
+   [a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+   and the one on
+   [a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md).
+   The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
    `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
@@ -355,7 +360,9 @@ Pull requests and pushes to `main` run, in dependency order:
    refused until its writer extends the form in `documented`
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-   state that form, the one of a list's entry and their limits. The check reads
+   state that form, the one of a list's entry and their limits. The first of
+   the two decisions of 2027-01-01 replaces the limit on an array in the
+   command's place. The check reads
    the script as it is written: it sees no path that Bash builds by an expansion,
    as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
@@ -468,16 +475,11 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 12, 18, 24, 15,
-   18, 24, 24 and 25
-   minutes and write `build-worker.txt`, `build-net.txt`,
+   target directory holds none. The steps have the deadlines that the
+   record below states and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-cell.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. Each deadline is the least whole minute
-   that holds 1.8 times the step's build in the record of 2026-12-30
-   below; the lane's
-   deadlines stand
-   124 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   `build.txt` in the evidence. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -658,9 +660,8 @@ Pull requests and pushes to `main` run, in dependency order:
    three times its run, and that of clippy, 39 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand 124 minutes
-   above the workflow's step of 303, as the paragraph on
-   the sum below states.
+   deadlines fill the workflow's step, as the paragraph on the sum below
+   states.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -761,40 +762,34 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 427 minutes, 124 minutes above the
-   workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
-   to 60 seconds, stand outside that sum. The job holds
-   323. The workflow's file stays as it is while the workflow is switched
-   off. So the workflow's `timeout` stands behind every deadline of the
-   lane no longer: a run whose every step went to its deadline would be
-   ended by the workflow ahead of the last ones. The row judge holds the
-   same 303 minutes a second time, and it runs while the workflow is
-   switched off: the recipe of `bash scripts/tool.sh verify-receipts row`
-   for a row of the workspace lane (`RECIPE` of
+   `same_features` among them, sum to 435 minutes. With 13 Git reads of the
+   lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
+   fill the workflow's 453-minute step. The job holds 473. The sum counts the
+   steps' own deadlines alone. A step's clock starts behind the launcher's
+   build and its wait for a lock, and the lane's work between its steps has no
+   deadline, so where these take more than the margin, the workflow's
+   `timeout` ends a run ahead of a step's own deadline. The
+   row judge states the same limit a second time, and it runs while the
+   workflow is switched off: the recipe of
+   `bash scripts/tool.sh verify-receipts row` for a row of the workspace
+   lane (`RECIPE` of
    `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) starts
-   the lane under `timeout --kill-after=60s 303m` where `EVIDENCE` names
-   no stored run of the lane, as [The row judge](#the-row-judge) states. A row run
-   whose every step went to its deadline is ended by that limit ahead of
-   the last ones as well, and reads as a timeout. The lane's self-test,
+   the lane under that `timeout` where `EVIDENCE` names no stored run of
+   the lane, as [The row judge](#the-row-judge) states. The lane's
+   self-test,
    `the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
    of `crates/kestrike-tools/tests/rust_lane_text.rs`, counts the
-   deadlines and holds the sentence above, the one such sentence of this
-   guide, to its count:
-   the sum, the minutes of that sum above the workflow's step, and the
-   step. A deadline whose move changes the sum without that sentence
-   fails the case, and
-   so does a workflow step that moves without it. Until 2026-12-26 the
-   case also held five minutes of margin between the sum and the step;
-   it holds none now. When the workflow is switched on again, its step
-   takes the 124 minutes that the sentence states, and five more where
-   the margin is kept, and the job's `timeout-minutes` moves with the
-   step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
-   holds the job ten minutes above the budgets of its steps. The row
-   judge's recipe moves in the same change: a case of the verifier holds
-   its two commands to the workflow's, word for word, and
-   `verification/invariants/project.yaml` states the limit of 303
-   minutes among the row judge's premises. The workflow's file and the
-   verifier's sources are frozen paths, so the three move by that
+   deadlines and the Git reads in the script and holds four texts to the
+   count: the sentence above, the one such sentence of this guide, the
+   workflow's step, and the limit that `verification/invariants/project.yaml`
+   and the claim beside it state among the row judge's premises. It asks
+   for five minutes of margin at the least. A deadline whose move changes
+   the sum fails the case until these texts move with it. A case of the
+   verifier holds the row judge's two commands to the workflow's, word for
+   word, and the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
+   holds the job ten minutes above the budgets of its steps. The lane's
+   script, the workflow's file, the project file and the verifier's
+   sources are frozen paths of a verification ledger, so they move by that
    route.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
@@ -848,7 +843,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 427 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 435 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -918,7 +913,7 @@ Pull requests and pushes to `main` run, in dependency order:
    of 5.1 GiB resident in its largest process. Its 10 minutes held
    twice that until 2026-12-26; the record of the steps behind the
    suite, at the end of this item, states the step's run in the lane's
-   present frame and its 12 minutes.
+   present frame and its deadline.
 
    The lab step follows the contract case. Its first two commands, the
    steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
@@ -1054,42 +1049,37 @@ Pull requests and pushes to `main` run, in dependency order:
    behind the lab cfg: a record that comes to cite one finds no
    outcome of it there. An artifact in the step's target directory is a lab
    build: it stays on the host that built it, and no release command
-   reads that directory. In a hand run from an empty target directory
-   at two Cargo jobs, in a cgroup with a runner service's four-CPU
-   quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
-   CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 1
-   and 3 minutes. Those two figures and the figures of `fmt`, `check`
-   and `tool`, whose deadlines gave the step its five minutes, are an
-   aarch64 host's, and neither x64 runner class of the lane is
-   measured. The `took` lines of the first `workspace` job on each
-   class are the figures these five deadlines are judged by: a step
-   whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 427 minutes of deadlines.
+   reads that directory. The figures of the lab step below and those
+   of `fmt`, `check` and `tool` are an aarch64 host's, and neither x64
+   runner class of the lane is measured. The `took` lines of the first
+   `workspace` job on each class are the figures these deadlines are
+   judged by: a step whose run there stands under the multiple its
+   deadline is stated to hold is rebalanced inside the lane's 435
+   minutes of deadlines.
 
-   The steps behind the suite have a record in the lane's present
-   frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
-   jobs in a cgroup with a four-CPU quota, a 16 GiB memory maximum and
-   no swap, with the install under a prefix of its own, `contract` took
-   369 s, `lab-clippy` 27 s, `lab-test` 95 s, `lab-doc` 89 s and
-   `lab-owner` 72 s. The figure of `contract` is of a run of the lane,
-   behind its suite and from an empty directory of the contract case.
-   The four others are of one run by hand of the lab step's commands,
-   in the lane's order and from an empty directory of the lab step, on
-   the tree of `main`'s commit `75a27b07c2`, each command outside the
-   lane's `deadline`. In that run by hand the start of the owner binary
-   took under 1 s and each of the three refused builds at most 3 s; in
-   the run of the lane `measure` took 43 s, `lab-clippy` 27 s and
-   `lab-test` 93 s. `lab-doc` names the kernel crate's package, so
-   Cargo compiles that crate's development dependencies and the kernel
-   library again ahead of the cases, 50 units in that run, and
-   `lab-owner` compiles the kernel library once more. `contract` has 12
-   minutes and `lab-doc` 3, each the least whole minute that holds 1.8
-   times the step's run. `lab-owner` has 3 minutes, which hold twice
-   its build and at most three times it. `lab-clippy` and `lab-test`
-   keep 1 and 3 minutes, which hold 2.2 and 1.89 times their runs,
-   `measure` keeps its 2 minutes, and each of the four steps behind
-   `lab-owner` keeps its minute. Until that day `contract` had 10
-   minutes, `lab-doc` 1 and `lab-owner` 2. Two
+   <!-- figures: tool-time -->
+   The steps behind the suite have a record of one run of the lane. On
+   2026-12-31, on an aarch64 host of 32 CPUs, at two Cargo jobs and
+   under no quota, with the install under a prefix of its own,
+   `contract` took 470 s, `lab-clippy` 32 s, `lab-test` 151 s,
+   `lab-doc` 121 s and `lab-owner` 121 s. The run was on `main`'s commit
+   `256ac8b238`, `contract` behind the suite and from an empty directory
+   of the contract case, and the lab step from an empty directory of its
+   own. The start of the owner binary took under 1 s and each of the
+   three refused builds 20 s at most. `lab-doc` names the kernel crate's
+   package, so Cargo compiles that crate's development dependencies and
+   the kernel library again ahead of the cases, and `lab-owner` compiles
+   the kernel library once more. So each of the five steps grows with
+   that library: five days earlier the same steps took 369 s, 27 s,
+   95 s, 89 s and 72 s. `contract` has 15 minutes, `lab-test` 5 and
+   `lab-doc` 4, each the least whole minute that holds 1.8 times the
+   step's run. `lab-owner` has 5 minutes, the least whole minute that
+   holds twice its build. `lab-clippy` keeps its minute, which holds 1.87
+   times its run, `measure` keeps its 2 minutes, and each of the four
+   steps behind `lab-owner` keeps its minute. Until that day `contract`
+   had 12 minutes and `lab-test`, `lab-doc` and `lab-owner` 3 each, and
+   on a second host of that kind the lane ended red at the 3 minutes of
+   `lab-test`, with `contract` at 648 s and `lab-clippy` at 45 s. Two
    cases of `crates/kestrike-tools/tests/rust_lane_text.rs` read the
    sentence of the five figures, the one such sentence of this guide:
    `the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs`
@@ -1097,6 +1087,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `lab-doc` to the figures, and
    `the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs`
    that of `lab-owner`.
+
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -3004,7 +2995,9 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  pins. Its Node.js is one archive for x86-64 and one for AArch64, and its JDK
+  is the x86-64 one, so this lane runs on x86-64 alone, while `long-run`, which
+  starts Quint without the JDK, runs on both. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
   the install. It first fails where the cache entry's name is not 12 lowercase
@@ -3019,7 +3012,11 @@ when the step's test selection or the nightly pin changes.
   runner as `TLA_TOOLS_JAR`, which starts each case with a temporal property
   under it ([quint/README.md](../../quint/README.md)). Where that cache entry is
   absent or differs, its install takes `GH_TOKEN`. The step's output is the
-  evidence's `tlctools.txt`, and the identity record does not name the jar.
+  evidence's `tlctools.txt`. The identity record does not name the jar: the
+  result of each temporal case holds the digest of the run's own copy, and its
+  `quint.log` the line in which the jar's TLC names its version. The judge holds
+  both to the declaration. The copy stands in the run's output, and the receipt
+  binds `verification/tlc/expected.json`.
   `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. Ahead of it a single run and the first shard start
   `quint-check compiled`, which makes the TLA+ texts that Quint wrote under
@@ -3989,7 +3986,15 @@ row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
 envelope but for `eni` and the network function of `devices`, and the two
 aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
-`supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
+`supported`. The platform owner is the lead whose session is to run a row's
+profiles. The mark shows no pass: the lane refuses a profile on an unsupported
+row ahead of its build, so the mark opens the runs, and each credit rests on the
+receipts of its own run. The owner sets it once at least one profile `runs` on
+the row and every field of the envelope is filled: what a host shows is read from
+a host of its instance type, and each authority and each disposable resource is
+named by the one who may grant it. A second reader who took none of those
+readings has compared the row with them. The change that sets the mark names what
+stays `pending`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 `cpu family` and `model` on x86_64), which the host must report exactly. Each
 profile names a disposition on every row: `runs`, `pending` while the
@@ -6044,7 +6049,10 @@ refuses one whose command it does not read, as the entry of 2026-12-21 on
 commands it reads, what it reads as no path, and its limits, with the two
 readings of a documentation case replaced by the
 [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-of 2026-12-31,
+of 2026-12-31, and limits of both replaced by the decisions of 2027-01-01 on
+[a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+and on
+[a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md),
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook
@@ -8362,7 +8370,34 @@ or one of those trees, the push ends with exit 2 and
 `pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
 before Git's error, ahead of every scan and check.
 
-Behind the weakened-test scans and before the guard, the tool scans each
+Behind the weakened-test scans, a ref line whose range FROM..TIP changes a path
+under `docs/` runs the document-figure scan of `scan-document-figures` inside
+the tool, with the push's environment and the tool's standard error as its
+report stream. The scan compares the tip with its merge base with
+`refs/remotes/origin/main`, the base that a landing compares with, so it also
+judges pages of earlier pushes of the branch and no page that a merge of `main`
+brought. In a clone without that ref, and for a tip that shares no history with
+it, the base is FROM. A ref line with no comparison base has the tip's pages
+judged whole, with no text free. A push publishes each commit it sends, so the
+tool also judges each sent commit below the tip that changes a path under
+`docs/`, for the figures that neither its parents nor the base nor the tip holds:
+one that a commit adds and a later one takes out fails the push, and the
+cure is to rewrite the commit. A parent or the tip holds a table row only where
+it stands under the same head and behind the same introducing sentence, and a
+parent holds a figure only under the same mark. A sent commit that `refs/remotes/origin/main`
+holds is not judged, as where a clone of a fork pushes to a remote that is
+behind the fork's `main`. The tool prints
+`pre-push: TIP: tool.sh scan-document-figures --base BASE` before a tip's scan
+and `pre-push: COMMIT: tool.sh scan-document-figures --base BASE --head TIP --at COMMIT`
+before a sent commit's, each id cut to 12 characters and without `--base` where
+there is none, and makes each scan once. The scan
+prints each part it refuses and each part that passed by a mark, so a push that
+passes shows what its writer declared. Every nonzero exit is a failed check,
+named by the same command behind `scripts/`, with `--head TIP` in it and each id
+in full. [Figures of a run](writing.md#figures-of-a-run) gives the rule
+and the marks.
+
+Behind those scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment
 and the tool's standard error for its refusal lines and its summary. A ref
@@ -9326,7 +9361,13 @@ pull request that cites a mutation report, follow
   failed or that it passed.
   `not reproduced` covers
   single-test isolation only. A count of attempts shows how rare a failure
-  the run could still miss, and this rule sets no floor for it. Where a case
+  the run could still miss. Ask for at least three attempts for each run in
+  which the case is known to fail once: 960 for a case that fails once in 320
+  runs. Where each attempt fails at that rate and independently of the others,
+  fewer than one such count of attempts in 20 passes over the failure, since
+  (1 - 1/n) to the power 3n is below 0.05 for each n. A failure that comes from
+  the host or from how the run was started can strike many attempts of one run
+  together, and no count of attempts in one run bounds it. Where a case
   run alone fails one attempt in 320 and each attempt fails independently of
   the others, the tool reads `not reproduced in 20 attempts` in 94 of 100
   such runs and `not reproduced in 1000 attempts` in 4 of 100, since
@@ -10134,7 +10175,21 @@ is too few, and no check of the lane reads the limit. At 1,024 the library
 cases of `kestrike-aws` fail on `Too many open files`: on an aarch64 host
 in three of three runs at one test thread and in each of two at four, with
 49 and 55 cases red. At 65,535 the same binary passed at four threads. No
-run read a limit between the two. On a
+run read a limit between the two. On a host with SELinux, in permissive mode as
+well, the kernel drops a program's request for a signal at its starter's end
+(`PR_SET_PDEATHSIG`) where an exec changes the program's domain. The installed
+policy and the unit together decide whether one does. On the hosts read on 31
+December 2026, a unit that named a script as its program ran it in the service
+manager's domain, `init_t`, and each exec of a system program from there changed
+the domain. Five cases then failed in every run:
+`bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it`
+of `kestrike`, `restart::limits::a_child_gets_sigkill_when_its_starter_ends` and
+two of `restart::watcher::tests` of `kestrike-tools`, and
+`a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work`
+of `campaign-supervisor`. The same binaries passed them in a
+unit that named `/usr/bin/bash` as its program and the script as its argument, so
+a unit that runs suites takes that form. The first of the five states the premise
+and fails at once where an exec changes the domain. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of

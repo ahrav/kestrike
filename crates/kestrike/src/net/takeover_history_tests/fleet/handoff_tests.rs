@@ -697,26 +697,29 @@ fn a_handoff_report_with_no_role_change_of_its_target_reads_the_lineage_witness_
 }
 
 /// `Plant::TargetUnwaited` marks a run planted only in a view period whose wait it withholds: the waiting process is
-/// the handoff's target, a running process on the host the record names owner, and the record names no running
-/// standby, whose period would run ahead of the target's. Each case holds one of those apart on the handoff cell and
-/// runs one view period of the waits. After the committed transfer the plant withholds the target's period and
-/// marks the run, and with no plant that period runs. A running standby the record names, a waiting process on a
-/// host the record does not name owner and a target whose host is paused each leave the run unplanted: the plant
-/// withheld no period there.
+/// the handoff's target, a running process on the host the record names owner. Each case holds one of those apart on
+/// the handoff cell and runs one view period of the waits. After the committed transfer the plant withholds the
+/// target's period and marks the run, and with no plant that period runs, reads the restart role and ends the wait.
+/// A waiting process on a host the record does not name owner, a target whose host is paused and a target whose
+/// inbox holds a nomination each leave the run unplanted: the plant withheld no period there, and the nominated
+/// target's wait stands under it. A target beside the standby that the record names has its case in
+/// `a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it`.
 #[test]
 fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_period() {
     use crate::failover::retire::Target;
     let planted = Config::handoff(1).hostile(Plant::TargetUnwaited, HANDOFF_CELL as u32);
     type Arrange = fn(&mut Fleet<'_>, &mut Live<'_>);
-    // Whether one view period in the state `arrange` leaves marks the run planted, and the wait periods it ran.
+    // Whether one view period in the state `arrange` leaves marks the run planted, the wait periods it ran, and
+    // whether the cell holds a wait behind it.
     let period = |config: &Config, arrange: Arrange| {
         let mut read = None;
         at_the_handoff(config, |fleet, live, _| {
             arrange(fleet, live);
             let periods = fleet.cells[HANDOFF_CELL].waits.len();
             fleet.standby_waits();
-            let ran = fleet.cells[HANDOFF_CELL].waits.len() - periods;
-            read = Some((fleet.planted, ran));
+            let cell = &fleet.cells[HANDOFF_CELL];
+            let waits = cell.waiting.is_some() || cell.target_waits.is_some();
+            read = Some((fleet.planted, cell.waits.len() - periods, waits));
         });
         read.expect("the view period ran")
     };
@@ -731,33 +734,34 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
         );
         assert!(cell.waiting.is_some_and(|(of, ..)| of == target));
     };
-    assert_eq!(period(&planted, transfer), (true, 0), "the target");
+    assert_eq!(period(&planted, transfer), (true, 0, false), "the target");
     assert_eq!(
         period(&Config::handoff(1), transfer),
-        (false, 1),
+        (false, 1, false),
         "no plant"
     );
-    let beside_a_standby: Arrange = |fleet, live| {
+    // An agent names the standby against the owner it holds dead, and that nomination is still unread when the
+    // transfer commits.
+    let nominated: Arrange = |fleet, live| {
+        let record = fleet.record_now(HANDOFF_CELL);
+        let target = fleet.cells[HANDOFF_CELL].placement.standby;
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: record.shard,
+            target: Target::of(&record),
+            until_us: u64::MAX,
+        };
+        let received = fleet.detector_now();
         let handed = fleet.hand_off(live, HANDOFF_CELL, false);
         handed.expect("an episode inside the limits");
-        let placement = fleet.cells[HANDOFF_CELL].placement;
-        let third = (0..fleet.topology.members.len())
-            .find(|&member| member != placement.owner && member != placement.standby);
-        let standby = fleet.topology.members[third.expect("a third host")].host;
-        let record = fleet.record_now(HANDOFF_CELL);
-        super::host_tests::commit_shard(
-            fleet,
-            &ShardRecord {
-                standby: Some(standby),
-                ..record
-            },
-        );
+        (fleet.nominated).push_back((target, record.active, witness, received));
     };
-    let (marked, _) = period(&planted, beside_a_standby);
-    assert!(
-        !marked,
-        "a running standby's period runs ahead of the target"
-    );
+    for config in [planted, Config::handoff(1)] {
+        assert_eq!(
+            period(&config, nominated),
+            (false, 0, true),
+            "a nominated target"
+        );
+    }
     let elsewhere: Arrange = |fleet, _| {
         let placement = fleet.cells[HANDOFF_CELL].placement;
         let record = fleet.record_now(HANDOFF_CELL);
@@ -774,7 +778,7 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
     };
     assert_eq!(
         period(&planted, elsewhere),
-        (false, 0),
+        (false, 0, false),
         "a waiting process on a host the record does not name owner"
     );
     let paused: Arrange = |fleet, live| {
@@ -783,7 +787,11 @@ fn the_unwaited_target_plant_marks_a_run_only_where_it_withholds_the_target_s_pe
         let target = fleet.cells[HANDOFF_CELL].placement.standby;
         fleet.hosts[target].up = hosts::Up::Paused;
     };
-    assert_eq!(period(&planted, paused), (false, 0), "a paused target");
+    assert_eq!(
+        period(&planted, paused),
+        (false, 0, false),
+        "a paused target"
+    );
 }
 
 /// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm. The
@@ -1703,38 +1711,23 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
     }
 }
 
-/// The handoff scenarios and the fault cells on `root`, by name, that listed a dropped target
-/// (`HostLog::dropped_targets`), each with its rows, and those that listed a role change: a waiting process whose
-/// host the record named owner lost its period to the record's standby in the first, and ran it in the second.
-fn dropped_and_changed_on(root: u64) -> (Vec<String>, Vec<&'static str>) {
+/// The target of each handoff whose transfer commits reads its role change on root 1, in the four handoff scenarios
+/// and in the two fault cells whose transfer commits, and no other fault cell lists one.
+#[test]
+fn the_target_of_each_committed_transfer_reads_its_role_change() {
     let mut kinds = vec![
-        ("handoff", Config::handoff(root)),
-        ("handoff-ended", Config::handoff_ended(root)),
-        ("planned-handoff", Config::planned_handoff(root)),
-        ("planned-handoff-ended", Config::planned_handoff_ended(root)),
+        ("handoff", Config::handoff(1)),
+        ("handoff-ended", Config::handoff_ended(1)),
+        ("planned-handoff", Config::planned_handoff(1)),
+        ("planned-handoff-ended", Config::planned_handoff_ended(1)),
     ];
     let cells = handoff_faults::HandoffFault::all().into_iter();
-    kinds.extend(cells.map(|fault| (fault.name(), Config::handoff_fault(root, fault))));
-    let (mut dropped, mut changed) = (Vec::new(), Vec::new());
-    for (kind, config) in kinds {
-        let report = run_shared(&config).expect("a run inside the limits");
-        if !report.hosts.dropped_targets.is_empty() {
-            dropped.push(format!("{kind} {:?}", report.hosts.dropped_targets));
-        }
-        if !report.hosts.role_changes.is_empty() {
-            changed.push(kind);
-        }
-    }
-    (dropped, changed)
-}
-
-/// No handoff scenario and no fault cell drops a waiting target on root 1: no view period of the waits finds the
-/// record naming a running standby beside a waiting process whose host it names owner. The four scenarios and the
-/// two cells whose transfer commits do hold such a waiting process, and its own period reads the role change.
-#[test]
-fn no_handoff_scenario_and_no_fault_cell_drops_a_waiting_target_for_the_record_s_standby() {
-    let (dropped, changed) = dropped_and_changed_on(1);
-    assert_eq!(dropped, [] as [String; 0]);
+    kinds.extend(cells.map(|fault| (fault.name(), Config::handoff_fault(1, fault))));
+    kinds.retain(|(_, config)| {
+        let report = run_shared(config).expect("a run inside the limits");
+        !report.hosts.role_changes.is_empty()
+    });
+    let changed: Vec<&str> = kinds.iter().map(|(kind, _)| *kind).collect();
     assert_eq!(
         changed,
         [

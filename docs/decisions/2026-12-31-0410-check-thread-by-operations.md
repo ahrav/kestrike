@@ -10,8 +10,10 @@ Reason: the thread polls without rest, so it holds a second processor at every
 load. The gain was read on a volume whose stated operations lie far above the
 bound, record held by the campaign. A file states the same bytes for a volume of
 16,000 operations, whose owner held that processor too while the bytes alone
-decided. The host's table of owner budgets names each owner's check processors:
-it keeps two owners off one processor and gives none back.
+decided. A start gives the thread of an `ebs` owner a processor that is free then,
+and the host's table of owner budgets names it until that owner ends. A later
+start takes other processors while its permitted set has them, and polls on this
+one where no other is free.
 
 What a volume below the bound pays: its owner's thread checks each body itself.
 Where large bodies fill a volume that states more than those bytes, that thread
