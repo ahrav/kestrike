@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
+use super::super::capture_tests::{from_a_destructor, panicked};
 use super::super::claim_exit_tests::judged;
 use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::device::{
@@ -13,7 +14,7 @@ use super::super::extent::{ExtentLocator, work_bound};
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{ask_sweep, write_holds, write_tokens};
-use super::super::publication::Kept;
+use super::super::publication::{CUT, Cut, Kept};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
@@ -28,8 +29,8 @@ use super::super::volume_fixture::{
 };
 use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
 use super::super::{
-    ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError, Storage,
-    WritableFill,
+    CaptureError, ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError,
+    Storage, WritableFill,
 };
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
@@ -1597,6 +1598,46 @@ fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded(
     );
     emptied(&storage, &mut dev, &[1]);
     assert_eq!(free(&storage), whole);
+}
+
+/// A paged fill that replaces a recorded version appends the REMOVE, takes the incumbent out of the membership and leaves its own row pending, where a whole fill joins the membership. A panic between its index store and its commit leaves that change part way as well, so no capture starts behind it and the log is closed, in a plain call and in a fill published by a destructor of an unwinding thread.
+#[test]
+fn a_panic_in_a_paged_fill_s_recorded_replacement_poisons_captures_even_during_unwinding() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for unwinding in [false, true] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let first = answered(&storage, &mut dev, 1).unwrap();
+        end_pages(&mut dev);
+        assert!(is_member(&storage, first), "premise: the first is recorded");
+        dev.volume.page_waits(true);
+        dev.control.clear_capture();
+        let fill = sent(&storage, &mut dev, 1);
+        let (slot, own) = (fill.id().slot_index(), writes(&dev.control)[0].0);
+        end(&mut dev, own);
+        let (pool, before) = (storage.pool(), records(&storage));
+        assert!(pool.capture_lock().is_ok(), "premise: a usable capture");
+        CUT.set(Some(Cut::MidStores));
+        let volume = &mut dev.volume;
+        let publication = move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()));
+        let ended = from_a_destructor(unwinding, Box::new(publication));
+        assert_eq!(
+            (
+                panicked("the fill", ended).as_str(),
+                pool.tail_places().pends(slot),
+                pool.steps()[first.slot_index()].load(Ordering::Relaxed) != 0
+            ),
+            ("publication cut at MidStores", true, false),
+            "premise: the panic stands behind a paged fill's change"
+        );
+        let started = storage.start_capture(1024, true, 1024);
+        let left = pool.capture_membership_lock().unwrap();
+        assert_eq!(
+            (started, left.suffix.is_open(), left.suffix.next_seq()),
+            (Err(CaptureError::Poisoned), false, before + 1),
+            "(start, open log, next record's number), unwinding={unwinding}"
+        );
+    }
 }
 
 #[test]
