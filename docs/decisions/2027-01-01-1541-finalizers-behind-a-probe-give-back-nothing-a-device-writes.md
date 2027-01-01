@@ -97,6 +97,61 @@ ring's pins still hold those pages' frames: the ring's end is the one
 finalizer that gives up a hold on such a page, and it runs in a finish
 alone, behind a stop that is shown.
 
+## The list, one row a function
+
+The rows follow the calls in their order. SPDK is the copy at
+`44b23be7c35469bc0aba4b942c08c935125e2315`, DPDK the copy at
+`cf36799c473a686fa14fde9af97f917a2125d3d5`, each with the patches above;
+a file with no `dpdk/` ahead of it is SPDK's. "Heap" is the process
+heap, the C library's `free`. "At the two ways out" means: inside the
+initialization, behind a native initialization that returned 0, with
+no call of SPDK's registration and no call that probes one of SPDK's
+own PCI drivers made yet.
+
+The environment's finalizer, which both ways out run:
+
+| Function | File and lines | Copy | What it frees, clears or leaves |
+|---|---|---|---|
+| `spdk_env_fini` | `lib/env_dpdk/init.c` 783 to 787 | SPDK | Calls `spdk_env_dpdk_post_fini` and nothing else. |
+| `spdk_env_dpdk_post_fini` | `lib/env_dpdk/init.c` 597 to 607 | SPDK | Calls `vtophys_fini`, `mem_map_fini`, `pci_env_fini` and `free_args`, then clears its two words for the argument list. |
+| `vtophys_fini` | `lib/env_dpdk/memory.c` 1617 to 1623 | SPDK | Calls `spdk_mem_map_free` on three maps: the address translations, the NUMA ids and the reference counts. |
+| `spdk_mem_map_free` | `lib/env_dpdk/memory.c` 298 to 329 | SPDK | For a map with a callback, walks the registered regions with the action unregister and takes the map off SPDK's list. Then frees the map's tables and the map to the heap and destroys its mutex. Leaves every registered region mapped. |
+| `mem_map_notify_walk` | `lib/env_dpdk/memory.c` 126 to 253 | SPDK | Reads the registration map and calls the map's callback once for each contiguous region. Frees nothing. |
+| `vtophys_notify`, the unregister arm | `lib/env_dpdk/memory.c` 1104 to 1335, the arm at 1240 to 1329 | SPDK | For a region that the EAL manages, which `vtophys_get_paddr_memseg` (1004 to 1022) tells by finding its page: clears the region's translations (1319 to 1327) and nothing else. For a region that it does not manage, under an IOMMU: unmaps the region from the IOMMU (1270 to 1316, through `vtophys_iommu_unmap_dma`, 939 to 978) and then clears the translations. Such a region is one a caller registered, and none stands at the two ways out. Neither branch unmaps a page from the process or frees one. |
+| `numa_notify`, the unregister arm | `lib/env_dpdk/memory.c` 1337 to 1369 | SPDK | Clears the region's entry in the map of NUMA ids. |
+| `spdk_mem_map_clear_translation`, `spdk_mem_map_set_translation` | `lib/env_dpdk/memory.c` 620 to 624, 579 to 618 | SPDK | Writes the map's default value into the entries of the region in the map's own tables. Frees nothing. |
+| `mem_map_fini` | `lib/env_dpdk/memory.c` 799 to 804 | SPDK | Calls `mem_map_mem_event_callback_unregister`, then `spdk_mem_map_free` on the registration map, which has no callback: its tables go to the heap. |
+| `mem_map_mem_event_callback_unregister` | `lib/env_dpdk/memory.c` 742 to 749 | SPDK | Calls `rte_mem_event_callback_unregister` for SPDK's own callback, named `spdk`. |
+| `rte_mem_event_callback_unregister`, `eal_memalloc_mem_event_callback_unregister` | `dpdk/lib/eal/common/eal_common_memory.c` 487 to 500, `dpdk/lib/eal/common/eal_common_memalloc.c` 197 to 234 | DPDK | Takes that one entry off the EAL's list of memory event callbacks and frees the entry to the heap. Leaves every other entry, the pre-init hook's among them. |
+| `pci_env_fini` | `lib/env_dpdk/pci.c` 342 to 359 | SPDK | Calls `cleanup_pci_devices`, logs each device of SPDK's list that is still attached, and unregisters SPDK's device event callback. Calls nothing of DPDK's bus or of a port. |
+| `cleanup_pci_devices` | `lib/env_dpdk/pci.c` 270 to 294 | SPDK | For each device of SPDK's own PCI drivers that is marked removed: calls `vtophys_pci_device_removed`, takes its record off SPDK's list and frees the record to the heap. Moves each newly attached record onto that list and calls `vtophys_pci_device_added`. Both lists are empty at the two ways out: SPDK registers its drivers with the bus behind the bus's own probe (`pci_env_init`, `lib/env_dpdk/pci.c` 313 to 330, which `spdk_env_dpdk_post_init` calls at `lib/env_dpdk/init.c` 576), and they probe where a caller enumerates (`spdk_pci_enumerate`, the call of `dpdk_bus_probe` at `lib/env_dpdk/pci.c` 715). |
+| `vtophys_pci_device_removed` | `lib/env_dpdk/memory.c` 1517 to 1568 | SPDK | Not reached at the two ways out. Frees SPDK's record of the device to the heap and, under VFIO at the last such device, unmaps from the IOMMU the regions that callers registered. |
+| `vtophys_pci_device_added` | `lib/env_dpdk/memory.c` 1471 to 1515 | SPDK | Not reached at the two ways out. Allocates a record and, under VFIO at the first such device, maps the regions that callers registered into the IOMMU. Frees nothing. |
+| `rte_dev_event_callback_unregister` | `dpdk/lib/eal/common/eal_common_dev.c` 534 to 585 | DPDK | Takes SPDK's entry off the EAL's list of device event callbacks and frees the entry to the heap. |
+| `free_args` | `lib/env_dpdk/init.c` 120 to 136 | SPDK | Frees each argument string and their array to the heap. |
+
+The timers' finalizer, which the way out of the other core runs ahead
+of the environment's:
+
+| Function | File and lines | Copy | What it frees, clears or leaves |
+|---|---|---|---|
+| `rte_timer_subsystem_finalize` | `dpdk/lib/timer/rte_timer.c` 187 to 203 | DPDK | Under the timer lock (`rte_mcfg_timer_lock`, `rte_mcfg_timer_unlock`, `dpdk/lib/eal/common/eal_common_mcfg.c` 168 to 178): at the last user of the timer library's zone calls `rte_memzone_free` on it, and clears the library's word that says it is initialized. |
+| `rte_memzone_free` | `dpdk/lib/eal/common/eal_common_memzone.c` 298 to 339 | DPDK | Clears the zone's entry in the EAL's table of zones and calls `rte_free` on the zone's memory. |
+| `rte_free`, `mem_free` | `dpdk/lib/eal/common/rte_malloc.c` 41 to 45, 30 to 39 | DPDK | Calls `malloc_heap_free` on the zone's element. |
+| `malloc_heap_free` | `dpdk/lib/eal/common/malloc_heap.c` 857 to 1076 | DPDK | Marks the element free and joins it with its free neighbours (`malloc_elem_free`, `dpdk/lib/eal/common/malloc_elem.c` 569 to 605, which may write zeroes over the zone's own bytes): the memory stays in the EAL's heap, mapped. It goes on to give pages to the system only for whole pages inside the free element (899 to 921), less each page that carries `RTE_MEMSEG_FLAG_DO_NOT_FREE` (926 to 940), and returns where none is left (942 to 943). |
+| `malloc_heap_free_pages`, `eal_memalloc_free_seg`, `eal_memalloc_free_seg_bulk` | `dpdk/lib/eal/common/malloc_heap.c` 832 to 855, `dpdk/lib/eal/linux/eal_memalloc.c` 1218 to 1229 and 1164 to 1216 | DPDK | Reached only for a whole free page that lacks the flag, and passes over each flagged page again (1181 to 1186). The pre-init hook `keep_pages` (`crates/spdk-sys/native/pages.c`) sets the flag on every page of each allocation the EAL announces, so no page is unmapped. A page that holds a piece of a function is not wholly free either way. |
+
+What the function writes, for the comparison: its three pieces are
+zones of the EAL's heap that the driver reserves through
+`ena_mem_alloc_coherent` (`dpdk/drivers/net/ena/ena_ethdev.c` 4134 to
+4173, DPDK). The driver alone frees them, through
+`ena_com_admin_destroy` and `ena_com_mmio_reg_read_request_destroy`:
+in its close (`ena_close`, the calls at `ena_ethdev.c` 956 and 957) and
+behind the reset of a failed probe (`ena_device_init`, the calls at
+2082 and 2083, and `eth_ena_dev_init`, the call at 2625). No row above
+calls the driver, and no row frees or unmaps a zone but the timer
+library's own.
+
 ## What a caller sees
 
 Nothing new. `EnvError::Timers` and `EnvError::Core` count as probed, as
