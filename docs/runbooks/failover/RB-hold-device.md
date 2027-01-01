@@ -289,7 +289,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). On that
   host `kestrike-inspect plan --config <file>`, with the owner's configuration file and, where it states several
   owners, `--owner <k>`, prints the recorded kind
-  behind `kind=` and not the PCI identity. The read of the host's
+  behind `kind=` and not the PCI identity, where the file plans over that mapping. A refusal holds no kind: it goes into
+  the escalation and says nothing of the record. The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
@@ -1226,8 +1227,8 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 An owner's start reads the mark of the boot, the entry `cell-unstopped` of its state directory, under the
 directory's owner lock (`bind/boot_mark.rs`). On a host that its configuration lists as one that may run with no
 IOMMU (`no_iommu=1`), the start lays the mark ahead of its dataplane and lifts it behind an end that left no device
-in reach of memory, so an owner that was killed leaves a mark that holds the running boot's id. The next start of
-that boot proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
+in reach of memory, so an owner that was killed between the two leaves a mark that holds the running boot's id. The
+next start of that boot proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
 claim of the recorded device entry it disables the volume's controller while its bus mastering reads off
 and reads it back as stopped, it proves the recorded network function as the passage below states, and
 it removes the mark behind both. A start whose proofs removed the mark ends there, with status 10 and the line

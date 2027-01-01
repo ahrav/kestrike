@@ -4660,7 +4660,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   escalation unless an open line of that incarnation names the check. On either format compare
   the `reach:` line with the kind and the PCI pair that the host's mappings name. On that host
   `kestrike-inspect plan --config <file>`, with `--owner <k>` for a file that states several owners, prints the mapping's
-  kind behind `kind=`; the read of its PCI pair:
+  kind behind `kind=`, where the file plans over it; where the command refuses the file or the mapping, it prints no
+  kind, so take its refusal into the escalation and conclude nothing of the mapping. The read of its PCI pair:
   `TBD - BLOCKS EXECUTION`. Retain the volume, change neither the record nor the mappings by hand, and
   escalate to `{escalation_owner}` with the entry, the `format:` and `reach:` lines and the mapping where it was read.
   A `window` park is a setting to correct: `window_us` in the owner's configuration file is above 10,000,000
