@@ -2119,6 +2119,11 @@ enum Step {
 /// passed and one that stands as recovery evidence with no live request leave
 /// the binding to decide.
 ///
+/// An invalidation of one version that is not the entry's takes it out only
+/// where an exclusion records it, and `check` then asks for no restore of it,
+/// with or without damage. Where the exclusion is absent, or the tenure hits
+/// the entry all the same, `check` itself fails the entry as lost.
+///
 /// Another entry is captured ahead in every case, under a cancelled
 /// invalidation. An exclusion takes it out beside a timed-out publication of
 /// another label, so a judgment of the first such entry alone fails the bound
@@ -2132,13 +2137,14 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     use super::recovery_tests::Step::*;
     let revived = "a recovery-safe exclusion was revived after restart";
     let unserved = "a retained entry outside every damage set was never served after host loss";
+    let lost = "a retained entry outside every damage set was lost on host loss";
     let (cut, t1, t2) = (CutId(1), Tenure { g: 1, a: 0 }, Tenure { g: 1, a: 1 });
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let cancelled = Outcome::NoInformation(NoInformation::Cancelled);
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 30] = [
+    let cases: [(&[Step], Expected); 35] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2313,6 +2319,23 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             ],
             Err(None),
         ),
+        (
+            &[InvalidatedAt(7), Bound, Activated, Restored, Hit],
+            Ok((1, 1, 0)),
+        ),
+        (
+            &[InvalidatedAt(7), Bound, Activated, Missed],
+            Err(Some(lost)),
+        ),
+        (&[InvalidatedAt(1), Activated, Missed], Err(Some(lost))),
+        (
+            &[InvalidatedAt(7), ExcludedFrozen, Activated, Hit],
+            Err(Some(lost)),
+        ),
+        (
+            &[InvalidatedAt(7), ExcludedFrozen, Activated, Missed],
+            Ok((0, 0, 0)),
+        ),
     ];
     for (steps, expected) in cases {
         // An interval invalidation needs the entry's version, and a later publication of the entry's label can
@@ -2410,8 +2433,9 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             }
         });
         let verdict = check(&history);
-        assert!(
+        assert_eq!(
             matches!(verdict, Verdict::Pass(_)),
+            expected != Err(Some(lost)),
             "{steps:?}: {verdict:?}"
         );
         let judged = preserved(&history)

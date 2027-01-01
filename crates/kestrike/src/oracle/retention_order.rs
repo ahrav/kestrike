@@ -35,7 +35,8 @@ pub(super) struct Claim<'r> {
     pub(super) activation: usize,
     pub(super) entry: &'r Row,
     /// Whether the activated tenure restored the entry from the cut, and whether
-    /// recorded damage accounts for its loss beside every capture of the cut.
+    /// its recorded removal, where the tenure left it out, or recorded damage
+    /// beside every capture of the cut accounts for its loss.
     pub(super) restored: bool,
     pub(super) excused: bool,
 }
@@ -488,7 +489,7 @@ impl<'r, 'l> Orders<'r, 'l> {
     }
 
     /// The losses of the tenure at `index`: each member that it neither restored nor
-    /// lost to damage nor covers.
+    /// covers, and whose loss neither damage nor a recorded removal accounts for.
     fn losses(&self, state: &Order, index: usize) -> impl Iterator<Item = (&Placed<'r>, Fault)> {
         let held = state.members.get(index).copied().unwrap_or(0);
         let at = self.log.activations()[index].at.0;
@@ -508,8 +509,8 @@ impl<'r, 'l> Orders<'r, 'l> {
         })
     }
 
-    /// Whether damage accounts for the loss of a claim in an order that holds its
-    /// activation to the captures `held`.
+    /// Whether a recorded removal or damage accounts for the loss of a claim in an order
+    /// that holds its activation to the captures `held`.
     fn excused(&self, index: usize, of: &Placed<'_>, held: u128) -> bool {
         let claims = self.bounds[index].claims.iter();
         let (held, out): (Vec<&Placed<'_>>, Vec<_>) = (claims

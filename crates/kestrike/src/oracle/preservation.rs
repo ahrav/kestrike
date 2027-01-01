@@ -176,10 +176,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         };
         let mut members = Vec::new();
         for entry in captured_in(&rows, activation, cut) {
-            let last = |fact| last_read(&rows, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
-            let read = last(DurableFact::Binding);
-            let excluded = last(DurableFact::RecoveryExclusion).is_some() && speaks(activation.at);
+            let read = last_read(&rows, activation, entry, DurableFact::Binding);
+            let excluded = excluded(&rows, &live, activation, entry);
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.claims().find(named);
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
@@ -246,6 +245,17 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
 
 fn among(set: &[&Row], row: &Row) -> bool {
     set.iter().any(|of| std::ptr::eq(*of, row))
+}
+
+/// Whether the rows record ahead of `activation` that captured `entry` was
+/// removed: an exclusion of its key and label, where an unanswered
+/// invalidation of the key was invoked ahead of the activation too. Such an
+/// entry is no member of the account, and the retention check asks a tenure
+/// that left it out for no restore of it, whatever versions the invalidation
+/// names: an owner removes an entry below the interval as well.
+pub(super) fn excluded(rows: &[&Row], live: &[&Row], activation: &Activation, entry: &Row) -> bool {
+    last_read(rows, activation, entry, DurableFact::RecoveryExclusion).is_some()
+        && !unanswered(live, entry, activation.at).is_empty()
 }
 
 /// When the last `fact` row of captured `entry`'s key and label ahead of
