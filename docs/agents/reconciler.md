@@ -6562,7 +6562,8 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
 `cmp` ends the block, with a line that says where the two differ, where
 the file at the unit's path is no longer the
 one that the first block kept, as behind an edit of RB-census step 3
-between the two blocks: enter the first block again. The first `sync`
+between the two blocks: nothing was stopped or renamed, so enter the first
+block again. The first `sync`
 writes the new file out ahead of its rename, and the second the executable
 ahead of the start. The unit file's line places the new
 build's unit file with the site's own settings carried over, also where it
@@ -6573,16 +6574,14 @@ asks of a change that it counts as ahead of the start. The test behind it
 ends the block with the unit stopped where the clock does not read so, as
 behind a step of the wall clock: start nothing, and take the unit to the
 escalation owner of step 3 of that runbook. The block prints `started`
-behind its last line alone. A block that prints no `started` ended early.
-Read `systemctl is-active kestrike-reconciler` and the format of the file at
-the unit's path. A stopped unit on the renamed file does not distinguish a
-failed clock test from a final question that did not clear the start. Record
-which check held the start, or that it is unknown. A block that ended at the
-start itself printed
-the service manager's line of a failed job, since the unit is `Type=exec`
-(the paragraph on its restarts below): start nothing further, record
-that line and escalate as the start rule of step 3 of that runbook states
-for a start command that exits above 0. Behind the start the order
+behind its last line alone. A missing `started` line does not say whether
+the start ran: the shell or its output can be lost after the service
+manager accepted the start. Read `systemctl is-active kestrike-reconciler`
+and the format of the file at the unit's path. Record the question
+answered, the last command and its actual reply, or which was unread. A
+start command that returned a failed job takes step 3's escalation with
+the reply and no further start. Otherwise use the four cases below. Behind
+the start the order
 above goes on, from the read of the new run. The shell holds the lock
 until `exec 8<&-` or its end, also behind a block that ended early. Behind
 the start, or behind an ended block once the unit stands as this order
@@ -6591,19 +6590,37 @@ leaves it, release the lock: `exec 8<&-`.
 Behind a cut, a block that ended ahead of its last line or a shell that
 was lost, read where the order stands ahead of any further command:
 `jq -r .format -- "$config"` prints the format of the file at the unit's
-path. Where it prints 1, nothing was renamed and the former pair stands.
-Under the second block's lock repeat its first checks; for a unit the block
-stopped, use its final question and start line only after checking the
-original run's ending. After that checked start, take the order again from
-its first block. Where it prints 2, the rename was made: enter neither block
-from its top. Go on from the first `install` line under the same lock, or in
-a new root shell behind the block's first question and checks. In either
-case keep the final question. If the lock was lost, require evidence that no
-intervening run or outside write invalidated the saved run's record; if that
-cannot be shown, change nothing further and escalate as at the final
-question. From a file of
-format 2 under the former executable the way back below leads back as
-well.
+path. The format identifies the file, not the outcome. Use these cases for
+either direction under [the watermark rules](#watermark-rules).
+
+- Refusal. A question was refused or a check but that `cmp` held the
+  block: this is not a cut to resume. Leave the unit and all files as
+  found, record the check and send the readings to `{escalation_owner}`.
+  Do not enter either block again on that answer, even under the retained
+  lock.
+- Confirmed interruption before a start request. Require the deployment
+  record and step 3's unit and journal replies to identify the saved run
+  still active ahead of the block's stop, or its actual ending and the
+  stopped unit with an empty `Job`, the files in place, the last completed
+  command and the next command that did not run. Require both watermark
+  rules to permit the work now, including the positive reading after that
+  ending. Repeat the first checks under the lock; after loss of the lock
+  require evidence that the exclusions of other starts and writers did not
+  lapse. Only then continue the same direction at its first unfinished
+  line. In the upgrade, format 1 is before the rename and format 2 after
+  it. Never repeat a completed stop or replace a kept copy. Use the final
+  question with fresh evidence and the clock test before any start, never
+  an earlier answer.
+- Start already made. If the manager journal and unit reply identify the
+  new run, record its `Started` and its present identity or its ending.
+  Read that run as step 3 reads it. Do not replay any part of the block,
+  even if the shell never printed `started`; leave a running unit running.
+  If its reply was unread, report that also to `{escalation_owner}`.
+- Unknown. If a reply was unread, the run, ending, files or command
+  boundary cannot be matched, or a start may already have been issued,
+  resume no line. Record the replies and possible load and escalate to
+  `{escalation_owner}`. Neither the format nor possession of the lock
+  settles the question.
 
 Ahead of a way back, hold the `reads=` ranges of the former build's
 lines `family=ShardRecord`, `family=VolumeRecord`, `family=Census` and
@@ -6682,12 +6699,12 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   systemctl start kestrike-reconciler && echo started
 ```
 
-A cut of the way back leads back. Where `jq -r .format -- "$config"` prints
-2, nothing was renamed and the new pair stands. Repeat the first checks
-under the lock; for a unit the block stopped, use the final question and
-start line only after checking the original run's ending. Where it prints 1,
-go on from the first `install` line of this block, with the upgrade's rules
-for the lock, an interruption and the final question. Take neither the
+A cut of the way back leads back. Use the same four cases before resuming
+any line. Only for a confirmed interruption, format 2 is before this
+rename and format 1 after it. Use this direction's files and first
+unfinished line under the same lock, both checks and the final clock test.
+A refusal, a start already made or an unknown outcome gives no write and
+no start. Take neither the
 upgrade's blocks nor a kept copy of the new
 build's file there: each puts the zone back on the build that is being
 taken back.
