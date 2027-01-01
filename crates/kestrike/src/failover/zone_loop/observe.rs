@@ -305,6 +305,9 @@ pub struct ZoneView {
     pub disks: DiskRecords,
     pub dropped: BTreeSet<VolumeId>,
     pub named: BTreeSet<VolumeId>,
+    /// OMISSION-SETTLED: by volume, each gone instance that two settled listings of the volume omit
+    /// (`ZoneLoop::settle`).
+    pub settled: BTreeSet<(VolumeId, InstanceId)>,
 }
 
 /// `active_in` returns `ActiveVolume::of(&records.record)` when `shards` holds a successfully read record for
@@ -1033,6 +1036,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             disks: DiskRecords::new(),
             dropped: BTreeSet::new(),
             named: std::mem::take(&mut self.named),
+            settled: BTreeSet::new(),
         };
         Observation {
             id,

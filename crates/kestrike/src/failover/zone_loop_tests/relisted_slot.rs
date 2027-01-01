@@ -105,11 +105,33 @@ fn status_row(survey: &Survey) -> (Option<Blocker>, bool) {
     (row.blocker, row.overdue)
 }
 
+/// The rounds from the first survey whose listing omits the gone instance to the round that releases the slot
+/// (OMISSION-SETTLED). The first round plans no release. The survey behind it dates that omission, and the plan
+/// holds the release, and the census the slot, until the first survey `detach_settle_us` or more behind that
+/// date. Returns that round.
+fn settled_release(cell: &mut Cell, reserved: Entry, wait: Option<Wait>) -> (Survey, Vec<Outcome>) {
+    let release = release_of(reserved);
+    let (first, _) = round(cell, wait);
+    let steps = &first.plan().steps;
+    assert!(!steps.contains(&release), "one omission: {steps:?}");
+    let due = cell.now_us + cell.bounds.config().detach_settle_us;
+    loop {
+        let at = cell.now_us;
+        assert_eq!(slot(cell, 1), Some(reserved), "at {at}, due at {due}");
+        let (survey, outcomes) = round(cell, wait);
+        let planned = survey.plan().steps.contains(&release);
+        assert_eq!(planned, at >= due, "the release at {at}, due at {due}");
+        if planned {
+            return (survey, outcomes);
+        }
+    }
+}
+
 /// The slot stays on the candidate through three ticks of each wait and through the tick that sends the detach.
-/// The next survey's listing omits the instance, and that tick releases the slot. In the zero-wait case, the
-/// survey releases the slot one tick after the detach request.
+/// The listings from the next survey on omit the instance, and the slot leaves behind two settled ones of them.
 #[test]
-fn a_relisted_instance_keeps_its_census_slot_until_a_listing_omits_it_behind_the_detach() {
+fn a_relisted_instance_keeps_its_census_slot_until_two_settled_listings_omit_it_behind_the_detach()
+{
     let waits = [
         None,
         Some(Wait::Budget),
@@ -150,9 +172,8 @@ fn a_relisted_instance_keeps_its_census_slot_until_a_listing_omits_it_behind_the
             Some(reserved),
             "{wait:?}: the slot left on the tick of the request, ahead of a listing behind it"
         );
-        let (survey, outcomes) = round(&mut cell, None);
+        let (survey, outcomes) = settled_release(&mut cell, reserved, None);
         let steps = &survey.plan().steps;
-        assert!(steps.contains(&release), "{wait:?}: {steps:?}");
         assert!(!steps.contains(&detach), "{wait:?}: {steps:?}");
         assert_eq!(
             ran(&outcomes, release),
@@ -162,7 +183,7 @@ fn a_relisted_instance_keeps_its_census_slot_until_a_listing_omits_it_behind_the
         assert_eq!(
             slot(&cell, 1),
             None,
-            "{wait:?}: the slot stands behind the first listing that omits the instance"
+            "{wait:?}: the slot stands behind two settled listings that omit the instance"
         );
         assert!(gone(&cell, 1, candidate), "{wait:?}");
         assert_eq!(detach_requests(&cell, 1, candidate), 2, "{wait:?}");
@@ -170,8 +191,61 @@ fn a_relisted_instance_keeps_its_census_slot_until_a_listing_omits_it_behind_the
     }
 }
 
+/// One timely listing that omits an instance that is attached still frees no slot. The provider accepts the
+/// detach of the relisted instance and leaves it attached, and one survey's listing, read in time, omits it:
+/// the census keeps the slot and the plan holds no release, where the rule of one omission releases the slot
+/// on that tick. The listings behind that survey show the instance, which starts the count again, and the slot,
+/// still on the candidate, proves the detach that the loop sends once the settle time of its last request has
+/// passed. That request detaches the instance, and the slot leaves behind two settled listings that omit it.
+#[test]
+fn one_listing_that_omits_an_attached_instance_keeps_the_slot_and_its_detach_is_sent_again() {
+    let (mut cell, candidate, reserved) = relisted_behind_the_gone_mark();
+    let (detach, release) = (detach_of(candidate), release_of(reserved));
+    (cell.fixture.world.faults.detach).push_back(DetachFault::Lingers);
+    let (_, outcomes) = round(&mut cell, None);
+    let sent = Some((Verdict::Advance, Some(Reclaim::DetachRequested)));
+    assert_eq!(ran(&outcomes, detach), sent);
+    assert!(shows(&cell, candidate), "the instance stays attached");
+    let shown = instance(candidate.get());
+    let mut rows = cell.fixture.world.volumes.clone();
+    let row = rows.iter_mut().find(|row| row.volume == volume(1));
+    (row.unwrap().attachments).retain(|id| id != shown.as_str());
+    cell.fixture.world.faults.surveys.push_back(rows);
+    let (survey, outcomes) = round(&mut cell, None);
+    let view = survey.observation().zone.as_ref().unwrap();
+    let listing = view.listing(volume(1)).unwrap();
+    assert!(!view.late_volumes && !listing.iter().any(|id| id == shown.as_str()));
+    assert_eq!(
+        slot(&cell, 1),
+        Some(reserved),
+        "the slot left behind one listing that omits an attached instance: {outcomes:?}"
+    );
+    assert!(!survey.plan().steps.contains(&release));
+    let rounds = cell.bounds.config().detach_settle_us / cell.bounds.config().tick_us;
+    for _ in 0..=rounds {
+        if detach_requests(&cell, 1, candidate) < 3 {
+            let (survey, _) = round(&mut cell, None);
+            assert!(
+                survey.plan().steps.contains(&detach),
+                "no detach of a listed instance"
+            );
+            assert_eq!(slot(&cell, 1), Some(reserved));
+        }
+    }
+    assert_eq!(
+        detach_requests(&cell, 1, candidate),
+        3,
+        "the detach sent again"
+    );
+    assert!(!shows(&cell, candidate));
+    let (_, outcomes) = settled_release(&mut cell, reserved, None);
+    assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
+    assert_eq!(slot(&cell, 1), None);
+    cell.clean();
+}
+
 /// A successor loop starts with an empty request memory. Three surveys read the candidate lost and still list
-/// the instance, so the successor keeps the slot. The first listing that omits the instance releases the slot,
+/// the instance, so the successor keeps the slot. Two settled listings that omit the instance release the slot,
 /// and the successor sends zero requests.
 #[test]
 fn a_successor_loop_keeps_the_slot_of_a_relisted_instance_by_its_listing_alone() {
@@ -222,9 +296,8 @@ fn a_successor_loop_keeps_the_slot_of_a_relisted_instance_by_its_listing_alone()
     );
     assert!(shows(&cell, candidate));
     (cell.fixture.world).detach(volume(1), instance(candidate.get()));
-    let (survey, outcomes) = round(&mut cell, Some(Wait::Budget));
+    let (survey, outcomes) = settled_release(&mut cell, reserved, Some(Wait::Budget));
     let steps = &survey.plan().steps;
-    assert!(steps.contains(&release), "{steps:?}");
     assert!(!steps.contains(&detach), "{steps:?}");
     assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
     assert_eq!(slot(&cell, 1), None);
@@ -274,12 +347,11 @@ fn a_listing_that_the_survey_cannot_read_keeps_the_slot_behind_the_detach() {
         attachments(&mut cell).retain(|id| id != "unreadable");
         cell.fixture.world.faults.volumes = false;
     }
-    let (survey, outcomes) = round(&mut cell, None);
+    let (survey, outcomes) = settled_release(&mut cell, reserved, None);
     let view = survey.observation().zone.as_ref().unwrap();
     let shown = instance(candidate.get());
     let listing = view.listing(volume(1)).unwrap();
     assert!(!listing.iter().any(|id| id == shown.as_str()));
-    assert!(survey.plan().steps.contains(&release));
     assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
     assert_eq!(slot(&cell, 1), None);
     assert_eq!(detach_requests(&cell, 1, candidate), 2);
@@ -364,8 +436,7 @@ fn a_late_listing_that_omits_a_relisted_instance_keeps_the_slot() {
     let sent = Some((Verdict::Advance, Some(Reclaim::DetachRequested)));
     assert_eq!(ran(&outcomes, detach), sent);
     assert_eq!(slot(&cell, 1), Some(reserved));
-    let (survey, outcomes) = round(&mut cell, None);
-    assert!(survey.plan().steps.contains(&release));
+    let (_, outcomes) = settled_release(&mut cell, reserved, None);
     assert_eq!(ran(&outcomes, release), Some((Verdict::Advance, None)));
     assert_eq!(slot(&cell, 1), None);
     assert_eq!(detach_requests(&cell, 1, candidate), 2);

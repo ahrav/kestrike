@@ -2514,7 +2514,9 @@ fn a_survey_that_cannot_read_the_named_shard_keeps_the_census_slot_of_an_exit_un
 /// the volume, each step of the other shard waits behind its refused designation, so no step of the fixture
 /// reaches it. The shard's detach of the entry then writes the shard's own record back, one commit of its key in
 /// the tick of the one detach request, and the confirmation stands under the shard again. A loop that asks only
-/// whether any shard confirmed the entry sends the request with no write-back.
+/// whether any shard confirmed the entry sends the request with no write-back. Among the tick's requests the
+/// write of the shard's record stands ahead of the detach: a loop that sends the detach first and writes the
+/// record back behind it in the same tick commits the same write and keeps the same confirmation.
 #[test]
 fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind_the_other_shard_s_confirmation()
  {
@@ -2534,11 +2536,14 @@ fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind
         store.commit_count(&Key::Shard(shard(1)))
     };
     let mut written = None;
+    let mut requests = Vec::new();
     for _ in 0..20 {
         let before = commits(&cell);
+        let earlier = cell.fixture.world.events().len();
         cell.tick();
         if detach_requests(&cell, 1, candidate) == 1 {
             written = Some(commits(&cell) - before);
+            requests = cell.fixture.world.events().split_off(earlier);
             break;
         }
     }
@@ -2546,6 +2551,13 @@ fn a_shard_s_detach_under_another_shard_s_name_writes_its_own_record_back_behind
         written,
         Some(1),
         "the shard's own write-back in the tick of its detach request"
+    );
+    let at = |wanted: Event| requests.iter().position(|event| *event == wanted);
+    let wrote = at(Event::Write(Key::Shard(shard(1))));
+    let detached = at(Event::Detach(volume(1), instance(candidate.get())));
+    assert!(
+        wrote.is_some() && wrote < detached,
+        "the write-back at {wrote:?} and the detach at {detached:?} of {requests:?}"
     );
     assert!(cell.zone.confirmed.contains(&own));
     cell.clean();

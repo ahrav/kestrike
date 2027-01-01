@@ -4788,7 +4788,8 @@ pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer>
 
 /// `relists` returns true where the plan may end `host`'s attach of `record`'s active volume, [`relist_ready`] names
 /// the instance of that attach as gone, and the active volume's listing shows the instance. A late or absent listing
-/// counts as one that shows the instance.
+/// counts as one that shows the instance, and so does a listing that omits it while `view` reads the instance
+/// unsettled (OMISSION-SETTLED, `ZoneLoop::settle`), which the loop counts for a shard of the directory alone.
 pub(super) fn relists(
     view: &ZoneView,
     (peers, stated): (&[Peer], &[Peer]),
@@ -4801,7 +4802,9 @@ pub(super) fn relists(
         let listing = view.listing(record.active);
         listing.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
     };
-    let listed = |instance| view.late_volumes || !omitted(instance);
+    let counted = (view.shards).binary_search_by_key(&record.shard, |held| held.shard);
+    let settled = |instance| counted.is_err() || view.settled.contains(&(record.active, instance));
+    let listed = |instance| view.late_volumes || !omitted(instance) || !settled(instance);
     reclaimable(record, host) && gone.is_some_and(|(_, instance)| listed(instance))
 }
 
@@ -5375,6 +5378,8 @@ pub(crate) struct Memory {
     /// The due volumes of the last survey that read a volume listing.
     due: Option<BTreeSet<VolumeId>>,
     pub(super) retired: BTreeSet<VolumeId>,
+    /// OMISSION-SETTLED: the date of each gone instance's first omission, by volume (`ZoneLoop::settle`).
+    pub(super) omitted: BTreeMap<(VolumeId, InstanceId), Option<u64>>,
 }
 
 /// One survey of [`ZoneLoop::survey`]: the observation, the plan made over it and the zone's status, with the
@@ -5592,6 +5597,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let listed = observation.complete.instances;
         if let Ok(view) = &mut observation.zone {
             self.prove(view, listed, now_us, sources);
+            view.settled = self.settle(view, now_us);
         }
         let started_us = *self.survey.started_us.get_or_insert(now_us);
         self.recall(&observation, (started_us, now_us), sources);

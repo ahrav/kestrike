@@ -44,6 +44,9 @@
 //!   kept listing ([`ZoneLoop::none_listed`]). When a step reports `Unlisted` for a volume, the step drops that
 //!   volume's kept listings ([`ZoneLoop::unread`]). An unread answer can hold the instance, so an intervening
 //!   sighting or unread answer resets the two-listing count for release.
+//! - OMISSION-SETTLED: behind the gone mark of an entry on a volume whose record names another shard,
+//!   [`ZoneLoop::settle`] counts the surveys' listings that omit the entry's instance, and the plan keeps the
+//!   shard's census slot until two of them stand settled. What sets a kept listing back sets this count back.
 //! - LAST-MARK: A listing within the last `detach_settle_us` blocks a mark or a fence-awaited gone write if it shows a
 //!   marked host's instance or an unbound instance. The volume record the write replaces determines marked hosts and
 //!   bindings.
@@ -533,6 +536,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn unread(&mut self, volume: VolumeId) {
         self.unread_now.insert(volume);
         self.clean.retain(|(_, held, _), _| *held != volume);
+        self.survey.omitted.retain(|(held, _), _| *held != volume);
         let fenced = self.fences.values_mut();
         let fenced = fenced.filter(|fencing| fencing.witness.volume() == volume);
         fenced.for_each(|fencing| fencing.kept = None);
@@ -541,6 +545,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// A survey with zero complete volume listings discards every kept listing and the first listing of every fence.
     pub(super) fn none_listed(&mut self) {
         self.clean.clear();
+        self.survey.omitted.clear();
         self.fences
             .values_mut()
             .for_each(|fencing| fencing.kept = None);
@@ -598,6 +603,37 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 requested.returned_us = returned_us;
             }
         }
+    }
+
+    /// OMISSION-SETTLED: the count of omissions behind the gone mark of an entry on a volume whose record names
+    /// another shard than the one that names it active. A survey's whole, timely listing of the volume that omits
+    /// the gone entry's instance is the first omission, the next such survey dates it, since its time lies behind
+    /// that listing's read, and the instance is settled at each such survey `detach_settle_us` or more behind
+    /// that date. A gone write brings the date of its own first listing ([`Self::release`]). A survey or a step
+    /// whose listing shows the instance, comes late or does not read whole starts the count again
+    /// ([`Self::saw`], [`Self::unread`]). Returns the settled instances by volume, at the survey's time `at`.
+    pub(super) fn settle(&mut self, view: &ZoneView, at: u64) -> BTreeSet<(VolumeId, InstanceId)> {
+        let last = std::mem::take(&mut self.survey.omitted);
+        let settle_us = self.bounds.config().detach_settle_us;
+        let mut settled = BTreeSet::new();
+        let read = view.shards.iter();
+        for held in read.filter_map(|shard| shard.records.as_ref().ok()?.as_ref()) {
+            let volume = &held.active;
+            let timely = !view.late_volumes && other_shard(volume, held.record.shard);
+            let ids = listing(view, volume.volume).filter(|_| timely);
+            let omits =
+                |gone: &InstanceId| ids.is_some_and(|ids| ids.iter().all(|id| id != gone.as_str()));
+            let gone = |event: &&AttachmentEvent| event.kind == EventKind::Gone;
+            let bound = volume.events.iter().filter(gone);
+            for instance in bound.filter_map(|event| event.instance).filter(omits) {
+                let key = (volume.volume, instance);
+                let first = last.get(&key).map(|first| first.unwrap_or(at));
+                let old = |first: &u64| at.saturating_sub(*first) >= settle_us;
+                settled.extend(first.filter(old).map(|_| key));
+                self.survey.omitted.insert(key, first);
+            }
+        }
+        settled
     }
 
     fn keep_bound(
@@ -696,6 +732,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn saw(&mut self, fresh: &mut Fresh, volume: VolumeId, ids: &[String]) {
         self.clean
             .retain(|(_, held, _), kept| *held != volume || kept.stands(ids));
+        let omits = |gone: &InstanceId| {
+            (ids.iter()).all(|id| InstanceId::new(id).is_some_and(|id| id != *gone))
+        };
+        (self.survey.omitted).retain(|(held, gone), _| *held != volume || omits(gone));
         if !ids.is_empty() {
             let fenced = self.fences.values_mut();
             let sighted = fenced.filter(|fencing| fencing.witness.volume() == volume);
@@ -1435,6 +1475,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let verdict = self.wrote(tick, (&record, seq), read, released);
         let gone = verdict == Verdict::Advance;
+        if gone {
+            // The two listings of the gone mark are the first two of OMISSION-SETTLED.
+            (self.survey.omitted).insert((volume, instance), Some(first));
+        }
         (verdict, gone.then_some(Reclaim::Gone))
     }
 
