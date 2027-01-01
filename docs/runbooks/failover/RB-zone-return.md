@@ -100,10 +100,14 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 
 - **Effect:** REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED
 - **Precondition:** the entry conditions on every pass, using the original pre-outage baselines. The cause must still
-  be repaired; hosts this execution already started need not be stopped or unreachable. Where hosts are started and
-  the cause has come back, a pass that a sample reading `false` orders is taken for the hold alone: follow the Action
-  through any repeats that it orders to a passing sample, and pause here. No host starts until a later pass meets
-  these conditions. On a repeat that this step's Action or step 2's Deviation names, the return is in progress: the
+  be repaired; hosts this execution already started need not be stopped or unreachable. Once this execution has
+  started a host, a pass that this runbook orders while one of these conditions fails, because the cause has
+  come back or because a host runs that this execution did not start, is taken for the hold alone, whether a
+  sample or a read under the lock ordered it. Follow the Action on it as on every pass, its check under the
+  lock, its claim and its read for an abandonment included, through any repeats that it orders to a passing
+  sample, and pause here. No host starts, no hold clears and no completion is recorded until a later pass meets
+  these conditions. A host that so runs goes to `{escalation_owner}` at once, with its last report where one is
+  at hand. On a repeat that this step's Action or step 2's Deviation names, the return is in progress: the
   batches verified so far keep running, and no further batch starts until a fresh admitted sample reads true without
   calling for another read under the lock.
 - **Target proof:** `{zone_name}`.
