@@ -36,13 +36,13 @@ use super::super::super::volume_fixture::{
     BUFFER, DEPTH, Device, TICK, TestVolume, arena_with, config_for, facts, read_back,
 };
 use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage, Volume};
-use super::super::bootstrap_tests::{arena_maintaining, submitted};
+use super::super::bootstrap_tests::{arena_maintaining, submitted, submitted_in};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with as storage_with;
 use super::super::report::WarmReport;
 use super::tests::{
     Edit, decoded_from, first_publish, live, read_or_miss, relaunch_in, replayed, resident,
-    root_probes, served, settle, units, writes,
+    root_probes, served, settle, units,
 };
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -292,6 +292,25 @@ fn slot_starts(control: &SimControl) -> Vec<u64> {
         .into_iter()
         .map(|(_, start)| start)
         .collect()
+}
+
+/// The writes the device accepted, by the device's own counter.
+///
+/// # Panics
+///
+/// When the capture leaves out a command that the device accepted. An event past the capture's bound is dropped, so a
+/// count or a list read from such a capture can lack a write or a repeated read.
+fn writes(control: &SimControl) -> usize {
+    let capture = control.capture();
+    let [reads, writes] = [Operation::Read, Operation::Write]
+        .map(|op| (submitted_in(&capture, op).count(), control.accepted(op)));
+    assert!(
+        !capture.overflow && reads.0 == reads.1 && writes.0 == writes.1,
+        "premise: the capture holds every command the device accepted: overflow {}, captured and accepted reads \
+         {reads:?}, writes {writes:?}",
+        capture.overflow
+    );
+    writes.1
 }
 
 /// The byte length of the root area.
@@ -1299,6 +1318,28 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
             "the sweep faults every read of the clean attach once"
         );
     }
+}
+
+/// Control of [`writes`]. A capture cut ahead of the attach's slot reads holds none of them and would hold no write
+/// either, so the captured commands alone read as an attach that wrote nothing. The count refuses such a capture.
+#[test]
+#[should_panic(expected = "premise: the capture holds every command the device accepted")]
+fn control_a_capture_cut_at_its_bound_fails_the_count_of_writes() {
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let source = |session: &crate::storage::Session| {
+        let record = manifest(named, 0, &[], session.generation().get());
+        WarmSource::new(&record, layout, session, &fenced(&[]))
+    };
+    relaunch_sourced(&store, 1, source, |_, volume, control| {
+        control.set_capture_bound(control.capture().events.len());
+        load(volume, control);
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        assert!(
+            slot_starts(control).is_empty(),
+            "the cut capture shows no slot read"
+        );
+        assert_eq!(writes(control), 0);
+    });
 }
 
 /// A device that refuses a slot read's submit for good leaves the unit unread: the refusal returns the read's charge
