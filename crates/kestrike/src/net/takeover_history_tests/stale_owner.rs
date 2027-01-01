@@ -1230,8 +1230,12 @@ fn lost_beside(
                 world.events.push(Event::Invalidate { n: other, tenure });
             }
             Some((Beside::Landed, read)) => {
-                let removed = matches!(read, Left::Removed { .. });
-                assert!(removed, "{name}: the media holds object {other}'s removal");
+                let frozen = captured(world, other).allocation;
+                let removed = Left::Removed { frozen };
+                assert_eq!(
+                    read, removed,
+                    "{name}: the media holds object {other}'s removal"
+                );
                 world.events.push(Event::Unanswered {
                     n: other,
                     label: super::first(other),

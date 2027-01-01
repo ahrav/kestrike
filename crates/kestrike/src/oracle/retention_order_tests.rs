@@ -141,6 +141,7 @@ fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it
     unversioned.iter_mut().for_each(|row| row.version = None);
     assert!(definition(&unversioned, K).is_none());
     assert!(!Cover::Range { lo: 7, hi: 7 }.contains(None));
+    assert!(!Cover::Range { lo: 0, hi: 0 }.contains(None));
 }
 
 /// A tenure owes each entry of its cut from its activation on, which is recorded behind the

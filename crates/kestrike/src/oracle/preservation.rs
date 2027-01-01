@@ -15,9 +15,9 @@
 //! sent ahead of its activation. One that this tenure acknowledged and that was sent
 //! behind its activation gives no excuse, also where it was acknowledged ahead of the
 //! first lookup of the key. One that nobody answered can have taken the entry out
-//! wherever it was sent. So an entry that is owed and that the tenure restored nowhere
-//! is unknown, and `check` passes, where such an attempt names it, one order has the
-//! attempt landed and another one has it refused, and no fact row decides. Two losses
+//! wherever it was sent. So an entry that the tenure restored nowhere is unknown where
+//! such an attempt names it, `check` passes, some orders keep the entry at this
+//! activation and others take it out, and no fact row settles it. Two losses
 //! pass both judgments. An invalidation that the tenure acknowledged and that was sent
 //! ahead of its activation accounts for an entry that the load lost by itself, also
 //! where its first attempt never took hold. One that an earlier tenure acknowledged is
@@ -48,8 +48,9 @@
 //! record of its removal: the entry is no member, also where its version lies
 //! outside each interval, and [`check`](super::checker::check) asks a tenure
 //! that left it out for no restore of it ([`removed`]). An exclusion row that the
-//! ledger did not count is evidence for nobody and certifies no omission. Yet
-//! each exclusion row of the entry, counted or not, forbids it: in the activated
+//! ledger did not count is evidence for nobody and certifies no omission. Yet beside
+//! such an invalidation each exclusion row of the entry recorded ahead of the
+//! activation, counted or not, forbids it: in the activated
 //! tenure a restore of it from the activated cut fails, as does a lookup that
 //! finds it there behind the activation, a hit or an expired one,
 //! unless that very tenure acknowledged a live publication or replacement of its
@@ -63,8 +64,9 @@
 //! retained set holds it in each order in which none of those of them that can take
 //! hold below its fence alone covers it. Such an
 //! invalidation may have landed for another version of the key. Where the key's
-//! other rows admit no such order, they contradict the binding, and the entry is
-//! an unknown exclusion. A binding that speaks of an unanswered invalidation, read
+//! other rows admit no such order, they contradict the binding, and an entry that
+//! not every order keeps is an unknown exclusion, also where none keeps it. A
+//! binding that speaks of an unanswered invalidation, read
 //! at the exclusion's fence or at a later one, disputes the exclusion, and an entry that
 //! at least one order keeps is then
 //! unknown, also where no interval holds its version. One of an earlier fence
@@ -194,7 +196,10 @@ pub(crate) struct Preserved {
 /// captured entry that is a member in some orders of its key alone and that no
 /// fact row settles ([`observed`]), or that at least one order keeps where a
 /// binding that speaks of the unanswered invalidation, read at the exclusion's
-/// fence or at a later one, disputes its exclusion.
+/// fence or at a later one, disputes its exclusion, or that not every order keeps
+/// where a binding counts for it, no exclusion does, and either no legal order
+/// bears the binding out or the search for one stopped at its bound. The last
+/// holds also where no order keeps the entry.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
 /// an unserved member.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {

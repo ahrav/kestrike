@@ -126,8 +126,8 @@
 //! a removal that the load applied, records an exclusion of the entry ahead of the
 //! activation and under its evidence, and the invalidation of the entry's own key that
 //! nobody answered. With both rows the omission passes ([`removed`]). Without one of them
-//! an entry whose version no interval holds is a loss here, though the cache left it out
-//! rightly.
+//! an entry whose version no interval holds is a loss here where it is otherwise owed and
+//! no damage accounts for it, though the cache left it out rightly.
 //!
 //! # Starts, drops and damage
 //!

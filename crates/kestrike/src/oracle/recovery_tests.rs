@@ -2144,8 +2144,9 @@ enum Step {
 /// capture: with no fact, with a binding, with an exclusion of another hypothesis, and
 /// with the exclusion where a lookup finds the entry, a hit or an expired one, or where
 /// the entry ends in the tenure. Each is a loss but an eviction, which is a stale
-/// refusal. Beside a binding of the same fence the exclusion is in dispute, so `check`
-/// passes and the entry is unknown.
+/// refusal. Beside a binding of the same fence that was read behind the invalidation the
+/// exclusion is in dispute, so `check` passes and the entry is unknown. A binding that was
+/// read ahead of the invalidation disputes nothing.
 ///
 /// Another entry is captured ahead in every case, under a cancelled
 /// invalidation. An exclusion takes it out beside a timed-out publication of
@@ -2179,7 +2180,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The tenure of each account with its members, its served and its excused, or the violated rule, or `None` for an
     // unknown exclusion.
     type Expected = Result<&'static [(Tenure, u32, u32, usize)], Option<&'static str>>;
-    let cases: [(&[Step], Expected); 58] = [
+    let cases: [(&[Step], Expected); 59] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
@@ -2484,6 +2485,11 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Missed,
             ],
             Err(None),
+        ),
+        // A binding of the same fence that was read ahead of the invalidation.
+        (
+            &[Bound, InvalidatedAt(7), ExcludedFrozen, Activated, Missed],
+            Ok(&[(T1, 0, 0, 0)]),
         ),
         // The acknowledged one takes the entry out in every order, whatever the facts say.
         (
