@@ -464,6 +464,13 @@
   once where none is owed, `{oncall}` releases `{directory_lock}` and resumes the deploy dispatch from the stop
   that this step set, as each stop of this step ahead of the restart does (the Deviation), and records both
   with their times.
+  Where the hold was read and the unit's `systemctl is-active kestrike-reconciler` word at that read is `active`,
+  `activating`, `reloading` or `deactivating`, also send `{escalation_owner}` the hold's lines, that word with the
+  unit's `systemctl is-enabled kestrike-reconciler` word, and the time of the read.
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) says how that contact reaches the
+  restore's run; the unit is not referred there. This read stops no unit: a unit in one of those four states may run on
+  until a run of [step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) or the restore's
+  contacts act.
   Where this step stops at the unit's lock or at the read of its holds, ahead of the rename over `{config}`,
   `{oncall}` puts the record of that stop into `{evidence_store}` with both settings of `population_cap`: the
   one that stands in `{config}` and the approved one that the proposed file held, each as a value or as the
