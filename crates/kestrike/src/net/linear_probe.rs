@@ -72,26 +72,19 @@ pub(crate) fn find<T: Copy>(
     vacant: impl Fn(T) -> bool,
     matches: impl Fn(T) -> bool,
 ) -> Option<T> {
-    let mask = table.len().wrapping_sub(1);
-    let mut slot = hash & mask;
-    // First-slot hits and vacancies bypass the probe loop. Keep the first-slot and loop checks identical: both test vacancy before a match.
-    let first = *table.get(slot)?;
-    if vacant(first) {
-        return None;
-    }
-    if matches(first) {
-        return Some(first);
-    }
-    loop {
-        slot = (slot + 1) & mask;
-        let seen = *table.get(slot)?;
-        if vacant(seen) {
-            return None;
-        }
-        if matches(seen) {
-            return Some(seen);
+    let start = hash & table.len().wrapping_sub(1);
+    let (prefix, suffix) = table.split_at_checked(start)?;
+    for span in [suffix, prefix] {
+        for &seen in span {
+            if vacant(seen) {
+                return None;
+            }
+            if matches(seen) {
+                return Some(seen);
+            }
         }
     }
+    None
 }
 
 #[cfg(test)]
