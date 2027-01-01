@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use super::{DERIVED, SAMPLES, samples, scenario_lines, stored, test_lanes};
 use crate::json::Value;
 use crate::selector::command::load_declared;
+use crate::selector::{judge_rows, parse_summaries};
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -722,6 +723,41 @@ fn long_run(inventory: &Value) -> super::LaneRun {
         .expect("the long-run lane");
     let all = samples(inventory).expect("every row has sample lines");
     super::lane_run(&top(), inventory, lane, &all, None).expect("the sample run is built")
+}
+
+/// The row's test asserts that the reader gives `UnorderedWriter` as its cause, and its witness holds
+/// the printed line to that verdict: the row judge credits the row over the lane's sample run and
+/// leaves it uncredited where the row's line names `Stale`, another cause of the reader.
+#[test]
+fn the_writer_order_row_credits_the_verdict_its_sample_line_names_and_no_other() {
+    const ROW: &str = "aarch64-writer-order";
+    const VERDICT: &str = "UnorderedWriter";
+    let inventory = declared();
+    let (_, lane) = test_lanes(&inventory)
+        .into_iter()
+        .find(|(name, _)| **name == "isa-aarch64")
+        .expect("the architecture lane");
+    let mut all = samples(&inventory).expect("every row has sample lines");
+    let credited = |all: &[(Text, Vec<Text>)]| {
+        let sample = super::lane_run(&top(), &inventory, lane, all, None);
+        let run = Text::from(sample.expect("the sample run is built").outcomes);
+        let summaries = parse_summaries(&run).expect("the run's cases read");
+        let judged = judge_rows(&top(), lane, &run, &summaries).expect("the judge reads the run");
+        let row = judged.iter().find(|row| super::row_id(row) == ROW);
+        super::at(row.expect("the lane judges the row"), &["credited"]) == Some(&Value::Bool(true))
+    };
+    let sampled = credited(&all);
+    let (_, lines) = all
+        .iter_mut()
+        .find(|(id, _)| *id == ROW)
+        .expect("the row's sample lines");
+    let [line] = &mut lines[..] else {
+        panic!("one sample line, not {lines:?}");
+    };
+    let named = line.to_string();
+    assert_eq!(named.matches(VERDICT).count(), 1, "{named}");
+    *line = Text::from(named.replace(VERDICT, "Stale"));
+    assert_eq!((sampled, credited(&all)), (true, false), "{named}");
 }
 
 fn required_tests(inventory: &mut Value) -> &mut Vec<Value> {

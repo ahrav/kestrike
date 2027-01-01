@@ -80,7 +80,7 @@ fn holding_add(fx: &Fixture, code: i32) {
         &fx.bin.join("git"),
         &format!(
             "#!/bin/sh\n\
-             if [ \"$1 $2\" = 'worktree add' ]; then\n\
+             if [ \"$3 $4\" = 'worktree add' ]; then\n\
              \x20 \"{git}\" \"$@\" || exit\n\
              \x20 ( n=0; while [ ! -e \"$STUB_LOG.release\" ] && [ \"$n\" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done ) > /dev/null < /dev/null &\n\
              \x20 printf '%s\\n' \"$!\" > \"$STUB_LOG.held.tmp\" && mv \"$STUB_LOG.held.tmp\" \"$STUB_LOG.held\"\n\
@@ -399,7 +399,7 @@ fn a_signal_while_worktree_add_runs_stops_the_add() {
         &fx.bin.join("git"),
         &format!(
             "#!/bin/sh\n\
-             if [ \"$1 $2\" = 'worktree add' ]; then\n\
+             if [ \"$3 $4\" = 'worktree add' ]; then\n\
              \x20 \"{git}\" \"$@\" || exit\n\
              \x20 sleep 600 > /dev/null 2>&1 < /dev/null &\n\
              \x20 printf '%s\\n' \"$!\" > \"$STUB_LOG.held.tmp\" && mv \"$STUB_LOG.held.tmp\" \"$STUB_LOG.held\"\n\
