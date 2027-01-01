@@ -841,19 +841,26 @@ fn aws(case: &Path, args: &[String]) -> u64 {
             if key == sim_host::publish::RECORD {
                 // `work` is what the work directory of the case's
                 // publisher, `publisher/publish` under the case's
-                // directory, holds while the record is put: the fixture's
+                // directory, is while the record is put: the fixture's
                 // own path, whatever file the publisher names as the
-                // record's body. The publisher starts no further pass
-                // until this put has answered, so the reading is of the
-                // pass that the record names.
-                let work = match fs::read_dir(case.join("publisher/publish")) {
-                    Ok(mut entries) => match entries.next() {
-                        Some(Ok(_)) => "entries",
-                        Some(Err(_)) => "unread",
-                        None => "empty",
-                    },
+                // record's body, and the entry itself, so a link there is
+                // neither an absent directory nor an empty one. The
+                // publisher starts no further pass until this put has
+                // answered, so the reading is of the pass that the record
+                // names.
+                let dir = case.join("publisher/publish");
+                let work = match fs::symlink_metadata(&dir) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
                     Err(_) => "unread",
+                    Ok(entry) if !entry.is_dir() => "no directory",
+                    Ok(_) => match fs::read_dir(&dir) {
+                        Ok(mut entries) => match entries.next() {
+                            Some(Ok(_)) => "entries",
+                            Some(Err(_)) => "unread",
+                            None => "empty",
+                        },
+                        Err(_) => "unread",
+                    },
                 };
                 log(
                     case,

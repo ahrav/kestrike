@@ -4142,10 +4142,19 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
         record["build"],
         sim_host::file::sha256(fake::build_record(&case.dir, &next).as_bytes())
     );
+    // The case's own read behind the stop: the entry is absent, or it is
+    // a directory with no entry, which a later pass that found the head
+    // published makes and leaves.
+    let work = case.dir.join("publisher/publish");
+    let left = match fs::symlink_metadata(&work) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(entry) => {
+            entry.is_dir() && fs::read_dir(&work).is_ok_and(|mut dir| dir.next().is_none())
+        }
+    };
     assert!(
-        fs::read_dir(case.dir.join("publisher/publish"))
-            .map_or(true, |mut dir| dir.next().is_none()),
-        "the stopped publisher's work directory holds no entry"
+        left,
+        "the stopped publisher's work directory is absent or a directory with no entry"
     );
 }
 
