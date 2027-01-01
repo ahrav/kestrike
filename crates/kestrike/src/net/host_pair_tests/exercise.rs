@@ -7544,13 +7544,15 @@ fn held_down(shown: &str, events: std::io::Result<String>) -> Result<(), String>
 }
 
 /// Whether `runs`, the children of the supervisor's record as read behind the mask, end with the child
-/// of `proof`, a proof's line ([`proven`]), at its exit 0. A child that started behind the proof shows
+/// of `proof`, a proof's line ([`proven`]), at its exit 0 and at the proof's own end: the `end` line's
+/// `at_us` is the proof's `end_us`. A child that started behind the proof shows
 /// in the record with its `start` line, whether it has ended by the read or not; a supervisor that
 /// started and ended there with no child writes no line, and this read does not see it.
 ///
 /// # Errors
 ///
-/// The record's newest child, for one that is not the proof's or does not end at exit 0.
+/// The record's newest child, for one that is not the proof's or does not end at exit 0, and the two
+/// ends where they differ.
 fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), String> {
     use crate::bind::supervise::Waited;
     let newest = runs
@@ -7560,7 +7562,13 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
     let same = word_of(proof, "volume=") == Some(volume)
         && word_of(proof, "incarnation=") == Some(child.to_string().as_str());
     match &newest.end {
-        Some(end) if same && matches!(end.waited, Waited::Exit(0)) => Ok(()),
+        Some(end) if same && matches!(end.waited, Waited::Exit(0)) => {
+            let (at, proven) = (end.at_us.to_string(), word_of(proof, "end_us="));
+            let other = format!(
+                "the record's newest child behind the mask ended at {at} and the proof's at {proven:?}"
+            );
+            (proven == Some(at.as_str())).then_some(()).ok_or(other)
+        }
         end => {
             let end = end
                 .as_ref()
@@ -7576,20 +7584,47 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
 /// kill's own read (`newest_run` of the supervise module), held to `proof` ([`ended_last`]). That read
 /// holds the record to its rule of owner and mode and gives a child only where the record's last
 /// whole `start` line reads as the last listed child. It takes the newest child alone, so it holds a
-/// record to no length: where the reader's tail cuts that child's `start` line it gives no child.
+/// record to no length: where the reader's tail cuts that child's `start` line it gives no child. The
+/// reader drops a line that ends in a carriage return, and the record's writer closes a cut line so at
+/// its next append: a later child whose `start` write was cut reads as no child. So the record's last
+/// bytes are read as well, through the same hold, and end with the whole `end` line of the proof's
+/// child.
 ///
 /// # Errors
 ///
-/// The read's error, its own message where the read gives no child, and [`ended_last`]'s.
+/// The read's error with the state's path, its own message where the read gives no child,
+/// [`ended_last`]'s, and its own for a record that ends otherwise.
 fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
-    let read = crate::bind::HeldDirectory::open(state)
-        .and_then(|held| crate::bind::supervise::reader::newest_run(&held, state));
-    let read = read.map_err(|error| format!("the supervisor's record behind the mask: {error}"))?;
+    use std::os::unix::fs::FileExt;
+    let named = |error: std::io::Error| {
+        let state = state.display();
+        format!("the supervisor's record behind the mask: {state}: {error}")
+    };
+    let held = crate::bind::HeldDirectory::open(state).map_err(named)?;
+    let read = crate::bind::supervise::reader::newest_run(&held, state).map_err(named)?;
     let newest = read.ok_or(
         "the supervisor's record behind the mask shows no newest child: it holds none, or its last \
          whole start line reads as no child",
     )?;
-    ended_last(std::slice::from_ref(&newest), proof)
+    ended_last(std::slice::from_ref(&newest), proof)?;
+    let name = std::ffi::OsStr::new(crate::bind::supervise::RECORD_NAME);
+    let record = held.regular(name, false).map_err(named)?;
+    let length = record.metadata().map_err(named)?.len();
+    let mut tail = vec![0; usize::try_from(length.min(4_096)).unwrap_or(4_096)];
+    let from = length - tail.len() as u64;
+    record.read_exact_at(&mut tail, from).map_err(named)?;
+    let (volume, child) = (newest.start.volume.as_str(), newest.start.incarnation.get());
+    let end = format!("end volume={volume} incarnation={child} ");
+    let whole = tail.strip_suffix(b"\n");
+    let last = whole.and_then(|whole| whole.rsplit(|byte| *byte == b'\n').next());
+    match last.is_some_and(|line| line.starts_with(end.as_bytes())) {
+        true => Ok(()),
+        false => Err(
+            "the supervisor's record behind the mask does not end with the whole end \
+                      line of the proof's child"
+                .to_owned(),
+        ),
+    }
 }
 
 /// Part 1 of the step `successor` in its orderly form, on the owner's host: the stop of `unit` with the
@@ -7892,6 +7927,13 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     }
     let none = Err("the supervisor's record shows no child behind the mask".to_owned());
     assert_eq!(read(String::new()), none);
+    // The proof's end is the record's: a proof of another end than the `end` line's is another one,
+    // where a read that held the child and its exit alone passes it.
+    let whole = crate::bind::supervise::runs(format!("{served}{stopped}").as_bytes());
+    let other =
+        "the record's newest child behind the mask ended at 5200 and the proof's at Some(\"5201\")";
+    let moved = ended_last(&whole, &proof.replace("end_us=5200", "end_us=5201"));
+    assert_eq!(moved, Err(other.to_owned()));
     // The read behind the mask is the kill's own, under the record's rule: a record that ends with
     // the proof's child at exit 0 and then a whole `start` line that reads as no child has no newest
     // child, where a read of the listed children takes the proof's child for it.
@@ -7906,6 +7948,24 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     assert_eq!(ended_behind(&state, proof), Err(none.to_owned()));
     std::fs::write(&record, format!("{served}{stopped}")).unwrap();
     assert_eq!(ended_behind(&state, proof), Ok(()));
+    // The half of the rule that stands in `ended_behind` alone. A later whole child is the record's
+    // newest, which a read that dropped `ended_last` passes. A later child whose `start` write was
+    // cut and closed by a carriage return reads as no child, and the record's last bytes show it,
+    // where a read of the newest child alone passes. A record that its group can write is turned down
+    // by the rule of owner and mode, which a read with no such rule passes.
+    std::fs::write(&record, format!("{served}{stopped}{later}{went}")).unwrap();
+    let newer = Err(format!("{newest} 3 of vol-0a with exit=0"));
+    assert_eq!(ended_behind(&state, proof), newer);
+    std::fs::write(&record, format!("{served}{stopped}{}\r\n", &later[..30])).unwrap();
+    let open = "the supervisor's record behind the mask does not end with the whole end line of \
+                the proof's child";
+    assert_eq!(ended_behind(&state, proof), Err(open.to_owned()));
+    std::fs::write(&record, format!("{served}{stopped}")).unwrap();
+    let shared = std::os::unix::fs::PermissionsExt::from_mode(0o664);
+    std::fs::set_permissions(&record, shared).unwrap();
+    let exposed = ended_behind(&state, proof).expect_err("a record at mode 0664");
+    let opens = exposed.starts_with("the supervisor's record behind the mask: ");
+    assert!(opens && exposed.contains("with mode 0664"), "{exposed}");
     std::fs::remove_dir_all(&state).unwrap();
 }
 
