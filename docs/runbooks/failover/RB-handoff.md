@@ -286,6 +286,9 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   single reach (`Reach::Instance` or `Reach::Attached`), send no request, release `{directory_lock}` with no
   decision to record, stop and escalate as [RB-blocker's single-reach
   stop](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one) states.
+  The target's clock: run `kestrike-inspect clock-probe` on the target's host as the user of its owner process, with a
+  bound, as [RB-activation check 12.2](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock) states it, and
+  send nothing unless it exits 0: under an untrusted reading the target refuses its warm load behind the withdrawal.
 - **Target proof:** the request names the shard and the `(g, E)` of step 1's read.
 - **Action:** `TBD - BLOCKS EXECUTION`. The request is the deploy gate's
   `Command::Handoff { id, shard, generation, attempts }` through `ZoneLoop::command`
