@@ -4337,7 +4337,7 @@ formats 5 to 7, as a build of this revision does, and the act that starts the pa
 ended target: the named owner parks and a third host recovers the shard through a fresh attach (`need-fresh`
 and `owner-attach-ended`, read in the recovery and standby-capacity guides). A waiting standby runs the takeover's check of its host-local record once in each view period whose role read answers
 (`stand_by` in `host/recover.rs` calls `bound` of `failover/restart.rs`, the takeover's second step). A period whose role read fails completes no check and leaves the count as it
-stands. A period that takes a nomination publishes ahead of its check, so its own refusal shows at the next publication. Where a publication sees three or more completed checks in a row refused, its entry reads `entries.role` `unrecorded` beside `entries.recovery.kind`
+stands. A period that takes a nomination publishes ahead of its check, so its own refusal shows at a later publication that still sees three or more: a check that passes ahead of it sets the count to 0. Where a publication sees three or more completed checks in a row refused, its entry reads `entries.role` `unrecorded` beside `entries.recovery.kind`
 `takeover`, `entries.recovery.outcome` `refused`, `entries.recovery.check` `local` and `entries.recovery.next`
 `stop`, with `entries.tenure` null. The zone loop reads that entry as the host's statement that its takeover will
 refuse. Beside an owner whose host reads live, whatever the owner's report reads of `health`, it reads the standby
