@@ -497,8 +497,8 @@ struct Drive<'d> {
     range: Option<&'d owner_body::Hands<'d>>,
     window_ends: Option<&'d AtomicU64>,
     /// The turns of a wait that runs no takeover, and the limits the incarnation's inputs state. The turns decide
-    /// each call of `park` and stand ahead of `vet`, as the owner program composes them, and the wait owes the
-    /// shard write-back of a process that starts.
+    /// each call of `park` and stand ahead of `vet` and of `persist`, as the owner program composes them, and the
+    /// wait owes the shard write-back of a process that starts.
     stating: Option<(&'d Stating, StatedLimits)>,
 }
 
@@ -1040,6 +1040,10 @@ fn incarnation_over(
             (None, None) => Ok((disk, pair)),
         }
     };
+    let mut persists = |key| match stating {
+        Some((stating, _)) => stating.persists(key, &mut persist),
+        None => persist(key),
+    };
     let incarnation = Composition {
         announce: Announce {
             link,
@@ -1075,7 +1079,7 @@ fn incarnation_over(
         stop,
         witness_us: &mut *witness_us,
         window_us,
-        persist: &mut *persist,
+        persist: &mut persists,
         attached: &mut *attached,
         record: &mut record,
         sink: &mut sink,

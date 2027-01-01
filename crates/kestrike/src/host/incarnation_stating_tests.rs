@@ -75,6 +75,11 @@ struct Process {
     host: Host,
     vet: Vet,
     persist: Box<dyn FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>>,
+    /// Runs in each view period with its count from one: period `n` stands ahead of turn `n`, and the one behind the
+    /// last turn ends the wait, ahead of the read behind it.
+    period: Box<dyn FnMut(usize)>,
+    /// A relay holds the status cell from the first view period on, so the cell takes no status of the wait.
+    relayed: bool,
 }
 
 /// C's process: a vetting step that passes, and C's local record under the key of its recorded pair.
@@ -83,6 +88,8 @@ fn process_c() -> Process {
         host: c_host(),
         vet: Box::new(admitted),
         persist: Box::new(persist_c),
+        period: Box::new(|_| {}),
+        relayed: false,
     }
 }
 
@@ -94,8 +101,10 @@ fn persist_c(key: ReservationKey) -> Result<LocalRecord, AdmissionError> {
 /// What one start of a standby's process left.
 struct Started {
     exit: Exit,
+    /// The role and the statement that the read behind the wait found.
+    role: Option<Role>,
     pair: Stands,
-    /// The end of the store cycle that the client's tally names behind the wait, ahead of the last read.
+    /// The end of the store cycle that the client's tally names behind that read.
     cycle: Option<CycleEnd>,
     /// The wait's role reads, one for each call of `park` but the one that stopped the wait.
     turns: usize,
@@ -121,15 +130,25 @@ fn started(world: &World, process: Process) -> Started {
         instance: instance_of(process.host),
         ..*inputs().holder()
     };
+    let (mut period, mut periods, mut held) = (process.period, 0, None);
+    let mut park = || {
+        periods += 1;
+        period(periods);
+        if process.relayed {
+            held.get_or_insert_with(|| link.status.hold());
+        }
+    };
     let drive = Drive {
         holder,
         vet: process.vet,
         persist: process.persist,
         connecting: Box::new(move || connecting.set(true)),
         stating: Some((&stating, limits)),
+        park: &mut park,
         ..Drive::plain()
     };
     let ran = incarnation_over(world, &link, drive, &volume);
+    drop(held);
     let writes = keyed(&ran.recorder).into_iter();
     let writes = writes.filter_map(|(write, key)| write.then_some(key));
     let writes = writes.collect();
@@ -137,12 +156,14 @@ fn started(world: &World, process: Process) -> Started {
     assert_eq!(ending.stopped, Stopped::Nothing(()), "no custody was taken");
     let parks = ran.events.iter().filter(|event| **event == "park").count();
     let client = ending.client.as_mut().expect("the client came back");
-    let cycle = CycleEnd::of(&client.outcomes());
     let (bounds, reservation) = (inputs().bounds(), inputs().limits());
     let own = Inputs::new(shard(), holder, bounds, reservation, 4).expect("the inputs");
+    let (role, pair) = stating.found(Some(client), &own.stating(limits));
+    let cycle = CycleEnd::of(&client.outcomes());
     let status = link.status.hold().expect("the last status stands");
     Started {
-        pair: stating.pair(Some(client), &own.stating(limits)),
+        role,
+        pair,
         cycle,
         turns: parks - usize::from(ending.exit == Exit::Stopped),
         exit: ending.exit,
@@ -162,6 +183,7 @@ fn a_standby_whose_pair_states_nothing_states_its_storage_s_limits_and_its_next_
     let first = started(&world, process_c());
     assert_eq!(stated_by(&world, c_host()), Some(OWN));
     assert_eq!((first.exit, first.pair), (Exit::Stopped, Stands::Stated));
+    assert!(matches!(first.role, Some(Role::Standby { .. })));
     assert_eq!(first.writes, [volume_key(), shard_key()]);
     assert_eq!((first.turns, first.cycle), (2, None));
     assert_eq!((first.attempts, first.connected), (Some(0), false));
@@ -282,35 +304,68 @@ fn a_volume_write_of_unknown_outcome_ends_the_cycle_and_the_next_start_reads_wha
 }
 
 /// MARK-REFUSED. A wait over a record that marks the shard's owner starts a takeover with no nomination: it would
-/// write the shard record and then connect. The refusal stands ahead of both, and the pair stays as it was.
+/// write the shard record and then connect. While a relay holds the status cell the wait starts none, and its
+/// renewal would answer the refusal by stating the limits as not admitted. The refusal stands ahead of each of
+/// those writes, and the pair stays as it was.
 #[test]
 fn a_standby_at_the_mark_of_a_removed_owner_takes_nothing_over_and_leaves_its_pair() {
-    let world = unstated();
-    rewrite_volume(&world.store, |volume| *volume = marked(volume.clone()));
-    let stood = (
-        versions(&world, volume_key()),
-        versions(&world, shard_key()),
-    );
-    let ended = started(&world, process_c());
-    let fault = Exit::Fault(format!("{UNVETTED}: {}", Stands::Marked));
-    assert_eq!((ended.exit, ended.pair), (fault, Stands::Marked));
-    assert_eq!((ended.attempts, ended.connected), (Some(0), false));
-    assert_eq!((ended.turns, ended.writes, ended.cycle), (1, vec![], None));
-    let stands = (
-        versions(&world, volume_key()),
-        versions(&world, shard_key()),
-    );
-    assert_eq!(stands, stood);
+    for relayed in [false, true] {
+        let world = unstated();
+        rewrite_volume(&world.store, |volume| *volume = marked(volume.clone()));
+        let stood = (
+            versions(&world, volume_key()),
+            versions(&world, shard_key()),
+        );
+        let process = Process {
+            relayed,
+            ..process_c()
+        };
+        let ended = started(&world, process);
+        let fault = Exit::Fault(format!("{UNVETTED}: {}", Stands::Marked));
+        assert_eq!(
+            (ended.exit, ended.role, ended.pair),
+            (fault, None, Stands::Marked)
+        );
+        assert_eq!((ended.attempts, ended.connected), (Some(0), false));
+        let left = (ended.turns, ended.writes, ended.cycle);
+        assert_eq!(left, (1, vec![], None), "{relayed}");
+        let stands = (
+            versions(&world, volume_key()),
+            versions(&world, shard_key()),
+        );
+        assert_eq!(stands, stood, "{relayed}");
+    }
+
+    // A pair that states the limits already owes no renewal, so the wait calls the step ahead of a takeover alone.
+    // While it can start none, the turn writes the shard record back with its own bytes, and that is all.
+    for (relayed, pair, writes) in [
+        (false, Stands::Marked, vec![]),
+        (true, Stands::Stated, vec![shard_key()]),
+    ] {
+        let world = stating_already();
+        rewrite_volume(&world.store, |volume| *volume = marked(volume.clone()));
+        let stood = (versions(&world, volume_key()), shard_now(&world.store));
+        let process = Process {
+            relayed,
+            ..process_c()
+        };
+        let ended = started(&world, process);
+        assert_eq!((ended.pair, ended.writes), (pair, writes), "{relayed}");
+        assert_eq!((ended.attempts, ended.connected), (Some(0), false));
+        let stands = (versions(&world, volume_key()), shard_now(&world.store));
+        assert_eq!(stands, stood, "{relayed}");
+    }
 }
 
-/// A volume write that loses its version is made again by the next turn, and a wait whose every write loses it
-/// ends at its bound with the pair as it was.
+/// A volume write that loses its version is made again by the next turn, the third one's among them, and a wait
+/// whose every write loses it ends at its bound with the pair as it was.
 #[test]
 fn a_volume_write_that_loses_its_version_is_made_by_a_later_turn_and_no_turn_follows_the_third() {
     assert_eq!(TURNS, 3);
     let (v, s) = (volume_key(), shard_key());
     for (losses, writes, pair, stated) in [
         (1, vec![v, s, v, s], Stands::Stated, Some(OWN)),
+        (2, vec![v, s, v, v, s], Stands::Stated, Some(OWN)),
         (u32::MAX, vec![v, s, v, v], Stands::Unstated, None),
     ] {
         let world = unstated();
@@ -330,6 +385,127 @@ fn a_volume_write_that_loses_its_version_is_made_by_a_later_turn_and_no_turn_fol
         assert_eq!((ended.exit, ended.pair), (Exit::Stopped, pair), "{losses}");
         assert_eq!(ended.cycle, None, "a refused write ends no cycle: {losses}");
         assert_eq!(stated_by(&world, c_host()), stated, "{losses}");
+    }
+}
+
+/// C, whose pair states its storage's limits already, so a start of its process makes one turn.
+fn stating_already() -> World {
+    let world = unstated();
+    assert_eq!(started(&world, process_c()).pair, Stands::Stated);
+    world
+}
+
+/// READ-LAST, the pair. Behind the last turn another writer leaves one member of the statement with another value, no
+/// statement, or the same statement at an attach that binds another instance. None of them states the limits of this
+/// process, a pair that would hold the same set with one unit to spare among them.
+#[test]
+fn a_pair_that_differs_behind_the_last_turn_in_one_member_or_in_its_instance_is_not_stated() {
+    fn limits(volume: &mut VolumeRecord) -> &mut Option<StatedLimits> {
+        let pair = volume.pairs.iter_mut().find(|pair| pair.host == c_host());
+        &mut pair.expect("C's pair").limits
+    }
+    type Row = (&'static str, fn(&mut StatedLimits));
+    let members: [Row; 7] = [
+        ("slots", |of| of.slots = of.slots.saturating_add(1)),
+        ("payload_units", |of| {
+            of.payload_units = of.payload_units.saturating_add(1)
+        }),
+        ("reserve_units", |of| {
+            of.reserve_units = of.reserve_units.saturating_add(1)
+        }),
+        ("chunk_len", |of| {
+            of.chunk_len = of.chunk_len.saturating_mul(NonZeroU32::new(2).unwrap())
+        }),
+        ("encoding", |of| of.encoding = BlockWrite::Sealed),
+        ("largest_units", |of| {
+            of.largest_units = of.largest_units.saturating_add(1)
+        }),
+        ("admitted", |of| of.admitted = false),
+    ];
+    let differs = |row: &str, edit: Box<dyn Fn(&mut VolumeRecord)>| {
+        let world = stating_already();
+        let store = world.store.clone();
+        let process = Process {
+            period: Box::new(move |period| {
+                if period == 2 {
+                    rewrite_volume(&store, &edit);
+                }
+            }),
+            ..process_c()
+        };
+        let ended = started(&world, process);
+        assert_eq!((ended.exit, ended.turns), (Exit::Stopped, 1), "{row}");
+        assert!(matches!(ended.role, Some(Role::Standby { .. })), "{row}");
+        assert_eq!((ended.pair, ended.cycle), (Stands::Unstated, None), "{row}");
+    };
+    for (member, edit) in members {
+        let of = move |volume: &mut VolumeRecord| edit(limits(volume).as_mut().expect("limits"));
+        differs(member, Box::new(of));
+    }
+    differs("none", Box::new(|volume| *limits(volume) = None));
+    let another = |volume: &mut VolumeRecord| {
+        let live = volume.live(c_host()).expect("C's live attach");
+        let mut events = volume.events.iter_mut();
+        let event = events.find(|event| event.seq == live).expect("its entry");
+        event.instance = Some(instance_of(d_host()));
+    };
+    differs("instance", Box::new(another));
+}
+
+/// READ-LAST, the role. The designation leaves the host behind the turn that states its limits, and the turn that
+/// reads so owes nothing and calls no vetting step.
+#[test]
+fn a_host_whose_designation_moves_between_two_turns_is_found_in_no_role() {
+    let world = unstated();
+    let store = world.store.clone();
+    let process = Process {
+        period: Box::new(move |period| {
+            if period == 2 {
+                designate(&store, None);
+            }
+        }),
+        ..process_c()
+    };
+    let moved = started(&world, process);
+    assert_eq!((moved.exit, moved.turns), (Exit::Stopped, 2));
+    let found = (moved.role, moved.pair);
+    assert_eq!(found, (Some(Role::Unnamed), Stands::Stated));
+}
+
+/// READ-LAST, a failed read. The wait's own requests all succeed, and the one behind it alone fails. What the pair
+/// states is not known then, and an unavailable read ends the store cycle as one of a turn does.
+#[test]
+fn a_read_behind_the_wait_that_fails_leaves_the_pair_unread_and_an_unavailable_one_ends_the_cycle()
+{
+    let unavailable: fn(&Shared) = |store| store.schedule(Arm::Unavailable);
+    let undecodable: fn(&Shared) = |store| {
+        let key = volume_key();
+        let item = store.0.borrow().current(&key).cloned().expect("the record");
+        let write = Write::Exact {
+            expect: item.version,
+            value: b"no record".to_vec(),
+        };
+        let written = Store::write(&mut store.clone(), &key, &write);
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    };
+    for (row, fails, cycle) in [
+        ("unavailable", unavailable, Some(CycleEnd::Unavailable)),
+        ("undecodable", undecodable, None),
+    ] {
+        let world = stating_already();
+        let store = world.store.clone();
+        let process = Process {
+            period: Box::new(move |period| {
+                if period == 2 {
+                    fails(&store);
+                }
+            }),
+            ..process_c()
+        };
+        let ended = started(&world, process);
+        assert_eq!((ended.exit, ended.turns), (Exit::Stopped, 1), "{row}");
+        let found = (ended.role, ended.pair, ended.cycle);
+        assert_eq!(found, (None, Stands::Unread, cycle), "{row}");
     }
 }
 
