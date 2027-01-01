@@ -2068,13 +2068,13 @@ impl VolumeEntry {
     /// recovery part whose outcome is not `refused`, one of the two endings below, and every other field absent or
     /// unavailable, so no serving state and no flag. Two parts are exempt from that: the exit that an incarnation
     /// ahead of this one ended with, which the agent can lay beside the entry, and the recovery's age. An ending is
-    /// metadata `unloadable` with the load's refusal, its cause where the warm report names one and the retention
-    /// account when the load's stage recorded one, or metadata `collided` or `metadata-failed` with no refusal, no
-    /// cause, the retention account and the recovery part of a sequence that ended: its outcome is `completed` or
-    /// absent, and it names no check, no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The
-    /// hand-over writes the recovery of the sequence that acquired the tenure, which completed. So an entry whose
-    /// recovery reads `refused`, or reads `running` beside metadata `collided` or `metadata-failed`, is no held
-    /// load's and reads by each reader's standing rule.
+    /// metadata `unloadable` with the load's refusal, its cause where the warm report names one, with the clock class
+    /// where that cause is `Clock`, and the retention account when the load's stage recorded one, or metadata
+    /// `collided` or `metadata-failed` with no refusal, no cause, the retention account and the recovery part of a
+    /// sequence that ended: its outcome is `completed` or absent, and it names no check, no next step and no store
+    /// class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of the sequence that acquired
+    /// the tenure, which completed. So an entry whose recovery reads `refused`, or reads `running` beside metadata
+    /// `collided` or `metadata-failed`, is no held load's and reads by each reader's standing rule.
     /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
