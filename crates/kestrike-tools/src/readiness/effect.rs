@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::citations::BLOCK;
+use super::citations::{BLOCK, COLUMNS, PADDING, cells};
 use super::{
     Block, CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
     unescape, unled, unlinked, unspanned, visible,
@@ -245,7 +245,8 @@ pub fn stated_status(content: &str) -> Vec<&str> {
 /// `lines` holds at least three lines, the first line's cells are `Row` and `Content`, and the second
 /// line holds two delimiter cells: hyphens with an optional colon on either side. Neither of the two
 /// has an assigned block or matches `BLOCK`, as a line behind four blanks does. The table body ends
-/// before the first line that has an assigned block or matches `BLOCK`.
+/// before the first line that has an assigned block or matches `BLOCK`, that holds more than
+/// `COLUMNS` cells, or above which the rows leave more than `PADDING` of the table's cells empty.
 pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -> Vec<&'c str> {
     let tagged = |line: &str| {
         let rest = line.trim_start_matches(' ');
@@ -265,9 +266,15 @@ pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -
     if !opens {
         return Vec::new();
     }
+    let mut padding = 0;
     lines[2..]
         .iter()
-        .take_while(|line| stands(line))
+        .take_while(|line| {
+            let width = cells(line.1);
+            let row = stands(line) && width <= COLUMNS && padding <= PADDING;
+            padding += HEADER_CELLS.len().saturating_sub(width);
+            row
+        })
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
             [first, cell, ..] if first == name => Some(cell),
             _ => None,

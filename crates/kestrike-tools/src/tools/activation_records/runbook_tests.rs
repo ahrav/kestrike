@@ -1,6 +1,6 @@
 //! Cases of the runbook reader over the fixture runbook of nine steps and texts changed from it.
 
-use super::{MARK, Opened, field_span, read, slots, step_span};
+use super::{MARK, Opened, field_span, header_revision, read, slots, step_span};
 
 const FIXTURE: &str = include_str!("../../../tests/activation_records/fixtures/RB-activation.md");
 const EFFECT_8: &str = "trusted clock\n\n- **Effect:** READ-ONLY\n";
@@ -140,6 +140,24 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The page ends a table ahead of a row of more than 65,535 cells, and behind rows that leave more
+/// than 524,288 of its cells empty. A numbered row behind either end is an example and no revision,
+/// and one behind a table at the limit is a row of it.
+#[test]
+fn a_header_table_ends_at_the_page_s_limits_of_cells_and_of_empty_cells() {
+    let behind = |rows: String| {
+        let table = "# A runbook\n\n| Row | Content |\n| --- | --- |\n";
+        header_revision(&format!("{table}{rows}| Revision | 43 |\n"))
+    };
+    let lost = Err("the header table holds no row `Revision`".to_owned());
+    let wide = |cells: usize| format!("{}|\n", "|a".repeat(cells));
+    assert_eq!(behind(wide(65_535)), Ok(43));
+    assert_eq!(behind(wide(65_536)), lost);
+    // A row of one cell leaves one of the table's two columns empty.
+    assert_eq!(behind("a\n".repeat(524_288)), Ok(43));
+    assert_eq!(behind("a\n".repeat(524_289)), lost);
 }
 
 #[test]

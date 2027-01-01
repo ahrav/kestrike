@@ -151,9 +151,9 @@ static RAW: LazyLock<[(Regex, Regex); 4]> = LazyLock::new(|| {
     .map(|(opener, closer)| (classes::compiled(opener), classes::compiled(closer)))
 });
 /// `COLUMNS` limits the number of cells in one line of a table.
-const COLUMNS: usize = 65_535;
+pub(super) const COLUMNS: usize = 65_535;
 /// `PADDING` limits the total number of cells a table's rows can leave empty before the table ends.
-const PADDING: usize = 524_288;
+pub(super) const PADDING: usize = 524_288;
 
 #[cfg(test)]
 thread_local! {
@@ -378,7 +378,7 @@ fn unescaped<'a>(text: &'a str, mark: &'a str) -> impl Iterator<Item = usize> + 
 /// backslash directly ahead, less one where a `|` leads the line and less one where such a `|` ends
 /// it. The spaces that lead the line and the spaces, tabs, vertical tabs and form feeds that end it
 /// stand outside the count.
-fn cells(line: &str) -> usize {
+pub(super) fn cells(line: &str) -> usize {
     let line = line
         .trim_start_matches(' ')
         .trim_end_matches([' ', '\t', '\x0b', '\x0c']);
