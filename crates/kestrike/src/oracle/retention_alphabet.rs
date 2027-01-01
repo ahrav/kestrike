@@ -173,7 +173,9 @@ impl Ahead {
 /// - a fill apart from its publication, a request with no recorded target, and a row
 ///   that a tenure records behind a later activation;
 /// - two operations open at once, and one open across more than one step;
-/// - a label of the other key, and a label's second pair of units.
+/// - a label of the other key, and a label's second pair of units;
+/// - a publication with no deadline;
+/// - an operation that begins between two captures of one cut.
 pub(super) fn each(operations: usize, visit: &mut impl FnMut(&[Step])) {
     Ahead::default().extend(operations, visit);
 }

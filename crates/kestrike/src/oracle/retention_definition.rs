@@ -1,8 +1,7 @@
 //! A second judge of one key across host loss, written apart from the
-//! [retention check](super::retention) so that the two can disagree. Its authors
-//! had read that module's documentation, the key model and the search with their
-//! documentation and the standing cases, and no line of the check below its
-//! documentation.
+//! [retention check](super::retention) so that the two can disagree. It calls
+//! nothing of that check, of the key model, of the search or of the candidates,
+//! and no change may make it do so.
 //!
 //! [`definition`] lists the legal orders of one key's operations by one plain
 //! recursion: each step takes an operation that no unplaced one has to precede.

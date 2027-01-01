@@ -236,8 +236,12 @@ fn head(rest: &mut Rest<'_>) -> Op {
         if !rest.take('*') {
             op.act = Act::Cover;
             let lo = rest.number().expect("an invalidation names a version");
-            let hi = rest.take('-').then(|| rest.number()).flatten();
-            op.versions = (lo, hi.unwrap_or(lo));
+            let hi = if rest.take('-') {
+                rest.number().expect("an interval names its last version")
+            } else {
+                lo
+            };
+            op.versions = (lo, hi);
         }
     } else if rest.take('m') {
         op.act = Act::Miss;
