@@ -27,7 +27,7 @@ use crate::failover::records::Namespace;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
     /// A code bare or after its `#` namespace: the service's code from an error reply that cannot follow a commit,
-    /// or a refusal code for a write the exchange refused before sending. `classify` reads the code alone, so an
+    /// or a refusal code for a call the exchange refused before sending. `classify` reads the code alone, so an
     /// exchange returns `Transport` for a coded reply that can follow a commit, such as a 5xx.
     Error(String),
     /// A timeout or a transport failure of a call that may have written a request byte, or a reply the exchange
@@ -42,7 +42,8 @@ pub enum Fault {
 /// The `pk` prefix (`shard#`, `volume#`, `page#`, `standbys#`, `replacement#`) selects the record codec. An item holds
 /// `pk`, `ver`, `val` (the record's encoded bytes) and `wid` (a 16-byte write ID per write request). An implementation
 /// writes [`Write::Create`] at `ver = 1` only when `pk` is absent, and [`Write::Exact`] at `ver = expect + 1` only when
-/// the item's `ver` is `expect`. An implementation sends at most one request per `get` or `write`.
+/// the item's `ver` is `expect`. An implementation sends at most one item request per `get` or `write`. One that
+/// addresses its table by name may ask behind it which table the name stands for.
 pub trait Exchange {
     /// `get` returns the item at `key` from a strongly consistent read, or `None` when the table holds no item at
     /// `key`.
@@ -108,7 +109,8 @@ pub trait Exchange {
 
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
     /// `Store::namespace` for that instance. An exchange that addresses its table by name returns success for no write
-    /// on another table, and returns that table's identity once it finds the name there, so that the client withdraws.
+    /// on another table. Once it finds the name there it returns that table's identity, so that the client withdraws,
+    /// and refuses every read and every write before sending.
     fn namespace(&self) -> Namespace;
 }
 

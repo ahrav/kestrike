@@ -1,6 +1,7 @@
 //! `Table` is the store exchange over one DynamoDB table, the production
-//! `Exchange` under `Dynamo`. Each `get` and each `write` makes at most one
-//! `Client::send` call, under that call's single deadline.
+//! `Exchange` under `Dynamo`. Each `get` and each `write` sends at most one
+//! item request and, behind its success, at most one description of the
+//! table (ONE-TABLE), both under that call's single deadline.
 //!
 //! - An item holds `pk` (S, the record key `dynamo::text` builds), `ver`
 //!   (N, the record version), `val` (B, the record's encoded bytes) and
@@ -47,27 +48,32 @@
 //!   global table exposes its replicas through `DescribeGlobalTable`, so
 //!   the table's owner keeps the table single-Region. The namespace relies
 //!   on DynamoDB giving every created or restored table its own `TableId`.
-//!   A `Table` opened behind a restore under the old name reads the new one.
+//!   A `Table` opened behind a restore under the old name reads the new one,
+//!   and the lost one where the description still lags.
 //! - ONE-TABLE: requests address the table by name, and no reply of a read
 //!   or a write names the table that served it, so a success of a `Table`
-//!   that has written counts only once the name is shown to stand for the
-//!   opened table still. A read counts under the same rule as a write, since
-//!   a holder can find a write of unknown outcome in what it reads. Two
+//!   that has built a write counts only once the name is shown to stand for
+//!   the opened table still. A read counts under the same rule as a write,
+//!   since a holder can find a write of unknown outcome in what it reads. Two
 //!   things show the name. A successful reply that ends within `STANDS`
-//!   of the start of the last call known to be served by the opened table: a
-//!   name whose table is deleted answers `ResourceNotFoundException` until
-//!   another table is made under it, which takes longer than `STANDS`. And
-//!   behind a longer silence, at the first write, and behind such an answer,
-//!   one `DescribeTable` sent behind the call's reply that names the opened
-//!   table. DynamoDB answers it with an eventually consistent query, so it
-//!   may lag, by less than that same time. Every other description
-//!   makes the success a `Fault::Transport`, since a write may have
-//!   committed. One that names another table also gives the `Table` that
-//!   table's ID as its namespace: from then on the `Table` sends nothing and
-//!   refuses each read and each write, and the store client withdraws under
-//!   NAMESPACE at its next call. Both calls run under the deadline of the
-//!   first. A `Table` that has sent no write and read no such answer asks for
-//!   no description: it finds another table at its first write alone.
+//!   of the start of the last call known to be served by the opened table.
+//!   And behind a longer silence, at the first write, and behind a
+//!   `ResourceNotFoundException`, one `DescribeTable` sent behind the call's
+//!   reply that names the opened table. The first rests on the uninterrupted
+//!   interval with no successful read or write between the old table's last
+//!   possible success and its replacement's first, which must exceed
+//!   `STANDS`. The second rests on the lag of a description, an eventually
+//!   consistent query: it may still name the old table after its last possible
+//!   success for strictly less than the length of that interval. Every other
+//!   description makes the success a `Fault::Transport`, since a write may
+//!   have committed. One that names another table also gives the `Table` that
+//!   table's ID as its namespace. From then on the `Table` sends nothing and
+//!   refuses each read and each write, whatever a clock or a later description
+//!   says, and the store client withdraws under NAMESPACE at its next call.
+//!   The description runs under the deadline of the one write that it
+//!   certifies, and under the full deadline where it certifies several. A
+//!   `Table` that has built no write and read no `ResourceNotFoundException`
+//!   asks for no description: it finds another table at its first write alone.
 
 use std::fmt;
 use std::io;
@@ -120,7 +126,7 @@ const REFUSED: &str = "ValidationException";
 /// for a description at its first write alone.
 const STANDS: Duration = Duration::from_secs(5);
 
-/// The code of every call on a name that no active table has.
+/// The code of a call on a name under which no table serves.
 const ABSENT: &str = "ResourceNotFoundException";
 
 /// `Table` provides the store exchange for one DynamoDB table, which its
@@ -140,7 +146,7 @@ pub struct Table<W, C = SystemClock> {
     calls: Calls,
     /// The boot time at the start of the last call known to be served by the opened table.
     stood: Option<Duration>,
-    /// A call read that no active table has the name, and none was shown to be served by the opened table since.
+    /// A call was answered `ABSENT`, and no description has named the opened table since.
     missed: bool,
 }
 
@@ -554,8 +560,8 @@ impl<W: Wire, C: Clock> Table<W, C> {
     }
 
     /// Keeps the successes of a call that began at `boot` only where the name is shown to stand for the opened table
-    /// behind them (ONE-TABLE). Only a call so shown moves `stood`. A `Table` that sent no write asks for a
-    /// description only where it read that no table has the name.
+    /// behind them (ONE-TABLE). Only a call so shown moves `stood`. A `Table` that built no write asks for a
+    /// description only behind an `ABSENT` answer.
     fn stands<T>(
         &mut self,
         boot: Option<Duration>,

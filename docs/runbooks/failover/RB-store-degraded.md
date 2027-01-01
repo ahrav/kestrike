@@ -643,19 +643,25 @@ namespace, addresses the table by name from then on, and counts a write as commi
 stand for that table still (`crates/kestrike-aws/src/dynamo.rs`, `Table::open` and ONE-TABLE);
 every shard record keeps the namespace it was created under. Two kinds of process follow:
 
-- A process that opens `{store_table}` after the name was bound to the restored table reads the new `TableId`, and
-  its client withdraws under `Namespace` at its first shard-record read.
-- A process that opened `{store_table}` before that keeps the namespace it read (`Table`, same file), and the
+- A process that reads the new `TableId` at its open withdraws its client under `Namespace` at its first
+  shard-record read. A description of a table can lag, so a process that opens `{store_table}` soon after the name
+  was bound to the restored table can still read the old `TableId` and then belongs to the next kind. Its start time
+  does not show which one it holds.
+- A process that read the old `TableId` keeps it as its namespace (`Table`, same file), and the
   restored shard records name that same namespace, so its `Namespace` check passes. `Regression` withdraws it only
   at a record that reads below a mark it holds, differs from the mark at the mark's version, or is absent under a
-  mark (`storage/store/watermark.rs`). That lasts until its client finds the other table (ONE-TABLE): at the first
-  write that the restored table takes, a takeover compare-and-swap and a coverage page included, or at the first read
-  there once the process has sent a write. A write that the restored table took stands there, and the client reports
-  it unknown. From then on no write of the process counts, and its client withdraws under `Namespace` at the next
-  shard record it reads or ahead of its next exact-version write. While no table has the name each call fails and
-  withdraws no client, and a table that comes back with its own `TableId` stops none. A process that only reads, as
-  the reconciler's service does, goes on reading. A client of a build without ONE-TABLE, a rule that no record format
-  and no watermark format carries, goes on writing. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix, where the adopted checkpoint's capturing session is one a tenure activates (a generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it. This admission is in a build whose `Watermark::check_checkpoint` asks `cleared`; no record format and no watermark format carries it. A store client of an earlier artifact that adopted a checkpoint at the record's generation reads the cleared record as a `Checkpoint` regression and withdraws. [RB-rollback](RB-rollback.md) states the order of builds that follows.
+  mark (`storage/store/watermark.rs`). That lasts until its client finds the other table (ONE-TABLE), which
+  takes a description that comes back with the other `TableId`. The client asks for one behind the first write that
+  the restored table acknowledges to it, a takeover compare-and-swap and a coverage page included, and behind its
+  first successful read there once the process has built a write or had an answer that no table has the name. A write
+  whose reply is lost, and a description that is throttled, fails or names no table, find nothing. Until the client
+  has found it, a write can stand on the restored table, and the client reports it unknown. A process that builds no
+  write, as the reconciler's service, and that made no call while no table had the name asks for no description, and
+  each of its reads passes there. Once the client has found the other table, the process sends no request: each read
+  and each write is refused, and the client withdraws under `Namespace` at its next call. While no table has the
+  name each call fails and withdraws no client, and a table that comes back with its own `TableId` stops none. A
+  client of a build without ONE-TABLE, a rule that no record format and no watermark format carries, goes on
+  reading and writing. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix, where the adopted checkpoint's capturing session is one a tenure activates (a generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it. This admission is in a build whose `Watermark::check_checkpoint` asks `cleared`; no record format and no watermark format carries it. A store client of an earlier artifact that adopted a checkpoint at the record's generation reads the cleared record as a `Checkpoint` regression and withdraws. [RB-rollback](RB-rollback.md) states the order of builds that follows.
 
 A table that went back under an unchanged `TableId` withdraws a client the same way, under `Regression`, at the
 first such record it reads. A process that holds no mark above a regressed record keeps reading and writing it,
@@ -1139,7 +1145,8 @@ them.
 - **Target proof:** the list of owner and standby processes to stop, each with its host, incarnation and start
   time. Before a planned reuse, and where the table went back in place: every one that has the name open. Where a
   rebind is shown: those that started before `CreationDateTime`. DynamoDB binds a table name when it creates the
-  table under it, so that time is the time of the rebind, and a process that started later opened the new table.
+  table under it, so that time is the time of the rebind. A process that started soon after it can still hold the
+  old `TableId`, since a description can lag: take it off the list only where a line of its own shows the new one.
   `TBD - BLOCKS EXECUTION` (no owner process, host agent or host report ships on this tree; see
   [RB-activation](RB-activation.md)).
 - **Action:** stop each listed process and hold it stopped until the reopen step: `TBD - BLOCKS EXECUTION`. The
@@ -1153,8 +1160,8 @@ them.
   seconds at the most (`tcp_write_timeout` in its `net/ipv4/tcp_timer.c`); a trial saw them arrive 55 seconds after
   the SIGKILL of their writer. No figure here bounds the time between the store's receipt of a request and its
   effect. A restore to a new table name needs no such wait.
-- **Expected invariant:** from the last stop on, no listed process runs. After a rebind, a process started later
-  opens the restored table's `TableId` and withdraws under `Namespace` at its first shard-record read. After a
+- **Expected invariant:** from the last stop on, no listed process runs. After a rebind, a process that reads
+  the restored table's `TableId` at its open withdraws under `Namespace` at its first shard-record read. After a
   table went back in place a later process opens the same `TableId`, so there the hold is the only closure. This
   step starts no process: every start belongs to the reopen step.
 - **Timeout:** fixed with the stop command: `TBD - BLOCKS EXECUTION`.
@@ -1188,10 +1195,9 @@ them.
     withdrew or stayed admitted. A `TableId` that step R1 read after the event shows nothing about a rebind.
 - **Action:** escalate to `{escalation_store}` and `{escalation_owner}` with that statement and the alarms. Send
   step R1's fields and the run start times if step R1 ran, and the store guide's step G1 evidence for a
-  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name reads
-  every record it holds no mark above, that its first write on the restored table can stand there unacknowledged, and
-  that a process of a build without ONE-TABLE ([Store restore](#store-restore)) goes on writing, a takeover
-  compare-and-swap included. Where the store changed before step
+  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name may read and write every
+  record it holds no mark above, a takeover compare-and-swap included, where the name points at the changed table.
+  Where the store changed before step
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).

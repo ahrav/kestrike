@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use kestrike::failover::records::{CoveragePage, ShardRecord};
+use kestrike::failover::reconcile::{ReconcileError, Reconciler};
+use kestrike::failover::records::{CoveragePage, Layout, Reach, ShardRecord, VolumeId};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
 use kestrike::storage::store::{
@@ -278,6 +279,28 @@ fn a_handle_that_found_another_table_takes_no_page_of_it_and_writes_none_there()
     stopped(&site, &mut former);
 }
 
+/// The second call finds the volume's record under the name and would return it as recorded.
+#[test]
+fn a_volume_is_not_recorded_by_a_row_that_stands_in_another_table() {
+    let site = Site::new();
+    let mut former = Reconciler::new(site.open(&Log::default()));
+    site.restored(&site.name.backup());
+    let volume = VolumeId::new("vol-0c").unwrap();
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 3,
+        entries: 64,
+    };
+    let mut provision = || former.provision(of(7), volume, layout, Reach::Shared).err();
+    let unknown = ReconcileError::Store(StoreError::Unknown);
+    assert_eq!(provision(), Some(unknown));
+    let sent = site.name.requests().len();
+    let refused = ReconcileError::Store(StoreError::Namespace);
+    assert_eq!(provision(), Some(refused));
+    assert_eq!(site.name.requests().len(), sent);
+}
+
 #[test]
 fn a_handle_that_only_reads_takes_no_row_of_a_table_that_came_behind_a_gap_it_read() {
     let site = Site::new();
@@ -324,6 +347,34 @@ fn a_write_that_arrives_once_another_table_has_the_name_is_not_acknowledged() {
     });
     assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
     stopped(&site, &mut former);
+}
+
+/// The handle's last call on its own table is recent as the write leaves and old as the reply comes back.
+#[test]
+fn a_write_that_is_out_while_the_table_changes_is_not_acknowledged() {
+    let site = Site::new();
+    let mut former = site.open(&Log::default());
+    bump(&mut former, 7).unwrap();
+    let held = read(&mut former, 8).unwrap();
+    let (other, backup) = (site.clone(), site.name.backup());
+    site.name.at_arrival(move || other.restored(&backup));
+    assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
+    stopped(&site, &mut former);
+}
+
+#[test]
+fn a_clock_that_steps_back_lifts_no_refusal() {
+    let site = Site::new();
+    let mut table = site.table();
+    let create = Write::Create(vec![1]);
+    let then = site.clock.now();
+    table.write("page#9#0", &create).unwrap();
+    site.restored(&site.name.backup());
+    assert_eq!(table.write("page#9#1", &create), Err(Fault::Transport));
+    site.clock.set(then + Duration::from_secs(1));
+    let refused = Fault::Error("ValidationException".to_owned());
+    assert_eq!(table.write("page#9#2", &create), Err(refused.clone()));
+    assert_eq!(table.get("page#9#1"), Err(refused));
 }
 
 #[test]

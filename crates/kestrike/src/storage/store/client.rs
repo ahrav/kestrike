@@ -121,8 +121,9 @@ pub enum StoreError {
     /// An earlier cause withdrew the client, and the client refuses each call before contacting the store.
     /// [`Client::alarm`] names the first withdrawal cause.
     Withdrawn,
-    /// The shard record or replacement receipt names another store instance than the store's, or the read an
-    /// exact-version write conditions on came from another store instance; the client is withdrawn.
+    /// The shard record or replacement receipt names another store instance than the store's, the read an
+    /// exact-version write conditions on came from another store instance, or the store reports another instance than
+    /// at the client's open; the client is withdrawn.
     Namespace,
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
@@ -258,8 +259,9 @@ pub enum Alarm {
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
-    /// A shard record or replacement receipt named another store instance than the store's, or the read an
-    /// exact-version write conditioned on came from another store instance.
+    /// A shard record or replacement receipt named another store instance than the store's, the read an
+    /// exact-version write conditioned on came from another store instance, or the store reported another instance
+    /// than at the client's open.
     Namespace,
 }
 
@@ -970,9 +972,9 @@ impl Tracked for Receipt {
 /// ```
 pub struct Client<S, L> {
     store: S,
-    log: L,
     /// The [`Store::instance`] of `store` at [`Client::open`].
     opened: Instance,
+    log: L,
     mark: Watermark,
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
