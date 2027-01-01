@@ -3221,10 +3221,11 @@ const RECOVERY_STAGES: [RecoveryStage; 5] = [
 /// A stall at each recovery stage, the recheck's in the registration and every other in the port, holds the
 /// owner thread inside that stage's call until the watchdog expires on its own clock and asks to contain. The
 /// episode then records that stage as the expiry's and the request once, the port ran exactly the stages up to the
-/// stalled one, the link is lost and no restart error is recorded. Every buffer held when the stall begins stays
-/// held, and the row's census is exact at the stall and after the episode. A stop that stalls and ends unproven
-/// keeps the uncertain post's quarantined header buffer at both. On each later row the mock device's proven first
-/// stop returned that buffer, so the stall finds every pool whole and so does the census after it, but for the
+/// stalled one, the link is lost and no restart error is recorded. The row's census, three counts of held buffers
+/// that do not tell which buffer came back, is exact at the stall and after the episode, and no count is lower
+/// after the episode than at the stall. A stop that stalls and ends unproven counts one held header buffer at both.
+/// On each later row the mock device's proven first stop returned the uncertain post's header buffer, so the stall
+/// finds every pool whole and so does the census after it, but for the
 /// restart: its stall runs ahead of the start's posting, and the 7 receive buffers the start then posts stay with
 /// the device. A stop that stalls and then proves itself still leaves the quarantine unreconciled; the mock
 /// device's proven stop returned the chains it held, so that row asserts its one stop in place of the census. On

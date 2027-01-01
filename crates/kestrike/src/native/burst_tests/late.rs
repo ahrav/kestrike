@@ -10,7 +10,10 @@ struct Left {
     link: Link,
     poisoned: bool,
     stages: Vec<RecoveryStage>,
-    contained: u32,
+    /// The calls of the registration's recheck.
+    rechecks: u32,
+    /// The supervisor's requests when `reclaim` returned, and behind the fixture's drop, which joins the worker.
+    contained: [u32; 2],
 }
 
 fn episode(late: RecoveryStage, reading: Duration) -> Left {
@@ -23,9 +26,11 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
             *published.lock().unwrap() = Some(clock.published());
         }
     };
+    let rechecks = Arc::new(Mutex::new(0));
     let recheck: Box<dyn Fn() -> bool> = {
-        let crossing = Mutex::new(Some(crossing.clone()));
+        let (crossing, rechecks) = (Mutex::new(Some(crossing.clone())), Arc::clone(&rechecks));
         Box::new(move || {
+            *rechecks.lock().unwrap() += 1;
             if late == RecoveryStage::Recheck
                 && let Some(crossing) = crossing.lock().unwrap().take()
             {
@@ -46,6 +51,7 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
     }
     quarantine(&mut f);
     f.burst.reclaim();
+    let contained = containment.count();
     let (report, link, poisoned) = (f.burst.report(), f.burst.link(), f.burst.poisoned());
     let stages = f.burst.port_mut().stages.clone();
     drop(f);
@@ -55,7 +61,8 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
         link,
         poisoned,
         stages,
-        contained: containment.count(),
+        rechecks: *rechecks.lock().unwrap(),
+        contained: [contained, containment.count()],
     }
 }
 
@@ -96,8 +103,17 @@ fn a_stage_that_returns_at_the_deadline_ahead_of_the_worker_ends_the_episode_con
         assert_eq!(left.link, Link::Lost, "{late:?}");
         assert_eq!(left.report.recoveries, 0, "{late:?}");
         assert_eq!(left.report.restart_error, None, "{late:?}");
-        assert_eq!(left.contained, 1, "{late:?}: containment requested once");
+        assert_eq!(
+            left.contained,
+            [1, 1],
+            "{late:?}: containment requested once, ahead of the reclaim's return"
+        );
         let stop = late == RecoveryStage::Stop;
+        assert_eq!(
+            left.rechecks,
+            u32::from(!stop),
+            "{late:?}: the recheck runs once behind the stop, and not again behind the expiry"
+        );
         assert_eq!(
             left.poisoned, stop,
             "{late:?}: a stop that returns at the deadline leaves the quarantine unreconciled"
@@ -131,7 +147,7 @@ fn a_stage_that_returns_a_nanosecond_short_of_the_deadline_leaves_the_episode_ru
         assert_eq!(left.stages, through(RecoveryStage::Restart), "{late:?}");
         assert_eq!(left.link, Link::Up, "{late:?}");
         assert_eq!(left.report.recoveries, 1, "{late:?}");
-        assert_eq!(left.contained, 0, "{late:?}");
+        assert_eq!((left.contained, left.rechecks), ([0, 0], 1), "{late:?}");
         assert!(!left.poisoned, "{late:?}: the proven stop reconciled");
         assert_eq!(
             (

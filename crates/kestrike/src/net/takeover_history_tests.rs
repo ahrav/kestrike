@@ -6964,7 +6964,13 @@ fn control_a_chain_rewrite_that_drops_its_oldest_suffix_is_refused_and_a_dropped
 #[test]
 fn a_payload_unit_reused_before_its_removal_record_landed_leaves_a_retained_entry_unserved() {
     let unserved = "a retained entry outside every damage set was never served after host loss";
-    let (mut world, _) = suffixed(1, Suffix::Unwritten, Chain::Short);
+    let (mut world, appended) = suffixed(1, Suffix::Unwritten, Chain::Short);
+    assert_eq!(
+        (&appended.unreserved, appended.blocks.len()),
+        (&None, 1),
+        "premise: A's suffix is recorded and its log sealed the removal of object 3 in one block, which the history \
+         lands nowhere"
+    );
     let ((_, freed), (_, other)) = (world.units(3), world.units(4));
     world.land(freed, &world.unit(other));
     let served = serve_taken(&mut world, c_host(), |world, serving, outcome| {

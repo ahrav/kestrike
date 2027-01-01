@@ -36,13 +36,13 @@ use super::super::super::volume_fixture::{
     BUFFER, DEPTH, Device, TICK, TestVolume, arena_with, config_for, facts, read_back,
 };
 use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage, Volume};
-use super::super::bootstrap_tests::{arena_maintaining, submitted};
+use super::super::bootstrap_tests::{arena_maintaining, submitted, submitted_in};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with as storage_with;
 use super::super::report::WarmReport;
 use super::tests::{
     Edit, decoded_from, first_publish, live, read_or_miss, relaunch_in, replayed, resident,
-    root_probes, served, settle, units, writes,
+    root_probes, served, settle, units,
 };
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -253,13 +253,29 @@ fn relaunched_headed<R>(
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
             .expect("attach");
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     if gated {
         to_the_root_gate(&mut volume, &control);
     }
     let result = body(&storage, &mut volume, &control);
-    PARK.with(|park| park.set(false));
+    drop(parking);
     result
+}
+
+/// Parks the terminals of each helper pool that this thread makes while the value lives. Its drop, by a panic as by a
+/// return, leaves the thread's [`PARK`] as the value found it.
+struct Parking(bool);
+
+impl Parking {
+    fn on() -> Self {
+        Self(PARK.replace(true))
+    }
+}
+
+impl Drop for Parking {
+    fn drop(&mut self) {
+        PARK.set(self.0);
+    }
 }
 
 /// The device byte ranges of every read the device accepted that ends past the root area, inside the metadata prefix
@@ -292,6 +308,25 @@ fn slot_starts(control: &SimControl) -> Vec<u64> {
         .into_iter()
         .map(|(_, start)| start)
         .collect()
+}
+
+/// The writes the device accepted, by the device's own counter.
+///
+/// # Panics
+///
+/// When the capture leaves out a command that the device accepted. An event past the capture's bound is dropped, so a
+/// count or a list read from such a capture can lack a write or a repeated read.
+fn writes(control: &SimControl) -> usize {
+    let capture = control.capture();
+    let [reads, writes] = [Operation::Read, Operation::Write]
+        .map(|op| (submitted_in(&capture, op).count(), control.accepted(op)));
+    assert!(
+        !capture.overflow && reads.0 == reads.1 && writes.0 == writes.1,
+        "premise: the capture holds every command the device accepted: overflow {}, captured and accepted reads \
+         {reads:?}, writes {writes:?}",
+        capture.overflow
+    );
+    writes.1
 }
 
 /// The byte length of the root area.
@@ -638,7 +673,7 @@ pub(crate) fn held_open(
         ..config_for(7)
     };
     let (disk, control) = sim_attached(config, Rc::clone(store), facts(BUFFER));
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     let deep = if table.reserving {
         let share = super::super::gate_fixture::limits().commands();
         let (disk, _registry) = super::super::gate_fixture::reserving(disk);
@@ -648,7 +683,7 @@ pub(crate) fn held_open(
         let volume = attached(&storage, buffers, disk, authority, table.depth);
         held(volume, &control, &storage, (0, table.staggered))
     };
-    PARK.with(|park| park.set(false));
+    drop(parking);
     deep
 }
 
@@ -945,7 +980,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         ..config_for(7)
     };
     let (disk, control) = sim_attached(config, Rc::clone(&store), facts(BUFFER));
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     let mut volume = attached(&storage, &buffers, disk, authority, DEPTH);
     let (mut holds, mut seen, mut held) = (Vec::new(), 0usize, 0usize);
     let (mut last, mut spacing) = (None::<u64>, None::<u64>);
@@ -982,7 +1017,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         seen = submitted.len();
         held = held.max(control.outstanding());
     }
-    PARK.with(|park| park.set(false));
+    drop(parking);
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
     let report = volume.recovery_report();
     Paced {
@@ -1141,7 +1176,8 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
 /// resident entry and the media unchanged, and a clean attach after it loads warm. The faulted attach retries no read,
 /// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
 /// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
-/// block's read, then one read per slot unit, so the sweep faults each of those reads once.
+/// block's read, then one read per slot unit, so the sweep faults each of those reads once under each of its two
+/// counts of maintenance buffers, one and four.
 #[test]
 fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     use super::super::super::device::DeviceStatus;
@@ -1299,6 +1335,28 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
             "the sweep faults every read of the clean attach once"
         );
     }
+}
+
+/// Control of [`writes`]. A capture cut ahead of the attach's slot reads holds none of them and would hold no write
+/// either, so the captured commands alone read as an attach that wrote nothing. The count refuses such a capture.
+#[test]
+#[should_panic(expected = "premise: the capture holds every command the device accepted")]
+fn control_a_capture_cut_at_its_bound_fails_the_count_of_writes() {
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let source = |session: &crate::storage::Session| {
+        let record = manifest(named, 0, &[], session.generation().get());
+        WarmSource::new(&record, layout, session, &fenced(&[]))
+    };
+    relaunch_sourced(&store, 1, source, |_, volume, control| {
+        control.set_capture_bound(control.capture().events.len());
+        load(volume, control);
+        assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+        assert!(
+            slot_starts(control).is_empty(),
+            "the cut capture shows no slot read"
+        );
+        assert_eq!(writes(control), 0);
+    });
 }
 
 /// A device that refuses a slot read's submit for good leaves the unit unread: the refusal returns the read's charge
@@ -2845,9 +2903,9 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             envelope,
             "the volume's share is the envelope"
         );
-        PARK.with(|park| park.set(true));
+        let parking = Parking::on();
         load(&mut volume, &control);
-        PARK.with(|park| park.set(false));
+        drop(parking);
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         assert_eq!(resident(&storage), entries.len());
         assert!(volume.budget.used() <= envelope);
@@ -3640,10 +3698,9 @@ fn attach_refuses_a_warm_source_whose_slot_read_exceeds_the_recovery_io_share() 
 }
 
 /// During warm attach, the first job's guard charge leaves the input budget one byte short of two read windows.
-/// During the 500-tick helper terminal stall, the pool issues one slot read and holds one window plus the guard
-/// charge. The slot's next read waits, each reservation stays within the input bound, and the load's write count
-/// stays at zero. The
-/// `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
+/// From the tick of the 500-tick helper terminal stall at which the pool holds one window plus the guard charge, it
+/// holds them with two slot reads issued. Each reservation stays within the input bound, and the load's write count
+/// stays at zero. The `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
 #[test]
 fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_entry() {
     let (store, entries, named, layout, _, writer) = checkpointed(3);
@@ -3727,7 +3784,10 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
         stall(storage_with(|volume| volume.recovery = limits), &store)
     }));
     super::super::helpers::OVER_RESERVE.with(|plant| plant.set(false));
-    PARK.with(|park| park.set(false));
+    assert!(
+        !PARK.get(),
+        "the unwound attach leaves the thread's pools unparked, as it found them"
+    );
     let message = over
         .err()
         .and_then(|payload| payload.downcast::<String>().ok());
@@ -4404,12 +4464,12 @@ fn rooted_with(
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
             .expect("attach");
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     if unread {
         fail_root_read(&mut volume, &control, 0);
     }
     load(&mut volume, &control);
-    PARK.with(|park| park.set(false));
+    drop(parking);
     (
         volume.metadata_outcome(),
         volume.recovery_report().warm.cold_root,
@@ -8272,27 +8332,27 @@ const TABLE_HEAD: [&str; 2] = [
     "//! |---|---|---|---|---|---|",
 ];
 
-/// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the table's lines,
-/// which run from behind its header line and separator to the first line that is no table line, the first backticked
-/// word of each row whose label starts neither `root-` nor `activation-`.
+/// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the lines of the
+/// table in `source`, which run from behind its header line and separator to the first line that is no table line, the
+/// first backticked word of each row whose label starts neither `root-` nor `activation-`.
 ///
 /// # Panics
 ///
-/// When the source holds no line equal to the header line, or the line behind it is not the separator.
-fn warm_attach_rows() -> Vec<&'static str> {
-    let mut lines = CORRUPTION_TABLE
-        .lines()
-        .skip_while(|&line| line != TABLE_HEAD[0]);
+/// When `source` holds no line equal to the header line, or the line behind it is not the separator, or a row's first
+/// cell opens with no backticked label.
+fn warm_attach_rows(source: &str) -> Vec<&str> {
+    let mut lines = source.lines().skip_while(|&line| line != TABLE_HEAD[0]);
     assert_eq!(
         [lines.next(), lines.next()],
         TABLE_HEAD.map(Some),
         "the corruption table's header line and its separator"
     );
-    let rows = lines.take_while(|line| line.starts_with("//! |"));
-    let rows = rows.filter_map(|line| {
-        let cell = line.strip_prefix("//! |")?.trim_start();
-        let (label, _) = cell.strip_prefix('`')?.split_once('`')?;
-        Some(label)
+    let rows = lines.map_while(|line| line.strip_prefix("//! |"));
+    let rows = rows.map(|row| {
+        let label = row.trim_start().strip_prefix('`');
+        let (label, _) = (label.and_then(|label| label.split_once('`')))
+            .unwrap_or_else(|| panic!("a table row opens with no backticked label: {row}"));
+        label
     });
     rows.filter(|label| !label.starts_with("root-") && !label.starts_with("activation-"))
         .collect()
@@ -8571,9 +8631,15 @@ impl Written {
     ///
     /// # Panics
     ///
-    /// When a device unit outside the named slot and the delta region differs or is the one to fault.
+    /// When a device unit outside the named slot and the delta region differs or is the one to fault, or the case
+    /// changed the medium's length.
     fn footprint(&self, before: &[u8], fault: Option<(u64, Fault)>) -> (Vec<u32>, Vec<u64>) {
         let store = self.store.borrow();
+        assert_eq!(
+            before.len(),
+            store.len(),
+            "the case keeps the medium's length"
+        );
         let pairs = before.chunks(IO_UNIT).zip(store.chunks(IO_UNIT));
         let differs = pairs.enumerate().filter(|(_, (was, is))| was != is);
         let changed = differs.map(|(unit, _)| unit * IO_UNIT);
@@ -8745,9 +8811,10 @@ impl Given {
 /// # Errors
 ///
 /// The first reading that differs, in this order: a row that refuses leaves no resident entry; the outcome is the
-/// case's; an open attach installs exactly the untouched set, so no entry of the damage set; the four counts and
-/// the form are the case's; the attach's report and the medium's first hole, as the test's reader decodes it, show
-/// the row's class, with that reader's verdict and the entries of its final set for `attach-unreadable`,
+/// case's; an open attach installs exactly the untouched set, each entry once, so no entry of the damage set; the
+/// four counts and the form are the case's, and the recovery report counts as many entries installed as the pool
+/// holds resident; the attach's report and the medium's first hole, as the test's reader decodes it, show
+/// the row's class, with that reader's verdict and the number of entries of its final set for `attach-unreadable`,
 /// `header-session` and `attach-stale-write`.
 fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], String> {
     let damage = written.damaged(walk);
@@ -8771,13 +8838,15 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     };
     let left = lacking(&untouched, &shown.installed);
     let outside = lacking(&shown.installed, &untouched);
-    if !refuses && !(outside.is_empty() && left.is_empty()) {
+    let once = shown.installed.len() == untouched.len();
+    if !refuses && !(outside.is_empty() && left.is_empty() && once) {
         return Err(format!(
             "an open attach installs the untouched set alone: {} entries installed outside it, {} of its {} not \
-             installed, by allocation {outside:x?} and {left:x?}",
+             installed, by allocation {outside:x?} and {left:x?}, of {} drained",
             outside.len(),
             left.len(),
-            untouched.len()
+            untouched.len(),
+            shown.installed.len()
         ));
     }
     let counts = [shown.resident, damage.len(), untouched.len(), left.len()];
@@ -8789,11 +8858,17 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     if (counts, form) != (stated, cost) {
         return Err(format!("the counts and the form are {counts:?} {form:?}"));
     }
+    if shown.warm.installed != shown.resident as u64 {
+        return Err(format!(
+            "the counts and the form are {counts:?} {form:?}, and the recovery report counts {} entries installed",
+            shown.warm.installed
+        ));
+    }
     if !(walk.class)(shown) {
         return Err(format!(
             "the attach's report and the medium's first hole as the test's reader decodes it do not show the row's \
              class: the report {:?}; the first hole {:?}; the reader's verdict, whether a rule of the final set \
-             decided its refusal and the entries of that set {:?}",
+             decided its refusal and the number of entries of that set {:?}",
             shown.warm, shown.hole, shown.read
         ));
     }
@@ -9268,7 +9343,7 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
     let rows: Vec<&str> = CASES.iter().map(|case| case.row).collect();
     assert_eq!(
         rows,
-        warm_attach_rows(),
+        warm_attach_rows(CORRUPTION_TABLE),
         "one case for each warm-attach row of the corruption table, in the table's order"
     );
     let undamaged = Walk {
@@ -9311,6 +9386,21 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
             format!("{outcome:?}"),
         );
     }
+}
+
+/// Control of the case list's comparison. A row whose label stands without backticks, added to the recovery module's
+/// table, has no case; the reading of the table refuses it and leaves it out of no list.
+#[test]
+#[should_panic(expected = "a table row opens with no backticked label:  unit-new | ")]
+fn control_a_row_of_the_corruption_table_with_a_plain_label_fails_the_reading_of_the_table() {
+    let head = TABLE_HEAD.join("\n");
+    let row = "//! | unit-new | Checkpoint unit | Damage | `unit-new` | skip | `a_test` |";
+    let planted = CORRUPTION_TABLE.replacen(&head, &format!("{head}\n{row}"), 1);
+    assert_ne!(
+        planted, CORRUPTION_TABLE,
+        "premise: the row stands in the table"
+    );
+    warm_attach_rows(&planted);
 }
 
 /// The 4,096-byte recovery input budget covers one window charge.
@@ -9484,8 +9574,8 @@ fn control_a_refusal_read_with_another_outcome_fails_the_attach_table_by_its_out
 }
 
 /// Control of the judge's third reading, the installed set of an open attach. The attach of `unit-chunk` opens and
-/// installs its 43 untouched entries; read with one of them left out of the installed set, it fails the judge by
-/// the set.
+/// installs its 43 untouched entries; read with one of them left out of the installed set, or with one of them in it
+/// twice, it fails the judge by the set.
 #[test]
 fn control_an_open_attach_read_without_an_untouched_entry_fails_the_attach_table_by_its_installed_set()
  {
@@ -9498,15 +9588,34 @@ fn control_an_open_attach_read_without_an_untouched_entry_fails_the_attach_table
         ),
         "{refused}"
     );
+    let refused = misread("unit-chunk", |shown| {
+        shown.installed.extend_from_within(..1);
+    });
+    assert_eq!(
+        refused,
+        "an open attach installs the untouched set alone: 0 entries installed outside it, 0 of its 43 not installed, \
+         by allocation [] and [], of 44 drained"
+    );
 }
 
 /// Control of the judge's fourth reading, the counts and the form. The attach of `suffix-damage` refuses and is
 /// droppable by the volume's rule; read as not droppable, it fails the judge by the form, a hold where the case
-/// states a drop.
+/// states a drop. Read with a recovery report of one entry installed beside a pool that holds none, it fails by the
+/// counts, and so does the open attach of `unit-chunk` read with a report of one entry fewer than its pool holds.
 #[test]
 fn control_a_droppable_refusal_read_as_a_hold_fails_the_attach_table_by_its_counts_and_form() {
     let refused = misread("suffix-damage", |shown| shown.droppable = false);
     assert_eq!(refused, "the counts and the form are [0, 1, 51, 51] Hold");
+    let refused = misread("suffix-damage", |shown| shown.warm.installed = 1);
+    assert_eq!(
+        refused,
+        "the counts and the form are [0, 1, 51, 51] Drop, and the recovery report counts 1 entries installed"
+    );
+    let refused = misread("unit-chunk", |shown| shown.warm.installed = 42);
+    assert_eq!(
+        refused,
+        "the counts and the form are [43, 9, 43, 0] Installs, and the recovery report counts 42 entries installed"
+    );
 }
 
 /// Control of the judge's fifth reading, the row's class. The attach of `unit-chunk` reports a failed chunk check
