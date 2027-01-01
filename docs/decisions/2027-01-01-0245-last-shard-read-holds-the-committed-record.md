@@ -184,7 +184,7 @@ changes. The takeover's turn-down reads `records` with the store class
 `recorded-holder` with next `hold`, and with the store class `successor`
 for a broken rule (`failover/report/recovery.rs:469`, `471`). That pair pages
 `hold-store`, whose row lists `successor`
-(`report/alarms.json`, row `hold-store`), as a failed reread of the arm
+(`failover/report/alarms.json`, row `hold-store`), as a failed reread of the arm
 does today; `hold-recorded-holder` stays silent for it
 (`failover/report/recovery.rs:334`). The runbook is
 `docs/runbooks/failover/RB-blocker.md`, which the index gives for
@@ -251,8 +251,13 @@ places the tree has:
   from a count lowered below a page that holds an acknowledged
   invalidation. A standing deployment holds
   the pages today. No format
-  moves, no writer is added, and the refusal takes a check, a label, a
-  park and a runbook section that stand.
+  moves, no writer is added, and the refusal takes a check, a label and a
+  park that stand. The runbook section it leads to does not state its
+  cause: the section of `docs/runbooks/failover/RB-blocker.md` on a
+  coverage fencing refusal reads `Malformed` as a damaged page whose
+  remedy is the page's rewrite, and this turn-down names a sound page
+  under a lowered count, a cause the section does not state. That
+  paragraph is a follow of its own, named below.
   Its price: no sequence's first step reads the pages, so the check stands
   at the fence. A rerun over a lowered count takes one `E` and repeats its
   device steps before it parks, and a takeover over a record lowered ahead
@@ -300,9 +305,18 @@ lineage arm alone. The fence's check adds one store read to each call of
 `Fencing::fenced` that fenced every page: of the key one past the count,
 sent behind the fence's last page write, on the success path alone. It is
 the client's read of a page that a creation finds, so it raises no
-watermark mark and writes no log. A read that returns no value is asked
-again at the fence's own wait, at most as often as the fence has rounds,
-and then leaves the page unresolved.
+watermark mark and writes no log. That read is a step of the fence as a
+page's read is. One that returns no value is asked again at the fence's
+own wait. Under a store with a clock it is asked while both bounds of the
+fence hold: its span, which counts from the fence's last gain, where the
+pass that fenced the last page is a gain and the span so counts from the
+end of that pass, and its limit, which counts from the fence's start.
+Under a store with no clock it is asked at most as often as the fence has
+rounds. Where a bound ends the reads, the fence ends unresolved at that
+page, and the start is turned down as it is for a page that stays unread.
+So a store that returns no value for a few reads right behind the last
+page write, a throttled table among them, turns down no start whose
+every page is fenced, while the fence's bounds hold.
 
 The read stands behind the last page write for three reasons. The
 coverage leaves `Fencing::fenced` only with its `Ok`, so a count refused
@@ -311,8 +325,12 @@ a standing case that scripts a fence still shows what it showed. And the
 standing cases that do move change no assertion of what they show. They
 are 114 in twelve files. Seventy-six are fleet histories that one oracle
 judges by its table of the requests an incarnation intends; the table
-gains one row, the key one past the page count, read at most as often as
-the fence has rounds and never written. Thirty-three count or list the
+gains one row, the key one past the page count, never written and read at
+most as often as the fence has rounds, since the fleet's store has no
+clock. The table grants that key, and the pages below the count, only to
+an incarnation whose ending shows that it reached its fence, and the key
+only beside a write of every page below the count. Thirty-three count or
+list the
 store requests of a fence or of a whole start and take one more read in
 each count or list. One arms a fault behind the fence's last request,
 which is now that read. Three replay the committed traces of the joint
@@ -393,7 +411,9 @@ complete on said that the later read's page count and reach are not held
 to the committed record; it now says that they are. The records of the
 restart's and of the takeover's store faults bound an incarnation's
 requests to the pages below the page count; they now name the key at the
-count, which a fence reads and never writes.
+count, which a fence reads and never writes, and grant the page keys only
+to an incarnation whose ending shows that it reached its fence, the key at
+the count only beside a write of every page below it.
 
 ## Left for a follow
 
@@ -408,6 +428,12 @@ count, which a fence reads and never writes.
 - **The runbook's gloss of the store class `successor`**
   (`docs/runbooks/failover/RB-blocker.md`, line 942), which names a write
   alone. No label moves here, so the runbook keeps its revision.
+- **The runbook's paragraph for a sound page under a lowered count.** The
+  section of `docs/runbooks/failover/RB-blocker.md` on a coverage fencing
+  refusal reads `Malformed` as a damaged page and gives the page's
+  rewrite as its remedy. The fence's turn-down of the key one past a
+  lowered count names a page that is sound, and the section does not
+  state that cause.
 - **A page count raised from outside.** Over empty pages that a cut
   creation left, a raised count finds a page at each index below it, so
   the fence's standing guard of an absent page does not see it, and the

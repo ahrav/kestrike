@@ -33,7 +33,13 @@
 //!   above it outside every coverage sized from it. [`Fencing::fenced`], the one place a tenure's coverage is
 //!   sized, reads that one key behind its last page write and hands the coverage out only where the key is absent
 //!   or holds the empty page at its first version, by the store client's judgment of a page that a creation finds
-//!   (`Client::unwritten`); any other page there withdraws [`Withdraw::Malformed`] at that page. The one read
+//!   (`Client::unwritten`); any other page there withdraws [`Withdraw::Malformed`] at that page. That read is a
+//!   step of the fence as a page's read is. One that returns no value is asked again, [`FENCE_WAIT_US`] apart:
+//!   under a store with a clock while less than [`FENCE_SPAN_US`] has passed since the end of the pass that
+//!   fenced the last page, which is the fence's last gain, and less than [`FENCE_LIMIT_US`] since the fence
+//!   began, and under a store with no clock `rounds` times at most. Where a bound ends those reads, the fence
+//!   ends [`FenceRefused::Unresolved`] at that page and hands no coverage out, as it does for a page that
+//!   stays unread, so a store that answers that key late inside the bounds turns no start down. The one read
 //!   refuses every count below a page that holds an acknowledged invalidation, under one premise: a tenure
 //!   acknowledges an INVALIDATE only behind a whole fence. Three facts carry it: a tenure hands its coverage out
 //!   only with every page of its count fenced and sends the write that acknowledges an INVALIDATE only behind
@@ -1884,13 +1890,15 @@ pub enum FencingRefusal {
 }
 
 /// [`Fencing::fenced`] refuses if construction fails, a step withdraws, a coverage page remains unfenced when its
-/// passes end, or the key one past the record's page count stays unread behind them.
+/// passes end, or the key one past the record's page count stays unread behind them until a bound of the fence ends
+/// its reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FenceRefused {
     Fencing(FencingRefusal),
     Fence(Withdraw),
     /// Page `page` remains unfenced when the passes end; or, with every page fenced, each read of the key one past
-    /// the record's count, which `page` then names, returned no value (PAGE-COUNT).
+    /// the record's count, which `page` then names, returned no value until the fence's span, its limit or, under a
+    /// store with no clock, its rounds ended those reads (PAGE-COUNT).
     Unresolved {
         page: u16,
     },
@@ -2358,7 +2366,11 @@ impl Fencing {
     ///
     /// [`FenceRefused`]: the construction's refusal, the first withdrawing step, or the lowest page still unfenced
     /// when the loop ends; and, behind the last page write, the refusal of the key one past the record's page
-    /// count (PAGE-COUNT), with the pages below that count fenced under `session`.
+    /// count (PAGE-COUNT), with the pages below that count fenced under `session`. That key's read is a step of the
+    /// fence as a page's read is: one that returns no value is asked again, [`FENCE_WAIT_US`] apart, within the
+    /// fence's span, counted from the end of the pass that fenced the last page, and within its limit, counted
+    /// from its start, and under a store with no clock `rounds` times at most; the reads that a bound ends
+    /// refuse `Unresolved` at that key's page.
     pub fn fenced<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         record: &ShardRecord,
@@ -2405,7 +2417,7 @@ impl Fencing {
             let passed =
                 (fencing.fence_pages(client, &carried, width)).map_err(FenceRefused::Fence)?;
             if fencing.complete() {
-                fencing.past_count(client, rounds)?;
+                fencing.past_count(client, rounds, started)?;
                 return Ok(fencing);
             }
             // `whole` as the pass began it: the pass then paid a read of every unfenced page.
@@ -2489,32 +2501,49 @@ impl Fencing {
 
     /// PAGE-COUNT: asks the store what stands under the key one past the fencing's page count, once every page is
     /// fenced. An absent key and the empty page at its first version pass. A read that returns no value is asked
-    /// again behind a pause of [`FENCE_WAIT_US`], `rounds` times at most.
+    /// again behind a pause of [`FENCE_WAIT_US`], as a page's read is, by the store's kind. Under a store with a
+    /// clock, where `started`, the instant [`Fencing::fenced`] began at, is `Some`, it is asked while less than
+    /// [`FENCE_SPAN_US`] has passed since the pass that fenced the last page ended, which is the fence's last
+    /// gain, and less than [`FENCE_LIMIT_US`] since `started`; a pause that returns no instant ends it as it ends
+    /// the passes. Under a store with no clock it is asked `rounds` times at most.
     ///
     /// # Errors
     ///
     /// [`Withdraw::Malformed`] at that key's page for any other page there, [`Withdraw::Store`] for a client
     /// error other than an unavailable read, and [`FenceRefused::Unresolved`] at that page when no read returned
-    /// a value.
+    /// a value before a bound of the fence, or the count of `rounds`, ended the reads.
     fn past_count<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
         rounds: usize,
+        started: Option<u64>,
     ) -> Result<(), FenceRefused> {
         let page = self.coverage.pages.get();
-        for _ in 0..rounds.max(1) {
+        // The caller's pass fenced the last page, so the span counts from this instant, the end of that pass.
+        let clock = started.zip(client.pause(0));
+        let mut asked = 0;
+        loop {
             match client.unwritten(Key::Page(self.shard, page)) {
                 Ok(None | Some(true)) => return Ok(()),
                 Ok(Some(false)) => {
                     return Err(FenceRefused::Fence(Withdraw::Malformed { page }));
                 }
-                Err(StoreError::Unavailable) => {
-                    client.pause(FENCE_WAIT_US);
-                }
+                Err(StoreError::Unavailable) => {}
                 Err(error) => return Err(FenceRefused::Fence(Withdraw::Store(error))),
             }
+            asked += 1;
+            let again = match (clock, client.pause(FENCE_WAIT_US)) {
+                (Some((started, gained)), Some(now)) => {
+                    now.saturating_sub(gained) < FENCE_SPAN_US
+                        && now.saturating_sub(started) < FENCE_LIMIT_US
+                }
+                (Some(_), None) => false,
+                (None, _) => asked < rounds.max(1),
+            };
+            if !again {
+                return Err(FenceRefused::Unresolved { page });
+            }
         }
-        Err(FenceRefused::Unresolved { page })
     }
 
     /// Whether every page is fenced: the fencing progress, which a withdrawal leaves as it was. Until then the tenure

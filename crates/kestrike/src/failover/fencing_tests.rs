@@ -422,6 +422,29 @@ fn control_a_fence_passes_an_absent_key_and_an_empty_first_version_page_one_past
     }
 }
 
+/// PAGE-COUNT under a store with no clock: the read of the key one past the count keeps the count of `rounds`.
+/// Both pages of the shard are fenced by the first pass. Where the store returns no value for that key in one
+/// read fewer than [`FENCE_ROUNDS`], the last round's read returns and the fence ends fenced; where it returns
+/// none in [`FENCE_ROUNDS`] reads, the fence ends `Unresolved` at that page and asks no further read, which the
+/// script would answer. Each page keeps the one write of the fence.
+///
+/// A fence that asks that key again past its rounds under a store with no clock ends the second row fenced, and
+/// one that asks it fewer times ends the first row `Unresolved`.
+#[test]
+fn a_fence_at_a_store_with_no_clock_asks_the_key_one_past_its_count_in_each_of_its_rounds_and_in_none_more()
+ {
+    let mut arms = vec![Arm::Pass; 4];
+    arms.extend(repeated(&[Arm::Unavailable], FENCE_ROUNDS - 1));
+    let (outcome, own, commits) = fenced_under(2, &arms);
+    assert_eq!(outcome, Ok(all_fenced(own, 2)));
+    assert_eq!(commits, [2, 2]);
+
+    arms.push(Arm::Unavailable);
+    let (outcome, _, commits) = fenced_under(2, &arms);
+    assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 2 }));
+    assert_eq!(commits, [2, 2]);
+}
+
 /// One `fence_all` pass per cause the property names, on one fencing whose page 0 fenced in the first pass.
 /// Page 1's fence write times out after it commits (an unknown outcome), then its read returns the version
 /// before that commit so the write fails its condition, then its read returns no value, then its write is
@@ -2585,6 +2608,98 @@ fn a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_fr
         assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; 1 + dark]);
         assert_eq!(run.elapsed_us, elapsed_us, "{dark} passes");
         assert_eq!(commits(&store, 128), vec![2; 128], "{dark} passes");
+    }
+}
+
+/// PAGE-COUNT under a store with a clock: the read of the key one past the count is a step of the fence, asked
+/// again [`FENCE_WAIT_US`] apart while the fence's bounds hold, whatever `rounds` is. Both pages of the shard are
+/// fenced by the first pass, and the store then returns no value for one read of that key more than
+/// [`FENCE_ROUNDS`] and answers the next: the fence ends fenced, behind one wait for each read that returned
+/// none and with each page written once.
+///
+/// A fence that gives that key `rounds` reads ends `Unresolved { page: 2 }` and fails the outcome's assertion.
+#[test]
+fn a_fence_at_a_store_with_a_clock_asks_the_key_one_past_its_count_again_past_its_rounds_and_ends_fenced()
+ {
+    let record = record_of(2);
+    let store = seeded_with(record);
+    let dark = FENCE_ROUNDS + 1;
+    let mut arms = vec![Arm::Pass; 4];
+    arms.extend(vec![Arm::Unavailable; dark]);
+    schedule(&store, &arms);
+    let run = started_wide(&store, &record, 0, (16, 13), false);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 2)));
+    let mut reads = vec![2];
+    reads.extend(vec![1; dark + 1]);
+    assert_eq!((&run.reads, &run.writes), (&reads, &vec![2]));
+    assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; dark]);
+    // At four rounds: one read call and one write call of the pages, six reads of the key and five waits.
+    assert_eq!(run.elapsed_us, 2 * 10_000 + 6 * 10_000 + 5 * 100_000);
+    assert_eq!(commits(&store, 2), [2, 2]);
+}
+
+/// PAGE-COUNT under a store with a clock that never answers the key one past the count: the fence ends
+/// `Unresolved` at that page where a bound of the fence ends the key's reads, with every page below the count
+/// fenced once under the refused tenure and none written again. Each row fences 1,024 pages in one pass of 64
+/// read calls and 64 write calls.
+///
+/// Row 0, the span, which counts from the end of the pass that fenced the last page. A call of the double takes
+/// 10 ms, so the pass ends at 1,280 ms. Each read of the key takes 10 ms and each wait 100 ms: behind 272 reads
+/// 29,920 ms have passed since that pass, and behind the 273rd 30,030 ms, which is the span and more. So the
+/// fence sends 273 reads of the key, waits 273 times and ends at 31,310 ms.
+///
+/// Row 1, the limit, which counts from the fence's start. A call takes 4,600 ms, so the pass ends at 588,800 ms,
+/// inside the limit. Each read of the key and its wait take 4,700 ms: two end at 598,200 ms, and the third at
+/// 602,900 ms, which is past the limit and 14,100 ms behind the pass, inside the span. So the fence sends three
+/// reads of the key, waits three times and ends at 602,900 ms.
+///
+/// A fence that gives that key `rounds` reads sends four in each row. One that counts the span from its start
+/// sends 262 in row 0, the first count at which 1,280 ms and 110 ms a read reach 30,000 ms. One that holds the
+/// span alone for that key sends seven in row 1, the first count at which 4,700 ms a read reach 30,000 ms. Each
+/// fails the list of the read calls.
+#[test]
+fn a_fence_whose_store_never_answers_the_key_one_past_its_count_ends_unresolved_at_that_page_where_a_bound_of_the_fence_ends_its_reads()
+ {
+    let rows: [(u64, usize, u64); 2] = [
+        (WIDE_CALL_US, 273, 1_280_000 + FENCE_SPAN_US + 30_000),
+        (4_600_000, 3, FENCE_LIMIT_US + 2_900_000),
+    ];
+    for (row, (call_us, asked, elapsed_us)) in rows.into_iter().enumerate() {
+        let record = record_of(1_024);
+        let store = seeded_with(record);
+        let mut arms = vec![Arm::Pass; 2 * 1_024];
+        // No read of the key is answered: the script holds twice the reads of the longer row.
+        arms.extend(vec![Arm::Unavailable; 2 * 273]);
+        schedule(&store, &arms);
+        let wide = Wide {
+            call_us,
+            ..Wide::over(&store, 16, 14)
+        };
+        let run = started_over(wide, &record, 0);
+        assert_eq!(
+            run.held(),
+            Err(FenceRefused::Unresolved { page: 1_024 }),
+            "row {row}"
+        );
+        let mut reads = vec![16; 64];
+        reads.extend(vec![1; asked]);
+        assert_eq!(
+            (&run.reads, &run.writes),
+            (&reads, &vec![16; 64]),
+            "row {row}"
+        );
+        assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; asked], "row {row}");
+        assert_eq!(run.elapsed_us, elapsed_us, "row {row}");
+        assert_eq!(
+            run.under(run.session),
+            (0..1_024).collect::<Vec<u16>>(),
+            "row {row}"
+        );
+        assert_eq!(
+            commits(&store, 1_024),
+            vec![2; 1_024],
+            "row {row}: each page below the count took the fence's one write"
+        );
     }
 }
 
