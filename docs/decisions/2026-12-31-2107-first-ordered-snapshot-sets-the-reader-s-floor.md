@@ -13,7 +13,7 @@ first judged ordered snapshot sets and the unit case's reader takes that first
 reading before the case stores the fresh body through a shared mapping; and in
 the entry of 2026-12-21 that opens "The clock probe opens its two inputs
 itself", the reason that `--wait-ms 0` "could end 0 behind a writer's update"
-no longer holds, since that one reading sets its reader's floor and is trusted
+no longer holds, since that one reading is its reader's first and is trusted
 on neither target. The reader is `Reader` of
 `crates/kestrike/src/storage/portable/segment_v2.rs`.
 
@@ -23,9 +23,11 @@ on one that admits its writer: `Reader::new` starts `admitting` as `true`,
 whatever `Host::writer` reads. The reader trusts only a snapshot whose `as_of`
 lies at or after that floor and, behind a detected suspend, after the bracket
 that showed it, and no reading trusts the generation and body whose judgment
-set the floor while the reader keeps that pair. Until an
-ordered snapshot is judged, the floor stands at the bracket that construction
-takes, where it decides only the cause that an unordered snapshot reports.
+set the floor while the reader keeps that pair. Until an ordered snapshot is
+judged, a provisional floor stands at the first bracket that succeeds,
+construction's where that one does, or one nanosecond after a later one that
+shows a suspend, and it decides only the cause that an unordered snapshot
+reports.
 
 **The pair that set the floor.** The reader keeps the generation and body of
 the ordered snapshot whose judgment set the floor, in its field `floored`,
@@ -49,10 +51,12 @@ another pair in its place only where it sets the floor over an ordered
 snapshot: the first reading that judges one behind an attempt that was
 unordered or read a wiped header. That reading keeps the generation and body
 it judges, and the earlier pair is judged by its `as_of` against the new floor
-if it returns. An unordered attempt alone keeps the pair. A reading behind a
-detected suspend keeps it as well: the bracket that shows the suspend moves
-the floor to one nanosecond after its second monotonic sample and replaces no
-pair, and the pair then reads `Suspended`.
+if it returns, unless it is also the pair last found ahead of the clock. An
+unordered attempt alone keeps the pair. A reading behind a detected suspend
+keeps it as well, unless that reading also sets the floor over an ordered
+snapshot: the bracket that shows the suspend moves the floor to one nanosecond
+after its second monotonic sample and replaces no pair, and the pair then
+reads `Suspended`.
 
 **Behind a detected suspend.** The bracket that shows a suspend moves the
 floor to one nanosecond after its second monotonic sample, so behind it the
@@ -116,8 +120,9 @@ floor, at its first ordered snapshot, at a detected suspend or at the first
 ordered snapshot behind an unordered attempt, and that no reading read while
 it was ahead, is judged by its `as_of` alone. The reading that sets the floor
 judges the snapshot that an attempt read, so the limit is left with a body
-that took that snapshot's place in the segment while each attempt of that
-reading failed, and with a body that no attempt read ahead of a detected
+that took that snapshot's place in the segment behind that attempt's last read
+of it and ahead of the floor's bracket, and with a body that no attempt read
+ahead of a detected
 suspend. The entry's other statements stand.
 
 **The cases.**
@@ -139,8 +144,13 @@ and over a real file through `Live::updated`, whose update goes in through a
 shared mapping that stored before the reader opened, since a write call moves
 the file's status-change time.
 
-**Limits.** No case reads the kept pair behind a detected suspend or through
-an unordered attempt, and none puts another pair in its place. No x86-64 host
+**Limits.** No case shows the kept pair refused behind a detected suspend or
+through an unordered attempt. One case reads it behind a detected suspend,
+`a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket`,
+at the reading that keeps it, and dates it below the floor, which refuses it
+as well. Cases put another pair in its place behind a wiped header and behind
+an unordered attempt, each with a body dated below the new floor, so none
+shows the exchange by itself. No x86-64 host
 ran the change. The case
 `the_production_reader_trusts_a_fresh_segment_on_the_host_clocks` compiles on
 x86-64 alone, and the x86-64 arm of the inspector's case
