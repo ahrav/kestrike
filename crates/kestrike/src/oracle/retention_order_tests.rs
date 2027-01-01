@@ -318,6 +318,41 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
     assert_eq!(word(&steps(lost)), Ok(Some(LOST)));
 }
 
+/// Damage of the whole volume behind the first capture still excuses it where a
+/// restore read its row unit, so the restore may have read that unit and retires no
+/// damage. The account of preservation reads no damage of the whole volume, so the
+/// restore retires both rows there and the entry is owed a witness.
+#[test]
+fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_read() {
+    for (volume, due) in [(true, None), (false, Some(LOST))] {
+        let (first, second) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        if volume {
+            s.damaged(RECOVERED, None);
+        }
+        s.captured(RECOVERED, (K, A), CutId(0), (2, 3));
+        s.damaged(RECOVERED, Some(0));
+        s.damaged(RECOVERED, Some(2));
+        s.activate(RECOVERED, Some(first), Some(CutId(0)));
+        s.restore(K, A, CutId(0));
+        s.activate(RECOVERED, Some(second), Some(CutId(0)));
+        let history = s.finish();
+        let defined = definition(history.rows(), K).map(|fault| fault.text);
+        assert_eq!(defined, due);
+        let said = match check(&history) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(failed) => Some(failed.rule.text()),
+            verdict => panic!("{verdict:?}"),
+        };
+        assert_eq!(said, due);
+        let account = preserved(&history).expect_err("an unserved member");
+        let owed = due.unwrap_or(NEVER_SERVED);
+        assert_eq!(account.violated(), Some((Obligation::Restart, owed)));
+    }
+}
+
 /// `history` with `misses` lookups that miss, each open from ahead of step `from` to
 /// behind step `to`, from one.
 fn beside_misses(history: &str, misses: u8, (from, to): (usize, usize)) -> Vec<Step> {

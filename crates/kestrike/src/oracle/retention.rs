@@ -246,7 +246,8 @@ fn damaged_before_serving(
 /// can excuse a loss at the activation. Were a row unit the one that the
 /// restore read, a capture on that unit would stay excused only by a row
 /// behind the capture that names the row unit behind the restore's start, or
-/// the payload unit with no delivery to retire it. Where every capture on one
+/// the payload unit with no delivery to retire it, or the whole volume, which the
+/// account of preservation leaves out of `bounded`. Where every capture on one
 /// of the row units stays excused so, the restore may have read that unit, and
 /// it retires nothing. Where each of the row units has a capture that loses
 /// its excuse, the entry is lost whichever the restore read. The captures that
@@ -384,7 +385,7 @@ pub(super) fn damages(
         let (row_unit, payload) = capture.captured_units.unzip();
         bounded.iter().any(|row| {
             let (on_row, on_payload) = (row.damaged_unit == row_unit, row.damaged_unit == payload);
-            (on_row || on_payload)
+            (on_row || on_payload || row.damaged_unit.is_none())
                 && row.responded > capture.responded
                 && !(on_row && began(restore) > row.responded)
                 && !(on_payload && payload_read(row))

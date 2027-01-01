@@ -419,6 +419,18 @@ fn excused_by_damage(
         activation,
         entry.responded,
         serving,
-        |row, all| damages(rows, log, activation, refused, row, all, (entry, members)),
+        |row, all| {
+            let named = all.iter().copied().filter(|row| row.damaged_unit.is_some());
+            let named: Vec<&Row> = named.collect();
+            damages(
+                rows,
+                log,
+                activation,
+                refused,
+                row,
+                &named,
+                (entry, members),
+            )
+        },
     )
 }
