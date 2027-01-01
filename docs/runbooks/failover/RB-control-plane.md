@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 119 |
+| Revision | 120 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published; and except over a known write of the watermark or a sign of one, where [the watermark rules](#watermark-rules) leave the unit as found: that path ends at its escalation with no stop, start, restart or signal by the operator behind that finding, while a run left active can publish on and a restart that was scheduled can come by itself. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2102,9 +2102,15 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     lock: a second run opens the directory ahead of its own try of the lock, so it can stand in the listing too,
     the refused start read no holder, and the holder can have ended ahead of the listing. For each row that
     shows the directory on a descriptor, `sudo grep FLOCK /proc/<pid>/fdinfo/<fd>`, with `<fd>` the number that
-    opens the row's `FD` column, shows whether that process holds the lock: it prints a `lock:` line that reads
-    `FLOCK`, `ADVISORY` and `WRITE` where the process holds the directory's exclusive lock through that
-    descriptor at that read, and no such line where it does not. A read that fails shows neither. A signal ends
+    opens the row's `FD` column, prints a `lock:` line for the lock held through that descriptor at that read,
+    and the line names the locked file as `<major>:<minor>:<inode>`. That number can have been closed and taken
+    again since the listing, so hold the line to the directory: `sudo stat -c '%D %i' {state_dir}` prints its
+    device and its inode. The line is of this directory where its `<inode>` is the second of the two, its
+    `<minor>` has two digits and its `<major><minor>`, written with no colon and no zero at the front, is the
+    first, as `103:01:612563745` beside `10301 612563745`. A line of this directory with `FLOCK`, `ADVISORY` and
+    `WRITE` shows that the process holds its exclusive lock, and one with `READ` in the place of `WRITE` a
+    shared lock, which refuses the service as well: record which. No line, a line of another file or a read that
+    fails shows no holder. A signal ends
     a run with the marks of volume records that it keeps in memory alone. Neither an empty listing nor the end
     of a process behind a signal shows that the former holder ended its last tick, so neither gives a start.
     The unit's own main process (`systemctl show -p MainPID kestrike-reconciler`): the service runs; start
@@ -2295,11 +2301,13 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
   it and take the running-file record where none names the file that runs: that entry states the record with its access, its evidence and its unread outcome.
 - **Rollback or roll-forward:** while rule A of [the watermark rules](#watermark-rules) holds, over a known
   write of the watermark or a sign of one, none: stop nothing, put nothing back that an earlier repair of this
-  step changed, take no removed name again, and name that repair in the escalation. In every other case
-  `sudo systemctl stop kestrike-reconciler`; after a repair, where the unit's lock is taken and no hold stands,
-  also the file as found put back
+  step changed, take no removed name again, and name that repair in the escalation. In every other case, only
+  under the unit's lock and where no hold stands by the Action's read,
+  `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as found put back
   (`{config}`), the previous content at a higher version (the directory file) or the owner as
-  found (the status key file and the state directory). A mode that granted the group or others a permission of a key file is never put
+  found (the status key file and the state directory). Where the lock is not taken or a hold stands, stop
+  nothing, put nothing back and take no removed name again: leave the unit as found and each repair as it was
+  made, and name both in the escalation to `{escalation_owner}`. A mode that granted the group or others a permission of a key file is never put
   back. A removed name of the watermark file is taken again as a copy, by the command and the reads of the
   branch of a second hard link, never as a link.
 - **Evidence:** the start time, the start's `status_schema=` line and the first status line; for a repair, both persons and the error,
