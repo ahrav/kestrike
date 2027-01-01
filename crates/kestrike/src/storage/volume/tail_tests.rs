@@ -1625,7 +1625,7 @@ fn a_panic_in_a_paged_fill_s_recorded_replacement_poisons_captures_even_during_u
             (
                 panicked("the fill", ended).as_str(),
                 pool.tail_places().pends(slot),
-                is_member(&storage, first)
+                pool.steps()[first.slot_index()].load(Ordering::Relaxed) != 0
             ),
             ("publication cut at MidStores", true, false),
             "premise: the panic stands behind a paged fill's change"

@@ -90,7 +90,7 @@ fn ahead_of_words(pool: &Pool) {
     }
 }
 
-/// Poisons capture serialization while the table walk or the membership change it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns, the removal arms it ahead of its suffix record and its commit until its membership change returns, and a publication arms it ahead of its suffix record and disarms it behind its commit, or where the record is refused; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
+/// Poisons capture serialization while the table walk or the membership change it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns, the removal arms it ahead of its suffix record and its commit until its membership change returns, a publication arms it ahead of its suffix record and disarms it behind its commit, or where the record is refused, and the record of answered objects whose page landed arms it over its whole run of records; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
 pub(in crate::storage) struct PoisonOnUnwind<'g, 'c>(
     pub(in crate::storage) &'g mut MutexGuard<'c, Capture>,
 );

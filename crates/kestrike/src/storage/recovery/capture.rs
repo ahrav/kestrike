@@ -303,7 +303,7 @@ pub struct Capture {
     drained: bool,
 }
 impl Capture {
-    /// Makes capture serialization terminal after a panic of a table walk or of the membership change of a removal or a publication: the in-flight pass is abandoned, the suffix log closed, and [`poisoned`](Self::poisoned) true from here on. The retirement, the removal, the fill publication and the warm install's fold run it through `PoisonOnUnwind` as that panic unwinds, and `capture_visit` runs it after catching the panic and before resuming it. Each runs it itself because a mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop.
+    /// Makes capture serialization terminal after a panic of a table walk or of the membership change of a removal, a publication or the record of an answered object whose page landed: the in-flight pass is abandoned, the suffix log closed, and [`poisoned`](Self::poisoned) true from here on. The retirement, the removal, the fill publication, the warm install's fold and the record of answered objects whose page landed run it through `PoisonOnUnwind` as that panic unwinds, and `capture_visit` runs it after catching the panic and before resuming it. Each runs it itself because a mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop.
     pub(crate) fn poison(&mut self) {
         self.abandon();
         self.suffix.close();
