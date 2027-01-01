@@ -72,8 +72,10 @@
 //!   says, and the store client withdraws under NAMESPACE at its next call.
 //!   The description runs under the deadline of the one write that it
 //!   certifies, and under the full deadline where it certifies several. A
-//!   `Table` that has built no write and read no `ResourceNotFoundException`
-//!   asks for no description: it finds another table at its first write alone.
+//!   `Table` that has built no write asks for a description only while it
+//!   holds an unresolved miss: a `ResourceNotFoundException` with no
+//!   description of the opened table behind it. The description that resolves
+//!   the miss does not stand for the first write, which asks for its own.
 
 use std::fmt;
 use std::io;
@@ -144,7 +146,8 @@ pub struct Table<W, C = SystemClock> {
     opened: Instant,
     asked: Option<Instant>,
     calls: Calls,
-    /// The boot time at the start of the last call known to be served by the opened table.
+    /// The boot time at the start of the last call known to be served by the opened table, `None` ahead of the first
+    /// write.
     stood: Option<Duration>,
     /// A call was answered `ABSENT`, and no description has named the opened table since.
     missed: bool,
@@ -561,8 +564,8 @@ impl<W: Wire, C: Clock> Table<W, C> {
     }
 
     /// Keeps the successes of a call that began at `boot` only where the name is shown to stand for the opened table
-    /// behind them (ONE-TABLE). Only a call so shown moves `stood`. A `Table` that built no write asks for a
-    /// description only behind an `ABSENT` answer.
+    /// behind them (ONE-TABLE). Only a call so shown moves `stood`, and none ahead of the first write does. A `Table`
+    /// that built no write asks for a description only while it is `missed`.
     fn stands<T>(
         &mut self,
         boot: Option<Duration>,
@@ -590,7 +593,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
         self.ended(start);
         match described.map(|reply| reply.get("Table").and_then(table_id)) {
             Ok(Some(named)) if named == self.table => {
-                self.stood = boot;
+                self.stood = boot.filter(|_| self.writes > 0);
                 self.missed = false;
                 return;
             }

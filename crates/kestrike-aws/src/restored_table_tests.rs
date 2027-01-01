@@ -748,6 +748,24 @@ fn a_handle_that_only_reads_asks_for_one_description_behind_a_gap_and_for_none_o
     assert_eq!(descriptions(&site), at_the_open + 1);
 }
 
+/// The description that showed a reader its own table behind a gap certified a read, and the first write asks again.
+#[test]
+fn the_first_write_of_a_handle_asks_for_a_description_also_right_behind_a_gap_it_read() {
+    let site = Site::new();
+    let mut reader = site.open(&Log::default());
+    let rows = site.name.backup();
+    site.name.delete();
+    assert_eq!(page(&mut reader, 7).err(), Some(StoreError::Unavailable));
+    site.name.restore(&rows, TABLE_ID);
+    let held = page(&mut reader, 7).unwrap();
+    site.name.describe(Described::Throttled);
+    let asked = descriptions(&site);
+    let written = reader.replace(&held, fenced(&held)).err();
+    assert_eq!(written, Some(StoreError::Unknown));
+    assert_eq!(descriptions(&site), asked + 1);
+    assert_eq!(reader.alarm(), Alarm::Clear);
+}
+
 /// A handle that sent no write and read no gap asks for no description, so nothing shows it the other table.
 #[test]
 fn limit_a_handle_that_sent_no_write_and_read_no_gap_reads_the_restored_table() {
