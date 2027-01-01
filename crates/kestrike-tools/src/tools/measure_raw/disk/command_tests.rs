@@ -1129,6 +1129,14 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
     assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
 }
 
+/// The children of the calling thread that nobody has waited for, as the kernel lists them. It
+/// keeps an ended child in that list until its parent reaps it. The command starts each child on
+/// the thread that called it and libtest runs each case on a thread of its own, so the list is
+/// empty behind a command that ended and reaped every child it started.
+fn unreaped() -> String {
+    fs::read_to_string("/proc/thread-self/children").expect("the thread's children")
+}
+
 #[test]
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     bounded(|bound| {
@@ -1152,6 +1160,10 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
             .run_from(Word::Point, &line, begun)
             .expect_err("a run past the limit");
         let took = begun.elapsed();
+        // The kernel's list is read on every attempt, ahead of any look at the stand-in's
+        // files: a child that the command left behind fails the attempt that left it, whether
+        // or not it had come as far as the line that writes `fio.pid`.
+        assert_eq!(unreaped(), "", "the command reaps each child it started");
         let id = fs::read_to_string(cell.at("fio.pid")).unwrap_or_default();
         let whole = id.ends_with('\n') && id.trim().parse::<u32>().is_ok();
         if whole {
