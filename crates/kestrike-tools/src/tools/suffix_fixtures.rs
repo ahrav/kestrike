@@ -6,13 +6,19 @@
 //! and the model's digest.
 
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::fmt::Display;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::fixtures::{self, Model, Style};
+#[cfg(target_os = "linux")]
+use crate::fixtures;
+use crate::fixtures::{Model, Style};
+#[cfg(target_os = "linux")]
 use crate::quint_check::{first_module, suffix};
+#[cfg(target_os = "linux")]
 use crate::temp_dir::make_temp_dir;
 
 pub const NAME: &str = "suffix_fixtures";
@@ -25,6 +31,15 @@ pub(crate) const MODEL: Model = Model {
     limit: Some(Duration::from_secs(60)),
 };
 
+/// `run` refuses the run with exit 2 on a host other than Linux, whose private directories the staged
+/// model needs.
+#[cfg(not(target_os = "linux"))]
+pub fn run(_top: &Path, _args: &[OsString]) -> u8 {
+    eprintln!("{NAME}: error: the tool needs Linux");
+    2
+}
+
+#[cfg(target_os = "linux")]
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let write =
         |top: &Path| fixtures::write(&MODEL, top, args, &suffix::writer_traces(), fixtures::keep);
@@ -48,6 +63,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn failed(error: &dyn Display) -> u8 {
     eprintln!("{NAME}: {error}");
     1

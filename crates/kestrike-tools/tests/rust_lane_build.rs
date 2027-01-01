@@ -574,7 +574,7 @@ fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
     }
 }
 
-fn pinned_stable() -> String {
+pub(crate) fn pinned_stable() -> String {
     let workflow = fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
         .expect("the workflow reads");
     first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned()
@@ -1917,7 +1917,7 @@ fn cleared(path: &Path, tree: bool) {
 
 /// `executable_by_user` holds where `access(2)` grants the test's real user the right to execute
 /// `path`.
-fn executable_by_user(path: &Path) -> bool {
+pub(crate) fn executable_by_user(path: &Path) -> bool {
     let Ok(named) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };

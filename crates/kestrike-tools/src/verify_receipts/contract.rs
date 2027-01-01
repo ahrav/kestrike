@@ -23,6 +23,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
 
+#[cfg(target_os = "linux")]
 use super::admit::{limited, read_strict};
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
@@ -56,7 +57,7 @@ const NUMBERED: [&str; 2] = [
     "crates/kestrike/src/failover/report/status_contract.json",
 ];
 
-/// The caller writes `UNCOMPARED` to standard error when [`contract_command`] returns it as the
+/// The caller writes `UNCOMPARED` to standard error when `contract_command` returns it as the
 /// notice.
 pub const UNCOMPARED: &str = "verify-receipts: no --base names a commit, so no invariant is compared with an earlier text and a contract change without its row is admitted";
 
@@ -596,7 +597,7 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
     })
 }
 
-/// `Compared` holds the refusals of [`contract_command`], the report members `contract_base` and
+/// `Compared` holds the refusals of `contract_command`, the report members `contract_base` and
 /// `contract_changes`, and [`UNCOMPARED`] as the notice when the call had no base.
 pub struct Compared {
     pub refusals: Vec<Refusal>,
@@ -614,6 +615,7 @@ pub struct Compared {
 ///
 /// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`contract_judgment`]
 /// and from [`read_strict`] for a contract of [`NUMBERED`] that the base holds.
+#[cfg(target_os = "linux")]
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
