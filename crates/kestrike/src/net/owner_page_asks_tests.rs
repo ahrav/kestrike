@@ -16,8 +16,8 @@ use crate::storage::page_coverage::{page_asks, page_len};
 /// Nine local INVALIDATEs of nine fresh keys over a shard of two unsaturated pages, with no resident, no fill
 /// and no acknowledged entry of any of them: the nine holds ask nine pages, and the page write that carries the
 /// first held page's entries asks none. A hold that handed its entry to the coverage without its page asks two
-/// pages a hold. A write that asked each carried entry's page asks as many pages as it carries entries, and the
-/// form that stood asked one more, the page of its first entry twice.
+/// pages a hold. A write that asks each carried entry's page asks as many pages as it carries entries, and one
+/// that asks the first page before the loop and every page inside it asks one more.
 #[test]
 fn a_hold_asks_its_key_s_page_once_and_the_start_of_the_page_write_asks_none() {
     scene(&[], |mut scene| {

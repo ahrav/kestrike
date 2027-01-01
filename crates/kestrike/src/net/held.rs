@@ -236,7 +236,7 @@ impl HeldPairs {
         }
     }
 
-    /// The run of `page`'s writable pairs that one write carries, in the order held: every pair, or the pairs
+    /// The run of `page`'s writable pairs that one write carries, in writable-run order: every pair, or the pairs
     /// ahead of a cut. The count that sets the cut passes over twins, the pairs that repeat a held entry, and
     /// takes each other pair whose key shares its first eight bytes with the key of a pair held ahead of it in the
     /// run; the first pair of such a head spends nothing of the count. The cut stands ahead of the pair that
