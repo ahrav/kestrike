@@ -54,7 +54,7 @@ use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, linked
 use crate::net::link::{Counts, rx_drawn_stands};
 use crate::net::owner_tests::FOUR_SLOTS;
 use crate::net::ownership::Shard;
-use crate::net::rules::Message;
+use crate::net::rules::{Message, frames_of};
 use crate::net::{
     ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig, EndpointConfigError,
     EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind, Outgoing, PacketLease,
@@ -190,6 +190,8 @@ pub(crate) struct Gate {
     blocked: AtomicBool,
     /// The sends of which the driver's transport took none while it was blocked.
     blocked_sends: AtomicUsize,
+    /// The key of each GET frame in a send of which the blocked transport took none, a packed datagram's frames each, in the order offered.
+    blocked_gets: Mutex<Vec<[u8; 32]>>,
     /// A case's script of the polling thread's timer, in microseconds: a pass that reads a time here sets that thread's [`SIMULATED_US`](super::lock::SIMULATED_US) to it, so the turn behind the pass and its wait read the case's time. Zero leaves the thread's timer as it stands, and `u64::MAX` ends the script.
     clock: AtomicU64,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
@@ -369,6 +371,14 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         if self.gate.blocked.load(Ordering::SeqCst) {
             let took_none = usize::from(!batch.is_empty());
             (self.gate.blocked_sends).fetch_add(took_none, Ordering::SeqCst);
+            // A case's witness of the gets whose GET frame the blocked port was offered. The list is the case's own, so it stays out of the polling thread's count of allocations.
+            crate::instrument::unmeasured(|| {
+                let headers = batch.iter().flat_map(|datagram| frames_of(datagram.header));
+                let gets = headers
+                    .filter_map(|frame| Message::decode(0, 0, 0, frame).header)
+                    .filter(|header| header.kind == Kind::Get);
+                (self.gate.blocked_gets.lock().unwrap()).extend(gets.map(|header| header.key));
+            });
             return Ok(0);
         }
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.

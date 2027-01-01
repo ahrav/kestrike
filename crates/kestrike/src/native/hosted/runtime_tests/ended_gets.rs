@@ -5,15 +5,18 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::super::lock::SIMULATED_US;
-use super::{Custody, Gate, done, get, link_up, stop_returned};
+use super::{Custody, Gate, PROMPT, done, get, link_up, stop_returned};
 use crate::native::hosted::handle::Handle;
 use crate::net::driver::Outcome;
 
+/// The keys of the first case's gets, one byte each, in rising order.
+const KEYS: [u8; 3] = [0x91, 0x92, 0x93];
+
 /// The gets of the first case.
-const GETS: u64 = 3;
+const GETS: u64 = KEYS.len() as u64;
 
 /// The wait of each of them, in microseconds of the case's scripted clock.
 const WAIT_US: u64 = 50_000;
@@ -35,9 +38,9 @@ fn script(gate: &Gate, now_us: u64) {
     gate.clock.store(now_us, Ordering::SeqCst);
 }
 
-/// A GET THAT REACHED NO OWNER LEAVES NO ENTRY IN USE: with the session open the transport stops taking frames, and three gets are submitted. The engine admits each and offers its GET frame, which the transport refuses in every turn, so no frame of them leaves. The turn behind their deadline ends each by the engine's wait, and once each completion is taken and dropped the table counts no entry in use, with the transport still taking none: the link took no request and no CANCEL from the first submit on. The transport then takes frames again, and neither the turns behind that nor the stop's close send a GET or a CANCEL of the three.
+/// A GET THAT REACHED NO OWNER LEAVES NO ENTRY IN USE: with the session open the transport stops taking frames, and three gets are submitted. The engine admits each and offers its GET frame, which the transport refuses in every turn, so no frame of them leaves. The one turn behind their deadline ends each by the engine's wait and lets its request go, and once each completion is taken and dropped the table counts no entry in use, with no further turn and the transport still taking none: the link took no request and no CANCEL from the first submit on. The transport then takes frames again, and neither the turns behind that nor the stop's close send a GET or a CANCEL of the three.
 ///
-/// The case rejects an engine that queues a CANCEL for a get of which no GET frame was handed to a send: that CANCEL cannot leave while the transport takes no frame, so each such get keeps its request and the table counts three entries in use.
+/// The case rejects an engine that queues a CANCEL for a get none of whose GET frames is left handed over: each was handed to a send, refused and put back. That CANCEL cannot leave while the transport takes no frame, so each such get keeps its request and the table counts three entries in use. It also rejects a driver that leaves the retirement of such a get to the turn behind the one that ends it: the count is read behind that one turn, so a polling thread that stalled there would keep the entries.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -57,7 +60,7 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
     let start_us = handle.now_us() + 1;
     script(&gate, start_us);
     let deadline_us = start_us + WAIT_US;
-    let tickets = [0x91, 0x92, 0x93].map(|key| {
+    let tickets = KEYS.map(|key| {
         let submitted = handle.get([key; 32], 0, deadline_us);
         submitted.expect("the table takes the get").ticket
     });
@@ -65,14 +68,17 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
     for _ in 0..4 {
         gate.step();
     }
-    assert!(
-        gate.blocked_sends.load(Ordering::SeqCst) > 0,
-        "the transport was offered a frame and took none"
+    let mut offered = gate.blocked_gets.lock().unwrap().clone();
+    offered.sort_unstable();
+    offered.dedup();
+    assert_eq!(
+        offered,
+        KEYS.map(|key| [key; 32]),
+        "premise: the transport was offered a GET frame of each of the three gets and took none"
     );
     assert_eq!(handle.counters().entries_in_use, GETS);
     script(&gate, deadline_us + 1);
-    // The turn behind the deadline ends each get, and the one behind it has nothing left to do for them.
-    gate.step();
+    // The one turn behind the deadline ends each get and lets its request go: no further turn stands between that turn and the readings below.
     gate.step();
     for ticket in tickets {
         assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Expired);
@@ -85,7 +91,7 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
     assert_eq!(
         handle.counters().entries_in_use,
         0,
-        "a get that reached no owner keeps no entry while the transport takes no frame"
+        "a get that reached no owner keeps no entry behind the turn that ends it, while the transport takes no frame"
     );
     // The transport takes frames again, with the gate still shut and no further request: a CANCEL the engine kept for one of the three would leave in these turns.
     gate.blocked.store(false, Ordering::SeqCst);
@@ -97,9 +103,14 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
         (timed_out + GETS, first_sends, requests, cancels),
         "no GET and no CANCEL of them leaves once the transport takes frames again"
     );
-    // The script ends once the timer itself has passed the script's last reading, so neither thread's clock steps back. This wait decides no outcome.
+    // The script ends once the timer itself has passed the script's last reading, so neither thread's clock steps back. This wait decides no outcome, and the host's own clock bounds it.
     SIMULATED_US.set(None);
+    let began = Instant::now();
     while handle.now_us() <= deadline_us + 1 {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the runtime's timer passes the script's last reading"
+        );
         thread::sleep(Duration::from_millis(1));
     }
     gate.clock.store(u64::MAX, Ordering::SeqCst);
