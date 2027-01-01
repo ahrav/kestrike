@@ -109,6 +109,7 @@ frozen_paths:
   - crates/kestrike/src/net/owner_entry_tests.rs
   - crates/kestrike/src/net/owner_tenure_tests.rs
   - crates/kestrike/src/net/owner_tests.rs
+  - crates/kestrike/src/net/packet.rs
   - crates/kestrike/src/net/put.rs
   - crates/kestrike/src/net/put_tests.rs
   - crates/kestrike/src/net/restart.rs
@@ -148,6 +149,8 @@ frozen_paths:
   - crates/kestrike/src/storage/device/identify_fixture.rs
   - crates/kestrike/src/storage/device/sim.rs
   - crates/kestrike/src/storage/device/sim_tests.rs
+  - crates/kestrike/src/storage/device/spdk/disk_tests.rs
+  - crates/kestrike/src/storage/device/spdk/statistics_tests.rs
   - crates/kestrike/src/storage/device/write_cache.rs
   - crates/kestrike/src/storage/evict_tests.rs
   - crates/kestrike/src/storage/failed_read_leaves_tests.rs
@@ -182,6 +185,7 @@ frozen_paths:
   - crates/kestrike/src/storage/recovery/load_guard.rs
   - crates/kestrike/src/storage/recovery/mod.rs
   - crates/kestrike/src/storage/recovery/sealed_tests.rs
+  - crates/kestrike/src/storage/recovery/session_tests.rs
   - crates/kestrike/src/storage/recovery/suffix.rs
   - crates/kestrike/src/storage/recovery/suffix_tests.rs
   - crates/kestrike/src/storage/recovery/unwritten_tests.rs
@@ -211,6 +215,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/warm_read_tests.rs
   - crates/kestrike/src/storage/volume/warm_sim_tests.rs
   - crates/kestrike/src/storage/volume/warm_tests.rs
+  - crates/kestrike/src/storage/volume/write_guard.rs
   - crates/kestrike/src/storage/volume_fixture.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - quint/capture.qnt

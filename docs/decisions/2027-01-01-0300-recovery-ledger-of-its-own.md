@@ -20,20 +20,20 @@ before the 33 rows came, with one path more, 25 in all:
 `d-closed-release-recovers-intact` leans. A row that leans on a file opens again
 when that file changes.
 
-The new contract freezes 190 paths. Fifteen belong to no one row: the row judge
+The new contract freezes 195 paths. Fifteen belong to no one row: the row judge
 with its launcher and its lane, the tool `reproduce-test` by which it runs a
 row's test again under the mutant, the readers of that test's outcome and of its
 text, the files of the toolchain with the manifest that names the test targets,
-and the contract's own policy and project file. The other 175 come from the
+and the contract's own policy and project file. The other 180 come from the
 rows: the file of each row's statement and of its mutant, which the ledger
-names, and the files that `verification/recovery-and-handoff/row-inputs.json`
-names for the row:
+names, and the files that were found under the row's tests, which
+`verification/recovery-and-handoff/row-inputs.json` names:
 
 - `tests`: the files of the tests and controls that the row's `judge` selects;
-- `helpers`: each file of a test module that those tests reach by name, step by
-  step: what gives them a history, an expected value or a verdict, the doubles
-  of the device and the store, the draws of a seed, the oracle and the harness
-  that starts a host. Four harness directories stand as directories;
+- `helpers`: the files of test modules found under those tests: what gives them a
+  history, an expected value or a verdict, the doubles of the device and the
+  store, the draws of a seed, the oracle and the harness that starts a host.
+  Four harness directories stand as directories;
 - `code`: a product file that the row's history leans on and that neither its
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
@@ -50,8 +50,8 @@ cd verification/recovery-and-handoff && jq -r -n --slurpfile l ledger.json --slu
 
 The list is this wide since width costs little. Of the last 470 landings on
 `main` ahead of this change, 135 touched one of the 53 paths that the
-statements, the mutants, the traces and the judge alone would give, and 199
-touched one of these 190.
+statements, the mutants, the traces and the judge alone would give, and 200
+touched one of these 195.
 
 A row of either ledger states one of the six invariants of the entry of
 2026-12-15 in [Decisions](../DECISIONS.md) which opens "The agreed properties of
@@ -71,12 +71,18 @@ Limit: 17 paths stand in both lists. Eight are the judge's and the toolchain's:
 both ledgers.
 
 Limit: no check holds the table to the code. The list holds the files that
-four readings and a program found. The program reads names and no types, so it
-can name a file that a test does not run and miss one that it does. It follows
-no product code: what a test runs of the product beyond its row's statement,
-mutant and `code` stands outside the list. A file that a row rests on and the
-list lacks is a gap to add, with its row, and a credit says what ran at its own
-commit. Left out by name are `scripts/test-inventory.json`,
+five readings and a program found, and it is not proven complete. The program
+follows names from each test through the test modules of the crate. It reads no
+types, so it can name a file that a test does not run and miss one that it does.
+It does not follow a test helper that stands inside a product file; one such
+file, `crates/kestrike/src/net/packet.rs`, was added by hand, and there are
+others. Nor does it follow product code: a product file beyond a row's
+statement, mutant and `code` is not followed for that row, and where it stands
+in the list through another row, a change of it opens the whole ledger. A file
+that a row rests on and the list lacks is a gap to add, with its row, and a
+credit says what ran at its own commit.
+
+Left out by name are `scripts/test-inventory.json`,
 `scripts/test-registry.json` and `verification/atomics/census.json`, which the
 row judge reads: a later change of a row's own entry there opens nothing by
 itself.
