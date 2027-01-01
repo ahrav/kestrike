@@ -47,7 +47,10 @@
 //!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
 //!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
-//!    last line names the lift's refusal, both handoffs are drained, and the status names the end.
+//!    last line names the lift's refusal, both handoffs are drained, and the status names the end. Behind an
+//!    end that left a device in reach of memory on a listed host (`DmaObserved::listed`) the mark and the
+//!    start's files stay, and the process ends with status 13, whatever end the run's line names; the end of
+//!    a store cycle keeps status 9, and a start that was refused status 1.
 //!
 //! What a run keeps:
 //!

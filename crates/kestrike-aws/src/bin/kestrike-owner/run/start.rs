@@ -468,7 +468,17 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
         _ => "",
     };
     match (reach, ends) {
-        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held)),
+        (true, true) => {
+            // A left device ends the run as one, whatever end the body that returned named: no status of an
+            // orderly end stands over a device that may still write memory. Two ends keep their own. A start
+            // that was refused is the one `End::Failed` here, since no body that returned ends so (`closed`).
+            // The end of a store cycle stays, since the operator's reset comes ahead of the next start.
+            let end = match end {
+                End::Failed | End::Cycle => end,
+                _ => End::Left,
+            };
+            Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held))
+        }
         (true, false) => Custody::Kept(format!("{line}; {reached}")),
         (false, _) => Custody::Released(((end, line), held)),
     }
