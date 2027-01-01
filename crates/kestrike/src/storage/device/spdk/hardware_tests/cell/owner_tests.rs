@@ -8558,7 +8558,11 @@ fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_
 #[test]
 fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_and_keeps_the_marker()
  {
-    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    // The marker reads as no mount point, so the refusal under this reader is the side entry's, in `names`.
+    let unknown = |root: &std::fs::File| match root.metadata()?.is_dir() {
+        true => Err(std::io::ErrorKind::Unsupported.into()),
+        false => Ok(false),
+    };
     let sides = [
         (owner::KEPT, "the kept soak-store"),
         ("soak-store.removed", "the removed soak-store"),
@@ -8599,7 +8603,11 @@ fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_
 /// A draw's read of the marker holds the entry at the live name to the rule of the side entries. A live store that is a mount point, or whose mount state does not read, refuses the read whether or not the marker holds its identity, since a mount covers the directory the marker may name. Read as a directory that is no mount point, the live store reads as named where the marker holds its identity and as unnamed where it holds another, and the marker stands in both.
 #[test]
 fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
-    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    // The marker reads as no mount point, so the refusal under this reader is the live store's, in `names`.
+    let unknown = |root: &std::fs::File| match root.metadata()?.is_dir() {
+        true => Err(std::io::ErrorKind::Unsupported.into()),
+        false => Ok(false),
+    };
     let scratch = Scratch::new();
     let dir = scratch.path();
     let live = dir.join(crate::soak::STORE_DIR);
@@ -8617,34 +8625,39 @@ fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
     }
 }
 
-/// A file bound over the retirement marker covers the line that a removal published, so a draw's read hands the opened marker to the mount reader ahead of the marker's line. Under a reader that reads the marker as a mount point the read returns `the retirement marker is a mount point`, and under one that fails for the marker it returns `soak-store Unsupported`. Both hold beside a live store of another identity than the line's, which the line alone reads as unnamed, and with no store, where the line alone has the read remove the marker. Each refusal leaves every entry as it stood, with no store at the live name where none stood. Under a reader that reads no entry as a mount point, the same read of the same directory returns `Ok(false)`.
+/// A file bound over the retirement marker covers the line that a removal published, so a draw's read hands the opened marker to the mount reader ahead of the marker's line. Under a reader that reads the marker as a mount point the read returns `the retirement marker is a mount point`, and under one that fails for the marker it returns `soak-store Unsupported`. Both hold beside a live store of another identity than the line's, which the line alone reads as unnamed, and with no store, where the line alone has the read remove the marker. Both hold as well for a marker whose text is no identity line: the mount reading comes ahead of the text's, so the refusal is the mount's and not the text's. Each refusal leaves every entry as it stood, with no store at the live name where none stood. Under a reader that reads no entry as a mount point, the same read of the same directory returns what the marker's text alone gives: `Ok(false)`, or the text's refusal.
 #[test]
 fn a_draw_s_read_refuses_a_retirement_marker_that_is_a_mount_point_and_changes_no_entry() {
     use std::os::unix::fs::MetadataExt;
-    for stored in [true, false] {
+    let text = Cut::new("the retirement marker is not one identity line");
+    let markers = [("7 11\n", Ok(false)), ("no identity line", Err(text))];
+    let rows = [(true, 0), (true, 1), (false, 0), (false, 1)];
+    for (stored, at) in rows {
+        let (line, unmounted) = &markers[at];
         let scratch = Scratch::new();
         let dir = scratch.path();
         if stored {
             store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
         }
-        state::publish(&scratch.anchored(), RETIRING, b"7 11\n").unwrap();
+        state::publish(&scratch.anchored(), RETIRING, line.as_bytes()).unwrap();
         let marker = dir.join(RETIRING);
         let inode = std::fs::metadata(&marker).unwrap().ino();
         let unread = |entry: &std::fs::File| match entry.metadata()?.ino() == inode {
             true => Err(std::io::ErrorKind::Unsupported.into()),
             false => Ok(false),
         };
+        let row = format!("a store {stored}, the marker {line:?}");
         let before = standing(dir);
         let read = owner::condemned_at_draw_with(dir, &mount_at(&marker, true));
         let refused = Cut::new("the retirement marker is a mount point");
-        assert_eq!(read, Err(refused), "mounted, a store {stored}");
-        assert_eq!(standing(dir), before, "mounted, a store {stored}");
+        assert_eq!(read, Err(refused), "mounted, {row}");
+        assert_eq!(standing(dir), before, "mounted, {row}");
         let read = owner::condemned_at_draw_with(dir, &unread);
         let refused = Cut::new("soak-store Unsupported");
-        assert_eq!(read, Err(refused), "unread, a store {stored}");
-        assert_eq!(standing(dir), before, "unread, a store {stored}");
+        assert_eq!(read, Err(refused), "unread, {row}");
+        assert_eq!(standing(dir), before, "unread, {row}");
         let read = owner::condemned_at_draw_with(dir, &mount_at(&marker, false));
-        assert_eq!(read, Ok(false), "no mount, a store {stored}");
+        assert_eq!(&read, unmounted, "no mount, {row}");
     }
 }
 

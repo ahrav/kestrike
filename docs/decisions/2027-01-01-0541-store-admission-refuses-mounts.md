@@ -28,7 +28,10 @@ admissions refuse.
 - Every entry at a marker's staging name, a regular file among them, also an
   empty one: `soak-store.retiring.tmp, the retirement marker's staging name, holds an entry`,
   and the same form for `soak-store.keeping.tmp` and the keep marker
-  (`staging_admitted`). The refusal opens with the file's name.
+  (`staging_admitted`). The admission's own words open with the file's name.
+  Where the kept store's admission refuses, the kept store's refusal,
+  `the kept soak-store is refused, and it and the soak-store stand as they were`,
+  stands ahead of them (`kept_admitted`).
 - A draw's read of the retirement marker refuses a marker that is a mount
   point, in the store admission's words and ahead of the marker's line
   (`condemned_at_draw_by`). The draw changes no entry and makes no store.
@@ -37,17 +40,22 @@ A zeroing, a store's removal, the retry of a marked store, a keep and a
 recovery run the store admission, and so refuse a mounted record, a mounted
 retirement marker and every entry at that marker's staging name. A keep, the
 kept store's removal and a recovery read the keep marker and its staging name
-as well. A zeroing runs its admissions ahead of its first gate reading, so it
-refuses with no gate reading, no record step and no driver.
+as well. Each refuses where its admission runs: a recovery beside neither a
+kept entry nor a keep marker, and a keep beside no live entry, end ahead of
+the admission and change nothing. A zeroing runs its admissions ahead of its
+first gate reading, so it refuses with no gate reading, no record step and no
+driver.
 
 **The file a killed writer leaves.** A marker's writer links the file it wrote
 at the staging name and then renames it over the marker. A writer that is
 killed between the two leaves the marker's whole file at the staging name.
-Every later command whose admission reads that name refuses the file and
-changes no entry, and no program of the cell removes it. The hand that runs
-the cell's commands removes the file once no command of the cell holds the
-owner lock. `gated/guide.md` names the two files beside the owner's custody
-records.
+Every later command whose admission runs and reads that name refuses the file
+and changes no entry, and no command that runs this admission removes it. The
+gated step `wipe` removes it with every other entry of the state directory
+but its three lock files, and is the remedy inside a gated cycle. Where a
+state directory must not be wiped, the hand that runs the cell's commands
+removes that one file once no command of the cell holds the owner lock.
+`gated/guide.md` names the two files beside the owner's custody records.
 
 Reason: the admission read a record's type, owner and mode, and no mount. A
 regular file bound over a record or a marker passed it, and the zeroing then
@@ -78,4 +86,5 @@ and a hand looks at it.
   build's `condemned` reads the line for a case's assertion, and no act follows
   it.
 - The admission holds no judgment of a marker's abandoned stage, so a killed
-  writer's whole file stops the commands above until a hand removes it.
+  writer's whole file stops each command above whose admission runs and reads
+  that name, until the gated step `wipe` or a hand removes the file.
