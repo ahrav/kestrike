@@ -46,3 +46,26 @@ first in both, and in an array that another one ends in no option stands behind
 an assignment of the outer list. Reason: GNU `env` ends its options at the
 first assignment. Of `env FLAG=on -u RUSTFLAGS cargo test ...` it looks for a
 program `-u`, finds none and exits 127.
+
+**An addition to one element of a list is no addition to the list.** The
+decision on a command refuses "each `=` behind an earlier one" and reads "an
+index with one pair of brackets inside it", and with the index a `+` behind it,
+so it passed `TSAN_FILTERS[0]+=x` as an addition. Of a list of `DECLARED` only
+`+=(` is one now. Each other assignment behind an earlier one is refused as a
+second `=` is: `+=` behind an index, and `+=` with no parenthesis, which Bash
+adds to the first element. The pattern reads no index any more and counts each
+`[` behind the name. Reason: behind `TSAN_FILTERS=(NAME)` each of
+`TSAN_FILTERS[i[0]=0]+=x` and `TSAN_FILTERS+=x` leaves the one element `NAMEx`,
+and the check credited `NAME`. An addition to a plain value stays as that
+decision has it, unrefused: the lane finds no test of the longer name and ends
+red.
+
+**An array is a command only by a bare `NAME=(` at its one assignment.** The
+decision on the lane says that "the script assigns the array once, comments left
+out, by a list that ends in `cargo`". `holds_cargo` counted a `[` behind the
+name as that assignment and took a parenthesis behind it for the list. The one
+assignment now has to be `NAME=(`. Reason: behind
+`read -r docword rest <<< 'echo docword[(cargo)]'` the array holds `echo`, and
+the check read the path of a step that runs it as a documentation case's. An
+array whose one assignment is `NAME+=(cargo)` is refused as well, though Bash
+fills it.

@@ -9401,12 +9401,13 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// An array in the command's place is one that the script assigns once, by a list that is a Cargo
 /// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more, and an
 /// assignment of it in a comment is none. Each of
-/// the last seven rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// the last eight rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
 /// where Bash hands the path to the test executable, one gets those words by a second assignment,
 /// one gets a `--` as an element whose subscript holds brackets of its own,
 /// one ends in itself, one opens with an assignment and no `env`, where Bash takes the expanded
-/// word for the command's name, and two hand `env` an option behind an assignment, in one list and
-/// through two, where `env` takes the option for the command's name.
+/// word for the command's name, two hand `env` an option behind an assignment, in one list and through
+/// two, where `env` takes the option for the command's name, and one is filled by `read`, whose text
+/// holds the array's name ahead of a `[` and a `(cargo)`: Bash runs `echo` there.
 ///
 /// A line that assigns `TSAN_FILTERS[3]` puts a value in the place of a filter of the lane's list, so
 /// it takes a refusal of its own beside the one of its path.
@@ -9591,6 +9592,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "doc=(FLAG=on cargo)\nstep a deadline 1m \"${doc[@]}\" test --doc PATH\n",
         "late=(env FLAG=on -u RUSTFLAGS cargo)\nstep a deadline 1m \"${late[@]}\" test --doc PATH\n",
         "unset=(-u RUSTFLAGS cargo)\nlater=(env FLAG=on \"${unset[@]}\")\nstep a deadline 1m \"${later[@]}\" test --doc PATH\n",
+        "read -r docword rest <<< 'echo docword[(cargo)]'\nstep a deadline 1m \"${docword[@]}\" test --doc PATH\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
@@ -11262,7 +11264,8 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
 /// no command explains and the keeper keeps its problem:
 /// - an assignment ahead of a command's word, which Bash sets for that command alone, for a
 ///   plain value and for a list;
-/// - a list in the control's place, `+=` on the control, and a plain value added to the filters;
+/// - a list in the control's place, `+=` on the control, and a plain value added to the filters, which
+///   Bash adds to their first and which is refused as a second assignment too;
 /// - a substitution among a list's elements, whose `)` would end the list early, and a
 ///   substitution as a plain value;
 /// - a further assignment glued behind the list's closing parenthesis, which is no statement
@@ -11292,7 +11295,10 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
             refused.clone(),
         ),
         (format!("TSAN_CONTROL+={CHURN_CASE}\n"), refused.clone()),
-        (format!("TSAN_FILTERS+={CHURN_CASE}\n"), refused.clone()),
+        (
+            format!("TSAN_FILTERS+={CHURN_CASE}\n"),
+            [&refused[..], &[twice("TSAN_FILTERS")]].concat(),
+        ),
         (
             format!("TSAN_FILTERS+=($( : {CHURN_CASE}; ) index::)\n"),
             refused.clone(),
@@ -11343,8 +11349,10 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 /// where it reads no declaration there: with a `;` glued behind the value, with the value of another
 /// variable, as a plain value of a list, which takes the place of its first element, behind another
 /// command of its line, behind an addition to the same list, and as an element's value, whose
-/// subscript holds a pair of brackets of its own or one that the pattern does not read. One in a
-/// comment is none.
+/// subscript can hold brackets of its own. One in a
+/// comment is none. An addition to the filters is one of a list, `+=(`: an addition to one element, by
+/// its subscript or by none, which is the first, leaves a filter there that is not the one the check
+/// read, and is refused as a second `=` is.
 #[test]
 fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
     const BEHIND: &str = "behind the line that dispatches its lane";
@@ -11406,6 +11414,9 @@ fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
             "TSAN_FILTERS",
         ),
         again("TSAN_FILTERS[${a[${b[0]}]}]=index::x\n", "TSAN_FILTERS"),
+        again("TSAN_FILTERS[0]+=x\n", "TSAN_FILTERS"),
+        again("TSAN_FILTERS[i[0]=0]+=x\n", "TSAN_FILTERS"),
+        again("TSAN_FILTERS+=x\n", "TSAN_FILTERS"),
         ("# TSAN_POSITIVE=index::a_case\n", vec![]),
     ];
     let judged = seconds.clone().map(|(line, _)| (line, judged(line)));

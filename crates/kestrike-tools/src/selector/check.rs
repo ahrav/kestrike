@@ -5588,12 +5588,11 @@ static CARGO_LIST: LazyLock<Regex> = LazyLock::new(|| {
 
 /// `assignment` is the pattern of an assignment to a variable of `names`, one name or several with `|`
 /// between them, or to an element of it, at a line's start or behind a blank or an operator. Group 1
-/// is the name, and group 2 the `+` of an addition. An element's subscript is read with one pair of
-/// brackets inside it, as in `NAME[${#NAME[@]}]=`. A `[` behind the name that opens no such subscript
-/// ahead of the `=` matches as well, with no `+`: what the pattern cannot read counts as an
-/// assignment with `=`.
+/// is the name, and group 2 what stands directly behind it: `=` or `+=`, with the `(` that opens a list
+/// behind it where one does, or the `[` of an element's subscript. The pattern does not read a
+/// subscript, so a `[` behind the name counts whatever follows it.
 fn assignment(names: &str) -> String {
-    format!(r"(?:^|[\s;&|(])({names})(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?(\+?)(?:=|\[)")
+    format!(r"(?:^|[\s;&|(])({names})(\+?=\(?|\[)")
 }
 
 /// `ASSIGNED` matches an assignment to a variable of [`DECLARED`], by [`assignment`].
@@ -5602,10 +5601,19 @@ static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&assignment(&names.join("|")))
 });
 
+/// `replaces` is true where an assignment to the variable `name` of [`DECLARED`], whose group 2 of
+/// [`assignment`] is `form`, changes a value that stands ahead of it: every form but an addition, which is
+/// `+=(` to a list and `+=` to a plain value. A `+=` with no `(` behind it adds its text to a list's
+/// first element, and one behind a subscript to that element.
+fn replaces(name: &str, form: &str) -> bool {
+    let list = DECLARED.iter().any(|row| row.0 == name && row.3);
+    form != "+=(" && (list || form != "+=")
+}
+
 /// `holds_cargo` is true where the array `name` of `script`, the code of the lane script's lines, holds
 /// a Cargo command up to its word `cargo`, so that each word behind the array is one of Cargo's own. The
-/// script assigns the array once, by a list that [`CARGO_LIST`] matches, and so each array that such a
-/// list ends in. Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
+/// script assigns the array once, as `NAME=(` and a list that [`CARGO_LIST`] matches, and so each array
+/// that such a list ends in. Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
 /// or of a list that ends in it, since Bash takes an expanded `NAME=VALUE` that opens a command for the
 /// command's name, and `env` takes its options ahead of its assignments, so none stands behind an
 /// assignment of an outer list either. A variable that a list names is not followed, and no command that
@@ -5613,13 +5621,13 @@ static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
 fn holds_cargo(script: &str, name: &str) -> bool {
     let (mut name, mut seen, mut env, mut settled) = (name, BTreeSet::new(), false, false);
     while seen.insert(name) {
-        let assigned = compiled(&format!(r"{}(?:\(([^()]*)\))?", assignment(name)));
+        let assigned = compiled(&format!(r"{}(?:([^()]*)\))?", assignment(name)));
         let mut places = assigned.captures_iter(script);
         let (Some(place), None) = (places.next(), places.next()) else {
             return false;
         };
-        let list = place.get(3).map(|list| list.as_str());
-        let Some(list) = list.and_then(|list| CARGO_LIST.captures(list)) else {
+        let list = place.get(3).filter(|_| &place[2] == "=(");
+        let Some(list) = list.and_then(|list| CARGO_LIST.captures(list.as_str())) else {
             return false;
         };
         let (own, options, assignments) = (list.get(1).is_some(), &list[2], &list[3]);
@@ -6909,8 +6917,8 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// Bash does not run. Where the close is not seen, no later line of the script is read as a command or
 /// a declaration. The script dispatches a lane by the first
 /// line whose first two words are the lane's name closed with `)` and that name, as `tsan) tsan ;;`. A
-/// declaration behind that line, one in a script with no such line, and an assignment with `=` behind
-/// an earlier one of the same name are refused: each gives one problem,
+/// declaration behind that line, one in a script with no such line, and an assignment behind an earlier
+/// one of the same name that is no addition ([`replaces`]) are refused: each gives one problem,
 /// and each path of it, on every line of a list, is [`Reach::Unread`]. The assignments are counted by
 /// [`ASSIGNED`] in the code of each line outside the lists, so a `=` is refused also where
 /// [`declared`] takes no declaration from it. The reader
@@ -6954,8 +6962,8 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         let mut again = BTreeSet::new();
         let closes = |found: &Listing| found.close == Some(place);
         if begins || listing.as_ref().is_some_and(closes) {
-            for (_, [name, added]) in ASSIGNED.captures_iter(code).map(|found| found.extract()) {
-                if !assigned.insert(name) && added.is_empty() {
+            for (_, [name, form]) in ASSIGNED.captures_iter(code).map(|found| found.extract()) {
+                if !assigned.insert(name) && replaces(name, form) {
                     again.insert(name);
                 }
             }
