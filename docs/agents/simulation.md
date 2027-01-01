@@ -933,10 +933,19 @@ with their count, which blocks the row. Both tests may pass in such a
 run, and the row's witnesses and member expression, which search the joined
 lines of the row's tests, still hold: a digests line in the digest case's
 output meets its witness, and the judge reads no digests line. A digest row
-holds its form to its end: its value is the run's credit word as the worker
+holds its form from the line's first character to its last: the judge reads
+it untrimmed, so a row with a blank ahead of it or behind it is outside the
+form, and so is one whose process label or root holds a leading zero, as
+`process 02` or `root 01`, since the worker prints each as a plain decimal
+number. Its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three
-equal rows of a scenario that hold no digest block the row. The lane's own
+equal rows of a scenario that hold no digest block the row. Each process's
+rows stand in the order of the row's members, the drawn cycles last, which
+is the catalog's order that the worker prints them in and compares a fresh
+process's rows by: two rows of one process in each other's places block the
+row. A carriage return ends a line as a line feed does, so a run with either
+line ending gives the judge the same rows. The lane's own
 row carries the credit its scenario requires, the `credit` of the scenario's
 entry in the `hostile` table and `pass` for a scenario without an entry and
 for the drawn cycles, so three equal rows that report a failed or an
@@ -945,11 +954,39 @@ scenario line or a cycles root line outside the form
 the judge reads blocks its row. The cycles' census is credited only when it reads both
 required sites covered and lists no gap, as the row's census witness states; the named counts of
 the drawn kinds are each at least 1 and are
-judged by their sum, and the named counts of the situations line are each at
+judged by their sum and by the bounds the draw gives: no zone loss and no
+volume loss more often than the runs, no control-plane outage more often
+than two a run, and a host's loss, pause and isolation, a device stall and a
+restart with an unknown bump reply together no more often than six a run,
+one for each host that owns a shard at boot, on a line whose sum stands. The
+worker adds that line up from each run's drawn kinds and no run line names
+them, so a round moved between two of those five kinds, between two kinds
+the draw leaves unbounded, or between any two kinds inside their bounds at
+an unchanged sum is not seen: the row credits that each kind was reached,
+and not how the rounds split among the kinds. The named counts of the situations line are each at
 least 1 and are judged by name. The root lines of the rows that `FLEET_CYCLE_SETS`
 names hold `credit pass` and their row's counts, with no verdict and no
 count of situations; the next paragraph states the rule of
 `judge_fleet_cycle_set` with those rows.
+
+Every other row of more than one test names in its member `printed` which
+of its tests prints which line, since its `bound`, its `witnesses` and its
+member expression search the joined lines of its tests: `printed` is an
+object from a test of the row to the list of the patterns of the lines that
+test prints, and the judge blocks a row in which a test prints a line that a
+pattern of another matches and none of its own does, with the reason
+`<test> prints N lines that <other> prints`. Both tests may pass in such a
+run and the joined lines may stand as they were.
+`bash scripts/tool.sh select-tests check` refuses such a row without the
+member and a sample line that other than one of the row's tests prints. The
+`campaigns` row
+`fleet-replay` credits what its two tests print and no more: the digests of
+the lane's own process for its pinned runs, from
+`fleet::pinned_runs_report_their_digests`, and the one sentence of
+`fleet::two_fresh_processes_report_one_digest_for_every_pinned_run` that two
+fresh processes reported those digests alike. The lane prints no digest of
+a fresh process, so the comparison is that case's own and the judge repeats
+none of it.
 
 The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them

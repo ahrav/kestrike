@@ -3565,7 +3565,10 @@ The step holds two rules:
   library's passed tests of `storage` do not stand in for a `storage_unit`
   or a `cell_unit`
   that ran none. The same scan holds the gate's passing line, the absent
-  control and each filter's passed test. The filters of the three trees,
+  control and each filter's passed test. The gate's line and a filter's
+  test count where they stand in a section of one of the three executables:
+  a line `test ... ok` in the section of another executable or among the
+  doc-tests stands in for neither. The filters of the three trees,
   `storage::device::spdk::hardware_tests::batch::`, `...::cell::` and
   `...::gated::`, add no test to the run, since `storage::` selects them:
   each has the scan require a passed test of its tree, so a `cell_unit`
