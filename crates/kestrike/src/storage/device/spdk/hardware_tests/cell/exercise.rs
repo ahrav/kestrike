@@ -536,6 +536,11 @@ revokes nothing here, and a medium and line rolled back together, or a line rest
 the claim.
 start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
 with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
+The start of a cycle's first gated tenure whose words arm the hold of activation-write or root-slot-write,
+KESTRIKE_CELL_INSTANT under the event arm, exits 3 behind the confirmed record of that hold, at which its
+owner parks ahead of its open: it prints INSTANT and the state's word in the place of OPEN, sends its unit no
+stop and releases nothing. Under KESTRIKE_CELL_ARM=control the word names no state, and the start waits for
+its open. A stop then ends the held unit and releases the device under the custody rules below.
 One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
 ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
 add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
@@ -551,6 +556,8 @@ created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start waits one limit for standard output to take
 that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit
 and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line.
+The gated start's INSTANT line is written the same way: where it fails, start takes that same cleanup and
+exits 1.
 start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state

@@ -22,9 +22,9 @@ fn given(point: State) -> Given {
     }
 }
 
-type Devices = Rc<RefCell<Vec<SimControl>>>;
+pub(super) type Devices = Rc<RefCell<Vec<SimControl>>>;
 
-fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
+pub(super) fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     cycle: &Cycle,
     (rig, adapter): (&mut Sim<'a>, &mut W),
     (ordinal, ceiling_ns, devices): (u64, u64, &Devices),
@@ -71,7 +71,7 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
     served
 }
 
-fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+pub(super) fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
     (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -85,7 +85,7 @@ fn ceiling(point: State) -> u64 {
     }
 }
 
-struct Killed<W> {
+pub(super) struct Killed<W> {
     tenured: Tenured,
     fill: (i32, String),
     live: bool,
@@ -93,7 +93,7 @@ struct Killed<W> {
     doubled: W,
 }
 
-fn killed<W: Made>(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed<W> {
+pub(super) fn killed<W: Made>(cycle: &Cycle, rig: &mut Sim<'_>, point: State) -> Killed<W> {
     killed_by(cycle, rig, point, hold::Armed::Pointed(point))
 }
 
@@ -1002,7 +1002,7 @@ fn a_watcher_relays_a_point_s_trip_record_under_an_open_word_and_inside_the_limi
     cycle.started(1, &given(point));
     let (dir, entry) = (cycle.dir(), cycle.dir().join(TRIP));
     let trip = kept_trip(&cycle, point).line();
-    let lines = format!("\nHELD {}\n\nINSTANT {}\n", trip.trim_end(), point.name());
+    let lines = format!("\nHELD {}\n\nINSTANT segment-write\n", trip.trim_end());
     let rows = [
         (false, None, true),
         (true, None, false),
@@ -1023,7 +1023,8 @@ fn a_watcher_relays_a_point_s_trip_record_under_an_open_word_and_inside_the_limi
             std::fs::remove_file(&entry).unwrap();
             reading.flatten()
         };
-        let (relayed, out, _) = last_turn(&cycle, Instant::Point(point), &word, (limit, &now));
+        let of = (Instant::Point(point), Lines::Both);
+        let (relayed, out, _) = last_turn(&cycle, of, &word, (limit, &now));
         let expected = if relays { lines.as_str() } else { "" };
         assert_eq!((relayed, out.as_str()), (Ok(relays), expected), "{row}");
         assert_eq!(
