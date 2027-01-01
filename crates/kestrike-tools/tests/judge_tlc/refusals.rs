@@ -75,7 +75,7 @@ fn the_identity_record_is_held_to_the_registry_and_the_committed_models() {
             "another JDK tree",
             &tree,
             2,
-            "the JDK install tree differs".into(),
+            "the JDK install tree is neither of the declared ones: sha256 ".into(),
         ),
         (
             "a model changed since the identity",

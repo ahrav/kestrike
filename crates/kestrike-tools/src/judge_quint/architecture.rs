@@ -9,7 +9,6 @@
 
 use crate::genmc::refusal::{Error, member, tool_failure};
 use crate::json::Value;
-use crate::text::Text;
 
 /// The architecture whose archives stand in a tool's own members.
 pub const X86_64: &str = "x86_64";
@@ -17,8 +16,6 @@ pub const X86_64: &str = "x86_64";
 pub const AARCH64: &str = "aarch64";
 /// The tools with an archive for each architecture.
 const NATIVE: [&str; 2] = ["java", "node"];
-/// The member of a join's manifest entry that names a shard's architecture other than [`X86_64`].
-const MEMBER: &str = "architecture";
 
 /// `variant` is the member of `tool` that holds its archive for `architecture`, and `None` where
 /// that is the tool itself.
@@ -53,21 +50,11 @@ pub fn declared_for<'v>(
     }
 }
 
-/// `noted` adds `architecture` to a shard's `entry` where it is not [`X86_64`], so the manifest of a
-/// join of `x86_64` shards keeps its bytes.
-pub(super) fn noted(entry: &mut crate::json::Object, architecture: &str) {
-    if architecture != X86_64 {
-        entry.insert(MEMBER, Value::String(Text::from(architecture)));
-    }
-}
-
-/// `recorded` is the architecture that [`noted`] left in `entry`.
-pub(super) fn recorded(entry: &Value) -> &str {
-    match entry {
-        Value::Object(entry) => match entry.get(MEMBER) {
-            Some(Value::String(name)) => name.to_str().unwrap_or(X86_64),
-            _ => X86_64,
-        },
-        _ => X86_64,
+/// `label` is what follows a tool's version where a text names the `architecture` of its tree: nothing
+/// for [`X86_64`], and ` for ` with the name for another one.
+pub fn label(architecture: &str) -> String {
+    match architecture {
+        X86_64 => String::new(),
+        other => format!(" for {other}"),
     }
 }

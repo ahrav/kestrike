@@ -40,10 +40,10 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use super::architecture::X86_64;
-use super::installation::{REGISTRY, digest_error};
+use super::architecture::label;
+use super::installation::{REGISTRY, architecture, digest_error};
 use super::models::{JUDGE, with_judge};
-use super::readers::{read_below, write_output};
+use super::readers::{read_below, read_json, write_output};
 use super::run::{CI_RUN, HOST_RUN, Run, RunKind, shard_run};
 use crate::classes::compiled;
 use crate::environ::Environ;
@@ -67,8 +67,7 @@ static TAG: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"DEFAULT_APALACHE_VERSION_TAG = '([^']+)'"));
 
 /// The texts of `--java`, `--node`, `--apalache`, `--quint` and `--evidence`, each as its caller
-/// gave it, and the host's `architecture`, which the pin lines of the JDK and of Node.js name where
-/// it is not [`X86_64`]. The record holds `java`, `node` and `quint` as given and `apalache` resolved.
+/// gave it. The record holds `java`, `node` and `quint` as given and `apalache` resolved.
 #[derive(Clone, Copy, Debug)]
 pub struct Paths<'a> {
     pub java: &'a OsStr,
@@ -76,7 +75,6 @@ pub struct Paths<'a> {
     pub apalache: &'a OsStr,
     pub quint: &'a OsStr,
     pub evidence: &'a OsStr,
-    pub architecture: &'a str,
 }
 
 /// A shard's index and the values of `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN`,
@@ -121,14 +119,16 @@ struct Installation {
 ///    Apalache version, the first capture of `DEFAULT_APALACHE_VERSION_TAG = '([^']+)'` or null;
 ///    `<quint> --version` then gives its whole text.
 /// 7. `identity` accepts the listing in `models` or returns its error unchanged, and records it as
-///    [`with_judge`] gives it.
+///    [`with_judge`] gives it. It then reads the registry below `top`, by which the record's trees have
+///    the [`architecture`] that the pin lines name.
 /// 8. `identity` creates the evidence directory and any missing parent directories.
 /// 9. With a shard, `identity` adds the member `shard`: `index`; `ci` with the run and attempt, or
 ///    `host` with the run's name and `registry`, the SHA-256 of one read of the registry below
 ///    `top`; `output`, the resolved `<evidence>/quint`; and `executable`, the resolved
 ///    `paths.quint`.
 /// 10. `identity` writes the record to `identity.json` with sorted keys, an indent of two and a
-///     final line feed. It then writes `pins.txt`: one line each for the JDK, Node.js, Apalache and
+///     final line feed. It then writes `pins.txt`: one line each for the JDK and Node.js, each with the
+///     [`label`] of that architecture behind the version, one each for Apalache and
 ///     Quint, one for each member of `models` whose name starts with `quint/`, in the listing's
 ///     order, and `- crates/kestrike-tools/src/judge_quint sha256 <digest>` with the member
 ///     [`JUDGE`] that [`with_judge`] adds.
@@ -141,7 +141,7 @@ struct Installation {
 ///
 /// # Errors
 ///
-/// A refusal of [`shard_run`], [`read_below`] or [`write_output`] passes unchanged. `identity`
+/// A refusal of [`shard_run`], [`read_json`], [`read_below`] or [`write_output`] passes unchanged. `identity`
 /// returns the tool failure `<tool> <flag> ran past the bound of <limit>` for a tool that holds a
 /// stream open past [`VERSION_LIMIT`], and a tool failure with the sentence of
 /// [`refuse_ignored_sigchld`] for a SIGCHLD disposition under which a child's exit cannot be read.
@@ -201,6 +201,8 @@ pub(super) fn identity_within(
     };
     let models = with_judge(models?);
     let mut record = found.record(paths, &models);
+    let (registry, _) = read_json(top, Path::new(REGISTRY))?;
+    let built_for = architecture(&registry, &record)?;
     let evidence = openable(Path::new(paths.evidence))?;
     DirBuilder::new()
         .recursive(true)
@@ -213,7 +215,7 @@ pub(super) fn identity_within(
     let mut written = json::indented_by_nonfinite(&Value::Object(record), 2);
     written.push('\n');
     write_output(&evidence.join("identity.json"), &written)?;
-    let pins = found.pin_lines(paths, &models);
+    let pins = found.pin_lines(paths, built_for, &models);
     let pins = pins.to_str().ok_or_else(|| {
         Error::Value("the pin lines hold a lone surrogate, which UTF-8 cannot encode".to_owned())
     })?;
@@ -292,11 +294,8 @@ impl Installation {
 
     /// `pin_lines` ends each `pins.txt` line with a line feed and formats each model digest as
     /// [`str_of`] writes its value.
-    fn pin_lines(&self, paths: &Paths<'_>, models: &Object) -> Text {
-        let host = match paths.architecture {
-            X86_64 => Text::new(),
-            other => text!(" for ", other),
-        };
+    fn pin_lines(&self, paths: &Paths<'_>, built_for: &str, models: &Object) -> Text {
+        let host = label(built_for);
         let mut lines = vec![
             text!(
                 "- ",

@@ -142,7 +142,8 @@ reachable keeps it, and so does an added fairness conjunct.
 After a lane run, print the entries of its cases with the commands below. The
 tool `judge-tlc` runs on Linux, and `bash scripts/tool.sh` builds it with
 `rustup` and the stable toolchain that `.github/workflows/agent-checks.yml`
-pins. The pinned lane needs an environment that can run its x86-64 Linux JDK.
+pins. The pinned lane runs on Linux on x86-64 and on aarch64, with the JDK of its
+host, as [Profiles](#profiles) states.
 Before starting it locally, export `STABLE` with the exact value of the workflow's
 `STABLE` pin.
 

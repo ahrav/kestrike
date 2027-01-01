@@ -11,8 +11,9 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::architecture::{AARCH64, label};
 use super::cases::Reads;
-use super::installation::REGISTRY;
+use super::installation::{REGISTRY, architecture};
 use super::models::{Listing, judge_files, model_digests, model_files, rebuilt};
 use super::readers::{read_below, read_json};
 use super::registry::{Pinned, counted, entry};
@@ -20,7 +21,7 @@ use super::result::RunnerView;
 use super::run::{CI_RUN, HOST_RUN, Run, RunKind, shard_run};
 use super::shards::{judge, judge_shards, shard_manifest, shard_pins};
 use crate::environ::{self, Environ};
-use crate::genmc::refusal::{Code, Error, Refusal};
+use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
 use crate::json::{self, Object, Value};
 use crate::ownership::{is_dir, is_file};
 use crate::paths::pure_bytes;
@@ -188,13 +189,15 @@ impl Bound<'_> {
 }
 
 /// What the first turn leaves for the second: its ending, the judged outcomes, a join's manifest
-/// of the shards that passed, the run a join read and the registry with its digest.
+/// of the shards that passed, the run a join read, the registry with its digest and the
+/// [`architecture`] of a single run's trees once the run is judged.
 struct Judged {
     ending: Ending,
     cases: Object,
     manifest: Option<Object>,
     run: Option<Run>,
     registry: Option<(Object, String)>,
+    built_for: Option<&'static str>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -215,6 +218,7 @@ fn first_turn(
         manifest: None,
         run: None,
         registry: None,
+        built_for: None,
     };
     let result = (|| -> Result<Object, Error> {
         let (registry, digest) = read_json(bound.registry, Path::new(REGISTRY))?;
@@ -253,7 +257,7 @@ fn first_turn(
             let cases = runner
                 .cases
                 .map_err(|refusal| Error::Refusal(refusal.clone()))?;
-            judge(
+            let judged_cases = judge(
                 view,
                 (&registry.0, &registry.1),
                 evidence,
@@ -264,7 +268,9 @@ fn first_turn(
                 &models,
                 directory,
                 reads,
-            )
+            )?;
+            judged.built_for = Some(architecture(&registry.0, &record)?);
+            Ok(judged_cases)
         }
     })();
     match result {
@@ -292,6 +298,27 @@ fn regular_below(directory: &Path, below: &Path) -> Result<bool, Error> {
 
 fn texts(lines: impl IntoIterator<Item = Text>) -> Vec<Value> {
     lines.into_iter().map(Value::String).collect()
+}
+
+/// `labelled` holds the first two of `pins`, the JDK's line and that of Node.js, to `built_for`: a line
+/// names aarch64 where the trees are that one's, and a line with no name is one of x86-64. The name
+/// is a sentence of the run's writer, and the trees' digests are what the judge has compared.
+///
+/// # Errors
+///
+/// A tool failure, where one of the two lines names another architecture than `built_for` or a tree
+/// of aarch64 has no line that names it.
+fn labelled(pins: &[Text], built_for: &str) -> Result<(), Error> {
+    for (at, tool) in ["JDK", "Node.js"].into_iter().enumerate() {
+        let line = pins.get(at).map(Text::to_string).unwrap_or_default();
+        let (version, _) = line.split_once(" at ").unwrap_or((&line, ""));
+        if version.ends_with(&label(AARCH64)) != (built_for == AARCH64) {
+            return Err(tool_failure(format!(
+                "pins.txt and the {tool} install tree name two architectures: the tree is the one declared for {built_for}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// `second_turn` fills `taken` in the order the receipt binds: the evidence files, then, once the
@@ -392,7 +419,11 @@ fn second_turn(
                 let text = std::str::from_utf8(read.bytes())
                     .map_err(|error| Error::Value(format!("pins.txt: {error}")))?;
                 let bounded = |bound| Error::Value(format!("pins.txt: it holds {bound}"));
-                taken.provenance = texts(pin_lines(text, true, bounded)?);
+                let lines = pin_lines(text, true, bounded)?;
+                if let Some(built_for) = judged.built_for {
+                    labelled(&lines, built_for)?;
+                }
+                taken.provenance = texts(lines);
             }
         }
     }

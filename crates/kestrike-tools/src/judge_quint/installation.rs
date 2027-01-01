@@ -167,7 +167,8 @@ pub(super) fn architecture(registry: &Object, record: &Object) -> Result<&'stati
 /// # Errors
 ///
 /// A mismatch returns its tool failure: `java reports <version>, declared <version>` when the
-/// double-quoted declared version fails the containment check; `the JDK install tree differs from the
+/// double-quoted declared version fails the containment check; `the JDK install tree is neither of the
+/// declared ones`, with both digests, or for a registry that declares one alone `the JDK install tree differs from the
 /// declared sha256 <digest>`; `node reports <version>, declared <version>`; `the Node.js install tree
 /// differs from the declared sha256 <digest>`; `the Apalache install tree differs from the declared
 /// sha256 <digest>`; `quint <version> or its node_modules tree differs from the declared <version>
@@ -207,6 +208,15 @@ pub fn check_identity(
         let declared = install_for(registry, key, architecture(registry, record)?)?;
         if equal(found, declared) {
             return Ok(());
+        }
+        if key == "java"
+            && let Ok(arm) = install_for(registry, key, AARCH64)
+        {
+            return Err(tool_failure(format!(
+                "the {name} install tree is neither of the declared ones: sha256 {} for {X86_64} and {} for {AARCH64}",
+                str_of(declared),
+                str_of(arm)
+            )));
         }
         Err(tool_failure(format!(
             "the {name} install tree differs from the declared sha256 {}",

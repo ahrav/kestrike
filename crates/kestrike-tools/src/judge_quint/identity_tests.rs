@@ -11,7 +11,6 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::architecture::{AARCH64, X86_64};
 use super::identity::{Paths, Shard, identity, identity_within};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -44,7 +43,6 @@ type Variables = [Option<&'static str>; 3];
 struct Made {
     scratch: Scratch,
     paths: [OsString; 5],
-    architecture: &'static str,
     shard: Option<(usize, Variables)>,
     environ: Environ,
     listing: fn() -> Result<Object, Error>,
@@ -80,7 +78,6 @@ fn made() -> Made {
         ]
         .map(|below| scratch.0.join(below).into_os_string()),
         shard: None,
-        architecture: X86_64,
         environ: vec![("PATH".into(), "/usr/bin:/bin".into())],
         listing: listed,
         scratch,
@@ -152,7 +149,6 @@ impl Made {
             apalache,
             quint,
             evidence,
-            architecture: self.architecture,
         };
         let (index, variables) = self.shard.unwrap_or_default();
         let [run_id, attempt, host] = variables.map(|value| value.map(Text::from));
@@ -314,9 +310,14 @@ fn the_identity_records_each_tool_s_path_version_and_tree_and_the_listing() {
     );
     assert_eq!(made.text("pins.txt"), pins);
     assert_eq!(made.ran(), "java node quint");
-    // A host of the other architecture is named behind the two tools that hold machine code.
-    let mut made = made;
-    made.architecture = AARCH64;
+    // The trees decide what the two lines of machine code name, whatever host writes them.
+    let declared = format!(
+        r#"{{"java": {{"aarch64": {{"install": "{jdk}"}}}}, "node": {{"aarch64": {{"install": "{node}"}}}}}}"#
+    );
+    written(
+        &made.at("top/verification/quint/expected.json"),
+        declared.as_bytes(),
+    );
     made.ended(None).expect("the identity is written");
     assert_eq!(made.text("identity.json"), record);
     let named = pins
@@ -626,7 +627,8 @@ fn the_evidence_files_are_made_or_replaced_and_a_refused_one_stays() {
 }
 
 /// A shard's `output` is `quint` below the evidence directory with its links resolved, which a run
-/// without a shard leaves unread.
+/// without a shard leaves unread. Every run reads the registry, by which its pin lines name the
+/// architecture of the trees.
 #[test]
 fn a_shard_whose_output_or_registry_cannot_be_read_is_an_error() {
     let mut made = made();
@@ -639,11 +641,13 @@ fn a_shard_whose_output_or_registry_cannot_be_read_is_an_error() {
     fs::remove_file(made.at("evidence/quint")).expect("the link leaves");
     let registry = made.at("top/verification/quint/expected.json");
     fs::rename(&registry, made.at("moved")).expect("the registry moves");
-    made.ended(None).expect("a GitHub run reads no registry");
-    made.shard = Some((1, HOSTED));
-    assert_eq!(made.refusal(), format!("os: {:?}", Some(libc::ENOENT)));
+    let absent = "refused: unreadable {top}/top/verification/quint/expected.json: No such file or directory (os error 2)";
+    for shard in [None, Some((1, GITHUB)), Some((1, HOSTED))] {
+        made.shard = shard;
+        assert_eq!(made.refusal(), absent);
+    }
     symlink(made.at("moved"), registry).expect("the link is made");
-    let linked = "refused: verification/quint/expected.json is a symbolic link";
+    let linked = "refused: unreadable {top}/top/verification/quint/expected.json: verification/quint/expected.json is a symbolic link";
     assert_eq!(made.refusal(), linked);
 }
 

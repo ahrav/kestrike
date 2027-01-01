@@ -8,8 +8,8 @@ use std::path::Path;
 use kestrike_tools::quint_check::Command as Form;
 
 use super::evidence::{
-    GITHUB, HOST, JOINED, JOINED_BOUNDS, Made, Run, ZERO, argv, declared, head, identity, make,
-    put, runner, shard_name,
+    GITHUB, HOST, JOINED, JOINED_BOUNDS, Made, Run, ZERO, argv, declared, declared_for_aarch64,
+    head, identity, make, put, runner, shard_name,
 };
 
 pub(super) type Variables = &'static [(&'static str, &'static str)];
@@ -175,6 +175,15 @@ pub(super) fn identities() -> Vec<Scenario> {
         let install = declared(tool, "install");
         format!("the {name} install tree differs from the declared sha256 {install}")
     };
+    let jdk = {
+        let (own, arm) = (
+            declared("java", "install"),
+            declared_for_aarch64("java", "install"),
+        );
+        format!(
+            "the JDK install tree is neither of the declared ones: sha256 {own} for x86_64 and {arm} for aarch64"
+        )
+    };
     let other_quint = |ran: &str| {
         format!("quint '{ran}' or its node_modules tree differs from the declared {quint} install")
     };
@@ -232,7 +241,7 @@ pub(super) fn identities() -> Vec<Scenario> {
         refused(
             "another_jdk_tree_is_a_tool_failure",
             2,
-            tree("JDK", "java"),
+            jdk,
             with_identity(&[("java.install.sha256", Some(ZEROS))]),
         ),
         refused(

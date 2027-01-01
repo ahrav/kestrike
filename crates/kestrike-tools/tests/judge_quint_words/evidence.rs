@@ -96,6 +96,12 @@ pub(super) fn declared(tool: &str, key: &str) -> String {
     text(member(object(member(&runner().registry, tool), tool), key))
 }
 
+/// What the registry declares at `key` of the archive that `tool` has for aarch64.
+pub(super) fn declared_for_aarch64(tool: &str, key: &str) -> String {
+    let tool = object(member(&runner().registry, tool), tool);
+    text(member(object(member(tool, "aarch64"), "aarch64"), key))
+}
+
 /// A case's shard is the parity of the last byte of its name's SHA-256.
 pub(crate) fn shard_of(name: &str) -> usize {
     let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];

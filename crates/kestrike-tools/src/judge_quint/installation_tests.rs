@@ -988,7 +988,10 @@ fn a_record_has_the_jdk_and_the_node_js_of_one_architecture() {
         (
             "ab",
             "bb",
-            Err("refused: the JDK install tree differs from the declared sha256 aa".to_owned()),
+            Err(
+                "refused: the JDK install tree is neither of the declared ones: sha256 aa for x86_64 and a6 for aarch64"
+                    .to_owned(),
+            ),
         ),
     ] {
         assert_eq!(checked(&both(), &of(java, other)), ended, "{java} {other}");
@@ -1002,7 +1005,7 @@ fn a_record_has_the_jdk_and_the_node_js_of_one_architecture() {
 }
 
 /// An installed tree and a staged one are held to the digest of the host's architecture: the tree of
-/// the other one is refused, and so is a host of a third, by its name.
+/// the other one is refused, and so is a host of a third, by its name and ahead of any tree's digest.
 #[test]
 fn a_tree_is_held_to_the_digest_of_the_host_s_own_architecture() {
     let scratch = Scratch::new("judge-quint-architecture");
@@ -1050,5 +1053,18 @@ fn a_tree_is_held_to_the_digest_of_the_host_s_own_architecture() {
     let third = "the pinned tools are declared for x86_64 and aarch64, and this host is riscv64";
     for ended in held("riscv64", "java", "node") {
         assert_eq!(ended, Err(third.to_owned()));
+    }
+    let counted = std::cell::Cell::new(0);
+    let ended = trees_by(&scratch.0, "riscv64", &at("node"), &at("quint"), |_| {
+        counted.set(counted.get() + 1);
+        Ok(node.clone())
+    });
+    assert_eq!(
+        ended.map_err(|error| error.to_string()),
+        Err(third.to_owned())
+    );
+    assert_eq!(counted.get(), 0, "a tree was read");
+    for ended in held("riscv64", "absent", "absent") {
+        assert_eq!(ended, Err(third.to_owned()), "a tree was read");
     }
 }

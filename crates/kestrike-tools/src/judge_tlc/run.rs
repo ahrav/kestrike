@@ -14,7 +14,7 @@ use std::path::Path;
 use super::registry::{Model, model_digests, read_evidence, read_json};
 use crate::genmc::refusal::{Code, Error, INTERRUPTED, Refusal, tool_failure};
 use crate::json::{Object, Value};
-use crate::judge_quint::{AARCH64, declared_for};
+use crate::judge_quint::{AARCH64, X86_64, declared_for};
 use crate::paths;
 use crate::python;
 use crate::text::{self, Text};
@@ -141,15 +141,18 @@ pub fn identity_rules(record: &Value, registry: &Value, top: &Path) -> Result<Ve
     let declared_java = index(registry, "java", "the registry")?;
     let declared_tree = index(declared_java, "install", "the registry's java")?;
     let tree = tree.unwrap_or(&null);
-    let other = declared_for(declared_java, "java", AARCH64);
-    let of_aarch64 = other
-        .and_then(|other| index(other, "install", "the registry's java"))
-        .is_ok_and(|install| python::equal(tree, install));
-    if !of_aarch64 && !python::equal(tree, declared_tree) {
-        return Err(tool_failure(format!(
-            "the JDK install tree differs from the declared sha256 {}",
-            python::str_of(declared_tree)
-        )));
+    let other = declared_for(declared_java, "java", AARCH64)
+        .and_then(|other| index(other, "install", "the registry's java"));
+    let passes = |declared: &Value| python::equal(tree, declared);
+    if !passes(declared_tree) && !other.as_ref().is_ok_and(|other| passes(other)) {
+        let declared = python::str_of(declared_tree);
+        return Err(tool_failure(match other {
+            Ok(other) => format!(
+                "the JDK install tree is neither of the declared ones: sha256 {declared} for {X86_64} and {} for {AARCH64}",
+                python::str_of(other)
+            ),
+            Err(_) => format!("the JDK install tree differs from the declared sha256 {declared}"),
+        }));
     }
     let models = model_digests(top)?;
     if !python::equal(recorded.get("models").unwrap_or(&null), &digests(&models)) {

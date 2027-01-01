@@ -9,7 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
-use super::architecture::{noted, recorded, variant};
+use super::architecture::{X86_64, variant};
 use super::cases::{Reads, held, judge_cases, standing};
 use super::installation::architecture;
 use super::models::rebuilt;
@@ -347,7 +347,9 @@ fn shards_judged(
         entry.insert("inputs", Value::Object(inputs));
         entry.insert("case_logs_sha256", Value::String(Text::from(logs)));
         entry.insert("cases", Value::Integer(Integer::from(count)));
-        noted(&mut entry, built_for);
+        if built_for != X86_64 {
+            entry.insert(ARCHITECTURE, Value::String(Text::from(built_for)));
+        }
         manifest.insert(name.as_str(), Value::Object(entry));
     }
     let judged: BTreeSet<&Text> = outcomes.iter().map(|(name, _)| name).collect();
@@ -404,6 +406,20 @@ fn shard(
     Ok((outcomes.bounds().clone(), logs, built_for))
 }
 
+/// The member of a manifest's entry that names its shard's architecture, where that is not [`X86_64`].
+const ARCHITECTURE: &str = "architecture";
+
+/// `recorded` is the architecture that `entry`, one of a manifest, names.
+fn recorded(entry: &Value) -> &str {
+    let Value::Object(entry) = entry else {
+        return X86_64;
+    };
+    match entry.get(ARCHITECTURE) {
+        Some(Value::String(name)) => name.to_str().unwrap_or(X86_64),
+        _ => X86_64,
+    }
+}
+
 /// `shard_manifest` writes the manifest with sorted keys at an indent of two and a final line feed.
 pub fn shard_manifest(manifest: &Object) -> String {
     let mut text = json::indented_by_nonfinite(&Value::Object(manifest.clone()), 2);
@@ -416,7 +432,7 @@ pub fn shard_manifest(manifest: &Object) -> String {
 /// order. Each entry contains the tool's name, the registry's `version`, `tree sha256` and the
 /// registry's `install`, each value as [`str_of`] writes it. The `install` of a tool with a
 /// [`variant`] for the architecture that the manifest's entry names is that variant's, and the
-/// tool's name is followed by ` for ` and the architecture.
+/// tool's version is followed by ` for ` and the architecture.
 ///
 /// # Errors
 ///

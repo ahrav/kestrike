@@ -218,9 +218,10 @@ fn a_record_s_jdk_tree_is_the_one_declared_for_either_architecture() {
     };
     let models = Some("the models changed since the identity was taken".to_owned());
     let tree = Some("the JDK install tree differs from the declared sha256 t".to_owned());
+    let neither = "the JDK install tree is neither of the declared ones: sha256 t for x86_64 and u for aarch64";
     assert_eq!(judged(both, "t"), models);
     assert_eq!(judged(both, "u"), models);
-    assert_eq!(judged(both, "v"), tree);
+    assert_eq!(judged(both, "v").as_deref(), Some(neither));
     assert_eq!(judged(&one, "t"), models);
     assert_eq!(judged(&one, "u"), tree);
 }

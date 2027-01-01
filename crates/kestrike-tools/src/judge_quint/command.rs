@@ -419,7 +419,6 @@ fn recorded(
         apalache: given("--apalache"),
         quint: given("--quint"),
         evidence: given("--evidence"),
-        architecture: ARCH,
     };
     let (run_id, attempt, host) = (
         variable(environ, CI_RUN[0]),

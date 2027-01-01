@@ -1156,3 +1156,109 @@ fn a_listed_link_to_a_regular_file_refuses_the_receipt_and_a_dangling_one_is_lef
         }
     }
 }
+
+/// Gives the made registry a JDK and a Node.js for aarch64 beside those of x86-64.
+fn both_declared(built: &mut Built) {
+    let registry = format!("top/{REGISTRY}");
+    for (tool, install) in [("java", "a6"), ("node", "b6")] {
+        let member = format!(r#"{{"install": "{install}"}}"#);
+        built.set(&registry, &[tool, "aarch64"], &member);
+    }
+}
+
+/// Gives the identity record below `below` the trees of aarch64.
+fn of_aarch64(built: &mut Built, below: &str) {
+    let record = format!("{below}/identity.json");
+    for (tool, install) in [("java", "a6"), ("node", "b6")] {
+        built.set(
+            &record,
+            &[tool, "install", "sha256"],
+            &format!("\"{install}\""),
+        );
+    }
+}
+
+/// A single run's pin lines name the architecture of the trees that its record holds. A line that
+/// names the other one, and trees of aarch64 whose lines name none, are refused; lines with no name
+/// beside trees of x86-64 pass, as those of every earlier run do.
+#[test]
+fn the_pin_lines_of_a_run_name_the_architecture_of_its_trees() {
+    let pins = |java: &str, node: &str| {
+        format!(
+            "- java 21{java} at /j; install sha256 a\n- node v24{node} at /n; install sha256 b\n"
+        )
+    };
+    let arm = " for aarch64";
+    for (trees, java, node, differs) in [
+        ("x86_64", "", "", None),
+        ("aarch64", arm, arm, None),
+        ("x86_64", arm, arm, Some("JDK")),
+        ("x86_64", "", arm, Some("Node.js")),
+        ("aarch64", "", "", Some("JDK")),
+        ("aarch64", arm, "", Some("Node.js")),
+    ] {
+        let mut built = single();
+        both_declared(&mut built);
+        if trees == "aarch64" {
+            of_aarch64(&mut built, "evidence");
+        }
+        let written = pins(java, node);
+        built.write("evidence/pins.txt", &written);
+        let (report, receipt) = Call::plain().derived(&built);
+        let case = format!("{trees}{java}{node}");
+        let Some(tool) = differs else {
+            assert_eq!(string(get(&report, "verdict")), "credited", "{case}");
+            let lines: Vec<&str> = written.lines().collect();
+            let lines = format!("[\"{}\"]", lines.join("\", \""));
+            assert_eq!(provenance(&receipt), lines, "{case}");
+            continue;
+        };
+        assert_eq!(string(get(&report, "verdict")), "tool failure", "{case}");
+        let reason = format!(
+            "pins.txt and the {tool} install tree name two architectures: the tree is the one declared for {trees}"
+        );
+        assert_eq!(string(get(&report, "reason")), reason, "{case}");
+        assert_eq!(provenance(&receipt), "[]", "{case}");
+    }
+}
+
+/// Each shard of a join is held to the trees of one architecture, and the two shards can differ. The
+/// entry of the shard with the trees of aarch64 names it, and its line has that one's digests; the
+/// other shard's entry and line stand as in a join of two shards of x86-64.
+#[test]
+fn a_join_names_the_architecture_of_a_shard_whose_trees_are_those_of_aarch64() {
+    let mut built = joined(GITHUB);
+    both_declared(&mut built);
+    let below = format!("evidence/shards/{}", shard_of(1, GITHUB));
+    of_aarch64(&mut built, &below);
+    let (report, receipt) = Call::plain().derived(&built);
+    assert_eq!(get(&report, "reason"), &Value::Null);
+    let shards = object(get(&report, "shards"));
+    let named = [0, 1].map(|index| {
+        let entry = object(get(shards, &shard_of(index, GITHUB)));
+        entry.get("architecture").map(json::line)
+    });
+    assert_eq!(named, [None, Some("\"aarch64\"".to_owned())]);
+    let arm = TOOLS
+        .replace(
+            "java 21.0.1 tree sha256 aa",
+            "java 21.0.1 for aarch64 tree sha256 a6",
+        )
+        .replace(
+            "node v24 tree sha256 bb",
+            "node v24 for aarch64 tree sha256 b6",
+        );
+    assert_ne!(arm, TOOLS);
+    assert_eq!(
+        provenance(&receipt),
+        format!("[\"- Quint shard 0: {TOOLS}\", \"- Quint shard 1: {arm}\"]")
+    );
+    built.set(
+        &format!("{below}/identity.json"),
+        &["node", "install", "sha256"],
+        "\"bb\"",
+    );
+    let (report, _) = Call::plain().derived(&built);
+    let reason = "the Node.js install tree differs from the declared sha256 b6";
+    assert_eq!(string(get(&report, "reason")), reason);
+}

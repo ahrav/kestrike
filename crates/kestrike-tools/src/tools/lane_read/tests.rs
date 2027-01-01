@@ -1,3 +1,4 @@
+use std::env::consts::ARCH;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -5,7 +6,6 @@ use std::path::Path;
 use super::command::answer_for;
 use super::{USAGE, answer};
 use crate::json::{self, Value};
-use crate::judge_quint::X86_64;
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 use crate::tools::json_field::replay_support::replay;
@@ -17,7 +17,7 @@ use crate::tools::json_field::replay_support::replay;
 fn each_recorded_read_gives_the_program_s_output_and_exit_code() {
     replay(include_str!("recorded.json"), |row| {
         let inventory = row.dir.join("scripts/test-inventory.json");
-        answer_for(&row.words(), inventory.as_os_str(), X86_64)
+        answer_for(&row.words(), inventory.as_os_str(), "x86_64")
     });
 }
 
@@ -166,8 +166,9 @@ fn a_first_argument_that_is_no_utf_8_is_refused_with_the_usage() {
 }
 
 /// The four lines that the lane fetches by and the name of its cache entry are those of the host's
-/// architecture. The digests are the publishers' own. A third architecture, and one whose archive
-/// the registry leaves out, end ahead of a line and name no other one's archive.
+/// architecture, and this host's are what the lane's word prints here. The digests are the publishers'
+/// own. A third architecture ends ahead of a line. Where the registry leaves out an archive, the lines
+/// ahead of it stand before the refusal, and none names the other architecture's archive.
 #[test]
 fn each_architecture_takes_its_own_archives_and_no_other_is_taken_in_their_place() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -209,6 +210,15 @@ fn each_architecture_takes_its_own_archives_and_no_other_is_taken_in_their_place
         assert_eq!(lines.len(), 4, "{archives}");
         assert!(lines[2].starts_with("apalache.tgz 38202a8c4ebe"));
         assert!(lines[3].starts_with("quint.tgz 530a8d6bc255"));
+        if architecture == ARCH {
+            let printed = |word: &str| {
+                let args = [OsString::from(word), declared.clone().into()];
+                answer(&args, OsStr::new("absent.json"))
+            };
+            assert_eq!(printed("quint-prefix"), Ok(format!("{named}-{shared}")));
+            let lines = printed("quint-archives").expect("four archives");
+            assert!(lines.starts_with(&format!("{jdk}\n{program}\n")), "{lines}");
+        }
     }
     let scratch = Scratch::new("lane-read-architecture");
     let text = fs::read_to_string(&declared).expect("the declaration");
@@ -228,7 +238,11 @@ fn each_architecture_takes_its_own_archives_and_no_other_is_taken_in_their_place
         let refused = asked(word, &declared, "riscv64");
         assert_eq!(refused, Err(Stop::refused(third)), "{word}");
         let refused = asked(word, &lacking, "aarch64").expect_err("no archive of Node.js");
-        assert!(format!("{refused:?}").contains("aarch64"), "{refused:?}");
+        let refused = format!("{refused:?}");
+        assert!(refused.contains("aarch64"), "{refused}");
+        let ahead = refused.contains("jdk.tar.gz 23e37e026f12");
+        assert_eq!(ahead, word == "quint-archives", "{refused}");
+        assert!(!refused.contains("ce79869e1307"), "{refused}");
         assert!(asked(word, &lacking, "x86_64").is_ok(), "{word}");
     }
 }
@@ -261,9 +275,23 @@ fn the_tlc_tools_take_the_jdk_of_the_host_s_own_architecture() {
         let file = format!("/OpenJDK21U-{archive}_hotspot_21.0.12.1_1.tar.gz");
         assert!(java.ends_with(&file), "{architecture}: {urls}");
         let sums = format!("{sum} jdk.tar.gz\n{jar} tla2tools.jar\n");
-        assert_eq!(asked("tlc-digests", architecture), Ok(sums));
+        assert_eq!(asked("tlc-digests", architecture), Ok(sums.clone()));
         let entry = format!("{}-{}\n", &sum[..16], &jar[..16]);
-        assert_eq!(asked("tlc-prefix", architecture), Ok(entry));
+        assert_eq!(asked("tlc-prefix", architecture), Ok(entry.clone()));
+        if architecture == ARCH {
+            for (word, lines) in [
+                ("tlc-urls", urls),
+                ("tlc-digests", sums),
+                ("tlc-prefix", entry),
+            ] {
+                let args = [OsString::from(word), declared.clone().into()];
+                assert_eq!(
+                    answer(&args, OsStr::new("absent.json")),
+                    Ok(lines),
+                    "{word}"
+                );
+            }
+        }
     }
     for word in ["tlc-urls", "tlc-digests", "tlc-prefix"] {
         let third =

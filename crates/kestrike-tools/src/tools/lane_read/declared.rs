@@ -7,13 +7,24 @@ use std::ffi::OsStr;
 
 use crate::genmc::input::contains;
 use crate::json::{self, Value};
-use crate::judge_quint::variant;
 use crate::python::{sorted, str_3_9, truthy, type_name};
 use crate::text::Text;
 use crate::tools::json_field::document::{
     Stop, backslashed, get, iterate, join, load, member, members, object, parse, print, printing,
     string, utf8,
 };
+
+#[cfg(target_os = "linux")]
+use crate::judge_quint::variant;
+#[cfg(not(target_os = "linux"))]
+use architecture::variant;
+
+/// The choice of a tool's archive. The file stands under the Quint judge's digest, and the judge is
+/// built on Linux alone.
+#[cfg(not(target_os = "linux"))]
+#[expect(dead_code)]
+#[path = "../../judge_quint/architecture.rs"]
+mod architecture;
 
 /// The inventory's path from the lane's working directory, the checkout's top.
 pub const INVENTORY: &str = "scripts/test-inventory.json";

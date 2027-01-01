@@ -1431,22 +1431,27 @@ const ENDS_AT_IDENTITY: &str = "#!/bin/sh\ncase \"$1 ${2:-} ${3:-}\" in\n  'scri
 
 #[cfg(target_os = "linux")]
 fn earlier_tlc_run(lane: &crate::rust_lane::Lane) -> (std::path::PathBuf, std::path::PathBuf) {
-    use crate::judge_tlc::fixture::top;
-    use kestrike_tools::tools::lane_read::declared::tlc_prefix;
-
-    let declared = top().join("verification/tlc/expected.json");
-    let entry = tlc_prefix(declared.as_os_str(), std::env::consts::ARCH);
-    let entry = entry.expect("the cache entry's name");
     let home = lane.path("home");
-    let cache = home.join(".cache/kestrike-tlc").join(entry.trim_end());
-    fs::create_dir_all(&cache).unwrap();
-    fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
     let evidence = lane.path("evidence");
     fs::create_dir_all(evidence.join("tlc")).unwrap();
     for name in EARLIER_TLC_RUN {
         fs::write(evidence.join(name), b"previous run\n").unwrap();
     }
     (home, evidence)
+}
+
+/// Lays a cache entry of the TLC tools below `home`, by the name that the lane asks for on this host.
+#[cfg(target_os = "linux")]
+fn cached_tlc_tools(home: &std::path::Path) {
+    use crate::judge_tlc::fixture::top;
+    use kestrike_tools::tools::lane_read::declared::tlc_prefix;
+
+    let declared = top().join("verification/tlc/expected.json");
+    let entry = tlc_prefix(declared.as_os_str(), std::env::consts::ARCH);
+    let entry = entry.expect("the cache entry's name");
+    let cache = home.join(".cache/kestrike-tlc").join(entry.trim_end());
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("tla2tools.jar"), b"unused jar").unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -1464,6 +1469,7 @@ fn tlc_startup_failure(fail_lock: bool, options: &[&str]) {
         executable(&lane.bin().join("sha256sum"), "#!/bin/sh\nexit 19\n");
         "sha256sum cannot read Cargo.lock"
     } else {
+        cached_tlc_tools(&home);
         executable(&lane.bin().join("bash"), ENDS_AT_IDENTITY);
         "identity reached"
     };

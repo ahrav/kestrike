@@ -1087,7 +1087,7 @@ to the tool. Its entry, `crates/kestrike-tools/src/judge_quint/command.rs`, serv
 `installed --jdk DIR --node DIR --apalache DIR --modules DIR` and
 `identity --java PATH --node PATH --apalache DIR --quint PATH --evidence DIR [--shard N]` print nothing at exit
 0. `installed` lists each directory of the four trees, compares each tree's digest with the registry's `install` of
-`java`, `node`, `apalache` and `quint`, starts no program and ends at the first difference with exit 2, the tree's path,
+`java`, `node`, `apalache` and `quint`, those of `java` and `node` on an aarch64 host in their member `aarch64`, starts no program and ends at the first difference with exit 2, the tree's path,
 the digest it read and the declared one, or at the first directory it cannot list with that directory's path. The lane
 runs it ahead of its first start of a cached tool and behind an install.
 `shard --shard N` prints that shard's case names one a line, `artifact --shard N` the name of the directory a
