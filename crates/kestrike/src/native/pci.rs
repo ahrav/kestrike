@@ -480,6 +480,11 @@ fn pci_express(config: &File) -> io::Result<Option<u64>> {
     if read_u16(config, STATUS)? & CAPABILITIES_LISTED == 0 {
         return Ok(None);
     }
+    listed_express(config)
+}
+
+/// The walk of [`pci_express`] from the first capability pointer on, for a caller that has judged the status word: it reads nothing of that word.
+fn listed_express(config: &File) -> io::Result<Option<u64>> {
     let mut byte = [0; 1];
     config.read_exact_at(&mut byte, CAPABILITIES)?;
     let mut next = byte[0];
@@ -503,22 +508,23 @@ fn pci_express(config: &File) -> io::Result<Option<u64>> {
     Ok(None)
 }
 
-/// The shape of a function as a proof reads it that opens the function's device file only behind a function-level-reset bit that reads clear: a read of its own beside [`Command::flr`], so that every other reader of the walk reads as it does.
+/// The shape of a function as the proof of a quiet controller reads it, which opens the function's device file only behind a function-level-reset bit that reads clear: a read of its own beside [`Command::flr`], so that every other reader of the walk makes the reads it makes.
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 impl Command {
-    /// Whether the function advertises function-level reset, by a shape that was read from the function: [`Command::flr`], with no answer as well for two shapes that it answers. A status word that reads all ones is what a read returns that did not reach the function, and all ones set the bit that lists capabilities, so the walk would go on over whatever bytes read behind it. A PCI Express capability at `0xfc` leaves its Device Capabilities no place below `0x100`, where the 256 bytes that a capability list spans end: the dword behind them is no field of the capability. The status word is read here ahead of the walk, which reads it again for its list bit alone: where the function stops answering between those two reads, every later read is all ones, and the walk ends at its first pointer.
+    /// Whether the function advertises function-level reset: the answer of [`Command::flr`], held to one sample of the status word and to a bound on the capability's place. `Ok(false)` stands behind these reads alone, each of which succeeded: one sample of the status word that does not read all ones and has its capabilities bit set; the first pointer and each entry's id and next pointer, as [`pci_express`] walks them, up to the id of the PCI Express capability; that capability at an offset that leaves its Device Capabilities whole below `0x100`; and Device Capabilities with bit 28 clear. The list is followed on that one sample: the status word is not read again. A word of all ones sets the capabilities bit and is refused all the same, since it is the value a read returns that did not reach the function. A capability at `0xfc` is refused since its Device Capabilities would begin at `0x100`, past the 256 bytes that a capability list spans, where a dword is no field of the capability. The reads show these values at these offsets; nothing here shows that a read reached the function.
     ///
     /// # Errors
     ///
-    /// The I/O error of a read of `config`, or `InvalidData` where the status word reads all ones, where the function shows no PCI Express capability as [`flr_capable`] judges it, and where that capability's Device Capabilities do not lie whole below `0x100`: such a function has shown neither answer.
+    /// The I/O error of a read of `config` that fails. `InvalidData` where each read made succeeded and the function shows neither answer: the status word reads all ones or its capabilities bit reads clear, the list reaches no PCI Express capability, each case of which the doc of [`flr_capable`] names, or that capability's Device Capabilities would not lie whole below `0x100`.
     pub(crate) fn flr_shown(&self) -> io::Result<bool> {
         /// The end of the configuration space that a capability list spans.
         const LISTED: u64 = 0x100;
         let unshown = || io::Error::from(io::ErrorKind::InvalidData);
-        if read_u16(&self.config, STATUS)? == u16::MAX {
+        let status = read_u16(&self.config, STATUS)?;
+        if status == u16::MAX || status & CAPABILITIES_LISTED == 0 {
             return Err(unshown());
         }
-        let Some(express) = pci_express(&self.config)? else {
+        let Some(express) = listed_express(&self.config)? else {
             return Err(unshown());
         };
         if express + DEVICE_CAPABILITIES + 4 > LISTED {

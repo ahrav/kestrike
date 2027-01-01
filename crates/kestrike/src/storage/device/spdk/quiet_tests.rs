@@ -663,11 +663,13 @@ fn refuses_at_an_unread_shape(relisted: fn(&mut Vec<u8>), command: u16) {
     assert_eq!(left.log, ["config: open", "config: shape"]);
 }
 
-/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities. A status word whose list bit alone reads clear lists none either, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that did not read the status word's bit would follow that list and read "no function-level reset", where the all-zero image still ends it on a first pointer of zero. A list whose last entry is a second power-management capability ends without one. A walk that took any of the three for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
+/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities. A status word whose capabilities bit reads clear lists none either, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: once as a word of zero, and once as `0x02a0`, a word with other bits set. A walk that did not read the bit would follow that list on either word and read "no function-level reset", where the all-zero image still ends it on a first pointer of zero; a walk that held the word against zero would follow it on the second. A list whose last entry is a second power-management capability ends without one. A walk that took any of these for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
 #[test]
 fn a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config.fill(0), 0);
     refuses_at_an_unread_shape(|config| config[0x06] &= !0x10, LEFT);
+    let other_bits: fn(&mut Vec<u8>) = |config| config[0x06..0x08].copy_from_slice(&[0xa0, 0x02]);
+    refuses_at_an_unread_shape(other_bits, LEFT);
     refuses_at_an_unread_shape(|config| config[0x50] = 0x01, LEFT);
 }
 
@@ -677,7 +679,7 @@ fn a_config_that_reads_all_ones_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config.fill(0xff), u16::MAX);
 }
 
-/// Step 2: a status word that reads all ones is what a read returns that did not reach the function, so the list behind it is no list the function showed. The status word alone reads all ones here, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that judged the word by its list bit, which all ones sets, would follow that list, read "no function-level reset" and go on to the device file's open.
+/// Step 2: a status word that reads all ones is the value a read returns that did not reach the function, and the step follows no list behind it. The status word alone reads all ones here, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that judged the word by its list bit, which all ones sets, would follow that list, read "no function-level reset" and go on to the device file's open.
 #[test]
 fn a_status_word_that_reads_all_ones_is_refused_at_its_shape_over_a_list_that_reads_on() {
     refuses_at_an_unread_shape(|config| config[0x06..0x08].fill(0xff), LEFT);
@@ -693,7 +695,7 @@ fn a_first_pointer_that_reads_all_ones_is_refused_at_its_shape_over_an_entry_tha
     refuses_at_an_unread_shape(unpointed, LEFT);
 }
 
-/// Step 2: a PCI Express capability at `0xfc` leaves its Device Capabilities no place below `0x100`, the end of the 256 bytes a capability list spans: the dword at `0x100` is no field of the capability. The list leads to such a capability here, and the image is lengthened with zeroes so that the dword at `0x100` reads, with its bit 28 clear, and Transactions Pending reads clear behind it: a walk that read Device Capabilities there would take it for "no function-level reset", and the proof would go on to the device file's open and lift the mark.
+/// Step 2: a PCI Express capability at `0xfc` leaves its Device Capabilities no place below `0x100`, the end of the 256 bytes a capability list spans: the dword at `0x100` is no field of the capability. The list leads to such a capability here, and the image is lengthened with zeroes so that the dword at `0x100` reads, with its bit 28 clear, and Transactions Pending reads clear behind it: a walk that read Device Capabilities there would take it for "no function-level reset", and the proof would go on to the device file's open and lift the mark. A capability at `0xf8` is the last whose Device Capabilities lie whole below `0x100`, at `0xfc` to `0xff`: with the bit clear there the proof goes on as for any clear bit, to the mark's removal. Its image is lengthened as well, so that Transactions Pending, which step 7 reads at `0x102`, reads clear.
 #[test]
 fn a_pci_express_capability_whose_device_capabilities_pass_the_first_256_bytes_is_refused_at_its_shape()
  {
@@ -703,6 +705,18 @@ fn a_pci_express_capability_whose_device_capabilities_pass_the_first_256_bytes_i
         config.resize(0x108, 0);
     };
     refuses_at_an_unread_shape(displaced, LEFT);
+    let last: fn(&mut Vec<u8>) = |config| {
+        config[0x41] = 0xf8;
+        config[0xf8..0xfa].copy_from_slice(&[0x10, 0x00]);
+        config.resize(0x104, 0);
+    };
+    let scene = Scene {
+        relisted: Some(last),
+        ..Scene::killed()
+    };
+    let left = left_by(scene, proved);
+    assert_eq!(left.refused, None, "a capability at 0xf8");
+    assert_eq!(left.log, ORDER);
 }
 
 /// Step 2: a capability list whose first entry points at itself never reaches a PCI Express capability and never ends, so it shows no shape either.
