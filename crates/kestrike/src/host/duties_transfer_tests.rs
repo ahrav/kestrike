@@ -667,6 +667,46 @@ fn requested(
     )
 }
 
+/// What [`committed_transfer`] left.
+pub(crate) struct TransferLeft {
+    /// The shard record ahead of the owner's tenure.
+    pub(crate) before: ShardRecord,
+    /// The shard record the tenure left.
+    pub(crate) left: ShardRecord,
+    pub(crate) store: crate::storage::store::sim::Shared,
+    pub(crate) media: crate::storage::device::sim::Media,
+    /// The reservation table, in which the former owner's pair holds and the standby's is not registered.
+    pub(crate) registry: crate::storage::gate_fixture::Control,
+    pub(crate) exit: Exit,
+    /// The last status of the request the tenure tracked.
+    pub(crate) status: Option<crate::failover::report::ExitStatus>,
+}
+
+/// `volume`, the warm volume, behind a transfer to its named standby that the owner's duties committed, for a case
+/// that runs the hosts' next incarnations over it. The transfer runs with the recovery helpers inline, so no encode of
+/// the serving tenure waits on a host thread.
+pub(crate) fn committed_transfer(volume: Volume) -> TransferLeft {
+    let before = record_of(&volume.0);
+    let requested = crate::host::serve::tests::inline(|| {
+        requested(
+            (volume, transfer_request, at_open),
+            Answer::Commit,
+            super::roll_tests::deadline(),
+            |_| {},
+        )
+    });
+    let (store, media) = requested.volume;
+    TransferLeft {
+        before,
+        left: requested.record,
+        store,
+        media,
+        registry: requested.registry,
+        exit: requested.exit,
+        status: requested.status,
+    }
+}
+
 /// The duties the harness drives.
 type TestDuties<'l> = super::Duties<
     'l,
@@ -1063,15 +1103,16 @@ const LARGE: u8 = 78;
 
 type Due = fn(&TestDuties<'_>) -> bool;
 
-/// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
-/// the first object or step that failed.
+/// [`standby_serves_exactly`] for the warm volume's objects.
 fn standby_serves(left: &Requested) -> Result<(), String> {
     standby_serves_exactly(left, super::step_tests::warm_objects())
 }
 
-/// [`standby_serves`] for the membership `held`, exact over the keys of [`KEYS`](super::step_tests::KEYS): each object
-/// of `held` is served with its bytes and each other of those keys answers missing. `Err` as well for an object of
-/// `held` outside those keys, and for a standby that ended before it answered for every one of them.
+/// Runs the standby's tenure over what `requested` left, its restart and its serve of exactly `held` over the keys of
+/// [`KEYS`](super::step_tests::KEYS): each object of `held` is served with its bytes and each other of those keys
+/// answers missing. `Err` names an object of `held` outside those keys, the first object or step of the serving tenure
+/// that failed, or the count of the answers where that tenure ended clean ahead of the last key. A refused restart and
+/// a bring-up that ends short of `Live` panic in the harness.
 fn standby_serves_exactly(
     left: &Requested,
     mut held: super::step_tests::Held,

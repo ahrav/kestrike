@@ -1,4 +1,4 @@
-//! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table. While running, a double with reservation limits refuses reads and writes with `NotVerified` until `admit_medium` receives a gate whose `own()` matches the double's pair; from then on its medium commands reach the simulated device in every reservation state. Every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone.
+//! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table. While running, a double with reservation limits refuses reads and writes with `NotVerified` until `admit_medium` receives a gate whose `own()` matches the double's pair; from then on its medium commands reach the simulated device in every reservation state. While the table's switch `Registry::exclusion` is set, a medium command that a host double submits from a pair the reservation excludes, and that its device accepts, completes with Reservation Conflict and moves no byte: the premise NEW-EXCLUSION of `docs/storage-assumptions.md`, an external assumption that this double models for a reservation of type 2 and gives no evidence of. The switch is off unless a case sets it. While the switch `Registry::abort` is off, every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone. While it is set, a Preempt-and-Abort of another host's key that completes with success ends each medium command that a host double of a registration it removes submitted ahead of it and that its device has not executed: the premise END-foreign of the same record, modelled as the first is and off unless a case sets it. A preempt of the issuer's own key ends no command under either switch, and neither does the ended-key Preempt, which carries no abort. The abort leaves a command that already carries a scripted fault to that fault, and a write on a device that a test set read-only completes with that device's failure status in the place of either rule's.
 
 #[cfg(test)]
 use std::cell::{Cell, RefCell};
@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use super::super::device::ReservationLimits;
 #[cfg(test)]
-use super::super::device::sim::SimDisk;
+use super::super::device::sim::{SimControl, SimDisk, WeakControl};
 #[cfg(test)]
 use super::super::device::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
@@ -21,9 +21,9 @@ use super::super::device::{
 use super::super::device::{Disk, Operation, ReservationCommand};
 use crate::failover::evidence::Pair;
 #[cfg(test)]
-use crate::failover::evidence::RESERVATION_CONFLICT;
-#[cfg(test)]
 use crate::failover::evidence::Registrant;
+#[cfg(test)]
+use crate::failover::evidence::{PREEMPT_ABORTED, RESERVATION_CONFLICT};
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key};
 #[cfg(test)]
 use crate::failover::serving::{Event, Outcome, State, Token};
@@ -512,6 +512,24 @@ pub(crate) struct Registry {
     pub(crate) reach_at_report: Option<(super::super::device::sim::SimControl, Pair)>,
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
+    /// While set, each medium command that a host double submits while the table excludes its pair
+    /// ([`Registry::excludes`]) completes with Reservation Conflict and moves no byte (NEW-EXCLUSION), at its
+    /// execution or at a power cut ahead of it, and so does each part of one that the device splits. The submit is
+    /// accepted as before. A command submitted ahead of the table's change completes in its own order.
+    pub(crate) exclusion: bool,
+    /// The medium commands that `exclusion` ended, a split one counted by its parts.
+    pub(crate) excluded: usize,
+    /// While set, a lineage preempt of another key than its issuer's that completes with success ends each medium
+    /// command that a host double of a registration it removes submitted ahead of it and that its device has not
+    /// executed: the command completes with the status of a preempt's abort and moves no byte (END-foreign), at its
+    /// execution or at a power cut ahead of it. A command that executed ahead of the preempt keeps its completion, and
+    /// one that already carries a scripted fault keeps that.
+    pub(crate) abort: bool,
+    /// The medium commands that `abort` ended, a split one counted by its parts.
+    pub(crate) aborted: usize,
+    /// The device of each host double that issued a medium command over this table and whose device lives, with the
+    /// pair that issues on it now.
+    pub(crate) devices: Vec<(Pair, WeakControl)>,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
@@ -710,6 +728,11 @@ impl Default for Registry {
             admission_panics: false,
             reach_at_report: None,
             medium: 0,
+            exclusion: false,
+            excluded: 0,
+            abort: false,
+            aborted: 0,
+            devices: Vec::new(),
             report_check: None,
             gone_at_submit: None,
             gone_at_pick: None,
@@ -741,6 +764,13 @@ impl Default for Registry {
 
 /// A host double over `inner` that shares `registry`, the one reservation table of a volume, and issues its
 /// commands as `own` from controller `cntlid`.
+///
+/// # Panics
+///
+/// When `inner` holds a command, an undelivered completion or a split command that waits for the end of a part that
+/// a fault lost. An abort of the table ([`Registry::abort`]) takes each command on a double's device for one of the
+/// double's own pair, and a split command keeps its token until its last part ends, so a double that takes over the
+/// device of another one takes it idle.
 #[cfg(test)]
 pub(crate) fn reserving_as(
     inner: SimDisk,
@@ -748,6 +778,9 @@ pub(crate) fn reserving_as(
     own: Pair,
     cntlid: u16,
 ) -> Reserving {
+    let device = inner.control();
+    let idle = device.outstanding() == 0 && device.long_parts().is_empty();
+    assert!(idle, "a host double takes its device idle");
     Reserving {
         registered: inner.outer(),
         inner,
@@ -790,8 +823,14 @@ impl Reserving {
     }
 
     /// The simulated device, with the double's queue ended: the device keeps no registration of a reservation
-    /// command the double held.
+    /// command the double held. The table forgets a device that it gives up idle, so no abort ends a command that the
+    /// device's next driver submits. A device that still holds a command stays noted for the double's pair, and an
+    /// abort ends what it then holds.
     pub(crate) fn into_disk(self) -> SimDisk {
+        let device = self.inner.control();
+        if device.outstanding() == 0 {
+            (self.registry.borrow_mut().devices).retain(|(_, noted)| !noted.names(&device));
+        }
         self.inner
     }
 }
@@ -803,6 +842,42 @@ impl Registry {
         match self.silent == Some(issuer) {
             true => Some(0),
             false => self.budget,
+        }
+    }
+
+    /// Whether the table's reservation excludes a medium command of `pair`: a reservation of type 2, Exclusive
+    /// Access, stands and another pair holds it. A table that nobody holds excludes nobody.
+    fn excludes(&self, pair: Pair) -> bool {
+        let holder = self.entries.iter().find(|entry| entry.holder);
+        self.rtype == 2 && holder.is_some_and(|holder| holder.pair != pair)
+    }
+
+    /// Notes that the double of `own` issued a medium command on `device`, in the place of a pair whose double gave
+    /// that device up.
+    fn issues(&mut self, own: Pair, device: &SimControl) {
+        let noted = (self.devices.iter_mut()).find(|(_, noted)| noted.names(device));
+        match noted {
+            Some((pair, _)) => *pair = own,
+            None => crate::instrument::unmeasured(|| {
+                self.devices.retain(|(_, noted)| noted.upgrade().is_some());
+                self.devices.push((own, device.downgrade()));
+            }),
+        }
+    }
+
+    /// Ends the medium commands of the host doubles of `removed` that their devices have not executed
+    /// ([`Registry::abort`]).
+    fn abort_commands(&mut self, removed: &[Pair]) {
+        let aborted = DeviceStatus::Nvme(PREEMPT_ABORTED << 1);
+        let devices = self.devices.iter();
+        for (_, device) in devices.filter(|(pair, _)| removed.contains(pair)) {
+            let Some(device) = device.upgrade() else {
+                continue;
+            };
+            // The device ends no command that executed or that carries a scripted fault.
+            let held = device.held().into_iter();
+            let ended = held.filter(|held| device.try_end(held.token, aborted).is_ok());
+            self.aborted += ended.count();
         }
     }
 
@@ -902,7 +977,18 @@ impl Registry {
                 return self.preempt(own, preempt.pair(), preempt.pair().key);
             }
             ReservationCommand::PreemptLineage(preempt) => {
-                return self.preempt(own, preempt.pair(), preempt.preempted());
+                let preempted = preempt.preempted();
+                // A preempt of the issuer's own key ends no command, of another host under that key either.
+                let aborts = self.abort && preempt.pair().key != preempted;
+                let named = self.entries.iter().map(|entry| entry.pair);
+                let removed: Vec<Pair> = named
+                    .filter(|pair| aborts && pair.key == preempted)
+                    .collect();
+                let status = self.preempt(own, preempt.pair(), preempted);
+                if aborts && status == DeviceStatus::Nvme(0) {
+                    self.abort_commands(&removed);
+                }
+                return status;
             }
             ReservationCommand::PreemptEnded(preempt) => {
                 return self.preempt(own, preempt.pair(), preempt.ended());
@@ -956,9 +1042,29 @@ impl Reserving {
         Ok(())
     }
 
-    fn mark_unrung(&mut self, token: CommandToken) {
-        if self.registry.borrow().unrung {
-            self.inner.leave_unrung(token);
+    /// Behind a medium submit that the device accepted, for each command that the device holds of it, the parts of a
+    /// split one: it stays unrung where the registry says so, and the exclusion ends it where the table excludes this
+    /// double's pair.
+    fn medium_accepted(&mut self, token: CommandToken) {
+        let mut registry = self.registry.borrow_mut();
+        let device = self.inner.control();
+        registry.issues(self.own, &device);
+        let excluded = registry.exclusion && registry.excludes(self.own);
+        if !registry.unrung && !excluded {
+            return;
+        }
+        let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+        let parts = device.parts(token);
+        let whole = parts.is_empty().then_some(token);
+        for command in parts.into_iter().chain(whole) {
+            if registry.unrung {
+                self.inner.leave_unrung(command);
+            }
+            if excluded {
+                (device.try_end(command, conflict))
+                    .expect("a command that the device just accepted waits with no fault");
+                registry.excluded += 1;
+            }
         }
     }
 
@@ -1064,7 +1170,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, the double moves each completion that device's pick pushed into the caller's sink, behind the pick's return and behind its unwind alike, before the unwind resumes, so each pushed completion reaches the caller once. I13 `pick_arrived` is that same pick with no ring behind it, of the simulated device's doorbell or of the double's own queue, so it reports under the rules above and releases no data command a submit left unrung; a reservation command accepted with the registry's `reservations_unrung` set stays pending through each `pick_arrived` until the ring that ends a `pick_completions`, or a `ring`, announces it, and every other pending reservation command stands released from its submit and is eligible for the ordinary hand-over in either pick, its scripted failures and suppressed pushes among them.
+// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract; while the table's `exclusion` or `abort` is set, the status that the double or the table then scripts on such a command is a fault of that device, which moves no byte of the command and completes it once. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, the double moves each completion that device's pick pushed into the caller's sink, behind the pick's return and behind its unwind alike, before the unwind resumes, so each pushed completion reaches the caller once. I13 `pick_arrived` is that same pick with no ring behind it, of the simulated device's doorbell or of the double's own queue, so it reports under the rules above and releases no data command a submit left unrung; a reservation command accepted with the registry's `reservations_unrung` set stays pending through each `pick_arrived` until the ring that ends a `pick_completions`, or a `ring`, announces it, and every other pending reservation command stands released from its submit and is eligible for the ordinary hand-over in either pick, its scripted failures and suppressed pushes among them.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -1084,7 +1190,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_read(token, device, memory) };
         if accepted.is_ok() {
-            self.mark_unrung(token);
+            self.medium_accepted(token);
         }
         accepted
     }
@@ -1099,7 +1205,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_write(token, device, memory) };
         if accepted.is_ok() {
-            self.mark_unrung(token);
+            self.medium_accepted(token);
         }
         accepted
     }
@@ -1114,7 +1220,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: The caller satisfies `inner.submit_write_list`'s preconditions because the wrapper forwards `token`, `device`, and `pieces` unchanged.
         let accepted = unsafe { self.inner.submit_write_list(token, device, pieces) };
         if accepted.is_ok() {
-            self.mark_unrung(token);
+            self.medium_accepted(token);
         }
         accepted
     }
@@ -2176,4 +2282,449 @@ fn a_reserving_double_refuses_a_read_and_a_write_until_a_gate_value_names_its_ow
     let mut plain = reserving(disk).0.without_reservations();
     assert_eq!(sent(&mut plain, false), Ok(()));
     assert_eq!(plain_control.accepted(Operation::Read), 1);
+}
+
+/// A rule of the table that ends a medium command of [`own`]'s double.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
+enum Rule {
+    Exclusion,
+    Abort,
+}
+
+#[cfg(test)]
+impl Rule {
+    /// The status that the rule gives a command.
+    fn status(self) -> DeviceStatus {
+        match self {
+            Self::Exclusion => DeviceStatus::Nvme(RESERVATION_CONFLICT << 1),
+            Self::Abort => DeviceStatus::Nvme(PREEMPT_ABORTED << 1),
+        }
+    }
+}
+
+/// How [`own`]'s double submits the command of a [`Ruling`]: a write or a read that its device runs in `parts`
+/// parts, with the doorbell held back where `unrung` is set.
+#[derive(Debug, Clone, Copy)]
+#[cfg(test)]
+struct Sent {
+    write: bool,
+    parts: u32,
+    unrung: bool,
+}
+
+#[cfg(test)]
+impl Sent {
+    /// A read and a write, each whole and in two parts, and each with the doorbell rung and held back.
+    fn each() -> [Self; 8] {
+        std::array::from_fn(|arm| Self {
+            write: arm & 1 != 0,
+            parts: if arm & 2 != 0 { 2 } else { 1 },
+            unrung: arm & 4 != 0,
+        })
+    }
+}
+
+/// One 8 KiB command of [`own`]'s double, with what the rule `on` left of it. The command's memory holds `0x22` and
+/// its range of the medium `0x11`. The memory is the caller's: `'b` borrows it for as long as a `Ruling` lives, so no
+/// caller moves, reads or frees it while the device can hold the command.
+#[cfg(test)]
+struct Ruling<'b> {
+    driver: Reserving,
+    control: super::super::device::sim::SimControl,
+    registry: Control,
+    memory: DmaRange,
+    borrowed: std::marker::PhantomData<&'b mut [u8; RULED]>,
+}
+
+/// The length of a [`Ruling`]'s command.
+#[cfg(test)]
+const RULED: usize = 8192;
+
+#[cfg(test)]
+impl<'b> Ruling<'b> {
+    const TOKEN: CommandToken = CommandToken::from_raw(1);
+
+    /// Submits the command over `bytes` and lets the rule `on` act.
+    fn over(on: Option<Rule>, sent: Sent, bytes: &'b mut [u8; RULED]) -> Self {
+        let mut ruling = Self::stands(on, sent, bytes);
+        (ruling.submits(sent.write)).expect("premise: the double's device accepts the command");
+        let held = ruling.control.held().len();
+        assert_eq!(
+            held, sent.parts as usize,
+            "premise: the parts at the device"
+        );
+        ruling.acts();
+        ruling
+    }
+
+    /// The double ahead of the command, over the memory `bytes`. Under the exclusion [`foreign`] holds as the command
+    /// comes, and under the abort, and with no rule on, [`own`] does.
+    fn stands(on: Option<Rule>, sent: Sent, bytes: &'b mut [u8; RULED]) -> Self {
+        use super::super::volume_fixture::{BUFFER, device_with};
+        let (disk, control) = device_with(7, BUFFER);
+        control.set_part(RULED as u32 / sent.parts);
+        control.shared_media().borrow_mut()[..RULED].fill(0x11);
+        bytes.fill(0x22);
+        let (driver, registry) = reserving(disk);
+        let foreign_holds = on == Some(Rule::Exclusion);
+        let mut table = registry.borrow_mut();
+        table.exclusion = on == Some(Rule::Exclusion);
+        table.abort = on == Some(Rule::Abort);
+        table.unrung = sent.unrung;
+        table.rtype = 2;
+        table.entries = [(own(), !foreign_holds), (foreign(), foreign_holds)]
+            .map(|(pair, holder)| Registrant {
+                cntlid: 1,
+                holder,
+                pair,
+            })
+            .to_vec();
+        drop(table);
+        let memory = std::ptr::NonNull::from(bytes).cast();
+        Self {
+            driver: driver.with_medium_open(),
+            control,
+            registry,
+            memory: DmaRange::new(memory, 0, RULED as u32),
+            borrowed: std::marker::PhantomData,
+        }
+    }
+
+    fn submits(&mut self, write: bool) -> Result<(), SubmitRefusal> {
+        let device = DeviceRange::new(0, RULED as u32).unwrap();
+        // SAFETY: `memory` is the caller's bytes, which back this command alone. Their borrow `'b` keeps them in place
+        // and every other use away for as long as `self` lives. `self` gives them back at `ends`, behind the command's
+        // completion, or drops with the device, which runs a command in calls of its two halves alone.
+        unsafe {
+            match write {
+                true => (self.driver).submit_write(Self::TOKEN, device, self.memory),
+                false => (self.driver).submit_read(Self::TOKEN, device, self.memory),
+            }
+        }
+    }
+
+    /// [`foreign`]'s lineage preempt, which completes, where [`own`] holds. Where [`foreign`] does, the exclusion
+    /// acts at the submit.
+    fn acts(&self) {
+        if !self.registry.borrow().exclusion {
+            preempts(&self.registry, foreign(), self.memory);
+        }
+    }
+
+    /// The completions of the command behind a tick of the device, the byte its range of the medium holds throughout,
+    /// and the counts of the two rules. A command that waits for the doorbell takes one turn more ahead of that tick,
+    /// whose pick rings: no tick runs it there, and the pick hands nothing over. The command's memory is the caller's
+    /// again behind this call.
+    ///
+    /// # Panics
+    ///
+    /// When the pick hands no completion of the command over, behind which alone the device is done with its memory.
+    fn ends(mut self) -> (Vec<Completion>, Option<u8>, (usize, usize)) {
+        if self.registry.borrow().unrung {
+            assert_eq!(self.turn(), Vec::new(), "a command ended ahead of its ring");
+        }
+        let out = self.turn();
+        let done = out.iter().any(|ended| ended.token == Self::TOKEN);
+        assert!(done, "the device holds the command's memory: {out:?}");
+        let table = self.registry.borrow();
+        (out, self.medium(), (table.excluded, table.aborted))
+    }
+
+    /// A tick of the device and the completions of the double's pick behind it.
+    fn turn(&mut self) -> Vec<Completion> {
+        self.control.tick(64);
+        let mut out = Vec::with_capacity(4);
+        (self.driver).pick_completions(&mut CompletionSink::new(&mut out, 4));
+        out
+    }
+
+    /// The byte that the command's range of the medium holds throughout.
+    fn medium(&self) -> Option<u8> {
+        uniform(&self.control.shared_media().borrow()[..RULED])
+    }
+}
+
+/// The byte that `bytes` holds throughout.
+#[cfg(test)]
+fn uniform(bytes: &[u8]) -> Option<u8> {
+    let first = *bytes.first()?;
+    bytes.iter().all(|byte| *byte == first).then_some(first)
+}
+
+/// A rule of the table ends a command that the device runs in two parts as it ends a whole one: the command
+/// completes once, with the rule's status, and no byte moves, in its memory or on the medium. With no rule on the
+/// same command moves every byte. The same holds of a command whose doorbell is held back, behind its ring: each part
+/// waits for it. A double that names the caller's token alone finds no such command at the device: its exclusion lets
+/// both parts run, and its doorbell unwinds ahead of the rule.
+#[test]
+fn a_rule_that_ends_a_command_ends_each_part_of_a_split_one_and_no_byte_moves() {
+    for sent in Sent::each() {
+        let completes = |status| {
+            let token = Ruling::TOKEN;
+            vec![Completion { token, status }]
+        };
+        let ends = |on| {
+            let mut bytes = [0; RULED];
+            let (ended, medium, counts) = Ruling::over(on, sent, &mut bytes).ends();
+            (ended, [uniform(&bytes), medium], counts)
+        };
+        let (moved, parts) = (if sent.write { 0x22 } else { 0x11 }, sent.parts as usize);
+        let whole = completes(DeviceStatus::Kernel(RULED as i32));
+        assert_eq!(
+            ends(None),
+            (whole, [Some(moved); 2], (0, 0)),
+            "control: no rule, {sent:?}"
+        );
+        for rule in [Rule::Exclusion, Rule::Abort] {
+            let counts = match rule {
+                Rule::Exclusion => (parts, 0),
+                Rule::Abort => (0, parts),
+            };
+            assert_eq!(
+                ends(Some(rule)),
+                (completes(rule.status()), [Some(0x22), Some(0x11)], counts),
+                "{rule:?}, {sent:?}"
+            );
+        }
+    }
+}
+
+/// A write that a rule of the table ended lands no byte where a power cut comes ahead of its completion, whole or in
+/// two parts, and ahead of its ring where the doorbell is held back. With no rule on, some of the same cuts land the
+/// same write, and as many of them land it where a scripted error status waits on it: a cut reads no fault. A rule that
+/// leaves the command such a fault alone leaves the write to the cut.
+#[test]
+fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completion() {
+    use super::super::device::sim::Fault;
+    for sent in Sent::each().into_iter().filter(|sent| sent.write) {
+        let landed = |on, scripted: Option<Fault>| {
+            let lands = |seed: &u64| {
+                let mut bytes = [0; RULED];
+                let ruling = Ruling::over(on, sent, &mut bytes);
+                if let Some(fault) = scripted {
+                    let parts = ruling.control.held().into_iter();
+                    parts.for_each(|part| ruling.control.fault(part.token, fault));
+                }
+                ruling.control.cut(*seed);
+                ruling.medium() != Some(0x11)
+            };
+            (0..16).filter(lands).count()
+        };
+        let (bare, status) = (landed(None, None), Fault::Status(Rule::Abort.status()));
+        assert!(bare > 0, "control: no rule, {sent:?}");
+        let scripted = landed(None, Some(status));
+        assert_eq!(scripted, bare, "control: a scripted status, {sent:?}");
+        for rule in [Rule::Exclusion, Rule::Abort] {
+            assert_eq!(landed(Some(rule), None), 0, "{rule:?}, {sent:?}");
+        }
+    }
+}
+
+/// A split write whose second part is scripted to unwind leaves no part at the device, so a rule that acts between the
+/// unwind and the next tick has none to end: no byte lands at the tick or at a power cut in its place, and no
+/// completion comes. A device that keeps the first part keeps it past both rules here, where no submit of the double
+/// has returned.
+#[test]
+fn a_split_write_whose_submit_unwinds_leaves_no_part_that_runs_past_a_rule() {
+    use super::super::device::sim::Unwind;
+    let sent = Sent {
+        write: true,
+        parts: 2,
+        unrung: false,
+    };
+    for rule in [Rule::Abort, Rule::Exclusion] {
+        for cut in std::iter::once(None).chain((0..16).map(Some)) {
+            let mut bytes = [0; RULED];
+            let mut ruling = Ruling::stands(Some(rule), sent, &mut bytes);
+            ruling.control.unwind_after(1, Some(Unwind::Submit));
+            let submits = std::panic::AssertUnwindSafe(|| ruling.submits(sent.write));
+            let unwound = std::panic::catch_unwind(submits);
+            assert!(
+                unwound.is_err(),
+                "premise: the second part's submit unwinds"
+            );
+            ruling.acts();
+            let ended = match cut {
+                None => ruling.turn(),
+                Some(seed) => {
+                    ruling.control.cut(seed);
+                    Vec::new()
+                }
+            };
+            let left = (ended, ruling.medium());
+            assert_eq!(left, (Vec::new(), Some(0x11)), "{rule:?}, cut {cut:?}");
+        }
+    }
+}
+
+/// The lineage preempt of `issuer` over [`own`], the holder of the table of `registry`, which completes with success.
+/// It leaves `memory` untouched.
+#[cfg(test)]
+fn preempts(registry: &Control, issuer: Pair, memory: DmaRange) {
+    use crate::failover::evidence::{Report, ReservationType};
+    let mut table = registry.borrow_mut();
+    let entries = table.entries.clone();
+    let report = Report {
+        submitted_at: 0,
+        rtype: ReservationType::ExclusiveAccess,
+        regctl: entries.len() as u32,
+        entries: &entries,
+    };
+    let recorded = entries.iter().map(|entry| &entry.pair);
+    let bounds = bounds_of(limits());
+    let preempt =
+        crate::storage::LineagePreempt::resolve(&report, recorded, &[own()], issuer, &bounds)
+            .expect("premise: the Report shows the recorded holder");
+    let preempt = ReservationCommand::PreemptLineage(preempt);
+    let status = table.execute(preempt, memory, issuer, 1);
+    assert_eq!(status, DeviceStatus::Nvme(0), "premise: the preempt");
+}
+
+/// A double that takes the device of another one issues on it for its own pair alone, over the earlier one's table and
+/// over a table of its own: an abort at the preempt of the earlier pair's registration ends no command of the later
+/// one. The later double reads its pair from the earlier table in the call that builds it, as a caller does that holds
+/// the table borrowed. A table that keeps the earlier pair on the device ends the later pair's read there, and one that
+/// puts the later pair in its place alone never learns of a pair that issues over another table.
+#[test]
+fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_took_it() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    let taker = Pair {
+        exhid: Exhid::new([3; 16]).unwrap(),
+        ..foreign()
+    };
+    for shared in [true, false] {
+        let another = registry();
+        let mut pages = [[0u8; 4096]; 2];
+        let memory = pages.each_mut().map(|page| page_range(page, 4096));
+        let device = DeviceRange::new(0, 4096).unwrap();
+        let (disk, control) = device_with(7, BUFFER);
+        let (earlier, registry) = reserving(disk);
+        let mut earlier = earlier.with_medium_open();
+        registry.borrow_mut().abort = true;
+        registry.borrow_mut().rtype = 2;
+        registry.borrow_mut().entries = [(own(), true), (foreign(), false), (taker, false)]
+            .map(|(pair, holder)| Registrant {
+                cntlid: 1,
+                holder,
+                pair,
+            })
+            .to_vec();
+        // SAFETY: page 0 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
+        // next pick delivers the read's completion.
+        unsafe { earlier.submit_read(CommandToken::from_raw(1), device, memory[0]) }
+            .expect("premise: the device accepts the earlier pair's read");
+        control.tick(1);
+        assert_eq!(picked(&mut earlier, 4), (vec![1], true), "premise");
+
+        let disk = earlier.into_disk();
+        let table = if shared { &registry } else { &another };
+        let later = reserving_as(disk, table, registry.borrow().entries[2].pair, 2);
+        let mut later = later.with_medium_open();
+        // SAFETY: page 1 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
+        // next pick delivers the read's completion.
+        unsafe { later.submit_read(CommandToken::from_raw(2), device, memory[1]) }
+            .expect("premise: the device accepts the later pair's read");
+        preempts(&registry, foreign(), memory[1]);
+        control.tick(1);
+        let mut out = Vec::with_capacity(4);
+        later.pick_completions(&mut CompletionSink::new(&mut out, 4));
+        let read = Completion {
+            token: CommandToken::from_raw(2),
+            status: DeviceStatus::Kernel(4096),
+        };
+        let left = (out, registry.borrow().aborted);
+        assert_eq!(left, (vec![read], 0), "over the earlier table: {shared}");
+    }
+}
+
+/// A lineage preempt ends no command where its PRKEY is its issuer's own key: a table laid by hand in which the
+/// preempted holder shares that key under another host ID. The issuer stays registered and takes the reservation, and
+/// the write that it has at its device completes and lands, as the displaced host's does. A table that takes every pair
+/// under the key ahead of the preempt for a removed one ends the issuer's own write.
+#[test]
+fn a_lineage_preempt_of_a_key_that_its_issuer_shares_ends_no_command() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    let sharer = Pair {
+        key: own().key,
+        ..foreign()
+    };
+    for writer in [sharer, own()] {
+        let registry = registry();
+        let mut table = registry.borrow_mut();
+        (table.abort, table.rtype) = (true, 2);
+        table.entries = [(own(), true), (sharer, false)]
+            .map(|(pair, holder)| Registrant {
+                cntlid: 1,
+                holder,
+                pair,
+            })
+            .to_vec();
+        drop(table);
+        let mut page = [0x22; 4096];
+        let memory = page_range(&mut page, 4096);
+        let (disk, control) = device_with(7, BUFFER);
+        let mut double = reserving_as(disk, &registry, writer, 1).with_medium_open();
+        let (token, device) = (
+            CommandToken::from_raw(1),
+            DeviceRange::new(0, 4096).unwrap(),
+        );
+        // SAFETY: the page backs this write alone, no reference to it is live, and it outlives the device.
+        unsafe { double.submit_write(token, device, memory) }
+            .expect("premise: the device accepts the write");
+        preempts(&registry, sharer, memory);
+        control.tick(1);
+        let mut out = Vec::with_capacity(4);
+        double.pick_completions(&mut CompletionSink::new(&mut out, 4));
+        let status = DeviceStatus::Kernel(4096);
+        let landed = uniform(&control.device(0, 4096));
+        let table = registry.borrow();
+        let left: Vec<_> = (table.entries.iter())
+            .map(|entry| (entry.pair, entry.holder))
+            .collect();
+        assert_eq!(
+            (out, landed, table.aborted, left),
+            (
+                vec![Completion { token, status }],
+                Some(0x22),
+                0,
+                vec![(sharer, true)]
+            ),
+            "the write of {writer:?}"
+        );
+    }
+}
+
+/// A double refuses a device whose split command lost one part to a fault: no command waits there and no completion,
+/// and the device still holds the command's token for the end that never comes. A double that counts the commands and
+/// the completions alone takes that device, and a split command that reuses the token meets the earlier one's entry in
+/// the device's ledger.
+#[test]
+#[should_panic(expected = "a host double takes its device idle")]
+fn a_double_over_a_device_that_waits_for_a_lost_part_of_a_split_command_panics() {
+    use super::super::device::sim::Fault;
+    let sent = Sent {
+        write: false,
+        parts: 2,
+        unrung: false,
+    };
+    let mut bytes = [0; RULED];
+    let mut ruling = Ruling::stands(None, sent, &mut bytes);
+    ruling.submits(sent.write).expect("premise: both parts");
+    let part = ruling.control.held()[0].token;
+    ruling.control.fault(part, Fault::DropCommand);
+    let ended = ruling.turn();
+    let left = (ended, ruling.control.outstanding());
+    assert_eq!(left, (Vec::new(), 0), "premise: one part lost, one picked");
+    let _ = reserving_as(ruling.driver.into_disk(), &ruling.registry, foreign(), 1);
+}
+
+/// A double refuses a device that still holds a command of another double, since an abort would take that command
+/// for one of the later double's pair.
+#[test]
+#[should_panic(expected = "a host double takes its device idle")]
+fn a_double_over_a_device_that_holds_a_command_of_another_one_panics() {
+    let mut bytes = [0; RULED];
+    let ruling = Ruling::over(None, Sent::each()[0], &mut bytes);
+    let _ = reserving_as(ruling.driver.into_disk(), &ruling.registry, foreign(), 1);
 }
