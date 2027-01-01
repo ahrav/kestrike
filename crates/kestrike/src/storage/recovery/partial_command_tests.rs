@@ -325,13 +325,14 @@ fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<
             blocks[n] = At::Landed { start: *start };
         }
         let suffix = suffix_of(SESSION, REGION, REGION, REGION + blocks.len() as u64);
-        let (entries, damage, tails, _) = folded(&base, suffix, &bytes, edge(*landed));
+        let (entries, damage, tails, installable) = folded(&base, suffix, &bytes, edge(*landed));
         match by_the_rule(REGION, REGION, &blocks) {
             Verdict::Tail(hole) => {
                 let ahead = &changes[..(hole - REGION) as usize];
-                (damage, tails) != (vec![], vec![hole]) || entries != held(&base, ahead)
+                (damage, tails, installable) != (vec![], vec![hole], true)
+                    || entries != held(&base, ahead)
             }
-            Verdict::Damage(hole) => (damage, tails) != (vec![hole], vec![]),
+            Verdict::Damage(hole) => (damage, tails, installable) != (vec![hole], vec![], false),
             Verdict::Held(unread) => panic!("the device read each block: {unread:?}"),
         }
     };

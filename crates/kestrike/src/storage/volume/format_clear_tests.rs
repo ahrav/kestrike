@@ -38,7 +38,9 @@ use crate::storage::store_tests::format_fixture;
 use crate::storage::upcoming_session;
 use crate::storage::volume_fixture::{MEDIA, arena_with, attach_under, bootstrap, read_back};
 use crate::storage::warm_sim as warm;
-use crate::storage::{ReadStatus, Readiness, ServingAuthority, Session};
+use crate::storage::{
+    LoadCause, LoadRefusal, OpenReason, ReadStatus, Readiness, ServingAuthority, Session,
+};
 
 const UNIT: u64 = 4096;
 
@@ -1129,10 +1131,10 @@ fn content(n: u8) -> Vec<u8> {
     [&warm::object_key(n)[..4], &[n; 40][..]].concat()
 }
 
-/// `Loaded` records a successor's recovery outcome for a tenure whose suffix holds one block. `found` holds the lookup of the key that the block's record names. A hit in it was read whole and gave the published bytes.
+/// `Loaded` records a successor's recovery outcome for a tenure whose suffix holds one block. `refused` holds the refusal of the load with its cause. `found` holds the lookup of the key that the block's record names. A hit in it was read whole and gave the published bytes.
 #[derive(Debug, PartialEq, Eq)]
 struct Loaded {
-    refused: bool,
+    refused: Option<OpenReason>,
     tails: u32,
     damage: u32,
     found: Option<Result<(), LookupError>>,
@@ -1206,11 +1208,11 @@ fn loaded_by_a_successor(records: &Shared, store: &Media, sought: u8) -> Loaded 
     PARK.with(|park| park.set(false));
     let report = volume.recovery_report().warm;
     let refused = match volume.metadata_outcome() {
-        MetadataOutcome::Open => false,
-        MetadataOutcome::Unloadable(_) => true,
+        MetadataOutcome::Open => None,
+        MetadataOutcome::Unloadable(_) => Some(volume.open_reason()),
         outcome => panic!("the warm load ended {outcome:?}: {}", volume.open_reason()),
     };
-    let found = (!refused).then(|| {
+    let found = refused.is_none().then(|| {
         let live = match volume.begin_replay(storage.feed_contract(), 0) {
             Ok(Readiness::Replaying) => volume.complete_replay() == Ok(Readiness::Live),
             began => began == Ok(Readiness::Live),
@@ -1239,7 +1241,7 @@ fn loaded_by_a_successor(records: &Shared, store: &Media, sought: u8) -> Loaded 
 fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_leaves_a_hole_at_its_lsn()
  {
     let applied = Loaded {
-        refused: false,
+        refused: None,
         tails: 0,
         damage: 0,
         found: Some(Err(LookupError::Missing)),
@@ -1247,14 +1249,17 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
     assert_eq!(loaded_behind_a_held_clear(1, false), applied, "certified");
     assert_eq!(loaded_behind_a_held_clear(0, false), applied, "uncertified");
     let damaged = Loaded {
-        refused: true,
+        refused: Some(OpenReason::Caused(
+            LoadRefusal::StaleWrite,
+            LoadCause::Saved,
+        )),
         tails: 0,
         damage: 1,
         found: None,
     };
     assert_eq!(loaded_behind_a_held_clear(1, true), damaged);
     let dropped = Loaded {
-        refused: false,
+        refused: None,
         tails: 1,
         damage: 0,
         found: Some(Ok(())),
@@ -1266,7 +1271,7 @@ const PUBLISHED: u8 = 5;
 
 /// The one suffix block of the tenure stands, and the lookup finds the object that it publishes. No tenure wrote the unit of the checkpoint that the record names, so the load restores from the suffix alone.
 const WHOLE: Loaded = Loaded {
-    refused: false,
+    refused: None,
     tails: 0,
     damage: 0,
     found: Some(Ok(())),
@@ -1395,7 +1400,7 @@ fn a_failed_zero_write_that_lands_behind_its_start_s_end_meets_no_root_and_no_su
 
 #[test]
 #[should_panic(
-    expected = "below the certified end the load of a start that zeroed and went on is whole\n  left: Loaded { refused: true, tails: 0, damage: 1, found: None }"
+    expected = "below the certified end the load of a start that zeroed and went on is whole\n  left: Loaded { refused: Some(Caused(StaleWrite, Saved)), tails: 0, damage: 1, found: None }"
 )]
 fn negative_control_a_start_that_goes_on_to_its_roots_behind_its_zero_write_leaves_a_certified_block_to_the_failed_attempt()
  {
@@ -1410,7 +1415,7 @@ fn negative_control_a_start_that_goes_on_to_its_roots_behind_its_zero_write_leav
 
 #[test]
 #[should_panic(
-    expected = "above the certified end the load of a start that zeroed and went on is whole\n  left: Loaded { refused: false, tails: 1, damage: 0, found: Some(Err(Missing)) }"
+    expected = "above the certified end the load of a start that zeroed and went on is whole\n  left: Loaded { refused: None, tails: 1, damage: 0, found: Some(Err(Missing)) }"
 )]
 fn negative_control_a_start_that_goes_on_to_its_roots_behind_its_zero_write_leaves_its_last_object_to_the_failed_attempt()
  {

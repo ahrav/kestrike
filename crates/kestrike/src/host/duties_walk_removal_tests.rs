@@ -900,9 +900,11 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
                     }
                     Instant::BehindPublish => {
                         names(own.map(|own| own.to));
-                        assert!(
-                            matches!(replied, Some((true, Some(Outcome::Committed(_))))),
-                            "{name}: the store's reply stands behind the write: {replied:?}"
+                        let stands = Outcome::Committed(stored_version(&left.store));
+                        assert_eq!(
+                            replied,
+                            Some((true, Some(stands))),
+                            "{name}: the store's reply behind the write names the version that stands"
                         );
                         true
                     }

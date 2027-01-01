@@ -790,6 +790,16 @@ fn landed_by_blocks(
     landed
 }
 
+/// Whether the last of the changes `gained` is an INVALIDATE whose block is one of the units that a cut `landed`. `ends`
+/// holds the log's end behind each of the changes.
+fn landed_removal(gained: &[Mutation], ends: &[u64], landed: &[u64]) -> bool {
+    let (Some(Mutation::Invalidate(_)), Some(end)) = (gained.last(), ends.last()) else {
+        return false;
+    };
+    let unit = crate::storage::warm_sim::block_unit(end - 1);
+    landed.contains(&u64::from(unit))
+}
+
 /// What a power cut leaves in the store and on the device.
 struct CutVolume {
     store: Shared,
@@ -1023,16 +1033,11 @@ fn tenure_or_cut(
                 let below = |hole: u64| ends.iter().take_while(|end| **end <= hole).count();
                 let hole = later_walk_tests::first_hole(&kept.media, session, durable);
                 let (read, whole) = (below(durable), below(hole));
-                let landed = |end: u64| {
-                    let unit = crate::storage::warm_sim::block_unit(end - 1);
-                    kept.landed.contains(&u64::from(unit))
-                };
-                let removed = matches!(acked[read..whole].last(), Some(Mutation::Invalidate(_)))
-                    && landed(ends[whole - 1]);
+                let gained = read..whole;
                 Some(InBlocks {
                     read,
                     whole,
-                    removed,
+                    removed: landed_removal(&acked[gained.clone()], &ends[gained], &kept.landed),
                 })
             };
             let left_by = |kept: CutVolume, within: Within, turn: u64| {
@@ -3346,6 +3351,16 @@ fn unmarked(name: &str, swept: &Swept) {
 
 fn failure_of(name: &str, swept: &Swept) -> String {
     clean(name, swept).expect_err("the planted defect fails the case's judgment")
+}
+
+/// The blocks of a FILL and of the INVALIDATE behind it both stand whole at each of three cuts. The cut adds the REMOVE
+/// where it landed the INVALIDATE's own block, and not where it landed no block or the FILL's alone.
+#[test]
+fn a_cut_credits_its_last_invalidate_only_where_it_landed_that_change_s_block() {
+    let gained = [Mutation::Fill(1, vec![1]), Mutation::Invalidate(1)];
+    let [fill, removal] = [6, 7].map(|lsn| u64::from(crate::storage::warm_sim::block_unit(lsn)));
+    let added = [&[][..], &[fill], &[removal]].map(|own| landed_removal(&gained, &[7, 8], own));
+    assert_eq!(added, [false, false, true]);
 }
 
 #[test]

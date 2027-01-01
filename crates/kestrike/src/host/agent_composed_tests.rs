@@ -1222,8 +1222,8 @@ fn a_displaced_owner_that_no_record_names_answers_misses_once_its_read_is_older_
     );
 }
 
-/// One turn of `agent` at `now` that syncs the shard record `store` holds.
-pub(super) fn resync(agent: &mut Agent, store: &Shared, now: u64) {
+/// One turn of `agent` at `now` that syncs the shard record `store` holds, with what it sent.
+pub(super) fn resync(agent: &mut Agent, store: &Shared, now: u64) -> Outputs {
     let records = [shard_now(store)];
     let placement = placement();
     let out = agent.turn(
@@ -1238,6 +1238,7 @@ pub(super) fn resync(agent: &mut Agent, store: &Shared, now: u64) {
         },
     );
     assert!(out.refused.is_empty(), "{:?}", out.refused);
+    out
 }
 
 /// A's restart after its process stopped, through `recover` on A's pair, whose bump reply is lost and whose bump
