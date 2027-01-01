@@ -995,12 +995,11 @@ fn handed(world: &World) -> Vec<(u8, Tenure)> {
 const C: Tenure = Tenure { g: 3, a: 10 };
 const D: Tenure = Tenure { g: 3, a: 12 };
 
-/// Judges the history in which C activates A's cut, restores nothing from it and drops it, and acknowledges an
-/// INVALIDATE of each of `entries` ahead of the drop or, where `behind`, behind it. The acknowledgment shows that C
-/// served, so the drop releases C from no entry of the cut and the history fails as a loss. With the row of the
-/// acknowledgment taken out the same history passes, with each entry of the cut counted as dropped. No owner runs it:
-/// one that drops its cut never served.
-fn acknowledged_beside_a_drop(mut world: World, entries: &[CoverageEntry], behind: bool) {
+/// The history in which C activates A's cut of `objects` objects, restores nothing from it and drops it, and
+/// acknowledges an INVALIDATE of each of `entries` ahead of the drop or, where `behind`, behind it. With no entry C
+/// acknowledges nothing. No owner runs it: one that drops its cut never served.
+fn dropped_beside(objects: u8, entries: &[CoverageEntry], behind: bool) -> World {
+    let mut world = World::new(objects, false);
     let (tenure, cut) = (C, CUT);
     let dropped = || Event::Dropped {
         tenure,
@@ -1016,32 +1015,41 @@ fn acknowledged_beside_a_drop(mut world: World, entries: &[CoverageEntry], behin
     if !behind {
         world.events.push(dropped());
     }
+    world
+}
+
+/// Judges [`dropped_beside`] with `entries` acknowledged. The acknowledgment shows that C served, so the drop
+/// releases C from no entry of the cut and the history fails as a loss. The same history of a C that acknowledged
+/// nothing passes, with each entry of the cut counted as dropped.
+fn acknowledged_beside_a_drop(objects: u8, entries: &[CoverageEntry], behind: bool) {
+    let world = dropped_beside(objects, entries, behind);
     assert_eq!(handed(&world), [], "premise: no row names a page");
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(
         violated(world.judged_history()),
         (Obligation::Restart, lost)
     );
-    let captured = world.objects.len() as u32;
-    (world.events).retain(|event| event.object() != Some(NO_OBJECT));
-    let released = account(world.judged_history());
-    assert_eq!((released.members, released.dropped), (0, captured));
+    let unused = dropped_beside(objects, &[], behind);
+    let released = account(unused.judged_history());
+    assert_eq!(
+        (released.members, released.dropped),
+        (0, u32::from(objects))
+    );
 }
 
 /// An acknowledged INVALIDATE of a key that no object has is a use of the cut, on a coverage page that lists no object
 /// of the world: one entry, below what the page holds, and 85, past it.
 #[test]
 fn an_acknowledged_invalidate_of_a_key_with_no_object_keeps_the_cut_that_its_tenure_drops() {
+    let pages = World::new(2, false).stored_record().pages;
+    let page = page_of(&object_key(1), pages);
+    let shared = page_of(&object_key(2), pages) == page;
+    assert!(shared, "premise: the other page lists no object");
+    let other = (page + 1) % pages.get();
     for count in [1, 85] {
-        let world = World::new(2, false);
-        let pages = world.stored_record().pages;
-        let page = page_of(&object_key(1), pages);
-        let shared = page_of(&object_key(2), pages) == page;
-        assert!(shared, "premise: the other page lists no object");
-        let other = (page + 1) % pages.get();
         let entry = |i| (other_key(i, pages, other), interval());
         let entries: Vec<CoverageEntry> = (0..count).map(entry).collect();
-        acknowledged_beside_a_drop(world, &entries, false);
+        acknowledged_beside_a_drop(2, &entries, false);
     }
 }
 
@@ -1050,7 +1058,40 @@ fn an_acknowledged_invalidate_of_a_key_with_no_object_keeps_the_cut_that_its_ten
 #[test]
 fn an_acknowledged_invalidate_of_an_object_keeps_the_cut_that_its_tenure_dropped_ahead_of_it() {
     let entry = (object_key(1), interval());
-    acknowledged_beside_a_drop(World::new(4, false), &[entry], true);
+    acknowledged_beside_a_drop(4, &[entry], true);
+}
+
+/// The rows of use are held to the tenures whose acknowledged entries the world counted, and a history in which the
+/// two disagree is refused. C acknowledged an INVALIDATE behind its drop of the cut. With C's row of use taken out,
+/// the events alone show no use, and the oracle passes the history with every entry of the cut dropped, though C
+/// served. A second row of C, a row under no tenure, which charges the use to whichever tenure is active, and a row
+/// of a tenure that acknowledged nothing are refused as well.
+#[test]
+fn a_history_whose_rows_of_use_contradict_the_acknowledgments_that_the_world_counted_is_refused() {
+    let refusal = |turn: &dyn Fn(&mut World)| {
+        let mut world = dropped_beside(4, &[(object_key(1), interval())], true);
+        turn(&mut world);
+        let judged = || world.judged_history().is_ok();
+        let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(judged));
+        let payload = judged.expect_err("the history is refused");
+        let text = payload.downcast_ref::<String>();
+        text.cloned().expect("the refusal's sentence")
+    };
+    let row = |tenure| Event::Invalidate {
+        n: NO_OBJECT,
+        tenure,
+    };
+    let gone = refusal(&|world| {
+        (world.events).retain(|event| event.object() != Some(NO_OBJECT));
+    });
+    assert!(gone.contains("holds 0 rows of its use"), "{gone}");
+    let doubled = refusal(&|world| world.events.push(row(Some(C))));
+    assert!(doubled.contains("holds 2 rows of its use"), "{doubled}");
+    for tenure in [None, Some(D)] {
+        let stray = refusal(&|world| world.events.push(row(tenure)));
+        let uncounted = "whose acknowledgment the world did not count";
+        assert!(stray.contains(uncounted), "{tenure:?}: {stray}");
+    }
 }
 
 /// The world hands a page as the cause only where the last version under the tenure's own fence reads saturated in a

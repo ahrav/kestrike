@@ -734,6 +734,10 @@ struct World {
     /// The distinct entries that the history put on each coverage page: the ones a tenure acknowledged
     /// ([`World::note_acknowledged`]) and the ones a fixture wrote ([`World::invalidate`]).
     page_entries: BTreeMap<u16, BTreeSet<CoverageEntry>>,
+    /// Each tenure whose acknowledged entries the history counted ([`World::note_acknowledged`]), once a tenure. It
+    /// stands beside the events as the second witness of a tenure's use of its cut: a history whose events hold no
+    /// row of use for such a tenure, or two, is refused ([`World::uses_stand`]).
+    acknowledged: Vec<Tenure>,
     stale_reads: Vec<usize>,
     objects: Vec<Object>,
     /// Each fill a tenure published while its suffix log's admission was open, in publication order ([`Journaled`]).
@@ -1082,6 +1086,7 @@ impl World {
             routes,
             events,
             page_entries: BTreeMap::new(),
+            acknowledged: Vec::new(),
             stale_reads: Vec::new(),
             objects,
             journaled: Vec::new(),
@@ -1583,10 +1588,11 @@ impl World {
     /// ([`World::note_saturated`]). An acknowledged INVALIDATE shows that its tenure served, whatever its key. So the
     /// first one of a tenure also leaves the event of an INVALIDATE of [`NO_OBJECT`], by which [`World::used_drops`]
     /// reads the tenure's cut as used where no other event of the tenure shows a use: for a key that no object has,
-    /// and for an object's entry that the caller records no event for.
+    /// and for an object's entry that the caller records no event for. The tenure is also kept apart from the events
+    /// ([`World::acknowledged`]).
     fn note_acknowledged(&mut self, tenure: Tenure, entries: &[CoverageEntry]) {
-        let noted = |event: &Event| matches!(event, Event::Invalidate { n: NO_OBJECT, tenure: Some(by) } if *by == tenure);
-        if !entries.is_empty() && !self.events.iter().any(noted) {
+        if !entries.is_empty() && !self.acknowledged.contains(&tenure) {
+            self.acknowledged.push(tenure);
             let tenure = Some(tenure);
             let n = NO_OBJECT;
             self.events.push(Event::Invalidate { n, tenure });
@@ -1973,7 +1979,8 @@ impl World {
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
     /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When a row
-    /// contradicts a removal that an INVALIDATE by interval states ([`World::removals_stand`]), and when a row by
+    /// contradicts a removal that an INVALIDATE by interval states ([`World::removals_stand`]), when the rows of use
+    /// and the tenures whose acknowledgments the world counted disagree ([`World::uses_stand`]), and when a row by
     /// interval and its label's publication state two versions ([`World::record_event`]).
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
@@ -1988,6 +1995,7 @@ impl World {
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
         self.removals_stand();
+        self.uses_stand();
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
         for (at, event) in self.events.iter().enumerate() {
@@ -2006,6 +2014,40 @@ impl World {
             }
         }
         script.finish()
+    }
+
+    /// Holds the rows of use ([`NO_OBJECT`]) to the tenures whose acknowledged entries the world counted
+    /// ([`World::acknowledged`]). The oracle asks only whether some row shows a tenure's use of its cut, so a history
+    /// that lost the row releases a tenure that served from its whole cut, and a row under no tenure charges the use
+    /// to whichever tenure is active.
+    ///
+    /// # Panics
+    ///
+    /// When a tenure whose entries the world counted has no row of use or more than one, and when a row of use
+    /// stands under no tenure or under a tenure whose acknowledgment the world did not count. The two witnesses
+    /// then contradict each other, and the history is refused.
+    fn uses_stand(&self) {
+        let row = |event: &Event| match event {
+            Event::Invalidate {
+                n: NO_OBJECT,
+                tenure,
+            } => Some(*tenure),
+            _ => None,
+        };
+        let rows: Vec<Option<Tenure>> = self.events.iter().filter_map(row).collect();
+        for tenure in &self.acknowledged {
+            let own = rows.iter().filter(|by| **by == Some(*tenure)).count();
+            assert_eq!(
+                own, 1,
+                "the world counted an acknowledged INVALIDATE of {tenure:?}, and the history holds {own} rows of its use"
+            );
+        }
+        let counted = |by: &Option<Tenure>| by.is_some_and(|by| self.acknowledged.contains(&by));
+        let stray = rows.iter().find(|by| !counted(by));
+        assert!(
+            stray.is_none(),
+            "the history holds a row of use under {stray:?}, whose acknowledgment the world did not count"
+        );
     }
 
     /// Holds each removal that an [`Event::InvalidateInterval`] states, of an entry at a version below its interval, to
