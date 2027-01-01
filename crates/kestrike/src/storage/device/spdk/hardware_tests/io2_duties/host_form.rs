@@ -58,6 +58,7 @@ mod deployed {
     use std::path::PathBuf;
 
     use super::super::super::cell::owner::{ENGINE_BUDGET, Shape};
+    use super::super::super::cell::shape::{Record, Values};
     use super::super::sizing::{Asked, caps};
     use super::super::tenure::timed;
     use super::KIND;
@@ -125,6 +126,39 @@ mod deployed {
             None => Ok(plan),
         }
     }
+
+    /// Holds `record`, which a rig of the plan is built from, to the attach of `plan`. The cell makes its record of a kind
+    /// from a plan of its own at the same rates, over 1,024 keys on 1 GiB. The slots that a volume keeps free back its PUTs,
+    /// and the PUTs its write buffers and its command table, so at other sizes the two can be two attaches. A record takes
+    /// its poll from nothing but the cell's plan, so none can be made here for the sizes at which they part.
+    ///
+    /// # Errors
+    ///
+    /// The text gives both attaches with their polls.
+    pub(super) fn runs(plan: &Plan, record: &Record) -> Result<(), String> {
+        let (shaped, values) = (plan.shaped(), record.values());
+        let own = Values {
+            read_ops: shaped.shape.read_ops,
+            read_commands: shaped.shape.read_commands,
+            read_ahead: shaped.shape.read_ahead,
+            buffer_bytes: shaped.shape.buffer_bytes,
+            table_depth: shaped.shape.table_depth,
+            metadata_commands: shaped.shape.metadata_commands,
+            write_join: shaped.shape.write_join,
+            read_buffers: Some(shaped.read_buffers),
+            write_buffers: Some(shaped.write_buffers),
+            read_buffer_bytes: Some(shaped.read_buffer_bytes),
+            kept_tails: plan.kept_tails().is_some(),
+            ..values
+        };
+        let (planned, stated) = ((own, plan.tick()), (values, record.tick()));
+        match planned == stated {
+            true => Ok(()),
+            false => Err(format!(
+                "the host's plan: at these sizes it runs {planned:?}, and a rig would run the cell's record of the rates, {stated:?}"
+            )),
+        }
+    }
 }
 
 /// The host's side of a plan for `shape`, at the rates of `asked`: what an owner of this tree starts with on a volume of the
@@ -154,6 +188,7 @@ mod deployed {
 /// such a pair the tenure would run another owner than the one of its rates. A shape with no pair takes the CPUs of the
 /// calling thread and goes on without the thread where they leave none, as a start of the host does. The refusal of the
 /// thread's affinity, and the plan's refusal of the shape or the rates, in its words.
+/// Sizes at which the cell's record of the rates is another attach than the plan's.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let node = shape.cpus.and_then(|cpus| cpus.node()).unwrap_or(0);
     if node != 0 {
@@ -169,12 +204,13 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         host: plan.grant(),
         limits: asked.limits,
     };
-    let record = Record::selected(KIND.name(), Some(&rated))?;
+    let record = Record::selected(KIND.name(), Some(&rated))?.ok_or("the cell's record")?;
+    deployed::runs(&plan, &record)?;
     let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
     let owner = plan.owner(&storage)?;
     let (arena, put) = (data.arena.validate(), owner.put);
     let shape = Shape {
-        record,
+        record: Some(record),
         ..shape.clone()
     };
     Ok(Host {
@@ -485,6 +521,35 @@ mod deployed_tests {
         assert_eq!(planned(&[3, 7, 11], &slow), Ok((vec![], held(&[3, 11]))));
         let why = planned(&[3, 7], &asked()).expect_err("no CPU for the thread");
         assert!(why.starts_with("body checks: 0 of 1 threads"), "{why}");
+    }
+
+    /// A plan whose sizes give another attach than the cell's record of its rates is refused with both. 100,000 keys of
+    /// 8 KiB on 8 GiB at 32,000 operations a second keep 97 slots free, which back 48 large PUTs at two slots each and 96
+    /// write buffers. So 48 writes stand beside 128 reads, one metadata command and two reservation commands, a table of
+    /// 179. The cell's record comes of 1,024 keys on 1 GiB, whose 64 free slots back 32 PUTs, and states 192. A rig is built
+    /// from the record, so the plan would state a depth that its host does not run and refuse its own rig. At 24 keys the two
+    /// are one attach at the same rates.
+    #[test]
+    fn a_plan_whose_rig_would_run_another_attach_than_its_host_is_refused() {
+        let asked = Asked {
+            rates: (32_000, 4_000 << 20),
+            ..asked()
+        };
+        let over = |bytes, keys| {
+            let shape = Shape {
+                bytes,
+                ..small(keys, &[(48, 8192)], RECORD).unwrap()
+            };
+            Plan::over(&shape, &[keys], keys, 8, &asked).map(|plan| stated(&plan).depth)
+        };
+        let why = over(8 << 30, 100_000).expect_err("two attaches");
+        let (own, record) = why.split_once("the cell's record").expect("both attaches");
+        assert!(
+            own.starts_with("the host's plan: ") && own.contains("table_depth: 179"),
+            "{why}"
+        );
+        assert!(record.contains("table_depth: 192"), "{why}");
+        assert_eq!(over(64 << 20, 24), Ok(192));
     }
 
     /// A serving tenure's owner checks bodies on as many threads beside its own as its plan states, in each call of the
