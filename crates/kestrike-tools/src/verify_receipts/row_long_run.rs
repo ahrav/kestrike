@@ -66,9 +66,10 @@ const COUNTS: [&str; 2] = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"];
 
 /// The build of a rerun: the lane builds its target by its package alone, so the reproducer is
 /// given no selection over the workspace's packages. The profile is the one that every arm's rerun
-/// takes, with one value more than this lane's script sets, the debug information of build scripts
-/// and procedural macros. It is no setting of the target itself, and the two builds need not be the
-/// same. The watchdog of a case is the lane's own limit for its whole run, 30 minutes.
+/// takes, with one value more than this lane's script sets, the debug information of build scripts,
+/// procedural macros and their dependencies. It is no setting of the target itself, and the two
+/// builds need not be the same. The watchdog of a case is the lane's own limit for its whole run, 30
+/// minutes.
 const RERUN_BUILD: Build = Build {
     reproducer_words: &["--watchdog", "1800"],
     lane_variables: |_| {},

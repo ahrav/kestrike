@@ -852,20 +852,22 @@ unmounted() {
 # Where that is `crates`, no path below it is asked beside it, since Git then lists neither. A stale `.git` in a tracked
 # directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
 # The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
-# `localvar_inherit` would hand a local name the caller's own value and attributes, so it goes off ahead of them. Each
-# caller reads the function in a subshell. A local name that the startup file holds readonly, a `grep` that fails, which
-# ends above 1, and an input that the shell cannot hand it read nothing, as a Git that fails does.
+# `localvar_inherit` would hand a local name the caller's own value and its case or integer attribute, so it goes off
+# ahead of them; an exported name stays exported. Each caller reads the function in a subshell, which its `exit` ends. A
+# local name that the startup file holds readonly, a path mode of Git that does not unset, a list or a filter that is
+# empty, a `grep` that fails, which ends above 1, and an input that the shell cannot hand it read nothing, as a Git that
+# fails does. The function trusts the shell's own builtins, and the `grep` and the `git` of the search path.
 commit_changes() {
   shopt -u localvar_inherit
   {
     local status marks hidden others named entry name input asked=(crates) \
       && local -x LC_ALL=C \
-      && local own=(git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
+      && local own=(-C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
         -c core.untrackedCache=false --no-optional-locks) \
       && local package_inputs=(src tests Cargo.toml build.rs)
-  } || return 1
+  } || exit 1
   named=
-  unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+  unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS || exit 1
   if [[ -d $1/crates && ! -L $1/crates && ! -e $1/crates/.git && ! -L $1/crates/.git ]]; then
     asked=()
     for entry in "$1"/crates/{.*,*}; do
@@ -879,15 +881,16 @@ commit_changes() {
     done
   fi
   for input in "${package_inputs[@]}"; do named+="${named:+|}${input//./[.]}"; done
+  [[ -n $named ]] || exit 1
   named="^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$"
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s "${own[@]}" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
-    && hidden=$(deadline 60s "${own[@]}" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
-    && others=$(deadline 60s "${own[@]}" -c core.ignoreCase=false ls-files -v --others -- "${asked[@]}" 2> /dev/null) \
+    && marks=$(deadline 60s git "${own[@]}" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s git "${own[@]}" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
+    && others=$(deadline 60s git "${own[@]}" -c core.ignoreCase=false ls-files -v --others -- "${asked[@]}" 2> /dev/null) \
     && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' || [ $? -eq 1 ]; } <<< "$marks" \
       && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' || [ $? -eq 1 ]; } <<< "$marks"$'\n'"$hidden" \
       && { grep -E "$named" || [ $? -eq 1 ]; } <<< "$others") \
-    || return 1
+    || exit 1
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then

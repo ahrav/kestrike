@@ -16,8 +16,8 @@ Both sides hold a package to four names of its directory `crates/<name>`: `src`,
 default. The two agree in these names and in no more: the lane also refuses a
 file under `crates/` that nobody ignores, which `row` passes beside the four. An entry at or under one of them that Git
 does not track, an ignored one among them, keeps the lane from writing
-`commit.txt`, fails a lane where it is present at a later check and takes back the
-record that the lane wrote, and is exit 2 of `row`. The names stand in `INPUTS` of
+`commit.txt`, fails a lane with a record where it is present at a later check,
+which first attempts to unlink the record, and is exit 2 of `row`. The names stand in `INPUTS` of
 `crates/kestrike-tools/src/verify_receipts/row.rs` and in the array
 `package_inputs` of `commit_changes` in `scripts/rust-lane.sh`, and one case
 holds the two equal.
@@ -59,6 +59,10 @@ checkout: one that is no regular file, no directory and no link, one named
 `.git`, and a link to a directory, tracked or not, below whose path Git lists
 nothing. It refuses such a link at a package's name and at `crates` too. An ordinary
 directory disqualifies neither side by being empty. The repository tracks no link.
+
+The lane trusts the shell's own builtins, and the `grep` and the `git` of its search
+path. A startup file that puts a function in the place of one is outside this
+promise.
 
 Limit: a file that no commit holds still reaches a stored run unseen by other
 paths. They include the source of a target that a manifest places outside

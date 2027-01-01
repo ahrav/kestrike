@@ -90,7 +90,7 @@ mod tests;
 const SELF_IMAGE: &str = "/proc/self/exe";
 /// `RECIPE` mirrors the hosted `workspace` job's steps before receipt generation.
 const RECIPE: [&str; 2] = [
-    "exec timeout --kill-after=60s 453m bash scripts/rust-lane.sh workspace",
+    "exec timeout --kill-after=60s 456m bash scripts/rust-lane.sh workspace",
     "exec bash scripts/rust-lane.sh summary workspace",
 ];
 /// The count of Cargo's jobs that the hosted workflow gives the lane's step, the one count at

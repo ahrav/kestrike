@@ -762,9 +762,9 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 435 minutes. With 13 Git reads of the
+   `same_features` among them, sum to 435 minutes. With 16 Git reads of the
    lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
-   fill the workflow's 453-minute step. The job holds 473. The sum counts the
+   fill the workflow's 456-minute step. The job holds 476. The sum counts the
    steps' own deadlines alone. A step's clock starts behind the launcher's
    build and its wait for a lock, and the lane's work between its steps has no
    deadline, so where these take more than the margin, the workflow's
@@ -6409,8 +6409,9 @@ its target over the workspace's packages, as the lane's
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
 that names no one such executable is exit 2. A rerun of the `long-run` or the
-`search-nightly` lane takes the lane's one target, and a name that is the
-package's own is its library, whatever integration test bears it too. Ahead of the reruns of the
+`search-nightly` lane takes the lane's one target: `--lib` where the declared
+name is the package's with each `-` turned to `_`, and otherwise `--test` with
+that name, which has to exist. Ahead of the reruns of the
 workspace lane of a selection that holds a library's test it builds the
 workspace's library tests as the lane does, by the two selections that the
 judged commit's `scripts/rust-lane.sh` states in its arrays `library` and
@@ -6433,7 +6434,7 @@ nothing are exit 2 at or under those four names as well, tracked or not: one tha
 file, no directory and no link, one named `.git`, and a link to a directory, below whose path Git
 lists nothing. A link to a directory at the package's name or at `crates` is exit 2 too.
 The lane checks the names that Git lists; `row` also refuses a warning of Git's listing and
-the three kinds, in its own checkout; an empty directory counts for neither. This check refuses no untracked
+the three kinds, in its own checkout; neither refuses an ordinary directory for being empty. This check refuses no untracked
 entry elsewhere, so a file that no commit holds still reaches a stored run
 unseen by other paths, including the source of a target that a manifest places outside `src`
 and `tests`, a file that a build script reads, a file that a tracked source includes and one
@@ -9158,7 +9159,8 @@ pull request that cites a mutation report, follow
   receipt's derivation ahead of that rule: `credit` exits 2 with an empty list of
   refusals, and `aggregate` names the lane `unbound-input` where it holds an
   otherwise good receipt of a completed run. A receipt step that is refused so
-  writes none, and `aggregate` then says that the artifact holds no receipt.
+  writes no new receipt: an artifact with no earlier one then holds none, and
+  `aggregate` says so.
 
   | Lane | Where its commit stands | What reads it |
   | --- | --- | --- |

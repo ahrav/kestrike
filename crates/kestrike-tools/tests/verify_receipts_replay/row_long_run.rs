@@ -1,13 +1,13 @@
 //! The cases of the arm of the job `long-run`, and of the same arm for the job `search-nightly`: the
-//! fixture of [`super::row`] with that job in the
-//! workflow, its `qualified` entry in the inventory, one record of the lane in the catalog, and
-//! the lane's own run in the place of the recorded one. The texts below name the first job, and the
-//! second's checkout and evidence are the same with its name in that place.
+//! fixture of [`super::row`] with that job in the workflow, its `qualified` entry in the inventory, one
+//! record of the lane in the catalog, and the lane's own run in the place of the recorded one. The texts
+//! below name the first job, and the second's checkout and evidence are the same with its name in that
+//! place.
 //!
 //! The lane's target is the package's integration test, whose two cases are ignored, as the
-//! repository's own lane has its cases: a rerun that builds another target or builds over the workspace's
-//! packages ends with no verdict on the mutant. For one that leaves `--ignored` out the stand-in
-//! reports a pass, so the mutant would read as survived.
+//! repository's own lane has its own. A rerun that builds another target, or builds over the
+//! workspace's packages, ends with no verdict on the mutant. In a rerun that leaves `--ignored`
+//! out the second case passes, so the mutant reads as survived.
 
 use std::fs;
 use std::path::Path;
@@ -302,7 +302,7 @@ const NIGHTLY_CASES: &[Case] = &[
         shows: "one interface a lane: the lane's own judge credits a record of the job from a stored run that holds each scheduled root once; exit 0",
         row: NIGHTLY_ROW, standin: LANE, said: NIGHTLY_CREDITED, ..GOOD },
     Case { name: "a row of the nightly searches' lane with no stored run",
-        shows: "the recipe: the two steps of the lane's own hosted job in a clean copy, and no step of the long-run lane; exit 0",
+        shows: "the recipe: the lane's own two hosted steps run in a clean copy, each of which the credit asks for; exit 0",
         row: NIGHTLY_ROW, standin: LANE, stored: false, said: NIGHTLY_CREDITED, ..GOOD },
     Case { name: "a stored run of the nightly searches' lane that skipped a scheduled root",
         shows: "no credit for fewer roots than the lane declares: each case is ok and its witness line stands, and the selection's judge names the root that no line holds; exit 2",

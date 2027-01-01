@@ -72,8 +72,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     lane's run, the library's for lib; a target that HEAD's package does not hold, or whose\n\
     test executable's name a second tested target of the package bears, or a tested target of\n\
     another package of HEAD's workspace, or that scripts/test-inventory.json does not list for\n\
-    the package, or lists for another as well, is exit 2. Those rules do not hold\n\
-    the one target of a long-run or a search-nightly lane. A run of exact tests, stored or\n\
+    the package, or lists for another as well, is exit 2. The rules on an executable's name\n\
+    that two targets bear are the workspace lane's alone. A run of exact tests, stored or\n\
     live, reads HEAD's targets from Cargo in a\n\
     scratch copy, so it needs a TMPDIR that the caller alone controls and cargo on the search\n\
     path. The mutant run takes a test by its package and target, the library as lib or an\n\
@@ -105,8 +105,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
     HEAD's workflow states and, for a rerun of the workspace, the long-run or the\n\
     search-nightly lane, the shared settings of a rerun, three values of the dev profile: its\n\
-    optimization level, its debug information, and one more debug setting for host builds,\n\
-    which are build scripts and procedural macros. The toolchain is set as\n\
+    optimization level, its debug information, and the debug information for build scripts,\n\
+    procedural macros and their dependencies. The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
@@ -199,8 +199,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     --mutant reruns the record's tests in\n\
     order, and an entry of its controls adds none, through reproduce-test, in the one target\n\
     that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\
-    1800 seconds a test. A name that is the package's own is its library, whatever integration\n\
-    test bears it too. The run stops at the first test that fails with the row's expected\n\
+    1800 seconds a test. That target is the package's library where its name is the package's\n\
+    with each - as _, and otherwise the integration test of that name, which has to exist for\n\
+    a mutant. The run stops at the first test that fails with the row's expected\n\
     text, so a rejection says nothing of the tests behind that one. The line that the report\n\
     gives is the first eligible unframed one of standard output, else of standard error, that\n\
     still holds the text with the scratch copy's path taken out, and it has to be one that\n\

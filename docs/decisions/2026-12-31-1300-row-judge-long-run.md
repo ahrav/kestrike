@@ -34,7 +34,7 @@ way. Reason: records of this lane state claims on seeded histories that no
   inventory's `qualified` entry names, selected by its package alone, as the lane
   selects it. The rerun takes the three values of the dev profile that each arm's
   rerun takes, and this lane's script sets two of them: the third is one more debug
-  setting for host builds, of build scripts and procedural macros. It is no debug
+  setting for host builds, of build scripts, procedural macros and their dependencies. It is no debug
   setting of the selected target, and no promise that the two builds have the same
   commands, bytes or behavior.
   The run stops at the first test that fails with the row's

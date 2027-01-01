@@ -155,7 +155,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         "long-run": {"crate": "replay", "target": "replay_it"}}}"#;
     const CATALOG: &str = r#"{"records": [
         {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"],
-         "controls": [{"test": "camp::control"}]},
+         "controls": [{"test": "camp::control", "violation": "the third case is left out"}]},
         {"id": "bare", "job": "long-run", "tests": [], "controls": []},
         {"id": "grace-other-seed-traces-replay", "job": "long-run", "controls": [], "tests": [
          "grace::a_later_name"]},
@@ -186,6 +186,10 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             module: None,
             selection: Selection::Record(id),
         };
+        let own =
+            record(&checkout.catalog, id).unwrap_or_else(|fault| panic!("{}", fault.reason()));
+        let job = own.and_then(|own| held(own, "job"));
+        assert_eq!(job, Some(&Value::String(lane.jobs[0].into())), "{id}");
         let run = Run {
             top,
             environ: &environ,
