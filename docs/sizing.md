@@ -932,7 +932,8 @@ drained first, taking the host that owns the fewest shards next made fewer
 handoffs than a fixed order in simulation. At a bound of 10 it left the shards
 without a standby for longer, and at a bound of 8 for a shorter time, since a host
 that owns nothing holds the most standbys. Going up the hosts in one round and
-down in the next made fewer handoffs than the fixed order as well.
+down in the next made fewer handoffs than the fixed order as well, and at the bound
+of 10 it too left the shards without a standby for longer.
 
 So set `host_roles_max` no higher than each of the five allows on the host:
 
