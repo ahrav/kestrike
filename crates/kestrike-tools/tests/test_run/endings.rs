@@ -28,13 +28,16 @@ use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
 use super::recorded::{array, artifact, bounded_step, object, string};
-use super::support::{GRACE, LIMIT, ends, names_in, spelled, wanted, watched};
+use super::support::{GRACE, LIMIT, ends, guide, names_in, spelled, wanted, watched};
 use crate::pre_push_checks::file_size;
 use crate::restart::{Start, bounded, started_again};
 
 const ENDING: &str = "TEST_RUN_ENDING_STATE";
 const ENDING_STARTED: &str = "TEST_RUN_ENDING_STARTED";
 const LIMITED_ROW: &str = "an unwritable record ends as a rejected input with no record named";
+const LIMITED_CASE: &str =
+    "test_run::endings::an_unwritable_record_ends_as_a_rejected_input_with_no_record_named";
+const LIMITED_ROLE: &str = "test_run::endings::role_of_the_limited_ending";
 const INTERRUPTED_ROW: &str =
     "an interrupted build of an integration target stops its group and ends with code 5";
 
@@ -423,26 +426,18 @@ fn every_recorded_ending_gives_the_scripts_outcomes_record_and_streams() {
     );
 }
 
-/// The role starts under a soft file size limit of the row's `limit` bytes with SIGXFSZ ignored, so
-/// the saves of `open` and `finish` fail with `EFBIG` and leave the bytes the limit lets through. The
-/// role checks its own outcomes against the row; the parent checks the role's success and the run
-/// directory.
-#[test]
-fn an_unwritable_record_ends_as_a_rejected_input_with_no_record_named() {
-    let row = row_named(LIMITED_ROW);
-    let state = state_of(row);
-    let recorded_run = object(array(row.get("runs")).first());
-    let size = match row.get("limit") {
-        Some(Value::Integer(size)) => size.to_string().parse().expect("a limit fits u64"),
-        other => panic!("the limit is an integer, not {other:?}"),
-    };
+/// `limited` starts [`LIMITED_ROLE`] over `state` under a soft file size limit of `size` bytes with
+/// SIGXFSZ ignored, so a save of `open` and `finish` past the limit fails with `EFBIG` and leaves
+/// the bytes the limit lets through. The role checks its own outcomes against the row.
+///
+/// # Errors
+///
+/// A role that failed, as the text it printed and a last line with the case that repeats it: the
+/// printed text names the role alone, which returns ahead of its checks where nothing starts it.
+fn limited(state: &State, size: u64) -> Result<(), String> {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
     command
-        .args([
-            "--exact",
-            "test_run::endings::role_of_the_limited_ending",
-            "--test-threads=1",
-        ])
+        .args(["--exact", LIMITED_ROLE, "--test-threads=1"])
         .env(ENDING, &state.path)
         .stdin(Stdio::null());
     file_size::started(&mut command, libc::SIG_IGN, Some(size));
@@ -453,12 +448,32 @@ fn an_unwritable_record_ends_as_a_rejected_input_with_no_record_named() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.status.success(), "{shown}");
+    if !output.status.success() {
+        return Err(format!(
+            "{shown}\nrepeat it with --test {LIMITED_CASE}: {LIMITED_ROLE} started alone checks \
+             nothing and passes"
+        ));
+    }
     assert!(start.taken(), "the role claimed its start");
     assert!(
         shown.contains("test result: ok. 1 passed; 0 failed;"),
         "the role's one case ran: {shown}"
     );
+    Ok(())
+}
+
+/// The role checks its own outcomes against the row; the parent checks the role's success and the
+/// run directory.
+#[test]
+fn an_unwritable_record_ends_as_a_rejected_input_with_no_record_named() {
+    let row = row_named(LIMITED_ROW);
+    let state = state_of(row);
+    let recorded_run = object(array(row.get("runs")).first());
+    let size = match row.get("limit") {
+        Some(Value::Integer(size)) => size.to_string().parse().expect("a limit fits u64"),
+        other => panic!("the limit is an integer, not {other:?}"),
+    };
+    limited(&state, size).unwrap_or_else(|failed| panic!("{failed}"));
     let ending = object(recorded_run.get("finish"));
     let dir = state
         .path
@@ -471,6 +486,43 @@ fn an_unwritable_record_ends_as_a_rejected_input_with_no_record_named() {
         .map(|file| string(Some(file)))
         .collect();
     assert_eq!(names_in(&dir), files);
+}
+
+/// The role fails where no save of it meets the limit. It rejects a parent that hands on the role's
+/// text alone: the one test ID in that text passes alone with no check made.
+#[test]
+fn a_failed_limited_role_names_the_case_that_repeats_it() {
+    let row = row_named(LIMITED_ROW);
+    let failed = limited(&state_of(row), 1 << 20).expect_err("the role's saves succeed");
+    assert!(
+        failed.contains(&format!("test {LIMITED_ROLE} ... FAILED\n")),
+        "{failed}"
+    );
+    let last = failed.lines().next_back().expect("a line");
+    assert!(
+        last.contains(&format!("--test {LIMITED_CASE}:")),
+        "the last line names the case to repeat: {failed}"
+    );
+    let run = |words: &[&str]| {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args(words)
+            .env_remove(ENDING)
+            .env_remove(ENDING_STARTED);
+        String::from_utf8(bounded(command, LIMIT).stdout).expect("UTF-8")
+    };
+    let alone = run(&["--exact", LIMITED_ROLE]);
+    assert!(
+        alone.contains("test result: ok. 1 passed; 0 failed;"),
+        "premise: the role passes alone: {alone}"
+    );
+    let listed = run(&["--list", "--exact", LIMITED_CASE]);
+    assert!(
+        listed.contains(&format!("{LIMITED_CASE}: test\n")),
+        "the named case is listed: {listed}"
+    );
+    let every = "the ID that a child's quoted output names repeats no failure";
+    assert!(guide().contains(every), "the guide says: {every}");
 }
 
 fn dispositions() -> Vec<String> {

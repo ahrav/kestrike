@@ -9204,7 +9204,11 @@ pull request that cites a mutation report, follow
   the workspace lab step described below. For any other doc test, run
   `cargo test --locked --doc` on the same packages with the original
   features, filters and lane settings. For other cases run
-  `bash scripts/tool.sh reproduce-test`. Use a separate Cargo target
+  `bash scripts/tool.sh reproduce-test`. Give it the ID that the target's own
+  list of failures names. A test that another case starts again in a child,
+  as the tools' `role_of_` tests are, checks nothing and passes where it is
+  started alone, so the ID that a child's quoted output names repeats no
+  failure. Use a separate Cargo target
   directory. Finish the run before the next merge that touches the same
   Cargo package, with three exceptions.
 
