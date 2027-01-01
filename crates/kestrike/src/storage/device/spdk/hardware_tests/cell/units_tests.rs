@@ -17,9 +17,9 @@ use super::owner_tests::Scratch;
 use super::state;
 use super::tools::Watched;
 use super::units::{
-    LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
-    Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
-    launched, list_words, live_units, named, none_above, over_budget, own_unit,
+    Awaited, Hold, LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd,
+    TOOL_PATH, Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by,
+    jobs_words, launched, list_words, live_units, named, none_above, over_budget, own_unit,
     pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
     show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
     system_tool, unit_name, waited,
@@ -27,6 +27,21 @@ use super::units::{
 
 const SNAPSHOT: &str = "abababababababababababababababababababababababababababababababab";
 const STATE: (u64, u64) = (64_768, 77);
+
+/// `unarmed_by` is `awaited_by` for a start whose words arm no hold: the open record it found, or `None`
+/// where the unit ended with none.
+fn unarmed_by(
+    at: (&Path, &super::inputs::Base, u64),
+    units: &mut dyn Units,
+    clock: super::tools::Clock<'_>,
+    pause: &mut dyn FnMut(Duration),
+) -> Result<Option<(super::rules::Opening, String)>, String> {
+    let unarmed = &mut || Ok(Hold::<std::convert::Infallible>::Unarmed);
+    awaited_by(at, SNAPSHOT, units, clock, pause, unarmed).map(|found| match found {
+        Awaited::Open(open) => open,
+        Awaited::Hold(never) => match never {},
+    })
+}
 
 #[derive(Default)]
 struct Fake {
@@ -38,6 +53,7 @@ struct Fake {
     published: Option<(PathBuf, Vec<(&'static str, String)>)>,
     recorded: Rc<RefCell<Vec<&'static str>>>,
     unnamed: Vec<String>,
+    rows: Vec<Live>,
     listings: u32,
 }
 
@@ -65,6 +81,7 @@ impl Units for Fake {
             named: false,
         };
         let rows = self.unnamed.iter().map(unnamed);
+        let rows = rows.chain(self.rows.iter().cloned());
         Ok(rows.chain(self.live.iter().map(live)).collect())
     }
 
@@ -1119,7 +1136,7 @@ fn the_start_wait_reads_nothing_behind_a_sleep_that_reaches_its_limit() {
             asked.push(pause);
         };
         let at = (dir, &base, 1);
-        let waited = awaited_by(at, SNAPSHOT, &mut units, (&mut scripted, limit), &mut pause);
+        let waited = unarmed_by(at, &mut units, (&mut scripted, limit), &mut pause);
         assert_eq!((waited, units.listings), (late.clone(), 1), "{what}");
         assert_eq!(taken.get(), readings.len(), "{what}");
         assert_eq!(asked, pauses, "{what}");
@@ -1329,13 +1346,9 @@ fn awaited_reads_the_ready_record_again_when_the_unit_ends() {
             reads += 1;
             Some(time)
         };
-        let waited = awaited_by(
-            (dir, &base, 1),
-            SNAPSHOT,
-            &mut units,
-            (&mut clock, 9),
-            &mut |_| panic!("a pause after the unit ended"),
-        );
+        let waited = unarmed_by((dir, &base, 1), &mut units, (&mut clock, 9), &mut |_| {
+            panic!("a pause after the unit ended")
+        });
         let row = format!("{open:?} beside a ready record of digest and confirmation {digest:?}");
         if let Ok(Some((opening, read))) = &waited {
             let published = line.as_ref().expect("an open record the census published");
@@ -1386,13 +1399,9 @@ fn awaited_checks_the_clock_after_an_ended_unit_confirms_start_s_digest() {
                 publish(&scratch.anchored(), "open", 1, "{\n");
                 reading
             };
-            let waited = awaited_by(
-                (dir, &base, 1),
-                SNAPSHOT,
-                &mut units,
-                (&mut clock, 9),
-                &mut |_| panic!("a pause after the unit ended"),
-            );
+            let waited = unarmed_by((dir, &base, 1), &mut units, (&mut clock, 9), &mut |_| {
+                panic!("a pause after the unit ended")
+            });
             let row = format!("{open:?} at clock reading {reading:?}");
             assert_eq!(units.0.listings, 1, "{row}");
             assert_eq!(reads, 1, "{row}: the clock was read once");
@@ -3637,6 +3646,8 @@ struct Scripted {
     stops: Vec<(String, Result<Stopped, String>)>,
     log: Rc<RefCell<Vec<String>>>,
     listed: Rc<Cell<u64>>,
+    /// The limit that each read of a unit's environment was handed, apart from `log`, which cases compare whole.
+    limits: Vec<u64>,
 }
 
 impl Scripted {
@@ -3684,7 +3695,13 @@ impl Units for Scripted {
         }
     }
 
-    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.limits.push(limit_us);
         self.log.borrow_mut().push(format!("read {unit}"));
         let at = self.launches.iter().position(|(read, _)| read == unit);
         let (_, environment) = self.launches.remove(at.expect("a scripted read"));
@@ -4000,4 +4017,317 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     let request = ended.find("units.stop(&live.unit, limit_us)");
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
+}
+
+/// `held_wait` runs `awaited_by` for start 1 under the limit 9 with a hold that reads `held` at each turn, on a
+/// clock that gives `readings` in their order and none behind them. It returns what the wait returned and the
+/// count of the clock's readings.
+fn held_wait(
+    at: (&Path, &super::inputs::Base),
+    units: &mut dyn Units,
+    held: Result<Hold<&'static str>, String>,
+    readings: &[u64],
+) -> (Result<Awaited<&'static str>, String>, usize) {
+    let taken = Cell::new(0);
+    let mut clock = || {
+        taken.set(taken.get() + 1);
+        readings.get(taken.get() - 1).copied()
+    };
+    let (mut pause, mut hold) = (|_: Duration| (), || held.clone());
+    let (dir, base) = at;
+    let clock: super::tools::Clock<'_> = (&mut clock, 9);
+    let waited = awaited_by(
+        (dir, base, 1),
+        SNAPSHOT,
+        units,
+        clock,
+        &mut pause,
+        &mut hold,
+    );
+    (waited, taken.get())
+}
+
+/// The wait returns a standing hold's word only beside a row of the listing that names the start's unit as active
+/// and inside the limit. Beside a row that names no unit, and beside the unit's own row for a queued job, for an
+/// end under way or with no state, it polls on to the limit. Beside no row, and beside another start's alone, it
+/// ends as a unit that left no open record, and a hold that is armed and does not stand keeps the wait on its open
+/// record.
+/// A hold first read in the turn whose clock reading is the limit is not taken, and the hold's own error ends
+/// the wait ahead of the listing and the clock. The wait takes a hold for a base with a launch alone, so the
+/// case's base states one, over the state directory that its units accept.
+#[test]
+fn the_start_wait_takes_a_standing_hold_only_beside_a_row_that_names_its_unit_and_inside_the_limit()
+{
+    let scratch = Scratch::new();
+    let launch = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: STATE,
+    };
+    let dir = scratch.path();
+    let base = super::inputs::Base {
+        launch: Some(launch),
+        ..base(dir)
+    };
+    let named = || Fake {
+        live: vec![unit_name(&base, 1)],
+        ..Fake::default()
+    };
+    let unnamed = || Fake {
+        unnamed: vec!["a row that names no unit".to_owned()],
+        ..Fake::default()
+    };
+    let word = "activation-write";
+    let late = || Err("the open record did not stand inside the limit".to_owned());
+    let at = (dir, &base);
+    let standing = || Ok(Hold::Standing(word));
+    let mut units = named();
+    let taken = held_wait(at, &mut units, standing(), &[8]);
+    assert_eq!(taken, (Ok(Awaited::Hold(word)), 1), "a named row");
+    assert_eq!((units.listings, units.stopped.len()), (1, 0));
+    let polled = held_wait(at, &mut unnamed(), standing(), &[1, 2, 3, 9]);
+    assert_eq!(polled, (late(), 4), "a row that names no unit");
+    let ended = held_wait(at, &mut Fake::default(), standing(), &[8]);
+    assert_eq!(ended, (Ok(Awaited::Open(None)), 1), "no row");
+    let prefix = super::units::prefix(&base);
+    let own = unit_name(&base, 1);
+    let service = |state: &str| live_units(&format!("{own}.service loaded {state}"), &prefix);
+    let job = format!("7 {own}.service stop running");
+    let listings = [
+        ("a stop job alone", queued_units(&job, &prefix)),
+        ("a unit that ends", service("deactivating stop-sigterm")),
+        (
+            "a unit with no state",
+            live_units(&format!("{own}.service"), &prefix),
+        ),
+    ];
+    for (name, rows) in listings {
+        let own_rows = rows.iter().filter(|row| row.named && row.unit == own);
+        assert_eq!(own_rows.count(), 1, "{name}: premise: {rows:?}");
+        let mut units = Fake {
+            rows,
+            ..Fake::default()
+        };
+        let polled = held_wait(at, &mut units, standing(), &[1, 2, 3, 9]);
+        assert_eq!(polled, (late(), 4), "{name}");
+    }
+    let mut units = Fake {
+        rows: service("active running"),
+        ..Fake::default()
+    };
+    let taken = held_wait(at, &mut units, standing(), &[8]);
+    assert_eq!(taken, (Ok(Awaited::Hold(word)), 1), "an active service");
+    let mut other = Fake {
+        live: vec![unit_name(&base, 2)],
+        ..Fake::default()
+    };
+    let ended = held_wait(at, &mut other, standing(), &[8]);
+    assert_eq!(ended, (Ok(Awaited::Open(None)), 1), "another start's row");
+    let awaited = held_wait(at, &mut named(), Ok(Hold::Awaited), &[1, 2, 3, 9]);
+    assert_eq!(awaited, (late(), 4), "a hold that does not stand");
+    let at_limit = held_wait(at, &mut named(), standing(), &[9]);
+    assert_eq!(at_limit, (late(), 1), "a hold read in the limit's turn");
+    let unread = held_wait(at, &mut named(), standing(), &[]);
+    assert_eq!(
+        unread,
+        (late(), 1),
+        "a hold behind a clock that gives no reading"
+    );
+    let mut units = named();
+    let refused = held_wait(at, &mut units, Err("another start's".to_owned()), &[8]);
+    assert_eq!(
+        refused,
+        (Err("another start's".to_owned()), 0),
+        "the hold's error"
+    );
+    assert_eq!(units.listings, 0, "the hold is read ahead of the listing");
+}
+
+#[test]
+fn the_start_wait_takes_a_standing_hold_only_beside_a_unit_launched_over_its_own_state_directory() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let unlaunched = base(dir);
+    let launch = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: STATE,
+    };
+    let launched = super::inputs::Base {
+        launch: Some(launch),
+        ..unlaunched.clone()
+    };
+    let own = unit_name(&launched, 1);
+    let word = "activation-write";
+    let standing = || Ok(Hold::Standing(word));
+    let late = || Err("the open record did not stand inside the limit".to_owned());
+    let (here, elsewhere) = (launched_at(STATE), launched_at((64_768, 78)));
+    let (list, read) = ("list".to_owned(), format!("read {own}"));
+    let at = (dir, &launched);
+    let mut limits = Vec::new();
+
+    let mut units = Scripted::of(&[&[&own]], &[(&own, here.as_str())]);
+    let taken = held_wait(at, &mut units, standing(), &[8]);
+    assert_eq!(
+        taken,
+        (Ok(Awaited::Hold(word)), 1),
+        "a unit launched over the start's state directory"
+    );
+    assert_eq!(
+        *units.log.borrow(),
+        [list.clone(), read.clone()],
+        "one read of the environment, behind the listing"
+    );
+    limits.push(("the first read", units.limits.clone()));
+
+    let mut units = Scripted::of(&[&[&own]], &[(&own, here.as_str())]);
+    let at_limit = held_wait(at, &mut units, standing(), &[9]);
+    assert_eq!(
+        at_limit,
+        (late(), 1),
+        "a clock that reads the limit behind a read of a matching environment"
+    );
+    assert_eq!(
+        *units.log.borrow(),
+        [list.clone(), read],
+        "the listing and the read ahead of that reading"
+    );
+    limits.push(("a read ahead of the limit's reading", units.limits.clone()));
+
+    let twice = [(&own, elsewhere.as_str()), (&own, elsewhere.as_str())];
+    let mut units = Scripted::of(&[&[&own], &[&own]], &twice);
+    let polled = held_wait(at, &mut units, standing(), &[1, 2, 3, 9]);
+    assert_eq!(
+        polled,
+        (late(), 4),
+        "a unit of the start's name launched over another state directory"
+    );
+    assert!(units.launches.is_empty(), "one read at each poll");
+    limits.push((
+        "another state directory, at two polls",
+        units.limits.clone(),
+    ));
+
+    let prefix = super::units::prefix(&launched);
+    let malformed = live_units(&format!("{own}.service weird active"), &prefix);
+    let active =
+        |row: &&Live| row.named && row.unit == own && row.state.as_deref() == Some("active");
+    assert_eq!(
+        (malformed.iter().filter(active).count(), malformed.len()),
+        (1, 1),
+        "premise: a row with an unknown load word reads as the start's unit in state active"
+    );
+    let mut units = Scripted::of(&[], &twice);
+    units.listings = [Ok(malformed.clone()), Ok(malformed)].into();
+    let polled = held_wait(at, &mut units, standing(), &[1, 2, 3, 9]);
+    assert_eq!(
+        polled,
+        (late(), 4),
+        "a row with an unknown load word beside an environment that states another state directory"
+    );
+    limits.push(("an unknown load word, at two polls", units.limits.clone()));
+
+    let first_fails = [(&own, UNSTATED), (&own, here.as_str())];
+    let mut units = Scripted::of(&[&[&own], &[&own]], &first_fails);
+    let taken = held_wait(at, &mut units, standing(), &[1, 2, 8]);
+    assert_eq!(
+        taken,
+        (Ok(Awaited::Hold(word)), 3),
+        "a read that fails keeps the wait polling, and the next poll reads again"
+    );
+    assert!(units.launches.is_empty(), "both reads were asked");
+    limits.push(("a failed read and its retry", units.limits.clone()));
+    let nine = |reads: usize| vec![9_u64; reads];
+    assert_eq!(
+        limits,
+        [
+            ("the first read", nine(1)),
+            ("a read ahead of the limit's reading", nine(1)),
+            ("another state directory, at two polls", nine(2)),
+            ("an unknown load word, at two polls", nine(2)),
+            ("a failed read and its retry", nine(2)),
+        ],
+        "the limit that each read of the unit's environment was handed: the wait's own, at a first read \
+         and at a later poll"
+    );
+
+    let mut units = Scripted::of(&[&[&own]], &[]);
+    let polled = held_wait((dir, &unlaunched), &mut units, standing(), &[8, 9]);
+    assert_eq!(
+        polled,
+        (late(), 2),
+        "a base with no launch takes no hold beside its active unit and polls to the limit"
+    );
+    assert_eq!(
+        (&*units.log.borrow(), units.limits.len()),
+        (&vec![list], 0),
+        "a base with no launch asks no read"
+    );
+}
+
+/// Under an armed hold an accepted open is a miss. Beside its ready record the wait fails at once; with none beside
+/// a live unit it polls on to its limit; and it returns no open record to print. A refused open stays what it is under no hold, the open record the start prints.
+/// A standing hold beside an open record is not taken. The rows of an accepted open stand under a base with a
+/// launch, beside a live unit whose environment states that launch's state directory: beside no open record
+/// that base and that unit take the standing hold, so the open record alone keeps it away.
+#[test]
+fn the_start_wait_fails_an_accepted_open_under_an_armed_hold_and_keeps_a_refused_one() {
+    let missed = "the owner of start 1 opened, and its words arm a hold ahead of its open";
+    let word = "root-slot-write";
+    let launched = |dir: &Path| super::inputs::Base {
+        launch: Some(super::inputs::Launch {
+            id: "0123456789abcdef0123456789abcdef".to_owned(),
+            state: STATE,
+        }),
+        ..base(dir)
+    };
+    let bare = Scratch::new();
+    let unopened = launched(bare.path());
+    let mut live = Fake {
+        live: vec![unit_name(&unopened, 1)],
+        ..Fake::default()
+    };
+    let taken = held_wait(
+        (bare.path(), &unopened),
+        &mut live,
+        Ok(Hold::Standing(word)),
+        &[1, 2, 3, 9],
+    );
+    assert_eq!(
+        taken,
+        (Ok(Awaited::Hold(word)), 1),
+        "premise: beside no open record the launched base and its live unit take the standing hold"
+    );
+    for held in [Hold::Awaited, Hold::Standing(word)] {
+        for readied in [true, false] {
+            let scratch = Scratch::new();
+            let (dir, base) = (scratch.path(), launched(scratch.path()));
+            let line = open_record(&base, 1, &record(Opened::Cold));
+            publish(&scratch.anchored(), "open", 1, &line);
+            if readied {
+                let ready = ready_record(&base, 1, SNAPSHOT);
+                publish(&scratch.anchored(), "ready", 1, &ready);
+            }
+            let row = format!("{held:?}, a ready record: {readied}");
+            let mut live = Fake {
+                live: vec![unit_name(&base, 1)],
+                ..Fake::default()
+            };
+            let waited = held_wait((dir, &base), &mut live, Ok(held), &[1, 2, 3, 9]);
+            let expected = match readied {
+                true => (Err(missed.to_owned()), 0),
+                false => (
+                    Err("the open record did not stand inside the limit".to_owned()),
+                    4,
+                ),
+            };
+            assert_eq!(waited, expected, "{row}: a live unit");
+        }
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        let line = open_record(&base, 1, &record(Opened::Refused));
+        publish(&scratch.anchored(), "open", 1, &line);
+        let waited = held_wait((dir, &base), &mut Fake::default(), Ok(held), &[8]);
+        let parsed = super::rules::Opening::parse(&line).unwrap();
+        let refused = Ok(Awaited::Open(Some((parsed, line))));
+        assert_eq!(waited, (refused, 1), "{held:?}: a refused open");
+    }
 }

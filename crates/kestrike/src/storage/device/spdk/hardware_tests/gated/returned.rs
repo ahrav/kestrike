@@ -34,7 +34,7 @@ use super::super::cell::owner::{CellRig, Cpus, FORM, Opened, Refused, Shape};
 use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, hex, sha256_of};
-use super::super::cell::units::{Systemd, Units};
+use super::super::cell::units::{Hold, Systemd, Units};
 use super::super::fence_premise::reserve::{Table, named};
 use super::commands::{
     Cased, Records, Road, carried, hosted, launched_start, recorded_by, tenure_on, usage,
@@ -953,6 +953,10 @@ impl Owner for Launched {
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         Owner::recorded_serial(&self.0)
+    }
+
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Owner::hold(&self.0, at)
     }
 
     fn release_within(
