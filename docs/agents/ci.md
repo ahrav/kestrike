@@ -8795,6 +8795,11 @@ line of a `for`, and no bound that is an argument of a call. It prints no line
 where one falls. The reviewer reads each range of seeds or roots and each such
 bound in the diff.
 
+The scan compares a budget within one path and one hunk, and it reads a
+renamed file as an old path and a new one. A budget that falls in a file that
+moves therefore prints no line. The reviewer reads the budgets of a moved file
+beside the file that it was moved from.
+
 The report, the hint and each refusal line write each code point of the table
 of unprintable code points that `Text::repr` in
 `crates/kestrike-tools/src/text.rs` uses, such as a control character, a

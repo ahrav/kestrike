@@ -1015,6 +1015,27 @@ fn a_lowered_range_of_seeds_passes_and_the_guide_gives_it_to_the_reviewer() {
     }
 }
 
+/// It rejects a guide that leaves a reader to take the budgets of a file that moves as compared.
+#[test]
+fn a_budget_lowered_in_a_file_that_moves_passes_and_the_guide_gives_it_to_the_reviewer() {
+    let repo = Repo::new("moved");
+    let cut = MODEL.replace("SEEDS: u64 = 48", "SEEDS: u64 = 4");
+    assert_ne!(MODEL, cut, "premise: the model holds its seeds");
+    for text in [MODEL, &cut] {
+        let head = repo.commit(&[("src/model/mod.rs", text)], "move", &["src/model.rs"]);
+        let run = repo.scan_head(&head);
+        assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
+        repo.reset(&repo.base);
+    }
+    let guide = guide_s_classes();
+    for words in [
+        "falls in a file that moves",
+        "The reviewer reads the budgets of a moved file",
+    ] {
+        assert!(guide.contains(words), "{words}: {guide}");
+    }
+}
+
 #[test]
 fn a_raised_budget_a_new_row_and_a_shortened_string_array_pass() {
     let repo = Repo::new("raised");
