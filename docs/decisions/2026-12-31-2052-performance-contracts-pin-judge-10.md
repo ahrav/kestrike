@@ -16,11 +16,12 @@ version 10 for each:
   version 9 keeps `<contract>/bench/` alone of the contract directory in its
   copies. The source of version 10 was read for that rule, and a judged copy
   keeps the same there. Two cases of
-  `campaign-perf/bench/check/src/contract_tests.rs` lay a copy by the rule as
-  they state it and start no judge:
+  `campaign-perf/bench/check/src/contract_tests.rs` apply the rule as they
+  state it, and neither starts the judge:
   `a_copy_of_judge_10_keeps_each_contract_s_inputs_and_the_check_they_share`
-  and
-  `the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_10_makes_one`.
+  holds the list of kept paths for both contracts, and
+  `the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_10_makes_one`
+  builds the check in a copy made for `campaign-perf/`.
 - The retry budget. The entry of 2026-12-28 on the retry budget of 0 of
   `campaign-perf/` states what `attempts` does behind a task by the source of
   the version-9 judge. Read in the source of version 10, the same holds: with
