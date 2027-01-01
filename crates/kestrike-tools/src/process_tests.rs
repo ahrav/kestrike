@@ -1894,6 +1894,9 @@ fn waits() -> i64 {
     usage.ru_nvcsw
 }
 
+/// The most counted calls that a case takes for one whose spans hold no wait of its thread.
+const LOOKS: usize = 32;
+
 /// A wait whose cutoff has passed reads the leader's state once, pauses at no point and returns
 /// what it read, whatever budget a fresh clock would grant, so a budget counted from an earlier
 /// reading adds no time back. The case holds the return to counts and to no count of seconds:
@@ -1904,17 +1907,23 @@ fn waits() -> i64 {
 /// left to the cutoff and the read of `/proc` as `leader_left_by` gives them, with the read
 /// counted. A pause is a sleep of the calling thread, so the case reads [`waits`] at the entry,
 /// at the start and the end of the read, and at the return: a rise ahead of the read or behind
-/// it is a pause there, and the read's own waits in the kernel stay out of both. The counted
-/// call follows a first call of the same code, so that no page of it is brought in under the
-/// count. The leader runs, so the passed cutoff alone ends the wait.
+/// it is a pause there, and the read's own waits in the kernel stay out of both. The thread can
+/// also give up its processor where the wait asks for no pause, as at a page the kernel brings
+/// in. A pause of the wait comes with every call and such a wait of the kernel's does not, so
+/// behind a first call the case takes the counted call up to [`LOOKS`] times and holds the
+/// first whose two spans stand still, or the last. The leader runs, so the passed cutoff alone
+/// ends the wait.
 ///
 /// `leader_left_by` itself then answers `Running` for that leader with its predicate
 /// unconsulted: a wait that consults `ended` went on past its first read. The case ends the
 /// leader and holds it unreaped, where `leader_left_by` answers `Exited`: that answer comes from
 /// a read alone, and a wait that answers a passed cutoff with no read says `Running`.
+///
+/// The leader sleeps an hour and stands under the module's guard from its start, so a call that
+/// fails ahead of the case's own kill leaves no sleeper: the guard ends and reaps it.
 #[test]
 fn a_wait_to_a_passed_cutoff_returns_at_once() {
-    let mut child = group_leader("exec sleep 3600");
+    let mut child = Held::new(group_leader("exec sleep 3600"));
     let (pid, own) = (child.id(), std::process::id());
     let cutoff = Instant::now().checked_sub(Duration::from_secs(1));
     let counted = || {
@@ -1938,8 +1947,13 @@ fn a_wait_to_a_passed_cutoff_returns_at_once() {
         let pauses = (began - entered, returned - done);
         (state.ok(), reads.get(), pauses, consulted.get())
     };
-    let _ = counted();
-    let counts = counted();
+    let mut counts = counted();
+    for _ in 0..LOOKS {
+        counts = counted();
+        if counts.2 == (0, 0) {
+            break;
+        }
+    }
     let consulted = std::cell::Cell::new(false);
     let ended = || {
         consulted.set(true);
