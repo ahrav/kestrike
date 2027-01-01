@@ -3756,7 +3756,9 @@ standby's entry binds, the owner's end takes two listings at least
 `crates/kestrike/src/failover/zone_loop/reclaim.rs`). A volume that both hosts
 have left so waits `detach_settle_us` and one tick for that end. A listing in
 between that shows the owner, one that does not read and a restart of the
-service each start the two listings again.
+service each start the two listings again. The fence's own limit of three
+settle times does not stop for that wait, so listings that disagree or fail
+again and again can raise `Reason::Fence` over hosts with no fault.
 
 The loss flip's fence asks the rule of the rows it would act on. Its
 witness (`Reconciler::displacement`) looks up the row of each attach or

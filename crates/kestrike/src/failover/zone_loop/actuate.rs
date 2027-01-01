@@ -220,7 +220,8 @@
 //!   entry with a matching instance or `None` passes.
 //!   The record step waits `Reason::RowUnlisted` where `record_standby` returns `ReconcileError::RowUnlisted`. That
 //!   refusal precedes every store write of the step, so the step returns its write to the tick's budget.
-//!   `Step::End` returns one write to the tick's budget for `Wait(Unlisted)`, `Wait(Settling)` and `Alarm(Binding)`.
+//!   `Step::End` returns one write to the tick's budget for `Wait(Unlisted)`, `Wait(Overrun)`, `Wait(Settling)`,
+//!   `Alarm(Binding)` and `Alarm(RowMismatch)`.
 //!   When the replacement receipt records the shard's named spare as created at the generation after the shard
 //!   record's, the attach step waits `Moved` ahead of its census read (SPARE-CLOSES-ATTACH in
 //!   `failover::reconcile`).
