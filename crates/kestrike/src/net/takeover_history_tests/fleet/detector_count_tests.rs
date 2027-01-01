@@ -13,7 +13,7 @@ use super::host_tests::{played_over, taken};
 use super::hosts::{self, Up};
 use super::lost_owner_tests::{DUE_ROUNDS, SILENT_ROUNDS};
 use super::reconcile::Repair;
-use super::topology::{DetectorLog, DetectorRow, Knobs, KnobsSet, Placing};
+use super::topology::{DetectorLog, DetectorRow, Knobs, KnobsSet, Placing, TickLog};
 use super::*;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::status::Blocker;
@@ -24,19 +24,20 @@ pub(super) const H2: u64 = 1003;
 pub(super) const H3: u64 = 1004;
 pub(super) const H4: u64 = 1005;
 pub(super) const H5: u64 = 1006;
-const H6: u64 = 1007;
-const H7: u64 = 1008;
+pub(super) const H6: u64 = 1007;
+pub(super) const H7: u64 = 1008;
 
 /// The run of a case. The knobs it was placed under stay set for the life of the value, so a judgment of the report
 /// that reads the layout again reads the run's own.
 pub(super) struct Played {
     pub(super) report: Report,
     log: DetectorLog,
+    pub(super) ticks: TickLog,
     lost: BTreeSet<u64>,
     _knobs: KnobsSet,
 }
 
-fn runs(fleet: &Fleet<'_>, host: Host) -> bool {
+pub(super) fn runs(fleet: &Fleet<'_>, host: Host) -> bool {
     let member = fleet.member_of(host);
     member.is_some_and(|member| fleet.hosts[member].up == Up::Running)
 }
@@ -56,7 +57,7 @@ fn placed(fleet: &Fleet<'_>) -> bool {
 /// whose shard the loop reports blocked, and no lost host's attach waits for its end or its release. An owner drops
 /// the pair of an ended attach before its release, so a loss of the owner ahead of that leaves the reclaim due and the
 /// fleet unsettled.
-fn repaired(fleet: &Fleet<'_>) -> bool {
+pub(super) fn repaired(fleet: &Fleet<'_>) -> bool {
     let mut cells = 0..fleet.cells.len();
     let over = cells.all(|at| {
         let record = fleet.record_now(at);
@@ -83,7 +84,7 @@ fn taken_over(fleet: &Fleet<'_>) -> bool {
 }
 
 /// The loss of the members `first`, and of `then` once the fleet is through with the first loss.
-fn losses(config: &Config, first: &[usize], then: &[usize]) -> Vec<Episode> {
+pub(super) fn losses(config: &Config, first: &[usize], then: &[usize]) -> Vec<Episode> {
     type Holds = fn(&Fleet<'_>) -> bool;
     let triggers: [Holds; 2] = match config.scenario.repairs() {
         true => [placed, repaired],
@@ -102,15 +103,21 @@ fn losses(config: &Config, first: &[usize], then: &[usize]) -> Vec<Episode> {
 
 /// Plays `script` over a fleet of its own that is placed under `knobs`. The run ends behind the last episode, and an
 /// episode that never fires stalls it.
-fn play(config: &Config, knobs: Knobs, script: Vec<Episode>) -> Played {
+pub(super) fn play(
+    config: &Config,
+    knobs: Knobs,
+    script: Vec<Episode>,
+    arm: impl FnOnce(&mut Fleet<'_>),
+) -> Played {
     let crashes = (script.iter()).filter(|episode| episode.action == Action::Crash);
     let lost = crashes.flat_map(|episode| &episode.scope);
     let lost: BTreeSet<u64> = lost.map(|&member| H0 + member as u64).collect();
     let knobs = knobs.set();
-    let report = played_over(config, script, |_| {}).expect("a run inside the limits");
+    let report = played_over(config, script, arm).expect("a run inside the limits");
     Played {
         report,
         log: knobs.take_log(),
+        ticks: knobs.take_ticks(),
         lost,
         _knobs: knobs,
     }
@@ -118,7 +125,7 @@ fn play(config: &Config, knobs: Knobs, script: Vec<Episode>) -> Played {
 
 /// The run of `config` that loses the members `first` and then the members `then` ([`losses`]).
 pub(super) fn lose(config: Config, knobs: Knobs, first: &[usize], then: &[usize]) -> Played {
-    play(&config, knobs, losses(&config, first, then))
+    play(&config, knobs, losses(&config, first, then), |_| {})
 }
 
 impl Played {
@@ -130,7 +137,7 @@ impl Played {
         partitions[(host - H0) as usize]
     }
 
-    fn survivors(&self) -> impl Iterator<Item = u64> {
+    pub(super) fn survivors(&self) -> impl Iterator<Item = u64> {
         let hosts = H0..H0 + u64::from(self.report.config.shape.hosts);
         hosts.filter(|host| !self.lost.contains(host))
     }
@@ -190,18 +197,34 @@ impl Played {
         self.log.iter().filter(move |row| row.host == host)
     }
 
-    fn last(&self, host: u64) -> &DetectorRow {
+    pub(super) fn last(&self, host: u64) -> &DetectorRow {
         self.rows(host).last().expect("a turn of the host")
     }
 
     /// The host's reading as round `round` began.
-    fn ahead(&self, host: u64, round: u64) -> &DetectorRow {
+    pub(super) fn ahead(&self, host: u64, round: u64) -> &DetectorRow {
         let ahead = self.rows(host).filter(|row| row.round < round);
         ahead.last().expect("a turn of the host")
     }
 
+    /// The hosts that a turn of `host` in the rounds `span` read dead. While a probe cycle asks about a suspect anew it
+    /// reads dead in some turns and not in others, and the census counts it in each.
+    pub(super) fn suspected(&self, host: u64, span: impl RangeBounds<u64>) -> BTreeSet<u64> {
+        let turns = self.rows(host).filter(|row| span.contains(&row.round));
+        turns.flat_map(suspects).collect()
+    }
+
+    /// The host's counts, at each round of `span` in which they changed.
+    pub(super) fn counts(&self, host: u64, span: impl RangeBounds<u64>) -> Vec<(u64, Count)> {
+        let counts = self.rows(host).map(|row| (row.round, count(row)));
+        let mut counts: Vec<_> = counts.collect();
+        counts.dedup_by_key(|row| row.1);
+        counts.retain(|row| span.contains(&row.0));
+        counts
+    }
+
     /// The host's counts from its first turn that counted three to its last, each repeat left out.
-    fn since_three(&self, host: u64) -> Vec<(usize, usize, bool)> {
+    pub(super) fn since_three(&self, host: u64) -> Vec<Count> {
         let mut counts: Vec<_> = self.rows(host).map(count).collect();
         counts.dedup();
         let three = counts.iter().position(|count| count.1 >= 3);
@@ -231,11 +254,11 @@ impl Played {
         }
     }
 
-    fn first_loss(&self) -> u64 {
+    pub(super) fn first_loss(&self) -> u64 {
         self.report.hosts.fired[0].expect("the first loss")
     }
 
-    fn second_loss(&self) -> u64 {
+    pub(super) fn second_loss(&self) -> u64 {
         self.report.hosts.fired[1].expect("the second loss")
     }
 
@@ -283,7 +306,7 @@ pub(super) const SERVED: End = (true, None);
 
 /// A shard that ends short of the pair and under `blocker`. Its owner may still serve it: a case in which nobody does
 /// asserts the owners or the takeovers beside this.
-const fn short_of_a_pair(blocker: Blocker) -> End {
+pub(super) const fn short_of_a_pair(blocker: Blocker) -> End {
     (false, Some(blocker))
 }
 
@@ -293,12 +316,15 @@ fn suspects(row: &DetectorRow) -> BTreeSet<u64> {
     dead.map(|(host, _)| *host).collect()
 }
 
-fn count(row: &DetectorRow) -> (usize, usize, bool) {
+/// The hosts a turn tracks, those of them it suspects, and whether it returned a repair demand.
+pub(super) type Count = (usize, usize, bool);
+
+pub(super) fn count(row: &DetectorRow) -> Count {
     (row.census.tracked, row.census.suspected, row.demand)
 }
 
 pub(super) const LOGGED: Knobs = Knobs {
-    detector_log: true,
+    logs: true,
     ..Knobs::OFF
 };
 
@@ -373,7 +399,7 @@ fn three_lost_owners(config: &Config) -> Played {
         action: Action::Drop(Vec::new()),
         heal: None,
     });
-    let played = play(config, placed_on(Placing::TRIO_OWNERS), script);
+    let played = play(config, placed_on(Placing::TRIO_OWNERS), script, |_| {});
     assert!(played.report.degraded.end > HELD_OPEN);
     let three = BTreeSet::from([H0, H1, H2]);
     let loss = played.first_loss();
@@ -422,8 +448,8 @@ fn three_lost_owners_at_the_threshold_keep_every_survivor_in_self_suspicion() {
 
 /// Where the loop counts hosts that suspect themselves as probers it names another standby once for each of the three
 /// shards, when the wait for a nomination is over and ahead of [`HELD_OPEN`]. A new standby's detector opens its
-/// observation of the lost owner anew, so behind the designations H5 counts one fewer for s2 and H6 two fewer for s0
-/// and s1, and at the end both suspect themselves as before.
+/// observation of the lost owner anew: behind the last designation H5 counts two and H6 one, and both end at three with
+/// a repair demand.
 #[test]
 fn control_with_suspecting_hosts_counted_as_probers_the_loop_names_new_standbys_to_no_avail() {
     let config = Config::partition_repair_at(1).hostile(Plant::LostProbersCounted, 0);

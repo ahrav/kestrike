@@ -1,0 +1,25 @@
+{
+  "property": "d-stale-payload-attempt-serves-no-hit",
+  "status": "held-bounded",
+  "check": "r20270101T014244Z/search-d-stale-payload-attempt-model",
+  "bounds": "class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps from the initial state; Quint 0.33.0 made the text tla/suffixAttempt/suffixCase.tla from quint/attempt.qnt over quint/suffix.qnt, through a module that the repository's quint lane generates, which binds BOUND at 18 and stands in no file of the pinned commit; TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
+  "label": "held under bounded checking: class bounded check; the module attempt takes UNCERTIFIED = 4 over two keys and two payload units, within 18 steps from the initial state; Quint 0.33.0 made the text tla/suffixAttempt/suffixCase.tla from quint/attempt.qnt over quint/suffix.qnt, through a module that the repository's quint lane generates, which binds BOUND at 18 and stands in no file of the pinned commit; TLC searches the whole space inside these bounds, and the configuration sets CHECK_DEADLOCK FALSE, since a schedule can end",
+  "commit": "5609402b7b1f6c68b35af680116290840ae4dc2a",
+  "detail": "no invariant violated on a completed breadth-first search; witness \"suffixCase_attempt_neverRecoveredOldBytesRefused\" reached; 31833798 states generated, 8605150 distinct states found, 0 states left on queue.",
+  "tool_version_verified": false,
+  "witnesses": [
+    {
+      "name": "suffixCase_attempt_neverRecoveredOldBytesRefused",
+      "reached": true
+    }
+  ],
+  "independence": "agents",
+  "model_task": null,
+  "history": [
+    {
+      "commit": "5609402b7b1f6c68b35af680116290840ae4dc2a",
+      "status": "held-bounded",
+      "check": "r20270101T014244Z/search-d-stale-payload-attempt-model"
+    }
+  ]
+}
