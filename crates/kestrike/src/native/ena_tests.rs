@@ -15,9 +15,9 @@ use super::dataplane::{StopFailure, stop_port, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
-    RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
-    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unkept, unmarked,
-    unreset,
+    RESET_CAUSES, Unclosed, Unowned, Written, all_found, counted, each_found, errno_of,
+    holds_frame, llq, on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain,
+    unkept, unmarked, unreset,
 };
 use super::env::Environment;
 use super::mempool::{PacketMempool, Role, entries};
@@ -1009,6 +1009,35 @@ fn a_reading_of_a_port_asks_the_allocator_for_nothing() {
     assert_eq!(absent, none, "no port bears any of the three");
     assert_eq!(standing, PortReading::Port(c"net_ena", MAC));
     assert_eq!(asked, 0, "the readings ask the allocator for nothing");
+}
+
+/// The line of a clear that failed shows an error of the operating system as its kind and its code, and asks the allocator for nothing to form it: the clear left the function in reach of memory, and the line stands ahead of the containment. The expected text is the kind's own words for `EIO`, in small letters where the operating system's text opens with a capital, with the number behind them. An error that is a kind alone reads as the standard library shows it.
+///
+/// The case rejects the standard library's own text of the error in that line, which is an owned string: its premise shows that text asking the allocator.
+#[test]
+fn an_error_of_the_operating_system_is_shown_with_nothing_asked_of_the_allocator() {
+    use std::io::Write;
+    let error = std::io::Error::from_raw_os_error(libc::EIO);
+    let mut frame = [0u8; 64];
+    let mut rest = &mut frame[..];
+    let asked = crate::instrument::allocations();
+    write!(rest, "{}", Unowned(&error)).unwrap();
+    let asked = crate::instrument::allocations() - asked;
+    let held = 64 - rest.len();
+    assert_eq!(
+        std::str::from_utf8(&frame[..held]),
+        Ok("input/output error (os error 5)")
+    );
+    assert_eq!(asked, 0, "the error's text asks the allocator for nothing");
+    let mut rest = &mut frame[..];
+    let asked = crate::instrument::allocations();
+    write!(rest, "{error}").unwrap();
+    assert!(
+        crate::instrument::allocations() > asked,
+        "the premise: the standard library's text of the same error asks the allocator"
+    );
+    let kind = std::io::Error::from(std::io::ErrorKind::InvalidData);
+    assert_eq!(Unowned(&kind).to_string(), "invalid data");
 }
 
 /// A failed restart reports the native step's error number, `EIO` for the function's configuration space, `ENOTSUP` for a lost low-latency placement, `ENODATA` for missing counters, and `EINVAL` otherwise.

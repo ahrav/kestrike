@@ -510,7 +510,12 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         }
         let why = unshown.join("; ");
         if let Some(lines) = self.lines {
-            unstopped(lines, &why, &*self.supervisor, self.contained);
+            unstopped(
+                lines,
+                format_args!("{why}"),
+                &*self.supervisor,
+                self.contained,
+            );
         }
         Err(why)
     }

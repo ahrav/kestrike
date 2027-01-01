@@ -2397,12 +2397,19 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
             match self.stages.stop_allowed(env, self.mappings) {
                 Ok(()) => None,
                 Err(Unstopped::Unported(why)) if !leased => {
-                    self.lines.inspect(|lines| unported(lines, &why));
+                    self.lines
+                        .inspect(|lines| unported(lines, format_args!("{why}")));
                     Some(Cause::Unported)
                 }
                 Err(Unstopped::Unported(why) | Unstopped::Unproven(why)) => {
-                    self.lines
-                        .inspect(|lines| unstopped(lines, &why, &*self.supervisor, self.contained));
+                    self.lines.inspect(|lines| {
+                        unstopped(
+                            lines,
+                            format_args!("{why}"),
+                            &*self.supervisor,
+                            self.contained,
+                        )
+                    });
                     Some(Cause::Unproven)
                 }
             }

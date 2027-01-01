@@ -372,3 +372,88 @@ fn a_re_initialization_refused_every_allocation_behind_its_log_s_copy_ends_with_
         }
     });
 }
+
+#[cfg(all(debug_assertions, not(loom)))]
+const UNCLEARED: &str = "native::ena_reset_log_tests::\
+     a_failed_restart_whose_second_clear_fails_asks_its_containment_with_every_allocation_refused";
+
+/// A failed restart is answered with a second stop, and where that stop's clear of the bus mastering
+/// fails, the function stays in reach of memory and the port asks its supervisor to contain. The road
+/// from the failed clear to that request allocates nothing that can end the process. In a child process
+/// of the case's own, a reset port that claims an address, shares its environment's registrations and
+/// was lent a writer is re-initialized over a scripted driver. The driver's reset makes the function's
+/// command register read all zeroes, so that the next clear fails at its first read, has the test
+/// allocator refuse every allocation of the process, and fails. The refusal stands across the second
+/// stop. That stop ends unproven with one containment asked, the environment names a lost port with
+/// the words it keeps where the address's copy was refused, and the writer counts three refused lines
+/// and no taken one behind the case's own: the two of the reset's log and the line of the stop that is
+/// not shown.
+///
+/// The case rejects a line of the failed clear that is an owned string, at the clear's error, at the
+/// function's address or at the whole line, and a record of the lost port that copies the address by
+/// an allocation that cannot fail: each ends the child at the refusal, ahead of the containment.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_failed_restart_whose_second_clear_fails_asks_its_containment_with_every_allocation_refused() {
+    use std::os::unix::fs::FileExt;
+
+    use super::burst::{Port, Unproven};
+    use super::ena::PortError;
+    use super::env::UNNAMED;
+    use crate::instrument::{refuse_behind, refuse_every};
+    exact_child::run(UNCLEARED, 2 * DEADLINE, || {
+        super::env::init_tests::harness_waits();
+        dpdk_lines_leave_standard_error();
+        let (env, packets) = (Environment::detached(), mock::arena());
+        let mut registration = ready(&env, packets);
+        let dir = Dir::new(0x0402, Some(true));
+        let supervisor = Arc::new(Recorder::new());
+        let attached = Llq {
+            entry: 128,
+            push: 96,
+        };
+        let lines = Handoff::over(Kept::default(), "refused-clear", 16, 4096).unwrap();
+        // The premise of a refusal that covers the process: the writer's thread has started and stands in its wait for a line.
+        (&lines).write_all(b"the case's own line\n").unwrap();
+        let waits = super::hosted_tests::reaches(|| lines.tally().written == 1);
+        assert!(waits, "the premise: the writer's thread waits");
+        let config = File::options()
+            .write(true)
+            .open(dir.path().join("config"))
+            .unwrap();
+        let port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor));
+        let port = port.reinitializing(attached, move || {
+            let copy = "ENA_DRIVER: ena_device_init(): a first line\n\
+                        ENA_DRIVER: ena_device_init(): a last line\n"
+                .to_owned();
+            config.write_all_at(&[0, 0], 4).unwrap();
+            refuse_behind(0);
+            (-libc::EIO, copy)
+        });
+        let port = port.claiming("0000:00:1d.0").sharing(env.registrations());
+        let mut port = handed(port, &lines);
+        assert_eq!(Port::reset(&mut port), Ok(()));
+        assert_eq!(
+            dir.command() & 0x0004,
+            0x0004,
+            "the premise: the reset turned bus mastering on"
+        );
+        let step = Port::reinitialize(&mut port);
+        let stopped = Port::stop(&mut port);
+        refuse_every(false);
+        assert_eq!(step, Err(libc::EIO), "the step's own error");
+        assert_eq!(
+            port.restart_error(),
+            Some(PortError::Native("reset", -libc::EIO))
+        );
+        assert_eq!(stopped, Err(Unproven), "the second stop's clear failed");
+        assert_eq!(supervisor.requests(), 1, "one containment was asked");
+        assert!(port.stop_proof().is_none(), "the lost port gives no proof");
+        assert_eq!(env.registrations().lost_port(), Some(UNNAMED));
+        assert_eq!(
+            lines.tally(),
+            tally(1, 3, 1, 0),
+            "the reset's two lines and the line of the stop that is not shown, each refused"
+        );
+    });
+}

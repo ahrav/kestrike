@@ -1276,7 +1276,12 @@ fn the_line_of_a_card_that_one_of_several_owners_lost_leaves_the_act_to_that_own
         let kept = Kept::default();
         let lines = Handoff::over(kept.clone(), "one-of-several", 16, 4096).unwrap();
         let why = "the function at 0000:00:06.0: no reset is shown";
-        crate::native::ena::unstopped(&lines, why, &crate::native::Asked::default(), contained);
+        crate::native::ena::unstopped(
+            &lines,
+            format_args!("{why}"),
+            &crate::native::Asked::default(),
+            contained,
+        );
         assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
         let line = "no stop is shown of the function at 0000:00:06.0: no reset is shown; one owner of several in \
                     this process keeps the memory that the function can write, and that owner's own line behind \

@@ -909,6 +909,9 @@ pub struct Environment {
     _owner_thread: PhantomData<*mut ()>,
 }
 
+/// What [`Registrations::lost_port`] names where the allocator refused the copy of a lost port's address.
+pub(crate) const UNNAMED: &str = "a port whose address the allocator gave no room for";
+
 /// The part of an [`Environment`] that threads share. A registration and
 /// its undo proof borrow it on any thread, and the borrow keeps the
 /// environment from finishing. Its mutex holds the count of registrations
@@ -941,9 +944,16 @@ impl Registrations {
         *self.table().0
     }
 
-    /// The environment retains the first lost port's `bdf` for its lifetime.
+    /// The environment retains the first lost port's `bdf` for its lifetime. A port is lost where a clear of its bus mastering failed, which leaves its function in reach of memory, so the copy of the address is a growth that may fail: where the allocator refuses it the environment retains [`UNNAMED`] in the address's place, and blocks each later start of a port as it does for an address.
     pub(crate) fn lose(&self, bdf: &str) {
-        let _ = self.1.get_or_init(|| Box::leak(bdf.into()));
+        let _ = self.1.get_or_init(|| {
+            let mut kept = String::new();
+            if kept.try_reserve_exact(bdf.len()).is_err() {
+                return UNNAMED;
+            }
+            kept.push_str(bdf);
+            Box::leak(kept.into_boxed_str())
+        });
     }
 
     /// An unproven stop at the returned PCI address blocks subsequent port starts throughout the environment.

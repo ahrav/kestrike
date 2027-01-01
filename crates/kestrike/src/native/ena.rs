@@ -1176,8 +1176,8 @@ pub(crate) fn registers_at(bdf: &str) -> io::Result<PortRegisters> {
 pub const LEFT: &str = "this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none";
 
 pub(crate) fn unstopped(
-    mut lines: &Handoff,
-    why: &str,
+    lines: &Handoff,
+    why: fmt::Arguments<'_>,
     supervisor: &dyn Supervisor,
     contained: bool,
 ) {
@@ -1193,11 +1193,37 @@ pub(crate) fn unstopped(
             "this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset"
         }
     };
-    let _ = lines.write(format!("no stop is shown of {why}; {act}\n").as_bytes());
+    offered(lines, format_args!("no stop is shown of {why}; {act}\n"));
 }
 
-pub(crate) fn unported(mut lines: &Handoff, why: &str) {
-    let _ = lines.write(format!("no stop is shown of {why}; {LEFT}\n").as_bytes());
+pub(crate) fn unported(lines: &Handoff, why: fmt::Arguments<'_>) {
+    offered(lines, format_args!("no stop is shown of {why}; {LEFT}\n"));
+}
+
+/// Offers `line` to `lines` as one line, formed in this frame: the line of a stop that is not shown stands ahead of a containment, which can hold its thread for good, and over a function that may still reach memory, where an allocation that fails would end the process. So the offer asks the allocator for the writer's one copy alone, which the writer may be refused. The frame holds [`LINE_BYTES`](super::log::LINE_BYTES), the bound of each writer a start lends. A line above it fills the frame and ends with no line feed; the writer is offered it with one and refuses it for its bound, as it refuses such a line whole.
+fn offered(mut lines: &Handoff, line: fmt::Arguments<'_>) {
+    let mut frame = [0; super::log::LINE_BYTES];
+    let mut rest = &mut frame[..];
+    // A line that does not fit ends this write with an error and the frame full.
+    let _ = rest.write_fmt(line);
+    let held = super::log::LINE_BYTES - rest.len();
+    let line = &frame[..held];
+    let _ = match line.last() {
+        Some(b'\n') => lines.write(line),
+        _ => lines.write_ended(line),
+    };
+}
+
+/// An I/O error as a line shows it where the line may ask the allocator for nothing: an error of the operating system as its kind and its code, since the standard library's own text of such an error is an owned string, and every other error as it reads.
+pub(super) struct Unowned<'e>(pub(super) &'e io::Error);
+
+impl fmt::Display for Unowned<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.raw_os_error() {
+            Some(code) => write!(f, "{} (os error {code})", self.0.kind()),
+            None => fmt::Display::fmt(self.0, f),
+        }
+    }
 }
 
 /// The name of the driver that serves the port `info` was read from.
@@ -1359,20 +1385,24 @@ unsafe impl Port for EnaPort<'_> {
             return Err(Unproven);
         }
         if let Err(error) = self.pci.set_bus_master(false) {
-            self.lost(&format!("the clear of its bus mastering: {error}"));
+            // The function may still reach memory: the line of this failure is formed with nothing asked of the allocator.
+            self.lost(format_args!(
+                "the clear of its bus mastering: {}",
+                Unowned(&error)
+            ));
             return Err(Unproven);
         }
         // After a failed start, the port can be `Configured` or `Reinitialized` while the driver still counts it as started and retains queues until stop. A failed restart step leaves the port `Restarting`. The driver's stop returns zero for an unstarted port.
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.
-            self.lost("the driver's stop failed");
+            self.lost(format_args!("the driver's stop failed"));
             return Err(Unproven);
         }
         if self.state != State::Stopped
             && let Err(error) = self.reset_device()
         {
-            self.lost(&error.to_string());
+            self.lost(format_args!("{error}"));
             return Err(Unproven);
         }
         self.state = State::Stopped;
@@ -1557,15 +1587,19 @@ impl EnaPort<'_> {
         })
     }
 
-    /// Marks the stop as unproven and records the port with [`Registrations::lose`]. If the port's queues may reference arena memory, requests supervisor containment.
-    fn lost(&mut self, why: &str) {
+    /// Marks the stop as unproven and records the port with [`Registrations::lose`]. If the port's queues may reference arena memory, requests supervisor containment. NOTHING OF THE LINE IS ALLOCATED AHEAD OF THE CONTAINMENT: a clear that failed leaves the function's bus mastering on, so the line of `why` is formed in a frame and the writer's copy of it may be refused, and the record of the lost port keeps its address where the allocator gives it room.
+    fn lost(&mut self, why: fmt::Arguments<'_>) {
         self.state = State::Lost;
         if let Some(shared) = self.shared {
             shared.lose(self.bdf());
         }
         if let Some(lines) = self.lines {
-            let why = format!("the function at {}: {why}", self.bdf());
-            unstopped(lines, &why, &*self.supervisor, self.contained);
+            unstopped(
+                lines,
+                format_args!("the function at {}: {why}", self.bdf()),
+                &*self.supervisor,
+                self.contained,
+            );
         }
         if self.lease.is_some() {
             self.supervisor.contain();
@@ -1773,7 +1807,9 @@ impl Drop for EnaPort<'_> {
                 if crate::storage::contain(|| Port::stop(self)).is_err()
                     && self.state != State::Lost
                 {
-                    let _ = crate::storage::contain(|| self.lost("its stop panicked"));
+                    let _ = crate::storage::contain(|| {
+                        self.lost(format_args!("its stop panicked"));
+                    });
                 }
             } else {
                 let _ = Port::stop(self);
