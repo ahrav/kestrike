@@ -5076,6 +5076,10 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
 /// authority is closed, or a restarting label stands beside the planned cause. Each keeps its slot, and none halts the
 /// gate but the restart behind a refused transfer: such a transfer explains no owner change, so the tick that reads
 /// the record under the target halts `Takeover`.
+///
+/// The gate reads that refusal ahead of the transfer's first reading, so the play of that label shows nothing of the
+/// reading. A restart's row takes its checkpoint reading from its host's exits by the same rule and reads no refusal
+/// there: each of the six restarting labels beside the planned cause leaves it clear, and the exit read exited sets it.
 #[test]
 fn a_transfer_s_first_kept_reading_takes_no_exit_of_another_host_shard_state_or_restart() {
     use crate::failover::report::Restart::{
@@ -5121,6 +5125,23 @@ fn a_transfer_s_first_kept_reading_takes_no_exit_of_another_host_shard_state_or_
         let status = Restarting(restart);
         let restarting = read(&|owned| (host(1), left_by_owner(owned, 7, status, planned)));
         assert_eq!(restarting, [(1, halt); 2], "{restart:?}");
+    }
+    let labels = restarts.map(|(restart, _)| (Restarting(restart), false));
+    for (status, saved) in labels.into_iter().chain([(Exited, true)]) {
+        let mut world = solo().current();
+        let mut gate = gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert!(!action.saved);
+        world.later(1);
+        let left = VolumeEntry {
+            exit: exit(action.id, status),
+            ..left_by_owner(world.entries[&shard(1)], 7, status, planned)
+        };
+        world.entries.insert(shard(1), left);
+        world.assert_readable();
+        tick(&mut gate, &mut world, Vec::new());
+        let held: Vec<_> = gate.unreleased().map(|row| (row.id, row.saved)).collect();
+        assert_eq!(held, [(action.id, saved)], "a restart beside {status:?}");
     }
 }
 
