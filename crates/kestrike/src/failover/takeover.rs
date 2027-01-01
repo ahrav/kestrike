@@ -521,6 +521,10 @@ impl<'a> Takeover<'a> {
                 .register(own)
                 .map_err(|failed| refuse(Check::Register(failed)))?;
         }
+        #[cfg(test)]
+        if tests::preempt_first() {
+            let _ = device.preempt(preempt);
+        }
         self.current(client, &session).map_err(refuse)?;
         device
             .preempt(preempt)

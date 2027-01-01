@@ -447,6 +447,33 @@ impl Drop for VolumeFirst {
     }
 }
 
+thread_local! {
+    /// The planted defect of the two-cut-recoveries control: the takeover issues its preempt ahead of its tenure
+    /// check, and the check then runs behind that preempt, so no read of the shard record stands between its
+    /// Register and the preempt that leaves.
+    static PREEMPT_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn preempt_first() -> bool {
+    PREEMPT_FIRST.with(std::cell::Cell::get)
+}
+
+/// Sets [`PREEMPT_FIRST`] for its lifetime.
+struct PreemptFirst;
+
+impl PreemptFirst {
+    fn set() -> Self {
+        PREEMPT_FIRST.with(|planted| planted.set(true));
+        Self
+    }
+}
+
+impl Drop for PreemptFirst {
+    fn drop(&mut self) {
+        PREEMPT_FIRST.with(|planted| planted.set(false));
+    }
+}
+
 /// Names `standby` in the stored shard record by a raw exact-version write, the enrollment write of a function
 /// outside the cache hosts.
 pub(crate) fn designate(store: &Shared, standby: Option<Host>) {
@@ -2668,6 +2695,189 @@ fn a_superseded_successor_stops_before_preempt_or_before_admission() {
             marked_for(with_b(marked(with_c())), c_host())
         );
     }
+}
+
+/// The recoveries C's takeover sleeps through in [`superseded_through_two_cut_recoveries`], played behind C's
+/// committed CAS. B is attached, registered and designated over C's tenure, and that tenure is fenced. B's takeover
+/// commits its CAS and is cut at its Report #1. B's restart commits its bump, preempts A's key and is cut at its
+/// Report #2. B's second restart is whole: B holds from the cut restart's preempt, so it takes the self preempt. The
+/// two cuts are two attempts: each ends with the check of its cut and names the tenure it had written as its
+/// recovery, and the record's `E` rises by one at each and by one more at the whole restart. Returns the shard
+/// record, the volume record and the registrations the whole restart left.
+fn two_cut_recoveries_then_a_whole_one(
+    store: &Shared,
+    reservation: &Rc<RefCell<Reservation>>,
+) -> (ShardRecord, VolumeRecord, Vec<Registrant>) {
+    use crate::failover::restart::{Check as RestartCheck, Lineage};
+    let written = taken(&shard_record(), c_host());
+    assert_eq!(shard_now(store), written, "C pauses behind its CAS");
+    let taken_by_b = taken(&written, b_host());
+    let tenure = |attempts| Target {
+        attempts,
+        ..Target::of(&taken_by_b)
+    };
+    attach_b(store);
+    reservation
+        .borrow_mut()
+        .entries
+        .push(registrant(b_pair(), 3, false));
+    designate(store, Some(b_host()));
+    fence_owner(store);
+
+    let mut b = Card::new(b_pair(), reservation);
+    b.stop_at = Some(3);
+    let cut = takeover_of(store, b_host())
+        .run(&mut client(store), &stored_b(), &mut b)
+        .unwrap_err();
+    assert_eq!(
+        (cut.check, cut.recovery),
+        (
+            Check::FirstReport(Failed(None)),
+            Some(tenure(taken_by_b.attempts))
+        )
+    );
+    assert_eq!(b.log, TO_REPORT);
+    assert_eq!(shard_now(store), taken_by_b);
+
+    let mut restarting = restart_tests::Card::new();
+    restarting.entries = reservation.borrow().entries.clone();
+    restarting.stop_at = Some(5);
+    let cut = restart_tests::restart_of(shard(), holder_of(b_host()))
+        .run(&mut client(store), &stored_b(), &mut restarting)
+        .unwrap_err();
+    let second_report = RestartCheck::SecondReport(Failed(None));
+    assert_eq!(
+        (cut.check, cut.flip, cut.recovery),
+        (
+            RestartCheck::Lineage(Lineage::Confirm(Box::new(second_report))),
+            None,
+            Some(tenure(taken_by_b.attempts + 1))
+        )
+    );
+    assert_eq!(restarting.log, restart_tests::ARM);
+    assert_eq!(restarting.preempted, [owner_pair().key]);
+    assert_eq!(
+        shard_now(store),
+        ShardRecord {
+            attempts: taken_by_b.attempts + 1,
+            ..taken_by_b
+        }
+    );
+    // The cut restart's card holds a copy of the registrations, so the shared reservation takes what its preempt
+    // left there.
+    reservation.borrow_mut().entries = restarting.entries;
+
+    // The two restarts run over two cards: the restart fixture's card records the key a lineage preempt names and
+    // asserts host A's pair at a self preempt, and this file's card asserts its own pair there, which B's is.
+    let mut b = Card::new(b_pair(), reservation);
+    let whole = restart_tests::restart_of(shard(), holder_of(b_host()))
+        .run(&mut client(store), &stored_b(), &mut b)
+        .unwrap();
+    assert!(!whole.lineage(), "B holds, so it preempts its own key");
+    assert_eq!(whole.session().target(), tenure(taken_by_b.attempts + 2));
+    assert_eq!(b.log, FULL);
+    let left = shard_now(store);
+    assert_eq!(
+        left,
+        ShardRecord {
+            attempts: taken_by_b.attempts + 2,
+            ..taken_by_b
+        }
+    );
+    (
+        left,
+        volume_now(store),
+        reservation.borrow().entries.clone(),
+    )
+}
+
+/// C's takeover over a record that names a checkpoint and C as its standby, with
+/// [`two_cut_recoveries_then_a_whole_one`] played in its pause: at its Register, ahead of its tenure check, or, for
+/// `after_check`, inside its preempt, behind that check. C receives no capability on either pause and its refusal
+/// names its own written tenure. Resumed from the Register, C refuses `Superseded` and its card's log ends at the
+/// Register. Resumed inside the preempt, its preempt names A's key, which B's cut restart removed, so no
+/// registration moves, and the volume reread behind C's Report #2 refuses `Local(Ended)`, since B's takeover
+/// follows the fence of C's tenure. Behind C's refusal the shard record, the volume record and the registrations
+/// are the ones B's whole restart left, and B alone holds the reservation.
+fn superseded_through_two_cut_recoveries(after_check: bool) {
+    let store = restart_tests::store(shard_record(), with_c());
+    let named = shard_now(&store);
+    assert!(named.checkpoint.is_some(), "the record names a checkpoint");
+    assert_eq!(named.standby, Some(c_host()), "the record names C");
+    fence_owner(&store);
+    let reservation = a_holds_c_registered();
+    let mut c = Card::new(c_pair(), &reservation);
+    let left = Rc::new(RefCell::new(None));
+    let (st, rs, leaves) = (store.clone(), reservation.clone(), left.clone());
+    let recoveries = Box::new(move || {
+        *leaves.borrow_mut() = Some(two_cut_recoveries_then_a_whole_one(&st, &rs));
+    });
+    if after_check {
+        c.before_preempt = Some(recoveries);
+    } else {
+        reservation
+            .borrow_mut()
+            .entries
+            .retain(|e| e.pair != c_pair());
+        c.on_register = Some(recoveries);
+    }
+    let refused = takeover_of(&store, c_host())
+        .run(&mut client(&store), &stored_c(), &mut c)
+        .unwrap_err();
+    let (record, volume, entries) = left.take().expect("the recoveries ran in C's pause");
+    if after_check {
+        assert_eq!(c.log, FULL, "C's preempt left behind its tenure check");
+        assert_eq!(refused.check, Check::Local(Local::Ended));
+    } else {
+        assert_eq!(
+            c.log,
+            ["start", "ready", "host", "report", "register"],
+            "C's tenure check stops it ahead of its preempt"
+        );
+        assert_eq!(refused.check, Check::Superseded);
+    }
+    assert_eq!(
+        refused.recovery,
+        Some(own_target()),
+        "after_check: {after_check}"
+    );
+    assert_eq!(shard_now(&store), record, "after_check: {after_check}");
+    assert_eq!(
+        reservation.borrow().entries,
+        entries,
+        "after_check: {after_check}: C's waking moved no registration"
+    );
+    let holders: Vec<Pair> = (entries.iter().filter(|e| e.holder))
+        .map(|e| e.pair)
+        .collect();
+    assert_eq!(holders, [b_pair()], "after_check: {after_check}");
+    assert_eq!(volume_now(&store), volume, "after_check: {after_check}");
+    assert_eq!(volume, marked_for(with_b(marked(with_c())), c_host()));
+}
+
+/// A successor superseded through two cut recoveries and a whole one receives no authority. C pauses behind its
+/// CAS while B's takeover is cut behind its CAS, B's restart is cut behind its bump and B's second restart reaches
+/// its capability. C's tenure check before its preempt stops a C that paused at its Register, and a C that paused
+/// behind that check issues a preempt that moves nothing and refuses before admission.
+#[test]
+fn a_successor_superseded_through_two_cut_recoveries_stops_before_preempt_or_before_admission() {
+    for after_check in [false, true] {
+        superseded_through_two_cut_recoveries(after_check);
+    }
+}
+
+/// The planted defect: the takeover issues its preempt ahead of its tenure check, and the check then runs behind
+/// that preempt ([`PREEMPT_FIRST`]). C, resumed from its Register behind the two cut recoveries and the whole one,
+/// then issues a preempt ahead of its refusal, and the assertion of [`superseded_through_two_cut_recoveries`] on its
+/// card's log fails on it. A takeover with no tenure check ahead of its preempt fails that assertion as well: its
+/// preempt follows its Register.
+#[test]
+#[should_panic(
+    expected = "C's tenure check stops it ahead of its preempt\n  left: [\"start\", \"ready\", \"host\", \"report\", \"register\", \"preempt\"]"
+)]
+fn negative_control_a_preempt_ahead_of_the_tenure_check_leaves_behind_two_cut_recoveries() {
+    let _planted = PreemptFirst::set();
+    superseded_through_two_cut_recoveries(false);
 }
 
 #[test]
