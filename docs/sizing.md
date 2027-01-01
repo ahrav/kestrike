@@ -1295,12 +1295,18 @@ of the zone's own check (`WindowSettle`), and a `registrant_max` of 1 or 2
 pair. It refuses a `report_period_us` below 10,000 by its key, its value
 and the floor: a file that states 9,999 ends the start with
 `the configuration is refused: DeviceReportPeriod { key: Field("report_period_us"), value: 9999, floor: 10000 }`.
-It refuses a `report_deadline_us` or a `preempt_deadline_us` below 100,000
-by its key, its value and the floor as well. A file that an earlier build
+It refuses a `report_deadline_us` or a `preempt_deadline_us` from 1 to
+99,999 by its key, its value and the floor as well, where no earlier rule
+refuses the file. A zero ends at the rule on the limits, whose words name
+neither the value nor the floor. A file that an earlier build
 loaded with a lower value of one of the three is refused at its next start;
-raise the value in the file before the new executable
-starts. The zone's file repeats the four times and the two counts under
-`owner`
+raise the value in the file before the new executable starts. Behind a raise
+of `report_deadline_us` hold the file to both rules on `window_us` above,
+and behind a raise of `report_period_us` to the first of them: either can
+ask for a longer window. A raised `preempt_deadline_us` asks for none. The
+zone's file repeats the four times and the two counts, a raised
+`report_deadline_us` or `report_period_us` among them and
+`preempt_deadline_us` not, under `owner`
 ([Configuration file](agents/reconciler.md#configuration-file)).
 
 Runs on the plan's simulated device and store, one run a cell of 30 s, with

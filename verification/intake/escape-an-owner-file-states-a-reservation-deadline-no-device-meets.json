@@ -6,9 +6,9 @@
     "path": "crates/kestrike/src/host/config.rs",
     "function": "Config::parse"
   },
-  "defect": "`Config::parse` took a `report_deadline_us` and a `preempt_deadline_us` as low as one microsecond. A standby that has not served uses both for the first time in its takeover, behind the store write that names it the shard's owner. A value that the device could not meet refused the takeover there, and each rerun of that process gave its commands the same time, so the shard had no server while required commands kept timing out; a failed first Report never reached Preempt.",
+  "defect": "`Config::parse` took a `report_deadline_us` and a `preempt_deadline_us` as low as one microsecond. A standby that has not served sends its first device command under either key in its takeover, behind the store write that names it the shard's owner. A value that the device could not meet refused the takeover there, and each rerun of that process gave its commands the same time, so the shard had no server while required commands kept timing out; a failed first Report never reached Preempt.",
   "property": {
-    "text": "The loader of an owner's file refuses a report_deadline_us or a preempt_deadline_us below 100,000 microseconds, by its key, its value and the floor.",
+    "text": "The loader of an owner's file refuses a report_deadline_us or a preempt_deadline_us below 100,000 microseconds: from 1 to 99,999, where no earlier rule refuses the file, by its key, its value and the floor.",
     "place": "documentation",
     "pointer": "docs/sizing.md#the-serving-bounds-of-an-owner"
   },

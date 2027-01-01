@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` executes. |
-| Verification | The shard row reads `unserved_us` null on two documents in a row that are of the same run as the document that showed the count and carry its `directory_version`, whatever its class; or, where the run or the version changed or no document showed the count, the record's owner passes [the serving check](README.md#the-serving-check) (step 4); or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
+| Verification | The shard row reads `unserved_us` null on two documents in a row that are of the same run as the document that showed the count and carry its `directory_version`, whatever its class; or, where the run or the version changed, no document showed the count or the service has no source of host reports, the record's owner passes [the serving check](README.md#the-serving-check) (step 4); or the runbook step 2 named holds the shard; or the escalation is acknowledged. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `shard-unserved` (page). |
 | Evidence | The shard rows, the records read and the runbook opened, in `{evidence_store}`. |
@@ -27,8 +27,9 @@ The page needs a source of host reports for every shard but those whose owner's 
 reconciler service of this tree installs none (`NoReports` in `crates/kestrike-reconciler/src/run.rs`). Its warm-up does
 not end in a run whose every admitted directory listed a host in the zone: no clock runs there, and the page cannot
 fire. In a run that admitted a directory with no host in the zone the warm-up can end, and the clocks that run then are
-those of the shards whose owner's host the directory lists as retired and whose instance the listing shows ended,
-stopped or absent.
+those of the shards whose owner's host the directory lists as retired and whose instance the listing shows shutting down
+or terminated, stopping or stopped for at least `stopped_dwell_us`, or absent from `absent_ticks` complete listings in a
+row.
 
 The loop keeps one clock a shard (`failover/zone_loop/unserved.rs`). The shard is served while the last report of its
 record's owner is fresh and holds a serving entry, with no refusal and nothing withheld, for the active volume at the
@@ -137,14 +138,29 @@ stops the clock of every shard. Such a row reads `state` `Unobserved` with `sour
 `store-unread` tickets it: find the key that its `error` stands for as [a record that does not
 decode](RB-route-store.md#a-record-that-does-not-decode) states.
 
-A host is gone where its verdict reads lost, no fresh report of it stands, and the instance listing shows its instance
-ended, stopped or absent, or its status checks impaired past their dwell. A host that the directory lists as retired
-reads lost whatever its instance does, so it is gone only where the listing shows that too. A failed read of an active
+A host is gone where its verdict reads lost, no fresh report of it stands, and the instance listing shows one of these:
+its instance shutting down or terminated; stopping or stopped for at least `stopped_dwell_us`; absent from
+`absent_ticks` complete listings in a row; or its status checks impaired for at least `impaired_dwell_us` while both the
+report's silence and the loop's answered time exceed the silent window. A failed read of the report starts the answered
+time anew, and a refusal for the tag or the schema does not. A listing that failed or came too late starts the dwells
+and the count of absences anew. A host that the directory lists as retired reads lost whatever its instance does, so it
+is gone only where the listing shows that too. A failed read of an active
 host's report keeps the verdict short of lost for one silent window behind it, so the clocks of its shards stand still
 through such reads. A report refused for its tag or its schema does not. So a running host whose reports the loop
 refuses is gone once its last accepted report is older than the silent window, no read of its report has failed inside
 that window and its status checks have stayed impaired past their dwell. The clocks of its shards then run although its
-owners can still serve.
+owners can still serve. `unserved_us` rises on each tick that judges the shard down, so step 4 reads no null while the
+reports stay refused. Take the row of the refusal, `report-forged` or `report-schema`. Behind a refusal for the schema
+the serving check can be read with a decoder that takes the report's schema, where two fresh reports of the current
+writer can be had. Where that check cannot be proved, the service stays unproven: escalate to `{escalation_owner}` with
+the refusal. A pass of it does not end the count. Thirty surveys end it that read the shard served on a report that
+advanced, with none between them that reads it down.
+
+Behind the start's own wait, and while the run has not yet tied the store table to the directory, an unread and a
+refused report of the owner leave the clock of such a shard as it stands, since the owner's number can belong to another
+fleet. A survey that reads the owner's report counts as before. The journal line `no live attach entry in store table`
+reports that state at its tick, once a run at the most: an old line beside `holds.warm_up` true does not show why the
+hold stands now.
 
 A survey in the loop's warm-up, one with no admitted directory, one on which no host of the zone has a fresh report, and
 one that does not read the shard change neither the count nor the run of served surveys. The third and the fourth have
@@ -358,8 +374,16 @@ shard, and hears nothing of it while its clock stands still.
   `part.events.refused` rises once for a run of equal refused reports, names no host and counts no `Duplicate`. No
   printed field shows a failed read of the owner's report: `complete.reports` false says that the read of some host's
   report failed, and names none. A document with none of these signs and `complete.reports` true read the shard, and
-  the count stands still because it read the shard served. Read on until it reads null, and pass no row on a number
-  that stands. Pass no row whose `state` reads `OwnerUnknown` on either document: the loop reads that owner's host
+  the count stands still because it read the shard served. Where the service has a source of host reports, read on until
+  it reads null, and pass no row on a number that stands. In a service with none, as the reconciler service of this
+  tree, no survey reads a shard served. Behind a takeover by another host `unserved_us` and `unserved_past` keep their
+  last readings there, as long as the same run and directory keep the shard and its new owner is not gone: wait for no
+  null. Take a row that reads `OwnerUnknown` on either document through step 2. For each other row read the shard record
+  and take [the serving check](README.md#the-serving-check) of the owner that it names, by reports read apart from this
+  service and whatever the row's class. Where it passes, this step passes, and the runbook of step 2 still holds the
+  volume. Where it fails or cannot be proved, the shard stays with the runbook that holds it, or goes to
+  `{escalation_owner}` with both documents. Pass no row whose `state` reads `OwnerUnknown` on either document: the loop
+  reads that owner's host
   other than live, also on the surveys that still hold its last report fresh, so take the row through step 2 by the
   table's line of that state. A served shard can read another class than `Served`: an impaired or lost volume, a
   replacement and a retirement request each fix the class of the row. This step then passes, and the runbook of step 2
@@ -368,7 +392,9 @@ shard, and hears nothing of it while its clock stands still.
   and `report_period_us`: 320 s at the defaults. At its end a row that has not read null on two documents fails this
   step: take the Deviation, and where no new document arrived,
   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service).
-- **Deviation:** `unserved_us` rises or `unserved_past` reads true: the shard is down again and its outages add up. Take
+- **Deviation:** `unserved_us` rises in the same run and directory: the loop counted more time down, and the outages add
+  up. `unserved_past` reads true where the last judgment read the shard down and the count is past the bound, so beside
+  a number that stands still it shows no new outage. Take
   step 2 again on a document that shows it down. The run or `directory_version` differs, or no document showed the
   count: the loop restarted, or a directory that left the shard out dropped its clock, and a null says nothing of the
   shard. Take a row whose class does not read `Served` through step 2. For each other row take

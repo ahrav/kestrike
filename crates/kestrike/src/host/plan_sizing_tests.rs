@@ -1132,10 +1132,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     for floored in [
         "and the owner gives it up. The loader refuses a value below",
         "while each rerun runs out of time as well. The loader refuses a value below",
-        "It refuses a `report_deadline_us` or a `preempt_deadline_us` below",
     ] {
         page.states(&format!("{floored} {least}"));
     }
+    page.states(&format!(
+        "It refuses a `report_deadline_us` or a `preempt_deadline_us` from 1 to {} by its key",
+        grouped(RESERVATION_DEADLINE_FLOOR_US - 1)
+    ));
     page.states(&format!(
         "A shard of single reach starts only at {} or below (`WINDOW_MAX_US` in \
          `crates/kestrike/src/failover/single_reach.rs`).",
