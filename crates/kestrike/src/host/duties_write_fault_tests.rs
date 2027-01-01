@@ -1156,6 +1156,8 @@ fn a_cold_attach_that_failed_journal_writes_end_names_its_dropped_load_in_the_en
             .ending
             .and_then(|status| status.entry)
             .expect("an entry");
+        let sealed = ending.encode().expect("the ending entry encodes");
+        assert_eq!(VolumeEntry::decode(&sealed), Ok(ending));
         let open = |entry: &&VolumeEntry| entry.metadata == Some(Metadata::Open);
         assert!(ran.entries.iter().any(|entry| open(&entry)), "{account:?}");
         for entry in ran.entries.iter().filter(open).chain([&ending]) {
