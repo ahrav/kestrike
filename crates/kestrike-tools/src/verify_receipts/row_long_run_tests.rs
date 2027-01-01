@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::Path;
 
-use super::super::admit::{Checkout, INVENTORY, WORKFLOW};
-use super::super::pointer_links::{Judge, Selection, held, texts};
+use super::super::admit::{CATALOG as CATALOG_FILE, Checkout, INVENTORY, WORKFLOW};
+use super::super::pointer_links::{Judge, Selection, held, record, texts};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
@@ -10,7 +10,9 @@ use super::super::row::{Arm, Mutant, Run};
 use super::super::row_workspace::entries;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
-use super::{COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, reruns};
+use super::{
+    COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, TOOLED_CASE, declared, reruns,
+};
 use crate::environ::Environ;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -122,8 +124,10 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 /// lane's own entry, and in no other lane's. A target that the entry names as the crate is the
 /// package's library, as the lane's script selects it, whatever integration test shares the name.
 /// A record whose rerun would show nothing of the lane is refused: one with no case, one whose
-/// case's id holds the row's expected text, each that lists the case which starts tools that the
-/// lane's script puts in place, whatever the record's id and beside whatever other case, each record where the lane runs an integration test that the reproducer takes for
+/// case's id holds the row's expected text, the one whose case starts tools that the lane's
+/// script puts in place, also where that case has another id, each other record that lists the
+/// case in its own package and target and not a test of its name elsewhere, each record where the
+/// lane runs an integration test that the reproducer takes for
 /// the library, and every record under an inventory that gives the lane no target. A live judgment
 /// asks for that target alone, ahead of a stored run as well, and for nothing that only a rerun
 /// needs.
@@ -135,8 +139,8 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const CATALOG: &str = r#"{"records": [
         {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"], "controls": []},
         {"id": "bare", "job": "long-run", "tests": [], "controls": []},
-        {"id": "tooled", "job": "long-run", "controls": [], "tests": [
-         "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words"]},
+        {"id": "grace-other-seed-traces-replay", "job": "long-run", "controls": [], "tests": [
+         "grace::a_later_name"]},
         {"id": "cites-it-too", "job": "long-run", "controls": [], "tests": ["camp::first",
          "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words"]},
         {"id": "worded", "job": "long-run", "tests": ["camp::second"], "controls": []}]}"#;
@@ -204,6 +208,17 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             (Ok(Ok(None)), Ok(own.to_vec()))
         );
     }
+    let worker = named(r#""crate": "kestrike", "target": "sim_worker""#);
+    for (package, target) in [
+        ("replay", "replay_it"),
+        ("kestrike", "other_it"),
+        ("other", "sim_worker"),
+    ] {
+        let lanes = named(&format!(r#""crate": "{package}", "target": "{target}""#));
+        let own = ["camp::first", TOOLED_CASE[2]].map(|test| format!("{package} {target} {test}"));
+        let planned = (Ok(Ok(None)), Ok(own.to_vec()));
+        assert_eq!(taken(&lanes, "cites-it-too"), planned);
+    }
     let library = named(r#""crate": "replay", "target": "lib""#);
     assert_ne!(untargeted, LANES);
     for (inventory, id, ground) in [
@@ -215,11 +230,11 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         ),
         (
             LANES,
-            "tooled",
+            TOOLED,
             "starts the Quint and the trace writer that the lane's script puts in place",
         ),
         (
-            LANES,
+            &worker,
             "cites-it-too",
             "starts the Quint and the trace writer that the lane's script puts in place",
         ),
@@ -240,12 +255,20 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         let declared = inventory != untargeted;
         assert_eq!(live, if declared { Ok(Ok(None)) } else { Err(refused) });
     }
+    // The checkout's own record, lane and case bear the names that the refusal asks for, so a
+    // change of one of them fails here.
+    let [crate_name, worker, case] = TOOLED_CASE;
+    let catalog = json::parse(&own(CATALOG_FILE)).expect("the catalog is JSON");
+    let tooled = record(&catalog, TOOLED).unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    let tooled = tooled.expect("the catalog holds the record");
+    assert_eq!(held(tooled, "job"), Some(&Value::String(LONG_RUN.into())));
+    assert!(texts(held(tooled, "tests")).is_some_and(|tests| tests.contains(&case)));
     let inventory = json::parse(&own(INVENTORY)).expect("the inventory is JSON");
+    assert_eq!(declared(&inventory), Ok((crate_name, worker)));
     let lane = held(&inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
     let Some(Value::Array(rows)) = lane.and_then(|lane| held(lane, "rows")) else {
         panic!("the lane declares its rows");
     };
-    let cases = rows.iter().filter_map(|row| texts(held(row, "tests")));
-    // The name is that of a case the lane runs today, so a case renamed there fails here.
-    assert!(cases.flatten().any(|case| case == TOOLED), "{TOOLED}");
+    let mut cases = rows.iter().filter_map(|row| texts(held(row, "tests")));
+    assert!(cases.any(|cases| cases.contains(&case)), "{case}");
 }

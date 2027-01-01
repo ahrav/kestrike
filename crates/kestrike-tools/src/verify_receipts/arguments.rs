@@ -182,15 +182,17 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     the run needs the network, also for a record whose cases start no Quint. The steps are\n\
     this tool's own, whatever HEAD's workflow states, and its pins and its counts of Cargo's\n\
     jobs and of test threads are HEAD's, with SPDK_PKG_CONFIG_PATH as the caller names it. An\n\
-    inventory that declares no such lane is exit 2. --mutant reruns the record's tests, and\n\
-    none of its controls, through reproduce-test, in the record's order and in the one target\n\
+    inventory that declares no such lane is exit 2. --mutant reruns the record's tests in\n\
+    order, and an entry of its controls adds none, through reproduce-test, in the one target\n\
     that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\
     1800 seconds a test. It stops at the first one that fails with the row's expected text in\n\
-    any line it printed, so a rejection says nothing of the tests behind that one. A rerun\n\
-    judges no witness line, so a mutant that changes such a line alone survives. --mutant is\n\
-    exit 2 for a record that lists the test\n\
-    grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words, which starts tools\n\
-    that the lane puts in place, and for a lane whose target is an integration test named lib.\n\
+    a line of the failed test's output that the report can carry, so a rejection says nothing\n\
+    of the tests behind that one. A rerun judges no witness line, so a mutant that changes\n\
+    such a line alone survives. --mutant is exit 2 for the record\n\
+    grace-other-seed-traces-replay, for a record that lists the test\n\
+    grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words of the target\n\
+    sim_worker of kestrike, which starts tools that the lane puts in place, and for a lane\n\
+    whose target is an integration test named lib.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

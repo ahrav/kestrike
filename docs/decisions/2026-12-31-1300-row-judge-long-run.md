@@ -10,7 +10,8 @@ way. Reason: records of this lane state claims on seeded histories that no
 - **The recipe is typed, as in the arms of `workspace`, `loom` and `tlc`.** The
   steps are those of the checkout's workflow; a row judged at an older commit
   runs today's steps. A case holds the text to the hosted job: it fails on a
-  change of the job's steps, conditions, runner or environment, of the
+  change of the job's lines ahead of the step that saves the evidence, its
+  steps, conditions, runner and environment among them, of the
   workflow's own keys, and of the names in its `env` block. The pins and the
   counts of Cargo's jobs and of test threads are read from the judged commit's
   workflow. Reason: a reader of the job's lines was tried in the text's place,
@@ -27,20 +28,23 @@ way. Reason: records of this lane state claims on seeded histories that no
   case that is added to such a row: the ledger's row goes back to `open` ahead
   of it. A row that holds none of them is left out, so a separate row added to
   the lane leaves a credit as it stands.
-- **A mutant run reruns the record's tests,** and none of its controls, in the
-  target that the
-  inventory's `qualified` entry names, by its package alone, as the lane builds
-  it, and stops at the first test that fails with the row's expected text. It
-  looks for that text in all that the failed test printed, a line of a part
-  that passed among it, so an expected text must be one that no passing part
+- **A mutant run reruns the record's `tests` in order;** an entry of `controls`
+  adds none. The target is the one that the
+  inventory's `qualified` entry names, built by its package alone, as the lane
+  builds it, and the run stops at the first test that fails with the row's
+  expected text. It looks for that text in a line of the failed test's output
+  that the report can carry, a line of a part
+  that passed among them, so an expected text must be one that no passing part
   prints. It judges no witness line, so a mutant that changes such a line alone
   counts as survived.
-- **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of a
-  record that lists the test
-  `grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words`,
-  whichever record that is: the test starts `quint` and a
+- **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
+  the record `grace-other-seed-traces-replay`, whatever its tests are named, and
+  of another record that lists its test,
+  `grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words` of the
+  target `sim_worker` of `kestrike`: the test starts `quint` and a
   trace writer, which the lane's script installs or clears the caller's name
-  of, and a rerun would start the caller's. The other is of a lane whose
+  of, and a rerun would start the caller's. A test of that name in another
+  package or target is no such test. The other is of a lane whose
   target is an integration test named `lib`, the word by which the reproducer
   takes a package's library.
 - **A run from a clean tree needs the network.** It runs the lane under a fresh
