@@ -286,3 +286,89 @@ fn a_reset_log_past_its_writer_s_bound_is_refused_line_by_line_and_counted() {
         }
     });
 }
+
+#[cfg(all(debug_assertions, not(loom)))]
+const REFUSED: &str = "native::ena_reset_log_tests::\
+     a_re_initialization_refused_every_allocation_behind_its_log_s_copy_ends_with_its_own_error_and_stops_again";
+
+/// A port's re-initialization whose allocator refuses every allocation behind the copy of its log ends
+/// with the step's own error, and a fresh stop of the port gives its proof. The driver's
+/// re-initialization turns the function's bus mastering back on, so an allocation that fails behind it
+/// would end the process ahead of the stop that follows a failed restart. In a child process of the
+/// case's own, a reset port that was attached with a low-latency entry of 128 bytes is re-initialized
+/// over a scripted driver, which copies its log and then has the test allocator refuse every
+/// allocation of the process until the step has returned. One row's reset returns zero with a
+/// low-latency report of another entry size, 256 bytes, to a port that was lent no writer: the step
+/// ends at its placement check. The other row's reset fails with an I/O error over a log of two lines,
+/// the second with no line feed, to a port that was lent a writer: the step ends with that error, and
+/// the writer, whose copy of each line was refused, counts the two lines as refused and takes none of
+/// them; the one line it took and wrote is the case's own, ahead of the step.
+/// Behind each step the refusal is lifted, a stop of the port proves again, and the registration takes
+/// its proof.
+///
+/// The case rejects a reading of the placements that lists them first, and a last line that is formed
+/// with its line feed ahead of the writer's copy: each asks the allocator for memory, which ends the
+/// child at the refusal.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_re_initialization_refused_every_allocation_behind_its_log_s_copy_ends_with_its_own_error_and_stops_again()
+ {
+    use super::burst::Port;
+    use super::ena::PortError;
+    use crate::instrument::{refuse_behind, refuse_every};
+    exact_child::run(REFUSED, 2 * DEADLINE, || {
+        super::env::init_tests::harness_waits();
+        dpdk_lines_leave_standard_error();
+        let other = "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 256B\n\
+                     ENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n";
+        let unfinished = "ENA_DRIVER: ena_device_init(): a first line\n\
+                          ENA_DRIVER: ena_device_init(): a last line with no line feed";
+        let failed = PortError::Native("reset", -libc::EIO);
+        let rows = [
+            ("another entry size", other, UNPLACED, PortError::Llq, 0),
+            ("a failed reset", unfinished, FAILED, failed, 2),
+        ];
+        for (what, log, (rc, errno), error, offered) in rows {
+            let (env, packets) = (Environment::detached(), mock::arena());
+            let mut registration = ready(&env, packets);
+            let dir = Dir::new(0x0402, Some(true));
+            let supervisor = Arc::new(Recorder::new());
+            let attached = Llq {
+                entry: 128,
+                push: 96,
+            };
+            let lines = Handoff::over(Kept::default(), "refused-replay", 16, 4096).unwrap();
+            // The premise of a refusal that covers the process: the writer's thread has started and stands in its wait for a line. It wrote the case's own line, so its start, which allocates, lies behind it.
+            (&lines).write_all(b"the case's own line\n").unwrap();
+            let waits = super::hosted_tests::reaches(|| lines.tally().written == 1);
+            assert!(waits, "{what}: the premise: the writer's thread waits");
+            let port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor));
+            let port = port.reinitializing(attached, move || {
+                let copy = log.to_owned();
+                refuse_behind(0);
+                (rc, copy)
+            });
+            let mut port = match offered {
+                0 => port,
+                _ => handed(port, &lines),
+            };
+            assert_eq!(Port::reset(&mut port), Ok(()), "{what}");
+            let step = Port::reinitialize(&mut port);
+            refuse_every(false);
+            assert_eq!(step, Err(errno), "{what}: the step's own error");
+            assert_eq!(port.restart_error(), Some(error), "{what}");
+            assert!(Port::stop(&mut port).is_ok(), "{what}: a fresh stop");
+            let proof = port.stop_proof().expect("the stop proves again");
+            registration.device_stopped(proof).unwrap();
+            drop(port);
+            let counted = lines.finish(DEADLINE);
+            assert_eq!(
+                counted,
+                tally(1, offered, 1, 0),
+                "{what}: the lines refused"
+            );
+            let _undone = undone(registration);
+            assert_eq!(supervisor.requests(), 0, "{what}: no containment was asked");
+        }
+    });
+}

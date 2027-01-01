@@ -394,28 +394,33 @@ fn native(step: &'static str, rc: c_int) -> Result<(), PortError> {
 }
 
 /// `llq` returns `Some` only when all placement policies are `Low latency` and the count of parsed,
-/// identical entry sizes matches the nonzero policy count.
+/// identical entry sizes matches the nonzero policy count. It reads the log in one pass and keeps no
+/// list of its lines: a port's re-initialization reads its log here with the function's bus mastering
+/// back on, where an allocation that fails would end the process ahead of the stop that follows a
+/// failed restart.
 pub(crate) fn llq(log: &str) -> Option<Llq> {
-    let placements: Vec<&str> = log
-        .lines()
-        .filter_map(|line| {
-            line.split_once("Placement policy: ")
-                .map(|(_, policy)| policy.trim())
-        })
-        .collect();
-    let low = placements.iter().all(|policy| *policy == "Low latency");
-    if placements.is_empty() || !low || log.contains("performing fallback") {
+    if log.contains("performing fallback") {
         return None;
     }
-    let entries: Vec<u16> = log
-        .lines()
-        .filter_map(|line| {
-            let (_, size) = line.split_once("LLQ entry size ")?;
-            size.trim().strip_suffix('B')?.parse::<u16>().ok()
-        })
-        .collect();
-    let entry = *entries.first()?;
-    if entries.len() != placements.len() || entries.iter().any(|other| *other != entry) {
+    let (mut placements, mut entries, mut entry) = (0usize, 0usize, None);
+    for line in log.lines() {
+        if let Some((_, policy)) = line.split_once("Placement policy: ") {
+            if policy.trim() != "Low latency" {
+                return None;
+            }
+            placements += 1;
+        }
+        let size = line.split_once("LLQ entry size ");
+        let size = size.and_then(|(_, size)| size.trim().strip_suffix('B')?.parse::<u16>().ok());
+        if let Some(size) = size {
+            if *entry.get_or_insert(size) != size {
+                return None;
+            }
+            entries += 1;
+        }
+    }
+    let entry = entry?;
+    if placements == 0 || entries != placements {
         return None;
     }
     Some(Llq {
@@ -1484,7 +1489,11 @@ impl EnaPort<'_> {
     /// whole or refuses it without a wait and counts a refusal, so this thread writes to no descriptor and
     /// waits on no reader; each answer is dropped here, as the step acts on the reset's own result. Where
     /// the bring-up lent none, the log goes through [`echo`] to the stream the native libraries log to,
-    /// whose write hands each line to a bounded queue and waits on no reader.
+    /// whose write hands each line to a bounded queue and waits on no reader. The replay asks the
+    /// allocator for nothing of its own: the function's bus mastering is back on, and an allocation that
+    /// fails here would end the process ahead of the stop that follows a failed restart. The writer's copy
+    /// of a line is the one allocation, the added line feed rides in it, and a line whose copy the
+    /// allocator refuses is refused and counted as any other.
     fn replay(&self, log: &str) {
         let Some(mut lines) = self.lines else {
             return echo(log);
@@ -1492,7 +1501,7 @@ impl EnaPort<'_> {
         for line in log.split_inclusive('\n') {
             let _ = match line.ends_with('\n') {
                 true => lines.write(line.as_bytes()),
-                false => lines.write(format!("{line}\n").as_bytes()),
+                false => lines.write_ended(line.as_bytes()),
             };
         }
     }

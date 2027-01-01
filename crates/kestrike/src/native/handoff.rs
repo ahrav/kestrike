@@ -217,26 +217,43 @@ impl Handoff {
         Drained(Arc::clone(&self.counts))
     }
 
+    /// Takes `line`, a last line that ends with no line feed, as a line with one: whole or not at all, as
+    /// `write` takes a line, and counted the same way, so the writer's next line is not joined to it. The
+    /// line feed rides in the copy the queue holds.
+    ///
+    /// # Errors
+    ///
+    /// As `write`, with `OutOfMemory` for a line whose copy the allocator refused.
+    pub(crate) fn write_ended(&self, line: &[u8]) -> io::Result<usize> {
+        self.offer(line, true)
+    }
+
     /// Takes `line` whole or refuses it, and counts it either way. The queue holds a copy of the line, which
     /// the allocator can refuse: the line is then refused as `OutOfMemory`, as a full queue refuses one. A
     /// native library's log line comes through here as well, which can be behind a bus probe that left a device in
     /// reach of memory, where an allocation that fails would end the process with no stop of that device asked.
-    fn offer(&self, line: &[u8]) -> io::Result<usize> {
+    /// With `feed` the copy holds a line feed behind `line`, for a line that ends with none: the feed rides in
+    /// the line's one copy, so it asks for no memory of its own, and the line is held to the bound with it.
+    fn offer(&self, line: &[u8], feed: bool) -> io::Result<usize> {
         let refused = |kind: io::ErrorKind| {
             self.counts.refused.fetch_add(1, Ordering::AcqRel);
             Err(kind.into())
         };
-        if line.is_empty() || line.len() > self.line_bytes {
+        let len = line.len() + usize::from(feed);
+        if line.is_empty() || len > self.line_bytes {
             return refused(io::ErrorKind::InvalidInput);
         }
         let Some(lines) = &self.lines else {
             return refused(io::ErrorKind::BrokenPipe);
         };
         let mut copy = Vec::new();
-        if copy.try_reserve_exact(line.len()).is_err() {
+        if copy.try_reserve_exact(len).is_err() {
             return refused(io::ErrorKind::OutOfMemory);
         }
         copy.extend_from_slice(line);
+        if feed {
+            copy.push(b'\n');
+        }
         // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
         self.counts.taken.fetch_add(1, Ordering::AcqRel);
         let kind = match lines.try_send(copy.into_boxed_slice()) {
@@ -327,7 +344,7 @@ impl Write for &Handoff {
     /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
     /// refused line was taken.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-        self.offer(line)
+        self.offer(line, false)
     }
 
     /// Returns at once: the drain thread flushes behind each line it writes. A returned `Ok` proves no
@@ -346,7 +363,7 @@ impl Write for Handoff {
     /// longer than the handoff's bound, and `BrokenPipe` once the drain thread has ended. Nothing of a
     /// refused line was taken.
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-        self.offer(line)
+        self.offer(line, false)
     }
 
     /// Returns at once: the drain thread flushes behind each line it writes. A returned `Ok` proves no
