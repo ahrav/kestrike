@@ -34,7 +34,7 @@
 //!   any candidate node's supplied count of free 2 MiB hugepages covers [`Seating::arena`], `spread` drops each
 //!   node whose count reads below that. It returns the free processors of the remaining nodes with the smallest
 //!   sum. A retained ended entry holds no processor and adds nothing to any node's sum. Its bytes count against
-//!   the host's `MemTotal` in `admits` and in another owner's `enter`, but not in an `enter` under its own
+//!   the host's `MemTotal` in `admits`, in `grow` and in another owner's `enter`, but not in an `enter` under its own
 //!   owner's name. Hugepages still allocated to files are not free on the nodes that supply them.
 //! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
 //!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start

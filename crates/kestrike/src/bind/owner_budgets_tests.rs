@@ -1793,6 +1793,56 @@ fn a_process_of_several_owners_takes_the_processor_of_an_ended_owner_whose_files
         .expect("0, 2, 4, 6 and 8 are clear");
 }
 
+/// Rejects an admission that weighs a node by an ended owner's entry, and one that weighs a node by no entry. The
+/// free pages of node 1 hold one arena, and those of node 0 hold both. Owner 0 of the process has processors of
+/// both nodes, and owner 1 has processors of node 1 alone. B runs on node 1 with one byte. A runs on node 0 with
+/// two and is then killed with its files standing. Beside both, node 1 is the lighter node: owner 0's arena goes
+/// there, and owner 1's finds no room. Behind A's end no running owner holds a byte on node 0, so owner 0's arena
+/// goes there and owner 1's fits on node 1.
+#[test]
+fn a_process_of_several_owners_weighs_no_node_by_an_ended_owner_s_entry_whose_files_stand() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(
+        host,
+        &[(0, &[0, 1, 6, 8, 10, 12]), (1, &[2, 3, 4, 5, 7, 9, 11, 13])],
+    );
+    let scratch = super::ScratchStart::new("budgets-admits");
+    let _running = enter(host, &locks, B, 1).expect("the owner that runs on");
+    let killed = enter(host, &locks, A, 2).expect("the owner that is killed");
+    let held = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = held.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    pages(host, 0, "100");
+    pages(host, 1, "5");
+    let ten: Vec<u32> = (4..14).collect();
+    let judged = || {
+        let admitted = OwnerBudgets::admits(host, &locks, 2, 1, &process(&ten));
+        admitted.map_err(|refused| refused.to_string())
+    };
+    assert_eq!(
+        judged(),
+        Err(
+            "the arenas of this start's 2 owners ask 6 free 2 MiB hugepages of node 1, which reports 5: each \
+             owner's arena stands whole on one node, and no node with a free processor holds the pages of one \
+             arena more"
+                .to_owned()
+        ),
+        "two running owners: two bytes on node 0 and one on node 1"
+    );
+    drop(killed);
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted: Vec<_> = (counted.iter())
+        .map(|entry| (entry.bytes, entry.processor, entry.ended))
+        .collect();
+    assert_eq!(counted, [(1, Some(3), false), (2, Some(1), true)]);
+    assert_eq!(
+        judged(),
+        Ok(()),
+        "one running owner: no byte on node 0 and one on node 1"
+    );
+}
+
 #[test]
 fn the_shares_of_a_permitted_set_part_it_whole_and_each_holds_a_core_the_environment_takes() {
     let host: Vec<u32> = (0..192).collect();
