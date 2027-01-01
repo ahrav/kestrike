@@ -1026,13 +1026,14 @@ fn a_plan_opens_over_no_storage_but_its_own() {
     }
 }
 
-/// An open refused behind its attach shuts the volume it attached. A rig with a patience of 64 polls steps no device through the open's wait, so the wait ends with the volume still reading its roots: the open ends with the cell's word for that, hands back the session it drew, and has shut the volume, whose driver is stopped once. Where the rig latches a read failure on the last poll the wait allows, the open ends with that failure in the place of the cell's word, behind the same shut.
+/// An open refused behind its attach shuts the volume it attached. A rig with a patience of 64 polls steps no device through the open's wait, so the wait ends with the volume still reading its roots: the open ends with the cell's word for that, hands back the session it drew, and has shut the volume, whose driver is stopped once. The wait is the opening's own, of 18 times the rig's patience, as the opening's 180 seconds are of the 10 seconds of the volume's rig: it takes 1,152 steps. Where the rig latches a read failure on the last poll the wait allows, the open ends with that failure in the place of the cell's word, behind the same shut.
 #[test]
 fn an_open_refused_behind_its_attach_shuts_the_volume_it_attached() {
     const POLLS: usize = 64;
+    const OPENING: usize = 18 * POLLS;
     let plan = plan(RECORDS);
     let arena = plan.shape.arena(TestPlatform::heap(4096));
-    for (latch_at, cut) in [(0, "Bootstrapping"), (POLLS, "latched")] {
+    for (latch_at, cut) in [(0, "Bootstrapping"), (OPENING, "latched")] {
         let dir = Dir::new();
         let mut sim = Sim::new(&arena, plan.shape.bytes);
         let mut rig = Latching::<POLLS>::over(&mut sim);
@@ -1040,9 +1041,31 @@ fn an_open_refused_behind_its_attach_shuts_the_volume_it_attached() {
         let holder = Holder::default();
         let (session, opened) = open(&mut rig, None, dir.path(), &plan, &holder, &mut admitted);
         assert_eq!(opened.err(), Some(Cut::new(cut)));
-        assert!(session.is_some() && rig.steps == POLLS, "{}", rig.steps);
+        assert!(session.is_some() && rig.steps == OPENING, "{}", rig.steps);
         assert_eq!((sim.attached(), sim.stops), (false, 1), "{cut}");
     }
+}
+
+/// An opening that goes on past the rig's own patience ends open, under the opening's bound. A rig with a patience of 64 polls steps no device through its first 96 steps, past the 64 turns that each other wait of a tenure is given on it, and steps its device from there on. The tenure opens and reads live, and it states what its opening took: more than those 96 turns and fewer than the opening's 1,152. A wait under the rig's own patience ends such an opening at its 64th turn with the cell's word for a volume that still reads its roots.
+#[test]
+fn an_opening_that_goes_on_past_the_rig_s_patience_ends_open() {
+    const POLLS: usize = 64;
+    const HELD: usize = 96;
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let dir = Dir::new();
+    let mut sim = Sim::new(&arena, plan.shape.bytes);
+    let mut rig = Latching::<POLLS>::over(&mut sim);
+    (rig.held, rig.free_at) = (true, HELD);
+    let holder = Holder::default();
+    let (_, opened) = open(&mut rig, None, dir.path(), &plan, &holder, &mut admitted);
+    let tenure = opened.expect("the opening ends open");
+    assert_eq!(tenure.volume.readiness(), Readiness::Live);
+    let took = tenure.opening().polls as usize;
+    assert!(HELD < took && took < 18 * POLLS, "{took} turns");
+    assert!(rig.steps > HELD, "{} steps", rig.steps);
+    shut(&mut rig, tenure.volume).unwrap();
+    assert_eq!((sim.attached(), sim.stops), (false, 1));
 }
 
 /// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1. A run that returns `Ok` over a volume it closed, whose metadata still reads open and whose log holds a sealed block that no poll staged, ends with the readiness as its cut, exit 1 and no run value, with no step taken behind the run: the frame does not wait its patience out for a block that a closed volume does not write. A read failure the rig latched inside such a run is the cut ahead of the readiness.

@@ -8,7 +8,7 @@
 //!
 //! The zeroing is the tenure's own ([`zero`]): the cell's zeroing of the shape, with its guards, and behind it the rest of the prefix of the plan that the tenure opens with, so that a run finds no journal block of an earlier run on its medium: neither the roots, the checkpoint slots and the journal blocks inside the cell's prefix, nor a block that an earlier tenure of this plan sealed past it.
 //!
-//! Both spans run over the paced rig of one pass, whose step moves the tenure's clock ahead of each poll, by one nanosecond for each `POLLS_A_NS` polls of the one count the pass holds, so that a stage of the volume's writer that took no block is tried again at a later poll; a block seals in a span as it does in the load, when it is full or at the pass's start, and a journal write covers as many fills as the volume's writer gathers. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". The load runs on the clock the tenure's storage is built with, which stands still.
+//! Both spans run over the paced rig of one pass, whose step counts itself in the tenure's clock ahead of each poll, which moves that clock by one nanosecond for each `POLLS_A_NS` polls of the tenure's one count, so that a stage of the volume's writer that took no block is tried again at a later poll; a block seals in a span as it does in the load, when it is full or at the pass's start, and a journal write covers as many fills as the volume's writer gathers. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". The load runs on the clock the tenure's storage is built with, which stands still. The frame's check behind the run goes on by the same count ([`Tenure::whole`]): the run keeps the count as it stands at the end of its own steps, ahead of that check, and keeps it at every end behind the pass's making, a cut of either span among them.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
@@ -25,7 +25,7 @@ use super::super::io2::tenure::{Counted, Spanned, Stretch, after, reading, threa
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::pass::{Paced, Pass};
-use super::tenure::{Logged, Tenure, logged, tenured, zero};
+use super::tenure::{Logged, Opening, Tenure, logged, tenured, zero};
 use crate::storage::warm_cycle::{Rig, RigVolume};
 
 /// The bytes of the kind's volume that the run's tenure may lie in: its first 64 GiB.
@@ -78,8 +78,10 @@ pub(crate) struct Measured {
     pub(crate) intact: bool,
     /// What ended the pass early, where the run itself went on to its shut.
     pub(crate) pass_cut: Option<Cut>,
-    /// The polls of the paced rig over the tenure, by the one count that sets the tenure's clock: each step of the two spans and of the pass's unpaced end. 0 for a run that made no pass.
+    /// The polls counted in the tenure's clock at the end of the run's own steps, ahead of the frame's check behind it: each step of the two spans and of the pass's unpaced end, also where one of them cut the run. 0 for a run that made no pass.
     pub(crate) polls: u64,
+    /// What the wait of the tenure's opening took, from the attach to the volume's reading live: `None` for a run whose tenure did not open with its log.
+    pub(crate) opening: Option<Opening>,
     /// The step that ended the run early.
     pub(crate) cut: Option<Cut>,
 }
@@ -247,6 +249,7 @@ impl Arm<'_> {
                 let (dir, tenure) = (self.dir.clone(), self.tenure.clone());
                 let served = |rig: &mut R, tenure: &mut Tenure<'_, 'a, R::Disk>| {
                     self.left.logged = true;
+                    self.left.opening = Some(tenure.opening());
                     self.spans(rig, tenure)
                 };
                 let ended = tenured(rig, None, &dir, &tenure, &mut admit, served);
@@ -347,7 +350,7 @@ impl Arm<'_> {
         Ok(end_us)
     }
 
-    /// The load, the span "journal" and the span "journal-capture" with its pass, over the open tenure. What the pass left is kept whether or not the capture span was cut.
+    /// The stretches over the open tenure: the load over the rig itself, and then the two spans over the paced rig of one pass ([`paced`](Self::paced)). What the pass left and the tenure's count of polls are kept whatever ended the spans.
     fn spans<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -356,7 +359,8 @@ impl Arm<'_> {
         let (plan, tape) = (self.plan, self.tape);
         let steady = steady(plan, tape).ok_or_else(|| Cut::new("tape"))?;
         let parts = tenure.pass_parts();
-        let (volume, set) = parts.ok_or_else(|| Cut::new("suffix: the tenure holds no set"))?;
+        let (volume, set, clock) =
+            parts.ok_or_else(|| Cut::new("suffix: the tenure holds no set"))?;
 
         let begin_us = self.now()?;
         self.left.journal.begin("load", begin_us, None)?;
@@ -366,12 +370,31 @@ impl Arm<'_> {
 
         // Both spans run over the paced rig of the one pass, which starts at the second span's opening reading.
         let outlast_us = after(0, plan.steady_s)?;
-        let pass = RefCell::new(Pass::new(volume, set, outlast_us)?);
+        let pass = RefCell::new(Pass::new(volume, set, clock, outlast_us)?);
         let mut paced = Paced {
             rig,
             pass: &pass,
             read_us: self.read_us,
         };
+        let ended = self.paced(&mut paced, volume, &pass, steady);
+        let pass = pass.into_inner();
+        let left = &mut self.left;
+        (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
+        left.encode_us = pass.encode_us();
+        left.pass_cut = pass.ended_early().cloned();
+        left.polls = pass.polls();
+        ended
+    }
+
+    /// The span "journal" and the span "journal-capture" with the pass's start and end, over `paced`, the paced rig of `pass`.
+    fn paced<'s, 'a, G: Rig<'a>>(
+        &mut self,
+        paced: &mut G,
+        volume: &mut RigVolume<'s, 'a, G::Disk>,
+        pass: &RefCell<Pass<'s, '_>>,
+        steady: &[Row],
+    ) -> Result<(), Cut> {
+        let plan = self.plan;
         let begin_us = self.now()?;
         self.left.journal.begin("steady", begin_us, None)?;
         let replay = Mode::Open {
@@ -379,7 +402,7 @@ impl Arm<'_> {
             until_us: None,
         };
         let journal = ("journal", begin_us);
-        let (journal, end_us) = self.timed(&mut paced, volume, (steady, replay), journal)?;
+        let (journal, end_us) = self.timed(paced, volume, (steady, replay), journal)?;
         self.filed(journal, end_us)?;
         Self::rest(&mut self.left.journal, end_us)?;
 
@@ -405,21 +428,12 @@ impl Arm<'_> {
             until_us: None,
         };
         let name = ("journal-capture", begin_us);
-        let looped = self.timed(&mut paced, volume, (&raised, replay), name);
+        let (mut closed, end_us) = self.timed(paced, volume, (&raised, replay), name)?;
         // The log, the flight and the end of the span are taken ahead of the pass's end, and the span's rows are written behind it: their formatting takes time, which would count against the bound of the pass's end.
-        let ended = looped.and_then(|(mut closed, end_us)| {
-            closed.span.flight = pass.borrow_mut().close(end_us);
-            let ended = self.finished(&mut paced, volume, &pass, end_us);
-            let filed = self.filed(closed, end_us);
-            ended.and(filed.map(drop))
-        });
-        let pass = pass.into_inner();
-        let left = &mut self.left;
-        (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
-        left.encode_us = pass.encode_us();
-        left.pass_cut = pass.ended_early().cloned();
-        left.polls = pass.polls();
-        ended?;
+        closed.span.flight = pass.borrow_mut().close(end_us);
+        let ended = self.finished(paced, volume, pass, end_us);
+        let filed = self.filed(closed, end_us);
+        ended.and(filed.map(drop))?;
         let at_us = self.now()?;
         Self::rest(&mut self.left.capture, at_us)
     }
@@ -484,6 +498,7 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         intact: false,
         pass_cut: None,
         polls: 0,
+        opening: None,
         cut: None,
     };
     let headed = |left: &mut Measured| -> Result<_, Cut> {

@@ -1,6 +1,6 @@
 //! The paced capture pass over a journal tenure of the simulated rig, while fills and gets run over the tenure.
 //!
-//! The cases' clock gains ahead of each step of [`ticked`], one step of [`STEP_US`], and where a case sets it by hand ahead of a request. The operations' own helpers (`sent`, `until`) step at a standing reading, so under them a paced unit write that is not yet due does not come due, and the pass waits at it. The tenure's own clock is another: each step of the paced rig moves it by one nanosecond, under every helper alike, whatever the cases' clock reads.
+//! The cases' clock gains ahead of each step of [`ticked`], one step of [`STEP_US`], and where a case sets it by hand ahead of a request. The operations' own helpers (`sent`, `until`) step at a standing reading, so under them a paced unit write that is not yet due does not come due, and the pass waits at it. The tenure's own clock is another: the steps of the paced rig move it by one nanosecond for each `POLLS_A_NS` of them, under every helper alike, whatever the cases' clock reads.
 
 use std::cell::{Cell, RefCell};
 
@@ -8,9 +8,9 @@ use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::sim::Sim;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
-use super::layout::{AGED_NS, FIRST_NS, Planned, blocks};
+use super::layout::{AGED_NS, FIRST_NS, POLLS_A_NS, Planned, blocks};
 use super::ops::Journaled;
-use super::ops_tests::{SEED, fill, get, over, sent};
+use super::ops_tests::{SEED, fill, framed, get, over, sent};
 use super::pass::{Paced, Pass};
 use super::tenure::{AGED, Logged, SPENT, tenured};
 use super::tenure_tests::{Dir, shape};
@@ -131,8 +131,8 @@ fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
     let plan = planned(8);
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
-        let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+        let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
         pass.borrow_mut().start(now.get()).unwrap();
         let mut watched = Watched {
             sim: rig,
@@ -157,7 +157,7 @@ fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
 
 /// Blocks that seal while a unit command of the pass is out, a unit's write or its read-back, are written once that command has ended, and no fill is refused. The command is held at the device, where it holds the one maintenance buffer of the cases' arena: fills seal two blocks, each is acknowledged, the volume's writer takes none of the blocks, and the pass stays in flight. Behind the command's release the writer writes both blocks: with the block the pass's start sealed, three sealed and three written. The fills go on to the plan's count, the pass runs to its end intact, and every block the log sealed is written.
 ///
-/// Over this tree's storage the writer's stage of the first of the two blocks finds no buffer under the command and sets its retry a nanosecond ahead of its sample. The paced rig moves the tenure's clock by that nanosecond at each step, so the writer tries the stage again behind the release: on a clock that stood still both blocks would stay unwritten, three sealed and one written.
+/// Over this tree's storage the writer's stage of the first of the two blocks finds no buffer under the command and sets its retry a nanosecond ahead of its sample. The steps of the paced rig move the tenure's clock by that nanosecond, at each `POLLS_A_NS` of them, so the writer tries the stage again behind the release: on a clock that stood still both blocks would stay unwritten, three sealed and one written.
 #[test]
 fn blocks_that_seal_while_a_unit_command_is_out_are_written_behind_it() {
     const KEYS: u64 = 160;
@@ -166,8 +166,8 @@ fn blocks_that_seal_while_a_unit_command_is_out_are_written_behind_it() {
         over(&plan, |rig, tenure| {
             let control = rig.control().expect("the tenure's driver").clone();
             let now = Cell::new(FIRST_US);
-            let (volume, set) = tenure.pass_parts().expect("the log is open");
-            let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+            let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
             let mut paced = Paced {
                 rig,
                 pass: &pass,
@@ -240,8 +240,8 @@ fn fills_past_the_bound_of_unwritten_blocks_are_acknowledged_under_a_paced_pass(
     over(&plan, |rig, tenure| {
         let control = rig.control().expect("the tenure's driver").clone();
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
-        let pass = RefCell::new(Pass::new(volume, set, 20_000_000).unwrap());
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+        let pass = RefCell::new(Pass::new(volume, set, clock, 20_000_000).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
@@ -296,15 +296,15 @@ fn fills_past_the_bound_of_unwritten_blocks_are_acknowledged_under_a_paced_pass(
     });
 }
 
-/// An open block that is not full stays open over the polls of a span: the tenure's clock gains one nanosecond at each step of the paced rig, whatever its owner's clock reads, and the log's flush interval lies above every reading it gives. A fill leaves its record in the open block; the cases' clock then jumps a minute, far past the flush interval, and over 4,096 steps the tenure's clock gains a nanosecond a step at the most and the block stays open with its one record. The pass's start then seals it. A clock that moved by its owner's time, or a flush interval of one nanosecond, would seal the block by its age inside those steps.
+/// An open block that is not full stays open over the polls of a span: the tenure's clock gains one nanosecond for each `POLLS_A_NS` steps of the paced rig, whatever its owner's clock reads, and the log's flush interval lies above every reading it gives. A fill leaves its record in the open block; the cases' clock then jumps a minute, far past the flush interval, and over 4,096 steps the tenure's clock gains a nanosecond a step at the most and the block stays open with its one record. The pass's start then seals it. A clock that moved by its owner's time, or a flush interval of one nanosecond, would seal the block by its age inside those steps.
 #[test]
 fn an_open_block_that_is_not_full_stays_open_over_the_polls_of_a_span() {
     let plan = planned(8);
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
         let storage = volume.storage();
-        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+        let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
@@ -322,7 +322,8 @@ fn an_open_block_that_is_not_full_stays_open_over_the_polls_of_a_span() {
         now.set(now.get() + 60_000_000);
         let steps = ticked(&mut ops, &now, asked(4096)) as u64;
         let read = storage.platform.last_sample().expect("a reading");
-        assert!(before < read && read <= before + steps, "{before} {read}");
+        let gained = steps.div_ceil(POLLS_A_NS);
+        assert!(before < read && read <= before + gained, "{before} {read}");
         assert_eq!(ops.logged(), Some(open), "behind {steps} polls");
         pass.borrow_mut().start(now.get()).unwrap();
         let sealed = ops.logged().map(|log| (log.records, log.sealed));
@@ -333,95 +334,209 @@ fn an_open_block_that_is_not_full_stays_open_over_the_polls_of_a_span() {
     });
 }
 
-/// The tenure's clock stops one reading short of the reading at which a block that opened at the storage's first reading would reach the flush interval, and the paced rig reports the stop as a read failure of its own. A fill over the rig itself, whose steps move no clock, leaves its record in a block that opened at the first reading. The clock is then set three readings short of that age, ahead of the pass's making, which takes its count of polls from the reading that stands: the next step of the paced rig moves the clock by one and reports nothing, the step behind it moves it to the last reading the clock gives, and from there on every step leaves the clock where it stands and the rig reports the failure. The block is still open with its one record, one nanosecond short of its age. A stop one reading later would let the block reach its age and seal.
+/// The tenure's clock stops one reading short of the reading at which a block that opened at the storage's first reading would reach the flush interval, and the paced rig reports the stop as a read failure of its own. It does so at the module's polls a nanosecond and at eight. A fill over the rig itself, whose steps move no clock, leaves its record in a block that opened at the first reading. The tenure's count is then set to the polls of a reading three short of that age: through the polls of one nanosecond the clock stays there but for the last of them, which moves it by one, and reports nothing; through the polls of the next it stays again, and the last of them sets the last reading the clock gives and reports the failure in that same step. From there on every step leaves the clock where it stands and the rig reports the failure. The block is still open with its one record, one nanosecond short of its age. The check behind the run counts its steps in the same clock and reports the stop as the paced rig does: the frame ends with it as its cut. A stop one reading later would let the block reach its age and seal.
 #[test]
 fn the_tenure_s_clock_stops_one_reading_short_of_the_age_of_its_first_block() {
-    let plan = planned(8);
+    for polls_a_ns in [POLLS_A_NS, 8] {
+        let plan = planned(8);
+        let ended = framed(&plan, |rig, tenure| {
+            let now = Cell::new(FIRST_US);
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+            let storage = volume.storage();
+            let classes = &plan.shape.classes;
+            let mut plain = Journaled::over(rig, volume, SEED, classes).unwrap();
+            assert_eq!(sent(&mut plain, &[fill(0, 1)]), [Outcome::Acked]);
+            drop(plain);
+            let first = storage.platform.last_sample();
+            assert_eq!(first, Some(FIRST_NS), "premise: the clock stood still");
+            let open = Logged {
+                records: 1,
+                sealed: 0,
+                written: 0,
+            };
+            clock.set(storage, (AGED_NS - 3 - FIRST_NS) * polls_a_ns, polls_a_ns);
+            assert_eq!(storage.clock_ticks(), Some(AGED_NS - 3));
+            let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
+            let mut paced = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
+            for (reading, failure) in [(AGED_NS - 2, None), (AGED_NS - 1, Some(AGED.to_owned()))] {
+                for step in 1..polls_a_ns {
+                    ticked(&mut ops, &now, asked(1));
+                    let stood = (storage.platform.last_sample(), ops.failed());
+                    assert_eq!(stood, (Some(reading - 1), None), "{polls_a_ns} {step}");
+                }
+                ticked(&mut ops, &now, asked(1));
+                let moved = (storage.platform.last_sample(), ops.failed());
+                assert_eq!(moved, (Some(reading), failure), "{polls_a_ns}");
+            }
+            for step in 0..8 {
+                ticked(&mut ops, &now, asked(1));
+                let stood = (storage.platform.last_sample(), ops.failed());
+                assert_eq!(stood, (Some(AGED_NS - 1), Some(AGED.to_owned())), "{step}");
+            }
+            assert_eq!(ops.logged(), Some(open), "a nanosecond short of its age");
+        });
+        let stopped = Cut::new(format!("read-step {AGED}"));
+        assert_eq!((ended.exit(), ended.cut), (1, Some(stopped)), "the check");
+    }
+}
+
+/// The clock's reading is the count of the paced rig's steps, whoever reads it, at the module's polls a nanosecond and at eight: over a tenure whose log holds no record, where no step of the volume's writer takes a reading, 64 steps of the paced rig count 64 polls, and the clock then reads above the reading it stood at by one nanosecond for each of those polls that make one. Through the polls of the next nanosecond but the last the clock reads the same, and the last of them moves it by one. A clock that each step set one above its last sample would read one nanosecond above its first reading behind the 64 steps, since no sample was taken between them.
+#[test]
+fn the_clock_s_count_rises_at_each_poll_of_a_tenure_whose_log_is_empty() {
+    for polls_a_ns in [POLLS_A_NS, 8] {
+        let plan = planned(8);
+        over(&plan, |rig, tenure| {
+            let now = Cell::new(FIRST_US);
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+            let storage = volume.storage();
+            clock.set(storage, 0, polls_a_ns);
+            let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
+            let mut paced = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
+            let empty = ops.logged().map(|log| log.records);
+            assert_eq!(empty, Some(0), "premise: a log with no record");
+            let before = storage.clock_ticks().expect("a reading");
+            assert_eq!((before, pass.borrow().polls()), (FIRST_NS, 0));
+            let steps = ticked(&mut ops, &now, asked(64)) as u64;
+            assert_eq!((steps, pass.borrow().polls()), (64, 64));
+            let counted = before + 64 / polls_a_ns;
+            assert_eq!(storage.clock_ticks(), Some(counted), "{polls_a_ns}");
+            for step in 1..polls_a_ns {
+                ticked(&mut ops, &now, asked(1));
+                assert_eq!(storage.clock_ticks(), Some(counted), "{polls_a_ns} {step}");
+            }
+            ticked(&mut ops, &now, asked(1));
+            assert_eq!(storage.clock_ticks(), Some(counted + 1), "{polls_a_ns}");
+            assert_eq!(
+                (pass.borrow().polls(), ops.failed()),
+                (64 + polls_a_ns, None)
+            );
+        });
+    }
+}
+
+/// The step that sets the clock's last reading latches the stop, ahead of any reader of that reading, at the module's polls a nanosecond and at eight. Over a tenure whose log holds no record the tenure's count is set one poll short of the poll that sets the last reading the clock gives, which is a reading two short of the age of a block that opened at the first reading. One step of the paced rig sets the last reading: no reader has taken it, so the clock's last sample is the one of before, and the rig reports the failure at that step all the same. The first reader then takes the last reading, as a settle's publication would, and the frame's check behind the run ends with the stop as its cut. A stop that is read from the clock's last sample reports nothing at that step, and a span whose last settle is the first reader of that reading returns with no failure seen.
+#[test]
+fn the_step_that_sets_the_clock_s_last_reading_fails_ahead_of_its_first_reader() {
+    for polls_a_ns in [POLLS_A_NS, 8] {
+        let plan = planned(8);
+        let ended = framed(&plan, |rig, tenure| {
+            let now = Cell::new(FIRST_US);
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+            let storage = volume.storage();
+            clock.set(
+                storage,
+                (AGED_NS - 1 - FIRST_NS) * polls_a_ns - 1,
+                polls_a_ns,
+            );
+            assert_eq!(storage.clock_ticks(), Some(AGED_NS - 2));
+            let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
+            let mut paced = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
+            assert_eq!(ops.failed(), None, "premise: no failure ahead of the step");
+            ticked(&mut ops, &now, asked(1));
+            let unread = (storage.platform.last_sample(), ops.failed());
+            assert_eq!(unread, (Some(AGED_NS - 2), Some(AGED.to_owned())));
+            assert_eq!(storage.clock_ticks(), Some(AGED_NS - 1), "the first reader");
+        });
+        let stopped = Cut::new(format!("read-step {AGED}"));
+        assert_eq!((ended.exit(), ended.cut), (1, Some(stopped)), "the check");
+    }
+}
+
+/// Runs a tenure of its own, at eight polls a nanosecond, up to the last unit's read-back of a pass, holds that command at the device, where it holds the one maintenance buffer of the cases' arena, and seals a block under it. The tenure's count is then set and one step of the paced rig taken under the held command, at which the volume's writer finds no buffer and sets its last retry: with a `residue`, so that this step is a poll of that residue of eight, and with none, so that the clock stands still from that step to the pass's end and counts at eight again behind it. The command is released and the pass stepped to its end over the paced rig. Returns whether a sealed block then stood unwritten behind 32 steps of the rig itself, which move no clock. The run returns there, and the frame is held to exit 0: its check steps the tenure until that block is written.
+fn left_unwritten(residue: Option<u64>) -> bool {
+    const KEYS: u64 = 160;
+    let plan = planned(KEYS);
+    let left = Cell::new(false);
     over(&plan, |rig, tenure| {
+        let control = rig.control().expect("the tenure's driver").clone();
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
-        let storage = volume.storage();
-        let classes = &plan.shape.classes;
-        let mut plain = Journaled::over(rig, volume, SEED, classes).unwrap();
-        assert_eq!(sent(&mut plain, &[fill(0, 1)]), [Outcome::Acked]);
-        drop(plain);
-        let first = storage.platform.last_sample();
-        assert_eq!(first, Some(FIRST_NS), "premise: the clock stood still");
-        let open = Logged {
-            records: 1,
-            sealed: 0,
-            written: 0,
-        };
-        storage.platform.ticks(&[Some(AGED_NS - 3)]);
-        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 3));
-        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+        let (storage, classes) = (volume.storage(), &plan.shape.classes);
+        clock.set(storage, 0, 8);
+        let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
             read_us: &now,
         };
         let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
-        ticked(&mut ops, &now, asked(1));
-        let moved = (storage.platform.last_sample(), ops.failed());
-        assert_eq!(moved, (Some(AGED_NS - 2), None));
-        for step in 0..8 {
-            ticked(&mut ops, &now, asked(1));
-            let stood = (storage.platform.last_sample(), ops.failed());
-            assert_eq!(stood, (Some(AGED_NS - 1), Some(AGED.to_owned())), "{step}");
+        let mut keys = (0..KEYS).map(|at| fill(2 * at, 1));
+        let load: Vec<_> = keys.by_ref().take(2).collect();
+        assert_eq!(sent(&mut ops, &load), [Outcome::Acked; 2]);
+        pass.borrow_mut().start(now.get()).unwrap();
+        let mut command = None;
+        ticked(&mut ops, &now, || {
+            let (units, turn) = (pass.borrow().units(), pass.borrow().turn());
+            command = control.ready(Stage::Execute).first().copied();
+            units > 0 && turn == Turn::Unit(Unit::Reading(units - 1)) && command.is_some()
+        });
+        let command = command.expect("the last read-back reaches the device");
+        control.hold(command);
+        let sealed = ops.logged().expect("the log is open").sealed;
+        while ops.logged().expect("the log is open").sealed == sealed {
+            let key = keys
+                .next()
+                .expect("premise: a block seals inside the count");
+            assert_eq!(sent(&mut ops, &[key]), [Outcome::Acked], "{key:?}");
         }
-        assert_eq!(ops.logged(), Some(open), "a nanosecond short of its age");
-    });
-}
-
-/// The clock's reading is the count of the paced rig's steps, whoever reads it: over a tenure whose log holds no record, where no step of the volume's writer takes a reading, 64 steps of the paced rig count 64 polls, and the clock then reads 64 nanoseconds above the reading it stood at. A clock that each step set one above its last sample would read one nanosecond above it, since no sample was taken between the steps.
-#[test]
-fn the_clock_s_count_rises_at_each_poll_of_a_tenure_whose_log_is_empty() {
-    let plan = planned(8);
-    over(&plan, |rig, tenure| {
-        let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
-        let storage = volume.storage();
-        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
-        let mut paced = Paced {
-            rig,
-            pass: &pass,
-            read_us: &now,
-        };
-        let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
-        let empty = ops.logged().map(|log| log.records);
-        assert_eq!(empty, Some(0), "premise: a log with no record");
-        let before = storage.clock_ticks().expect("a reading");
-        assert_eq!((before, pass.borrow().polls()), (FIRST_NS, 0));
-        let steps = ticked(&mut ops, &now, asked(64)) as u64;
-        assert_eq!((steps, pass.borrow().polls()), (64, 64));
-        assert_eq!(storage.clock_ticks(), Some(before + 64));
-        assert_eq!(ops.failed(), None);
-    });
-}
-
-/// The step that sets the clock's last reading latches the stop, ahead of any reader of that reading. Over a tenure whose log holds no record the clock is set two readings short of the age of a block that opened at the first reading, ahead of the pass's making. One step of the paced rig sets the last reading the clock gives: no reader has taken it, so the clock's last sample is the one of before, and the rig reports the failure at that step all the same. The first reader then takes the last reading, as a settle's publication would. A stop that is read from the clock's last sample reports nothing at that step, and a span whose last settle is the first reader of that reading returns with no failure seen.
-#[test]
-fn the_step_that_sets_the_clock_s_last_reading_fails_ahead_of_its_first_reader() {
-    let plan = planned(8);
-    over(&plan, |rig, tenure| {
-        let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
-        let storage = volume.storage();
-        storage.platform.ticks(&[Some(AGED_NS - 2)]);
-        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 2));
-        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
-        let mut paced = Paced {
-            rig,
-            pass: &pass,
-            read_us: &now,
-        };
-        let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
-        assert_eq!(ops.failed(), None, "premise: no failure ahead of the step");
+        // With no residue the count is set so that no poll of the case reaches the next nanosecond.
+        const STANDS: u64 = 1 << 32;
+        let ahead = clock.polls() / 8 + 2;
+        match residue {
+            Some(residue) => clock.set(storage, ahead * 8 + residue - 1, 8),
+            None => clock.set(storage, ahead * STANDS, STANDS),
+        }
         ticked(&mut ops, &now, asked(1));
-        let unread = (storage.platform.last_sample(), ops.failed());
-        assert_eq!(unread, (Some(AGED_NS - 2), Some(AGED.to_owned())));
-        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 1), "the first reader");
+        if let Some(residue) = residue {
+            assert_eq!(clock.polls() % 8, residue, "premise: the last retry's poll");
+        }
+        let held = ops.logged().expect("the log is open");
+        assert!(
+            held.sealed > held.written,
+            "premise: a block waits: {held:?}"
+        );
+        control.release(command);
+        ticked(&mut ops, &now, || pass.borrow().ended());
+        assert!(pass.borrow().intact(), "{residue:?}");
+        drop(ops);
+        if residue.is_none() {
+            clock.set(storage, clock.polls() / STANDS * 8, 8);
+        }
+        let mut plain = Journaled::over(paced.rig, volume, SEED, classes).unwrap();
+        ticked(&mut plain, &now, asked(32));
+        let stood = plain.logged().expect("the log is open");
+        left.set(stood.sealed > stood.written);
     });
+    left.get()
+}
+
+/// The check behind a run writes a block whose last retry the pass's last polls left, at eight polls a nanosecond and at each residue of eight. The last read-back of a pass holds the one maintenance buffer while a block seals, the volume's writer finds no buffer and sets its retry a nanosecond ahead of its sample, and the pass ends a few polls behind the command's release: where those polls reach no nanosecond's end, the retry is still to come when the run returns. The frame's check goes on by the tenure's count, so its steps reach that nanosecond and the writer stages the block: the frame ends with exit 0 at every residue. A check over a clock that stands, as the rig itself leaves it, would end each such frame with a sealed block unwritten.
+///
+/// Whether a block can be left so is the storage's own: the case reads it from a tenure whose clock stands through the pass's last polls, and holds that a residue leaves a block exactly where that tenure does. Over the storage of the kind's start commit the read-back holds the journal cell, the writer sets no retry under it, and no residue leaves a block.
+#[test]
+fn the_check_behind_a_run_writes_a_block_whose_last_retry_the_pass_left() {
+    let by_the_clock = left_unwritten(None);
+    let left: Vec<bool> = (0..8)
+        .map(|residue| left_unwritten(Some(residue)))
+        .collect();
+    assert_eq!(left.contains(&true), by_the_clock, "{left:?}");
 }
 
 /// The pass stages its units through the tenure's one set, in which the first Publish named its checkpoint's slot, so it reserves another slot than the one the store's record names; a set built with no checkpoint named would reserve that slot. A pass that has started is not started again, in flight or behind its end. The pass ends unpublished behind a unit write: its slot is quarantined in the tenure's set, the named slot stays the record's, and the record is as the opening left it.
@@ -432,7 +547,7 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         let record = *tenure.record().expect("the opening seeded the store");
         let named = record.checkpoint.expect("the record names a checkpoint");
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
         let ids = (volume.tenure().shard(), volume.session());
         let unnamed = PossiblyNamed::new(ids, plan.layout, None);
         assert_eq!(unnamed.free_slot(), Some(named.slot));
@@ -442,7 +557,7 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         );
         assert!(set.free_slot().is_some_and(|free| free != named.slot));
 
-        let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+        let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
         pass.borrow_mut().start(now.get()).unwrap();
         let mut paced = Paced {
             rig,
@@ -464,7 +579,7 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         assert!(pass.intact() && slot != named.slot, "{slot}");
         drop(pass);
 
-        let (_, set) = tenure.pass_parts().expect("the log is open");
+        let (_, set, _) = tenure.pass_parts().expect("the log is open");
         assert_eq!(
             (set.slots(), set.quarantined()),
             (vec![named.slot], &[slot][..])
@@ -480,8 +595,8 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
         let outlast_us = 2_000_000;
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
-        let pass = RefCell::new(Pass::new(volume, set, outlast_us).unwrap());
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+        let pass = RefCell::new(Pass::new(volume, set, clock, outlast_us).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
@@ -566,9 +681,9 @@ fn a_span_sums_released_time_apart_and_a_released_pass_ends_early_with_its_slot_
     let plan = planned(8);
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
         let storage = volume.storage();
-        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+        let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
@@ -608,7 +723,7 @@ fn a_span_sums_released_time_apart_and_a_released_pass_ends_early_with_its_slot_
         );
         let slot = pass.slot().expect("the pass encoded its stage");
         drop(pass);
-        let (_, set) = tenure.pass_parts().expect("the log is open");
+        let (_, set, _) = tenure.pass_parts().expect("the log is open");
         assert_eq!((set.quarantined(), set.free_slot()), (&[][..], Some(slot)));
     });
 }
@@ -619,9 +734,9 @@ fn a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact() {
     let plan = planned(8);
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.pass_parts().expect("the log is open");
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
         let storage = volume.storage();
-        let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+        let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
@@ -644,7 +759,7 @@ fn a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact() {
         );
         let slot = pass.slot().expect("the pass encoded its stage");
         drop(pass);
-        let (_, set) = tenure.pass_parts().expect("the log is open");
+        let (_, set, _) = tenure.pass_parts().expect("the log is open");
         assert_eq!(set.quarantined(), &[slot][..]);
     });
 }
@@ -660,9 +775,9 @@ fn a_pass_that_starts_over_an_open_block_seals_one_block_more() {
         let mut sealed = 0;
         over(&plan, |rig, tenure| {
             let now = Cell::new(FIRST_US);
-            let (volume, set) = tenure.pass_parts().expect("the log is open");
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
             let storage = volume.storage();
-            let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+            let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
             let mut paced = Paced {
                 rig,
                 pass: &pass,
@@ -716,8 +831,8 @@ fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
         over(&plan, |rig, tenure| {
             let control = rig.control().expect("the tenure's driver").clone();
             let now = Cell::new(FIRST_US);
-            let (volume, set) = tenure.pass_parts().expect("the log is open");
-            let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+            let pass = RefCell::new(Pass::new(volume, set, clock, 1).unwrap());
             let mut paced = Paced {
                 rig,
                 pass: &pass,
@@ -766,7 +881,7 @@ fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
             assert!(opens, "{at:?}: {cut:?} for {text}");
             assert!(!pass.intact() && pass.word() == Word::Out, "{at:?} {why}");
             drop(pass);
-            let (_, set) = tenure.pass_parts().expect("the log is open");
+            let (_, set, _) = tenure.pass_parts().expect("the log is open");
             assert_eq!(set.quarantined(), &[slot][..], "{at:?} {why}");
         });
     }
@@ -787,9 +902,9 @@ fn a_pass_that_waits_at_a_write_ends_early_once_the_volume_s_metadata_ended() {
         |rig, tenure| {
             let control = rig.control().expect("the tenure's driver").clone();
             let now = Cell::new(FIRST_US);
-            let (volume, set) = tenure.pass_parts().expect("the log is open");
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
             let storage = volume.storage();
-            let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+            let pass = RefCell::new(Pass::new(volume, set, clock, u64::MAX / 2).unwrap());
             let mut paced = Paced {
                 rig,
                 pass: &pass,
@@ -816,7 +931,7 @@ fn a_pass_that_waits_at_a_write_ends_early_once_the_volume_s_metadata_ended() {
             assert_eq!((cut, pass.intact()), (admits, false));
             let slot = pass.slot().expect("the pass encoded its stage");
             drop(pass);
-            let (_, set) = tenure.pass_parts().expect("the log is open");
+            let (_, set, _) = tenure.pass_parts().expect("the log is open");
             assert_eq!((set.quarantined(), set.free_slot()), (&[][..], Some(slot)));
             Ok(())
         },
@@ -851,11 +966,11 @@ fn spent_at(at: Unit, how: Spent, refused: bool) -> (Vec<Turn>, Option<String>, 
         |rig, tenure| {
             let control = rig.control().expect("the tenure's driver").clone();
             let now = Cell::new(FIRST_US);
-            let (volume, set) = tenure.pass_parts().expect("the log is open");
+            let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
             let storage = volume.storage();
             let paced = matches!(at, Unit::Write(_)) && !refused;
             let outlast_us = if paced { u64::MAX / 2 } else { 1 };
-            let pass = RefCell::new(Pass::new(volume, set, outlast_us).unwrap());
+            let pass = RefCell::new(Pass::new(volume, set, clock, outlast_us).unwrap());
             let mut stepped = Paced {
                 rig,
                 pass: &pass,
@@ -908,7 +1023,7 @@ fn spent_at(at: Unit, how: Spent, refused: bool) -> (Vec<Turn>, Option<String>, 
             let cut = pass.ended_early().map(|cut| cut.what.clone());
             let slot = pass.slot().expect("the pass encoded its stage");
             drop(pass);
-            let (_, set) = tenure.pass_parts().expect("the log is open");
+            let (_, set, _) = tenure.pass_parts().expect("the log is open");
             left = Some((turns, cut, set.quarantined() == [slot]));
             Ok(())
         },

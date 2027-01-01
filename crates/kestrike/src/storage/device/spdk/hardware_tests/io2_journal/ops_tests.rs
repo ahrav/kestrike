@@ -1,6 +1,6 @@
 //! The journal tenure's operations over the cell's simulated rig: held to the cell's with no log open, and with the log open a record for each acknowledged fill, the exact bytes for each hit, and the volume's own write of each sealed block.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,7 +14,7 @@ use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::tenure::{
-    Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured, zero,
+    Ended, Holder, Journal, Logged, Tenure, first_pass, journal, logged, open, shut, tenured, zero,
 };
 use super::tenure_form;
 use super::tenure_tests::{Dir, Latching, RECORDS, plan, sealed, shape};
@@ -262,15 +262,15 @@ fn the_helpers_refuse_an_end_behind_its_batch() {
     assert!(later.starts_with("an end of another batch"), "{later}");
 }
 
-/// Runs `run` over a tenure of `plan` with its log open, on a rig and in a state directory of its own, and holds the frame to exit 0.
-pub(super) fn over(
+/// Runs `run` over a tenure of `plan` with its log open, on a rig and in a state directory of its own, and returns what the frame left.
+pub(super) fn framed(
     plan: &Planned,
     run: impl for<'s, 'a> FnOnce(&mut Sim<'a>, &mut Tenure<'s, 'a, <Sim<'a> as Rig<'a>>::Disk>),
-) {
+) -> Ended<()> {
     let dir = Dir::new();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let ended = tenured(
+    tenured(
         &mut rig,
         None,
         dir.path(),
@@ -280,7 +280,15 @@ pub(super) fn over(
             run(rig, tenure);
             Ok(())
         },
-    );
+    )
+}
+
+/// Runs `run` over a tenure of `plan` as [`framed`] does, and holds the frame to exit 0.
+pub(super) fn over(
+    plan: &Planned,
+    run: impl for<'s, 'a> FnOnce(&mut Sim<'a>, &mut Tenure<'s, 'a, <Sim<'a> as Rig<'a>>::Disk>),
+) {
+    let ended = framed(plan, run);
     assert_eq!((ended.exit(), ended.cut), (0, None));
 }
 
@@ -1026,6 +1034,46 @@ fn a_device_that_refuses_the_frame_s_one_read_cuts_the_frame_behind_its_run() {
     let cut = Cut::new("volume lost true, metadata Open");
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
     assert_eq!((rig.attached(), rig.stops), (false, 1));
+}
+
+/// A read of the frame's check that comes back with success and other bytes cuts the frame. The run sends nothing and returns `Ok` over a whole tenure, behind the Publish of the log's opening, which took the units of the stage it named. The device then answers each read it is sent with success and every byte changed, and the check's one command is the read-back of the first checkpoint unit: the frame ends with the unit's other bytes as its cut, exit 1, no run value and its driver stopped once. With the device left as it is the same frame ends with exit 0. A check that held the read to the published stage, which holds no unit behind its Publish, compares nothing and ends the frame of the changed bytes with exit 0 as well.
+#[test]
+fn a_read_of_the_frame_s_check_that_returns_other_bytes_cuts_the_frame() {
+    let plan = &plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    for changed in [false, true] {
+        let dir = Dir::new();
+        let mut sim = Sim::new(&arena, plan.shape.bytes);
+        let device: RefCell<Option<SimControl>> = RefCell::new(None);
+        let (returned, reads) = (Cell::new(false), Cell::new(0));
+        let mut change = |_| {
+            let device = device.borrow();
+            let Some(control) = device.as_ref().filter(|_| returned.get()) else {
+                return;
+            };
+            for read in control.ready(Stage::Execute) {
+                reads.set(reads.get() + 1);
+                if changed {
+                    control.fault(read, Fault::CorruptSuccess);
+                }
+            }
+        };
+        let mut rig = Latching::<0>::over(&mut sim);
+        rig.each = Some(&mut change);
+        let admit = &mut || Ok(());
+        let ended = tenured(&mut rig, None, dir.path(), plan, admit, |rig, tenure| {
+            let named = tenure.record().map(|record| record.checkpoint.is_some());
+            assert_eq!(named, Some(true), "behind the Publish");
+            *device.borrow_mut() = rig.sim.control().cloned();
+            returned.set(true);
+            Ok(())
+        });
+        drop(rig);
+        assert_eq!(reads.get(), 1, "the check's one command");
+        let cut = changed.then(|| Cut::new("checkpoint-unit 0: read other bytes"));
+        assert_eq!((ended.exit(), ended.cut), (i32::from(changed), cut));
+        assert_eq!((ended.ran.is_some(), sim.stops), (!changed, 1));
+    }
 }
 
 /// A tenure opens on a medium whose earlier tenure sealed journal blocks past the cell's prefix, with the session of that earlier tenure. Two runs go over one retained medium, each the zeroing of the plan and one tenure of it, and the rig is set back between them so that the second draws the first's session, as a fresh store does. The first fills new keys until the volume wrote a journal block past the blocks that the cell's own prefix of the shape holds. The second opens, its log opens, and it ends with exit 0: the zeroing took the plan's whole prefix. A zeroing of the cell's prefix alone leaves the first run's blocks past it, and the second tenure's cold open then waits in its bootstrap until the rig's patience ends it.

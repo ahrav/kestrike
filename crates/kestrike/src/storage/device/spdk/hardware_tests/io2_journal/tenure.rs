@@ -7,10 +7,11 @@
 //!
 //! `Capped` forwards the driver's latched loss and `LossWord`. When [`tenured`] checks `is_lost` after a run, it can detect a loss the driver latched while idle. A `DeviceGone` submit refusal also marks the volume lost.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use super::super::PATIENCE;
 use super::super::cell::binding::{OwnerLock, area, begin_replay, format, seal, window_open};
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{
@@ -30,7 +31,7 @@ use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Read};
 use crate::storage::store_tests::record;
-use crate::storage::warm_cycle::{Rig, RigVolume};
+use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{
     CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CommandTable, DeviceRange, Disk,
     EngineBudget, IO_UNIT, MetadataOutcome, PersistenceProfile, PoolKind, QuiesceProgress,
@@ -68,25 +69,65 @@ pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
     Some(read(&capture.suffix).0)
 }
 
-/// What ends a span whose tenure's clock has moved as far as it may: one reading short of [`AGED_NS`]. The step of the paced rig that sets that last reading latches it, and the rig reports it from that step on as a read failure of its own, whoever reads the clock behind it.
+/// What ends a span whose tenure's clock has moved as far as it may: one reading short of [`AGED_NS`]. The poll that sets that last reading latches it in the tenure's [`Clock`], and a rig that counts its polls there reports it from that poll on as a read failure of its own, whoever reads the clock behind it.
 pub(super) const AGED: &str =
     "clock: the tenure's clock stands one reading short of its log's flush interval";
 
-/// Sets the clock of a tenure's `storage` to the reading of `polls` polls of the paced rig: [`FIRST_NS`] and one nanosecond for each [`POLLS_A_NS`] of them. Every later sample of that clock reads so until a later call, whether or not a sample was taken in between: the reading is the count's own and rests on no earlier sample. A reading at or past [`AGED_NS`], at which a block that opened at the storage's first reading would reach the flush interval, is not set. Returns whether the clock can move behind this reading: `false` once the reading is the last one the clock gives, one short of [`AGED_NS`], or lies past it.
+/// Sets the clock of a tenure's `storage` to the reading of `polls` counted polls at `polls_a_ns` polls a nanosecond: [`FIRST_NS`] and one nanosecond for each `polls_a_ns` of them. Every later sample of that clock reads so until a later call, whether or not a sample was taken in between: the reading is the count's own and rests on no earlier sample. A reading at or past [`AGED_NS`], at which a block that opened at the storage's first reading would reach the flush interval, is not set. Returns whether the clock can move behind this reading: `false` once the reading is the last one the clock gives, one short of [`AGED_NS`], or lies past it.
 ///
-/// The storage of a tenure is built on a clock that stands still, and each road of the module that calls this nowhere keeps it so. Its one caller is the step of the paced rig of `pass`, once ahead of that step's poll of the volume, with the count that the rig's pass holds. On a clock that moves so the volume's writer tries again, at a later poll, a stage that took no block for want of a buffer or of the share's room, where the standing clock leaves that block and each block behind it unwritten for the rest of the tenure. No block reaches its age on it: the flush interval of the plan's bounds lies above every reading the clock gives.
-pub(super) fn tick(storage: &Storage<TestPlatform>, polls: u64) -> bool {
-    let reading = FIRST_NS.saturating_add(polls / POLLS_A_NS);
+/// The storage of a tenure is built on a clock that stands still, and each road of the module that calls this nowhere keeps it so. Its callers are [`Clock::poll`], with the tenure's one count, and [`Clock::set`], the cases' own. On a clock that moves so the volume's writer tries again, at a later poll, a stage that took no block for want of a buffer or of the share's room, where the standing clock leaves that block and each block behind it unwritten for the rest of the tenure. No block reaches its age on it: the flush interval of the plan's bounds lies above every reading the clock gives.
+fn tick(storage: &Storage<TestPlatform>, polls: u64, polls_a_ns: u64) -> bool {
+    let reading = FIRST_NS.saturating_add(polls / polls_a_ns.max(1));
     if reading < AGED_NS {
         storage.platform.ticks(&[Some(reading)]);
     }
     reading.saturating_add(1) < AGED_NS
 }
 
-/// The polls of the paced rig that the last reading of the clock of `storage` stands for: none at [`FIRST_NS`], and [`POLLS_A_NS`] for each nanosecond above it. A pass that is made over a tenure takes its count from here, so its first step moves the clock on from the reading that stands and never back.
-pub(super) fn polled(storage: &Storage<TestPlatform>) -> u64 {
-    let moved = storage.platform.last_sample().unwrap_or(FIRST_NS);
-    moved.saturating_sub(FIRST_NS).saturating_mul(POLLS_A_NS)
+/// The clock of one tenure, as the one count that sets it: each step of the paced rig over the tenure's pass and each step of the check behind a run ([`Tenure::whole`]) counts itself here, ahead of its poll of the volume, and the storage's clock reads [`FIRST_NS`] and one nanosecond for each [`POLLS_A_NS`] polls of the count. Both roads move the clock by that one rule, and the check goes on at the poll where the pass's rig stopped, wherever in a nanosecond's polls that was: a stage that the volume's writer set to try again a nanosecond on, at the last polls of a pass, comes due in the check's steps as it would in the pass's. No other road of the module moves a tenure's clock.
+#[derive(Debug)]
+pub(crate) struct Clock {
+    polls: Cell<u64>,
+    /// The polls that move the clock by one nanosecond: [`POLLS_A_NS`], and another number for a case that holds a tenure to it ([`Clock::set`]).
+    polls_a_ns: Cell<u64>,
+    /// A poll set the last reading the clock gives.
+    aged: Cell<bool>,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            polls: Cell::new(0),
+            polls_a_ns: Cell::new(POLLS_A_NS),
+            aged: Cell::new(false),
+        }
+    }
+
+    /// The polls counted over the tenure.
+    pub(crate) fn polls(&self) -> u64 {
+        self.polls.get()
+    }
+
+    /// Whether a poll set the last reading the clock gives: a rig that counts its polls here reports [`AGED`] from that poll on.
+    pub(super) fn aged(&self) -> bool {
+        self.aged.get()
+    }
+
+    /// Counts one poll and sets the clock of `storage`, the tenure's storage, to the count's reading ([`tick`]). The poll whose reading is the last one the clock gives latches the stop, in that poll and whoever reads the clock behind it.
+    pub(super) fn poll(&self, storage: &Storage<TestPlatform>) {
+        let polls = self.polls.get().saturating_add(1);
+        self.polls.set(polls);
+        if !tick(storage, polls, self.polls_a_ns.get()) {
+            self.aged.set(true);
+        }
+    }
+
+    /// Sets the count to `polls` at `polls_a_ns` polls a nanosecond, and the clock of `storage` to that count's reading, as a poll that counted up to it would. It is the cases' own call: a case brings a tenure near the last reading of its clock by it, with no poll taken for each nanosecond, and holds a tenure to another number of polls a nanosecond than the module's.
+    pub(super) fn set(&self, storage: &Storage<TestPlatform>, polls: u64, polls_a_ns: u64) {
+        self.polls.set(polls);
+        self.polls_a_ns.set(polls_a_ns);
+        self.aged.set(!tick(storage, polls, polls_a_ns));
+    }
 }
 
 /// The state of `log` beside its reading where it is open, for a caller that holds the capture mutex: one take of the mutex reads both.
@@ -150,8 +191,12 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
     record: Option<ShardRecord>,
     /// The tenure's one possibly-named set, kept once the opening of the log returned `Ok`: the set that the first Publish settled, with that checkpoint's slot named. A pass over the tenure stages its units through it.
     set: Option<PossiblyNamed>,
-    /// The stage of the checkpoint that the first Publish named, kept beside the set: the check behind a run reads its first unit back through it.
+    /// A stage of the checkpoint that the first Publish named, kept beside the set with its units: the twin of the published stage that [`published`] encodes and holds to that stage's first unit ahead of the Publish. The check behind a run reads the first unit back through it.
     first: Option<StagedCheckpoint>,
+    /// The tenure's clock: the count of polls that sets it.
+    clock: Clock,
+    /// What the wait of the tenure's opening took.
+    opening: Opening,
     dir: PathBuf,
     /// The owner lock the open was handed, borrowed for as long as the tenure lives: under it `dir` leads through the lock's descriptor.
     _lock: Option<&'s OwnerLock>,
@@ -179,22 +224,60 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         (&mut self.volume, &self.classes)
     }
 
-    /// The tenure's volume beside its one possibly-named set, for a capture pass over the tenure; `None` ahead of the log's opening and behind an opening that did not return `Ok`.
-    pub(crate) fn pass_parts(&mut self) -> Option<(&mut RigVolume<'s, 'a, D>, &mut PossiblyNamed)> {
+    /// The tenure's volume beside its one possibly-named set and its clock, for a capture pass over the tenure; `None` ahead of the log's opening and behind an opening that did not return `Ok`.
+    pub(crate) fn pass_parts(
+        &mut self,
+    ) -> Option<(&mut RigVolume<'s, 'a, D>, &mut PossiblyNamed, &Clock)> {
         let set = self.set.as_mut()?;
-        Some((&mut self.volume, set))
+        Some((&mut self.volume, set, &self.clock))
+    }
+
+    /// What the wait of the tenure's opening took, from the attach to the volume's reading live.
+    pub(crate) fn opening(&self) -> Opening {
+        self.opening
     }
 }
 
-fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+/// The bound of a tenure's opening on a rig whose patience is a time: the attach, the format's survey of the plan's delta region and the replay behind it, as one wait. The format's bootstrap surveys the whole delta region of the layout its attach bound ahead of its first root write, and once more behind a survey that marked no unit, each run of it read through a maintenance buffer. A plan of this module holds a journal block for the records of every key its run fills: at the sizes of the workload, 636,000 records of 161 bytes, that is 25,000 blocks at the least, where the cell's layout holds 33 (`layout_tests`). Those reads, one run behind the other, pass the 10 seconds that the volume's rig gives each other step at well under a millisecond a read, on a sound volume. So the opening alone waits 180 seconds, and each other wait of the module keeps the rig's own patience. The longer bound is not what ends a command that a device holds: the driver reports such a command by the I/O timeout of its connection, which this bound leaves as it stands.
+const OPENING: Duration = Duration::from_secs(180);
+
+/// The patience of a tenure's opening on a rig whose own patience is `own`: [`OPENING`] where that patience is a time, and where it counts polls as many times that count as [`OPENING`] is of [`PATIENCE`], the time the volume's rig waits at each other step.
+fn opening(own: Patience) -> Patience {
+    let times = (OPENING.as_secs() / PATIENCE.as_secs().max(1)) as usize;
+    match own {
+        Patience::Wall(_) => Patience::Wall(OPENING),
+        Patience::Polls(most) => Patience::Polls(most.saturating_mul(times)),
+    }
+}
+
+/// What the wait of a tenure's opening took: the turns of the wait, each of one poll of the rig at the most, and the microseconds of the machine's clock from the wait's start to its end. A run states both, so that a run on a volume shows how far its opening stood from [`OPENING`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Opening {
+    pub(crate) polls: u64,
+    pub(crate) us: u64,
+}
+
+/// Makes `attempt` until it returns a value, under `patience`: the value, or `None` where the patience ended the wait, with what the wait took.
+fn waited_by<T>(
+    patience: Patience,
+    mut attempt: impl FnMut() -> Option<T>,
+) -> (Option<T>, Opening) {
     let (started, mut polls) = (Instant::now(), 0);
-    while R::PATIENCE.allows(polls, started.elapsed()) {
+    let took = |polls: usize| Opening {
+        polls: polls as u64,
+        us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+    };
+    while patience.allows(polls, started.elapsed()) {
         if let Some(done) = attempt() {
-            return Some(done);
+            return (Some(done), took(polls));
         }
         polls += 1;
     }
-    None
+    (None, took(polls))
+}
+
+fn waited<'a, R: Rig<'a>, T>(attempt: impl FnMut() -> Option<T>) -> Option<T> {
+    waited_by(R::PATIENCE, attempt).0
 }
 
 fn label(outcome: &MetadataOutcome) -> String {
@@ -278,15 +361,15 @@ fn replayed<'a, R: CellRig<'a>>(
     stepped(rig, volume)
 }
 
-/// Attaches `storage`'s volume under `authority`, formats it where it holds no format, and waits for it to read live. On a refusal `code` names it, and where the refused volume's shut fails `stop` names the failed step.
+/// Attaches `storage`'s volume under `authority`, formats it where it holds no format, and waits for it to read live, under the opening's own patience ([`opening`]) and not the rig's. On a refusal `code` names it, and where the refused volume's shut fails `stop` names the failed step. Beside the volume it returns what the wait took.
 fn cold<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
+) -> Result<(RigVolume<'s, 'a, R::Disk>, Opening), Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
-    let opened = waited::<R, _>(|| {
+    let (opened, took) = waited_by(opening(R::PATIENCE), || {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
         }
@@ -320,7 +403,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         return Err(Refused::new(failure).behind(shut(rig, volume)));
     }
     let refusal = match opened {
-        Some(Ok(())) => return Ok(volume),
+        Some(Ok(())) => return Ok((volume, took)),
         Some(Err(code)) => code,
         None if volume.metadata_outcome() == MetadataOutcome::Open => "Replay".to_owned(),
         None => "Bootstrapping".to_owned(),
@@ -491,7 +574,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
         // The cold tenure writes its checkpoint under the plan's layout, which its attach binds.
         let authority = tenure_form::cold_authority(authority, plan.layout);
-        let volume = cold(rig, storage, authority).map_err(Cut::from)?;
+        let (volume, opening) = cold(rig, storage, authority).map_err(Cut::from)?;
         Ok(Tenure {
             volume,
             layout: plan.layout,
@@ -500,6 +583,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record: None,
             set: None,
             first: None,
+            clock: Clock::new(),
+            opening,
             dir,
             _lock: lock,
         })
@@ -510,9 +595,19 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
 type Staging = Result<Result<(), UnitRefused>, CaptureError>;
 
 /// The rig's read failure in the words of a cut, where the rig latched one.
-fn misread<'a, R: CellRig<'a>>(rig: &R) -> Option<String> {
+fn misread<'a, R: Rig<'a>>(rig: &R) -> Option<String> {
     let failure = rig.read_failure()?;
     Some(format!("read-step {failure}"))
+}
+
+/// One step of `rig` over `volume` with its events dropped, as the cell's `idle` takes one over a rig of the cell.
+fn poll<'a, R: Rig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'_, 'a, R::Disk>,
+    out: &mut Vec<ReadEvent<'a>>,
+) {
+    rig.step(volume, out);
+    out.clear();
 }
 
 /// Whether `volume` admits no unit command again: it is lost or closed, its readiness stopped its metadata work, or its metadata's outcome is no longer `Open`. Each of the four holds for the rest of the volume's attach, so a unit command the volume refuses for one of them is refused at every later step. `is_lost` asks the driver, so a loss that the driver latched while idle reads as lost here.
@@ -527,7 +622,7 @@ pub(super) fn spent<D: Disk>(volume: &RigVolume<'_, '_, D>) -> bool {
 pub(super) const SPENT: &str = "the volume admits no unit command";
 
 /// Runs one unit command of a stage to its end: `stage` stages it, and the rig is stepped until the volume reports the command's end. A busy journal cell, a missing buffer, a command the volume does not admit now and a held capture mutex leave the command for the next step. A volume that admits no unit command again, as [`spent`] reads it, ends a command that is not yet staged with [`SPENT`], ahead of its stage and with no step more; a command that is staged is stepped to its end. A read failure of the rig ends the wait with that failure, ahead of that reading and ahead of an end that the same poll delivered. The wait's return shows no end of the command at the device: a command that is staged or that the device still holds is left to the caller's shut. A wait that the rig's patience ends with no end delivered reads `unfinished`.
-fn commanded<'s, 'a, R: CellRig<'a>>(
+fn commanded<'s, 'a, R: Rig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'s, 'a, R::Disk>,
     staged: &mut StagedCheckpoint,
@@ -550,7 +645,7 @@ fn commanded<'s, 'a, R: CellRig<'a>>(
                 Err(error) => return Some(Err(variant(&error))),
             }
         }
-        idle(rig, volume, &mut out);
+        poll(rig, volume, &mut out);
         match unstaged {
             true => None,
             false => volume.take_unit_for(staged).map(Ok),
@@ -624,7 +719,9 @@ pub(super) fn first_pass(
     Ok(policy)
 }
 
-/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back that ends with other bytes than the unit's ends the walk at that unit with `read back other bytes`: the Publish refuses such a stage itself, but only behind the cut's proof, which leaves the suffix required. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it, and the stage of the published checkpoint is returned.
+/// Walks pass `counter` over the membership of `volume`'s storage, stages its checkpoint in a free slot of `store`'s set, writes each unit and reads it back behind a reading of `admit`, proves the cut intact and publishes the checkpoint. A read-back that ends with other bytes than the unit's ends the walk at that unit with `read back other bytes`: the Publish refuses such a stage itself, but only behind the cut's proof, which leaves the suffix required. A read-back whose end arrives over a volume that admits no unit command again ([`spent`]) ends the walk there with [`SPENT`], so the proof and the Publish follow a last read-back over a volume that still admits one. Behind `Ok`, `store.read` is the record that names it.
+///
+/// The Publish takes the units of the stage it names, and a read-back through a stage that holds no unit compares nothing. So the walk encodes the cut a second time, over a set of its own that no store reads, into a twin of the stage, and holds the twin to the stage ahead of the first unit write: the same slot, and a first unit of the same bytes. The twin is never written and never published, so it keeps its units, and it is what the walk returns behind `Ok`: a read-back through it compares the bytes a read returns with the bytes of unit 0 as they stood ahead of the Publish.
 fn published<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
@@ -650,6 +747,13 @@ fn published<'a, R: CellRig<'a>>(
     let budget = EngineBudget::unlimited();
     let mut staged = StagedCheckpoint::new(seal, &mut store.possible, cut, &budget)
         .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    let mut apart = PossiblyNamed::new(tenure, *store.possible.layout(), None);
+    let kept = StagedCheckpoint::new(seal, &mut apart, cut, &budget)
+        .map_err(|error| Cut::new(format!("checkpoint {error:?}")))?;
+    let (twin, own) = (kept.units().first(), staged.units().first());
+    if kept.slot() != staged.slot() || twin.is_none() || twin != own {
+        return Err(Cut::new("checkpoint: the kept stage is not the staged one"));
+    }
     for at in 0..staged.units().len() as u32 {
         admit()?;
         let unit = |step: &str, done: Result<UnitDone, String>| {
@@ -689,7 +793,7 @@ fn published<'a, R: CellRig<'a>>(
         &mut staged,
     );
     store.read = committed.map_err(|refused| Cut::new(format!("publish {refused:?}")))?;
-    Ok(staged)
+    Ok(kept)
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
@@ -778,7 +882,7 @@ enum Drain {
 const UNREAD: &str = "suffix: the log does not read open behind the run";
 
 /// One reading of `volume` for the drain behind a run that returned `Ok`, which takes no step of the rig. It is the one statement of what ends that drain: the drain's steps and the check behind them both read it. The conditions are read in this order, and the first that holds is the reading's answer: a read failure of the rig, a volume that is lost or whose metadata is no longer open, a readiness other than `Live`, and the log, at one try of the capture mutex by the try a membership change makes. The loss is read ahead of the readiness, which a loss withdraws, and the log is not read behind an earlier condition, since that try closes the log on a poisoned mutex. Each of the first three fails the drain with its cut, as does a log that never opened or is no longer open. An open log whose every sealed block reads written in that one take ends the drain done, and an open log with a sealed block unwritten leaves it going. The two readers differ in one arm, a capture mutex that the try does not take, which `busy` names: [`Busy::Waits`] leaves the drain going and [`Busy::Cuts`] fails it.
-fn drain<'a, R: CellRig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>, busy: Busy) -> Drain {
+fn drain<'a, R: Rig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>, busy: Busy) -> Drain {
     if let Some(failure) = misread(rig) {
         return Drain::Failed(Cut::new(failure));
     }
@@ -805,7 +909,7 @@ fn drain<'a, R: CellRig<'a>>(rig: &R, volume: &RigVolume<'_, 'a, R::Disk>, busy:
 }
 
 /// One reading of the drain for its steps, as [`drain`] reads it with a step to follow: `None` while the drain goes on with no block counted written since the reading before, and else what the reading found, which is `Going` where the log counted a block written since then.
-fn progressed<'a, R: CellRig<'a>>(
+fn progressed<'a, R: Rig<'a>>(
     rig: &R,
     volume: &RigVolume<'_, 'a, R::Disk>,
     counted: &mut Option<u64>,
@@ -828,7 +932,7 @@ fn progressed<'a, R: CellRig<'a>>(
 /// # Errors
 ///
 /// The cut of the first reading that failed: `read-step` with a read failure of the rig, `volume lost L, metadata M` for a volume that is lost or whose metadata is no longer open, `volume readiness R` for a readiness other than `Live`, and `suffix: the log does not read open behind the run` for a log that never opened or is no longer open, and behind the last permitted step also for a capture mutex that one try does not take. `journal: a sealed block stands unwritten behind the run` where the reading behind the last permitted step still finds a sealed block unwritten.
-fn drained<'a, R: CellRig<'a>>(
+fn drained<'a, R: Rig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
     blocks: usize,
@@ -837,7 +941,7 @@ fn drained<'a, R: CellRig<'a>>(
     for _ in 0..blocks.max(1) {
         let quiet = progressed(rig, volume, &mut counted).or_else(|| {
             waited::<R, _>(|| {
-                idle(rig, volume, &mut out);
+                poll(rig, volume, &mut out);
                 progressed(rig, volume, &mut counted)
             })
         });
@@ -857,49 +961,105 @@ fn drained<'a, R: CellRig<'a>>(
     }
 }
 
-impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
-    /// The check behind a run over the tenure that returned `Ok`, ahead of the shut: [`tenured`] makes it, and a caller of [`open`], [`Tenure::log`] and [`shut`] makes it itself. The tenure is stepped until each block its log sealed reads written, as [`drained`] states, for each of the blocks that the tenure's bounds let the log hold unwritten. Behind a drain that a reading found done the check makes one read of the volume ([`Tenure::read_back`]), and its answer is that read's: `Ok` where the unit read back equal and the tenure still reads whole behind it. A tenure that the check cut is still its caller's to shut. `rig` is the rig the tenure opened over, or an adapter over it, as [`open`] states.
-    ///
-    /// # Errors
-    ///
-    /// The cut of [`drained`], or the cut of [`Tenure::read_back`].
-    pub(crate) fn whole<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
-        drained(rig, &mut self.volume, self.bounds.limits.queue_blocks)?;
-        self.read_back(rig)
+/// A rig whose every step counts itself in a tenure's [`Clock`] ahead of the step of the rig under it. The check behind a run steps the tenure through it, so the tenure's clock goes on through those steps by the count that the pass's rig left, and a stage that the volume's writer set to try again a nanosecond on comes due in them. It reports a clock that has moved as far as it may as a read failure of its own, with [`AGED`], ahead of a failure of the rig under it.
+struct Counting<'r, 's, R> {
+    rig: &'r mut R,
+    clock: &'r Clock,
+    storage: &'s Storage<TestPlatform>,
+}
+
+impl<'a, R: Rig<'a>> Rig<'a> for Counting<'_, '_, R> {
+    type Disk = R::Disk;
+
+    const PATIENCE: Patience = R::PATIENCE;
+
+    fn attach<'v>(
+        &mut self,
+        storage: &'v Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'v, 'a, Self::Disk> {
+        self.rig.attach(storage, authority)
     }
 
-    /// One read of the volume behind the last sealed block's write and ahead of the close: the first unit of the checkpoint that the tenure's first Publish named is read back through the stage that wrote it and held to its bytes, and the tenure is then read once more as the drain reads it. The read is a command the device has to take, so a device that was lost while the tenure sent it nothing fails it: its submit is refused, the volume reads lost from then on, and the reading behind the read cuts the tenure with the drain's own words for a lost volume. That holds where the volume's driver shows its loss to a submit alone, as under the cell of the kind's start commit, whose wrapper of the driver forwards no latched loss; over this tree's cell the drain's first reading asks the driver and cuts such a tenure ahead of this read. A tenure whose log never opened keeps no stage and reads nothing.
-    ///
-    /// # Errors
-    ///
-    /// The cut of the reading behind the read, as [`drain`] words it, or `checkpoint-unit 0: read` with what ended the read where that reading found the tenure whole: the refusal or the failure of the command, `unfinished` for a wait the rig's patience ended, or `other bytes` for a unit that read back unequal.
-    fn read_back<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
-        let Self {
-            volume, set, first, ..
-        } = self;
-        let (Some(set), Some(staged)) = (set.as_ref(), first.as_mut()) else {
-            return Ok(());
-        };
-        let slot = staged.slot();
-        let read = commanded(rig, volume, staged, |volume, _| {
-            Ok(volume.stage_unit_read(set, (slot, 0)))
-        });
-        let read = match read {
-            Ok(UnitDone::Read { .. }) if staged.unit_verified(0) => Ok(()),
-            Ok(UnitDone::Read { .. }) => Err("other bytes".to_owned()),
-            Ok(done) => Err(format!("{done:?}")),
-            Err(why) => Err(why),
-        };
-        match drain(rig, volume, Busy::Cuts) {
-            Drain::Failed(cut) => Err(cut),
-            Drain::Done | Drain::Going(_) => {
-                read.map_err(|why| Cut::new(format!("checkpoint-unit 0: read {why}")))
-            }
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.clock.poll(self.storage);
+        self.rig.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        match self.clock.aged() {
+            true => Some(AGED.to_owned()),
+            false => self.rig.read_failure(),
+        }
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
+        self.rig.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.rig.close(volume);
+    }
+}
+
+/// One read of `volume` behind the last sealed block's write and ahead of the close: the first unit of the checkpoint that the tenure's first Publish named is read back from its slot under `set`, through `kept`, the twin of the published stage that the log's opening kept with its units ([`published`]), and the bytes the read returns are held to the twin's first unit, which the opening held to the bytes of the stage it wrote. The tenure is then read once more as the drain reads it. The read is a command the device has to take, so a device that was lost while the tenure sent it nothing fails it: its submit is refused, the volume reads lost from then on, and the reading behind the read cuts the tenure with the drain's own words for a lost volume. That holds where the volume's driver shows its loss to a submit alone, as under the cell of the kind's start commit, whose wrapper of the driver forwards no latched loss; over this tree's cell the drain's first reading asks the driver and cuts such a tenure ahead of this read.
+///
+/// # Errors
+///
+/// The cut of the reading behind the read, as [`drain`] words it, or `checkpoint-unit 0: read` with what ended the read where that reading found the tenure whole: the refusal or the failure of the command, `unfinished` for a wait the rig's patience ended, or `other bytes` for a read that returned other bytes than the unit's.
+fn read_back<'s, 'a, R: Rig<'a>>(
+    rig: &mut R,
+    volume: &mut RigVolume<'s, 'a, R::Disk>,
+    set: &PossiblyNamed,
+    kept: &mut StagedCheckpoint,
+) -> Result<(), Cut> {
+    let slot = kept.slot();
+    let read = commanded(rig, volume, kept, |volume, _| {
+        Ok(volume.stage_unit_read(set, (slot, 0)))
+    });
+    let read = match read {
+        Ok(UnitDone::Read { .. }) if kept.unit_verified(0) => Ok(()),
+        Ok(UnitDone::Read { .. }) => Err("other bytes".to_owned()),
+        Ok(done) => Err(format!("{done:?}")),
+        Err(why) => Err(why),
+    };
+    match drain(rig, volume, Busy::Cuts) {
+        Drain::Failed(cut) => Err(cut),
+        Drain::Done | Drain::Going(_) => {
+            read.map_err(|why| Cut::new(format!("checkpoint-unit 0: read {why}")))
         }
     }
 }
 
-/// Runs `run` over one tenure of `plan` in the state directory `dir`, which the open admits under `lock` as [`open`] states: a holder of the frame's own, the cold open, which builds the plan's storage into that holder, the log's opening under the plan's bounds, `run` over the tenure with its log open, and the shut. A plan whose storage is refused ends the frame with the cut `shape` and that refusal, with no session drawn. `run` is not called there, where the tenure did not open or where its log reads not open. Behind a `run` that returned `Ok`, the frame makes the check [`Tenure::whole`]: it steps the tenure until each sealed block reads written, and ends with a cut and no run value where a reading of those steps finds a read failure of the rig, a volume that is lost, metadata that is no longer open, a readiness that left `Live` or a log that does not read open, and where the reading behind the last of them finds a sealed block unwritten or does not take the capture mutex: a block write that failed past its retries ends the metadata behind the acknowledgments of its fills, and a log that closed dropped the records of its open block. The frame keeps the value of a run that returned `Ok` over a volume that check read whole, also where the shut behind it fails, and drops the value of a run that the check cut. A tenure that opened is shut at every return of its log's opening and of `run`. A `run` the frame did not call and a run value it does not hand back are dropped behind that shut's return, so an unwind out of either's drop finds the shut returned: where it returned `Ok` the volume is closed and its driver stopped, and where it returned a cut the unwind takes that cut with it. An unwind out of `admit`, of the log's opening, of `run` or of the check behind it skips the shut, and the volume drops with no close and no stop of its driver through the rig. `rig` drives no other live tenure, and a plan of a shape with no CPU pair can panic at the storage's build, both as [`open`] states.
+impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
+    /// The check behind a run over the tenure that returned `Ok`, ahead of the shut: [`tenured`] makes it, and a caller of [`open`], [`Tenure::log`] and [`shut`] makes it itself. The tenure is stepped until each block its log sealed reads written, as [`drained`] states, for each of the blocks that the tenure's bounds let the log hold unwritten. Behind a drain that a reading found done the check makes one read of the volume ([`read_back`]), and its answer is that read's: `Ok` where the unit read back equal and the tenure still reads whole behind it; a tenure whose log never opened keeps no stage and reads nothing. Each step of the check counts itself in the tenure's clock ([`Counting`]), as each step of the pass's rig did, so the clock goes on through the check. A tenure that the check cut is still its caller's to shut. `rig` is the rig the tenure opened over, or an adapter over it, as [`open`] states.
+    ///
+    /// # Errors
+    ///
+    /// The cut of [`drained`], or the cut of [`read_back`].
+    pub(crate) fn whole<R: CellRig<'a, Disk = D>>(&mut self, rig: &mut R) -> Result<(), Cut> {
+        let (storage, blocks) = (self.volume.storage(), self.bounds.limits.queue_blocks);
+        let Self {
+            volume,
+            set,
+            first,
+            clock,
+            ..
+        } = self;
+        let mut counting = Counting {
+            rig,
+            clock,
+            storage,
+        };
+        drained(&mut counting, volume, blocks)?;
+        match (set.as_ref(), first.as_mut()) {
+            (Some(set), Some(kept)) => read_back(&mut counting, volume, set, kept),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Runs `run` over one tenure of `plan` in the state directory `dir`, which the open admits under `lock` as [`open`] states: a holder of the frame's own, the cold open, which builds the plan's storage into that holder, the log's opening under the plan's bounds, `run` over the tenure with its log open, and the shut. A plan whose storage is refused ends the frame with the cut `shape` and that refusal, with no session drawn. `run` is not called there, where the tenure did not open or where its log reads not open. Behind a `run` that returned `Ok`, the frame makes the check [`Tenure::whole`]: it steps the tenure until each sealed block reads written, each step counted in the tenure's clock as a step of the pass's rig is, reads the first unit of the log's first checkpoint back and holds the bytes that read returns to the unit's, and ends with a cut and no run value where a reading of those steps finds a read failure of the rig, a volume that is lost, metadata that is no longer open, a readiness that left `Live` or a log that does not read open, where the reading behind the last of them finds a sealed block unwritten or does not take the capture mutex, and where the read fails or returns other bytes: a block write that failed past its retries ends the metadata behind the acknowledgments of its fills, and a log that closed dropped the records of its open block. The frame keeps the value of a run that returned `Ok` over a volume that check read whole, also where the shut behind it fails, and drops the value of a run that the check cut. A tenure that opened is shut at every return of its log's opening and of `run`. A `run` the frame did not call and a run value it does not hand back are dropped behind that shut's return, so an unwind out of either's drop finds the shut returned: where it returned `Ok` the volume is closed and its driver stopped, and where it returned a cut the unwind takes that cut with it. An unwind out of `admit`, of the log's opening, of `run` or of the check behind it skips the shut, and the volume drops with no close and no stop of its driver through the rig. `rig` drives no other live tenure, and a plan of a shape with no CPU pair can panic at the storage's build, both as [`open`] states.
 pub(crate) fn tenured<'a, R: CellRig<'a>, T>(
     rig: &mut R,
     lock: Option<&OwnerLock>,

@@ -5,14 +5,14 @@
 //! - IN-FLIGHT: a pass is in flight from its start until it ends, while no unrecorded membership change has released it and the storage has not abandoned it; a pass the storage abandoned reads neither in flight nor released. A fill over the open log appends its record by its publication, so it releases no pass.
 //! - ONE-PASS: a started pass that is dropped ahead of its end leaves the storage's pass in flight, so the storage refuses the start of another pass on that tenure. Dropped behind an encode that staged its units and ahead of its first try at its end, it also leaves its reservation in the tenure's set, which then offers no free slot; that first try releases the reservation, also where a busy capture mutex keeps the storage's end for a later step.
 //!
-//! The pass's unit commands and the log's sealed blocks share the volume's maintenance buffers, and over the storage of the kind's start commit the volume's journal cell as well. A block that seals while a unit command is out waits for that command's end: over the start commit's storage in every case, since the writer does not look at the log while the journal cell holds the command, and over this tree's storage where the command holds the last free maintenance buffer. There the writer's stage takes no block and sets its retry a nanosecond ahead of its sample: on the clock that a tenure's storage is built with, which stands still, that retry never comes, the block and each block behind it stay unwritten for the rest of the tenure, and the log refuses each append past its bound of unwritten blocks. So the step of the paced rig moves the tenure's clock ahead of its poll ([`tick`]), by one nanosecond for each `POLLS_A_NS` polls of the one count the pass holds, and the writer stages the block at a poll behind the command's end. That nanosecond brings no block to its age, so under the pass a block seals as it does with none: when it is full, or at a pass's start.
+//! The pass's unit commands and the log's sealed blocks share the volume's maintenance buffers, and over the storage of the kind's start commit the volume's journal cell as well. A block that seals while a unit command is out waits for that command's end: over the start commit's storage in every case, since the writer does not look at the log while the journal cell holds the command, and over this tree's storage where the command holds the last free maintenance buffer. There the writer's stage takes no block and sets its retry a nanosecond ahead of its sample: on the clock that a tenure's storage is built with, which stands still, that retry never comes, the block and each block behind it stay unwritten for the rest of the tenure, and the log refuses each append past its bound of unwritten blocks. So the step of the paced rig counts itself in the tenure's clock ahead of its poll ([`Clock::poll`]), which moves that clock by one nanosecond for each `POLLS_A_NS` polls of the tenure's one count, and the writer stages the block at a poll behind the command's end. That nanosecond brings no block to its age, so under the pass a block seals as it does with none: when it is full, or at a pass's start.
 
 use std::cell::{Cell, RefCell};
 
 use super::super::cell::binding::seal;
 use super::super::cell::owner::Cut;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
-use super::tenure::{AGED, SPENT, polled, spent, tick};
+use super::tenure::{AGED, Clock, SPENT, spent};
 use crate::failover::records::UNIT_ENTRIES;
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoint, Units};
@@ -60,10 +60,8 @@ pub(crate) struct Pass<'s, 'p> {
     intact: bool,
     ended_early: Option<Cut>,
     span: Option<Span>,
-    /// The polls of the paced rig over the pass's tenure, as the tenure's clock counts them: the count that the clock stood for at the pass's making, and one more for each step of a paced rig over this pass. The clock's reading is set from this one number.
-    polls: u64,
-    /// The step that set the last reading the tenure's clock gives has run: the paced rig reports [`AGED`] from that step on.
-    aged: bool,
+    /// The clock of the pass's tenure, in which each step of a paced rig over this pass counts itself.
+    clock: &'p Clock,
 }
 
 fn nanos(now_us: u64) -> u64 {
@@ -71,10 +69,11 @@ fn nanos(now_us: u64) -> u64 {
 }
 
 impl<'s, 'p> Pass<'s, 'p> {
-    /// A pass over `volume`'s storage for a checkpoint of the layout of `possible`, the set of `volume`'s tenure, through which it is staged, with unit writes paced by [`pace_us`] of `outlast_us`. No capture call of the storage is made: [`start`](Self::start) starts the pass.
+    /// A pass over `volume`'s storage for a checkpoint of the layout of `possible`, the set of `volume`'s tenure, through which it is staged, with unit writes paced by [`pace_us`] of `outlast_us`. `clock` is that tenure's clock, which each step of a paced rig over the pass counts itself in. No capture call of the storage is made: [`start`](Self::start) starts the pass.
     pub(crate) fn new<D: Disk>(
         volume: &RigVolume<'s, '_, D>,
         possible: &'p mut PossiblyNamed,
+        clock: &'p Clock,
         outlast_us: u64,
     ) -> Result<Self, Cut> {
         let storage = volume.storage();
@@ -113,20 +112,18 @@ impl<'s, 'p> Pass<'s, 'p> {
             intact: false,
             ended_early: None,
             span: None,
-            polls: polled(storage),
-            aged: false,
+            clock,
         })
     }
 
-    /// The polls of the paced rig over the pass's tenure, by the count that the tenure's clock is set from: the count the clock stood for at the pass's making, none over a tenure whose clock stood at its first reading, and one more for each step of a paced rig over this pass.
+    /// The polls counted over the pass's tenure, by the count that the tenure's clock is set from: none at the tenure's opening, and one more for each step of a paced rig over a pass of the tenure and for each step of the check behind a run.
     pub(crate) fn polls(&self) -> u64 {
-        self.polls
+        self.clock.polls()
     }
 
-    /// Counts one step of the paced rig and sets the tenure's clock to the count's reading ([`tick`]). The step whose reading is the last one the clock gives latches the stop, in that step and whoever reads the clock behind it.
+    /// Counts one step of the paced rig in the tenure's clock, which sets the clock of the tenure's storage to the count's reading. The step whose reading is the last one the clock gives latches the stop, in that step and whoever reads the clock behind it.
     fn poll(&mut self) {
-        self.polls = self.polls.saturating_add(1);
-        self.aged |= !tick(self.storage, self.polls);
+        self.clock.poll(self.storage);
     }
 
     /// Starts the pass at the reading `now_us`, once: it credits the policy a byte count that passes its byte trigger whatever the load wrote, so the pass is due at this reading. A span that is open at the start is read from this reading on, so its time ahead of the start counts under neither sum. A pass that has started is not started again.
@@ -417,7 +414,7 @@ impl<'s, 'p> Pass<'s, 'p> {
     }
 }
 
-/// The rig of a tenure while its pass runs: each step counts itself in the pass's one count of polls, sets the clock of the tenure's storage to that count's reading, makes one step of the pass over the volume at the last reading `read_us` of its owner's clock, and then runs the rig under it. It is the one place that moves a tenure's clock ([`tick`]), once ahead of the poll of the volume that the rig's step makes, and it reports a clock that has moved as far as it may as a read failure of its own, with [`AGED`], ahead of a failure of the rig under it: the step that sets the clock's last reading latches that failure, so the rig reports it from that step on, also where no reader has taken that reading yet. The pass's step stands ahead of the rig's, so a caller that reads its clock behind each step reads it behind the device's poll with no work of the pass between the two, and the reading it hands the step behind the one that encodes the cut closes that poll's interval.
+/// The rig of a tenure while its pass runs: each step counts itself in the tenure's clock, which sets the clock of the tenure's storage to that count's reading, makes one step of the pass over the volume at the last reading `read_us` of its owner's clock, and then runs the rig under it. Beside the check behind a run it is the one place that moves a tenure's clock ([`Clock::poll`]), once ahead of the poll of the volume that the rig's step makes, and it reports a clock that has moved as far as it may as a read failure of its own, with [`AGED`], ahead of a failure of the rig under it: the step that sets the clock's last reading latches that failure, so the rig reports it from that step on, also where no reader has taken that reading yet. The pass's step stands ahead of the rig's, so a caller that reads its clock behind each step reads it behind the device's poll with no work of the pass between the two, and the reading it hands the step behind the one that encodes the cut closes that poll's interval.
 pub(super) struct Paced<'r, 's, 'p, R> {
     pub(super) rig: &'r mut R,
     pub(super) pass: &'r RefCell<Pass<'s, 'p>>,
@@ -446,7 +443,7 @@ impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, '_, R> {
     }
 
     fn read_failure(&self) -> Option<String> {
-        match self.pass.borrow().aged {
+        match self.pass.borrow().clock.aged() {
             true => Some(AGED.to_owned()),
             false => self.rig.read_failure(),
         }

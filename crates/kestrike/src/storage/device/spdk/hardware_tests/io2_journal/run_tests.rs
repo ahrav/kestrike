@@ -1,6 +1,6 @@
 //! The measured run of a journal tenure over the cell's simulated rig: the load and both spans with their samples and counts, the raised miss keys, and what stands a line down.
 //!
-//! The cases' schedule is synthetic: the run's clock is the cases' own and gains one step at each reading, so a span's length and a pass's pace are counts of readings and no time of the machine. Two things are read from the machine all the same: a stretch's processor time is the serving thread's own, and the patience of a rig whose patience is a time reads the machine's clock.
+//! The cases' schedule is synthetic: the run's clock is the cases' own and gains one step at each reading, so a span's length and a pass's pace are counts of readings and no time of the machine. Three things are read from the machine all the same. A stretch's processor time is the serving thread's own. Each wait of the tenure reads the machine's clock at its start and at each of its turns, whatever the rig's patience: that time ends a wait only on a rig whose patience is a time, and the simulated rig's counts polls, so no case's outcome rests on it. And the time of the tenure's opening, which the run keeps beside the opening's polls, is that clock's.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -280,7 +280,7 @@ fn keys(rows: &[(String, u64, String)], op: &str, outcome: &str) -> Vec<u64> {
     kept.map(|row| row.1).collect()
 }
 
-/// One run over the golden tape: the load fills the population, the span "journal" plays the six steady rows with no pass in flight, and the span "journal-capture" plays them again under the pass. The second span's hits read the first span's keys and its two misses read the first span's miss keys raised by two, so its fills take keys above every key filled before and inside the tenure's key range. The log's count of records rises over each stretch by the fills it acknowledged, the volume wrote every block the log sealed but the last at the most, and the log's open block is sealed once, between the close of the span "journal" and the capture span's opening reading, where the pass starts: the nanosecond that the paced rig adds to the tenure's clock at each step of a span seals no block by its age. The pass stood in flight and unreleased for the whole capture span, paced to outlast it, and ran intact to its end, which follows the span's close by less than a sixteenth of one pace. Each samples file holds the tape's header and the judge's five phases in their order, with a command time on the last two alone, and the lines of every stretch stand.
+/// One run over the golden tape: the load fills the population, the span "journal" plays the six steady rows with no pass in flight, and the span "journal-capture" plays them again under the pass. The second span's hits read the first span's keys and its two misses read the first span's miss keys raised by two, so its fills take keys above every key filled before and inside the tenure's key range. The log's count of records rises over each stretch by the fills it acknowledged, the volume wrote every block the log sealed but the last at the most, and the log's open block is sealed once, between the close of the span "journal" and the capture span's opening reading, where the pass starts: the nanoseconds that the steps of the paced rig add to the tenure's clock through a span seal no block by its age. The pass stood in flight and unreleased for the whole capture span, paced to outlast it, and ran intact to its end, which follows the span's close by less than a sixteenth of one pace. Each samples file holds the tape's header and the judge's five phases in their order, with a command time on the last two alone, and the lines of every stretch stand. The run keeps what the wait of its tenure's opening took.
 #[test]
 fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans() {
     let plan = plan();
@@ -362,6 +362,8 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
         "{unpaced_us} {}",
         ran.pace_us
     );
+    let opened = ran.opening.expect("the opening's wait");
+    assert!(opened.polls > 0, "the polls of the opening: {opened:?}");
     assert!(ran.stands() && ran.capture_stands());
 }
 
@@ -448,7 +450,7 @@ fn a_pass_released_inside_the_capture_span_stands_that_span_s_lines_down_alone()
     assert!(ran.stands() && !ran.capture_stands());
 }
 
-/// A fill that is not acknowledged cuts its span, and no line of the run stands: the device fails each write of the span's first fill, the fill ends with an error, and the run is cut with the span, the key and the outcome, behind the stretches ahead of that span alone, and shut. The cut span's samples file keeps the rows staged ahead of the cut, the failed fill's among them. A span "journal-capture" cut so leaves what its pass read at the cut: its units and no end.
+/// A fill that is not acknowledged cuts its span, and no line of the run stands: the device fails each write of the span's first fill, the fill ends with an error, and the run is cut with the span, the key and the outcome, behind the stretches ahead of that span alone, and shut. The cut span's samples file keeps the rows staged ahead of the cut, the failed fill's among them. A span "journal-capture" cut so leaves what its pass read at the cut: its units and no end. A run cut in either span states the polls that its paced rig took up to the cut: more than none, and fewer than the whole run's.
 #[test]
 fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
     let plan = plan();
@@ -498,6 +500,11 @@ fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
             ran.journal.whole(),
         );
         assert_eq!(pass, (under, under, false, under), "{name}");
+        assert!(
+            0 < ran.polls && ran.polls < whole.polls,
+            "{name}: {}",
+            ran.polls
+        );
     }
 }
 
