@@ -526,6 +526,56 @@ fn an_upload_core_refuses_another_namespace() {
     core.tick(&mut theirs, 0, &0);
 }
 
+/// The upload core's two readers that take a namespace and hand the transport nothing refuse another namespace as `tick` does, with the pairing's panic and on empty tables too: `first`, which without the check reads another namespace's upload, and `holds_share`, which without it holds another table's census against the core's own count of uploads. Over the core's own namespace both return, so each panic is the pairing's.
+#[test]
+fn the_upload_cores_readers_refuse_another_namespace() {
+    let board = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let other = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut budget = EngineBudget::new(1 << 20);
+    let mut ours = ClientRequests::new(RequestTable::new(4, 1, 4), &board, &mut budget).unwrap();
+    let theirs = ClientRequests::new(RequestTable::new(8, 1, 8), &other, &mut budget).unwrap();
+    let config = UploadConfig {
+        retry_us: 1_000,
+        attempts: 3,
+    };
+    let core = UploadCore::new(config, Box::default(), &mut ours, &mut budget).unwrap();
+    let id = RequestId::from_wire(0);
+    assert_eq!(
+        (
+            core.first(&ours, id),
+            core.holds_share(&ours, SESSION, false)
+        ),
+        (None, false),
+        "premise: over its own empty namespace the core reads no first fragment and holds no share"
+    );
+    type Reader<'c> = Box<dyn FnOnce(&UploadCore<'_>, &ClientRequests<'_>) + 'c>;
+    let readers: [(&str, Reader<'_>); 2] = [
+        (
+            "first",
+            Box::new(|core, requests| {
+                let _ = core.first(requests, id);
+            }),
+        ),
+        (
+            "holds_share",
+            Box::new(|core, requests| {
+                let _ = core.holds_share(requests, SESSION, false);
+            }),
+        ),
+    ];
+    for (name, read) in readers {
+        let crossed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&core, &theirs)));
+        assert_eq!(
+            crossed
+                .err()
+                .and_then(|payload| payload.downcast_ref::<&str>().copied()),
+            Some("an upload core runs over the namespace it was built from"),
+            "{name} accepted another namespace"
+        );
+    }
+}
+
 /// A PUT reply names its request's key, so a late reply to an earlier request that held this wire slot under another key leaves the upload in its phase.
 #[test]
 fn a_reply_naming_another_key_is_ignored() {

@@ -680,6 +680,7 @@ impl<'a> UploadCore<'a> {
         session: Admitted,
         get_waits: bool,
     ) -> bool {
+        self.check_pair(requests);
         let share = self.share(session.epoch);
         let (table, uploads) = (requests.table(), self.live.len() as u32);
         let slots = session.caps.slots.min(table.slots()).min(table.peer_cap());
@@ -1169,6 +1170,7 @@ impl<'a> UploadCore<'a> {
 
     /// The first fragment's length of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise.
     pub fn first(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<u32> {
+        self.check_pair(requests);
         let upload = requests.upload(id)?;
         upload.takes_data().then_some(upload.cut)
     }
