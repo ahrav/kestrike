@@ -1,47 +1,41 @@
-//! The places where an owner's tenure asks whether a planned handoff between two hosts runs on it: where its duties are
-//! built, in each serving turn and where its serving closes. No command of this tree arms a handoff, so each answers as
-//! for an owner without one.
+//! The exercise "planned handoff" on the host pair: the first host's owner hands its shard to the second host by the
+//! cache's own transfer, and the second host starts over the store that the first one left.
+//!
+//! The first host's own process names the standby ([`acts`]), states the boundary and delivers the sealed request to its
+//! own inbox ([`tenure`]), since no other process can open the store of a serving owner and no production command sends
+//! the request. The command `handoff` asks for it and returns once the transfer landed and the owner's unit is gone
+//! ([`commands`]). The second host then restarts as the owner that the shard record names ([`standby`]), and its check holds
+//! it to exactly the membership at the boundary ([`check`], [`membership`]).
+//!
+//! In the exercise "planned handoff refused" the store refuses the transfer's write, or commits it and gives no answer
+//! ([`faults`]). `resolve` then names the one host that the shard record lets serve, and the start of the other host has to
+//! be refused as waiting ([`resolve`]).
+//!
+//! A tenure of any other start holds none of this: each seam reads one thread-local that is empty there.
 
-mod seams_tests;
+mod acts;
+mod acts_tests;
 
-use crate::bind::OwnerLock;
-use crate::failover::planned::{Deadline, RequestKey};
-use crate::host::duties::Composes;
-use crate::host::{Inputs, Link};
-use crate::net;
+pub(super) mod check;
 
-/// What one serving turn of the owner shows a handoff.
-#[expect(dead_code, reason = "no handoff of this tree reads a turn")]
-pub(crate) struct Turn<'t> {
-    /// The turn's reading of the turn clock, in microseconds.
-    pub(crate) now_us: u64,
-    /// The views that the duties submitted.
-    pub(crate) views: u64,
-    /// Whether a planned exit of the duties runs.
-    pub(crate) exits: bool,
-    /// Where the owner's transfer stands.
-    pub(crate) transfer: Option<net::Handoff>,
-    /// The session of the accepted open.
-    pub(crate) session: Option<u64>,
-    pub(crate) lock: &'t OwnerLock,
-    pub(crate) inputs: &'t Inputs,
-    pub(crate) link: &'t Link,
-}
+pub(super) mod commands;
 
-/// The request intake that a handoff gives the duties.
-pub(crate) fn requests() -> Option<(RequestKey, Deadline)> {
-    None
-}
+mod fault_tests;
+mod faults;
 
-/// The composition that the duties ask for beside a request intake.
-pub(crate) fn next_start() -> Option<Box<dyn Composes>> {
-    None
-}
+mod limits;
 
-/// `turned` is a handoff's part of a serving turn, behind the duties' own. With no handoff it builds no view of the turn.
-pub(crate) fn turned<'t>(_: impl FnOnce() -> Turn<'t>) {}
+mod membership;
 
-/// Whether the tenure ended by the transfer that a handoff asked it for, with no stop request ahead of it.
-pub(crate) fn withdrew() -> bool {
-    false
-}
+mod pair_tests;
+
+mod records;
+
+mod resolve;
+
+mod standby;
+
+mod tenure;
+
+pub(super) use standby::Standing;
+pub(super) use tenure::{Turn, next_start, requests, turned, withdrew};
