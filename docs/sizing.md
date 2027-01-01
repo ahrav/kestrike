@@ -95,6 +95,18 @@ tenth of its units is free
 `keys_max` plans another layout, which a start refuses against the volume
 record.
 
+Every host of a shard states the same `volume_bytes`, `keys_max`,
+`object_bytes`, `owners` and `clock` in its own configuration. A start
+holds its plan's layout to the volume record and compares no `volume_bytes`,
+and a takeover does not compare the limits that the two hosts state. Where
+the owner's checkpoint names a unit past the end of the smaller volume, the
+standby's load is refused. The cold fallback can then drop the checkpoint, and
+behind that cold start the standby serves an empty cache. An owner names such
+a standby in its record while both hosts live, by the line `standby-lacks`
+([RB-route-device](runbooks/failover/RB-route-device.md)). A standby that
+states no limits in the volume record is not compared, and a target planned
+for `nvme` or `hdd` states none.
+
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
 268,435,456 bytes, and the table below is for that value. On `nvme` and `hdd`
