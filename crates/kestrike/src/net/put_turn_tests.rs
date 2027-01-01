@@ -3248,13 +3248,13 @@ enum Passed {
     Invalidate,
     Long,
     Get,
-    /// Two GETs of one datagram, whose sequences rise where `rising` holds and fall otherwise: the wire contract orders the sequences of one datagram in neither way, so both can arrive. Four sequences part them, so each of the four copies can stand inside the replay window of the newer one and above the older one's.
+    /// Three GETs of one datagram, the oldest at the place `oldest`: the wire contract orders the sequences of one datagram in no way, so it can stand at each. Four sequences and more part it from the others, so each of the four copies can stand inside the replay window of both newer ones and above the oldest one's.
     Packed {
-        rising: bool,
+        oldest: usize,
     },
 }
 
-/// One batch: a fragment of another client's long body where `long` holds, then one frame `passed` beside four copies of a short body's fragment that the owner holds already, all five of one client. A full group of copies settles at once and moves that client's replay window. The copies' sequences stand `distance` and more above the frame's, the older one's of two, where `leads` holds, and below it otherwise, in the order of arrival. Returns the copies that went ahead of the batch, once each frame of it was admitted and each GET reached the serving core.
+/// One batch: a fragment of another client's long body where `long` holds, then one frame `passed` beside four copies of a short body's fragment that the owner holds already, all five of one client. A full group of copies settles at once and moves that client's replay window. The copies' sequences stand `distance` and more above the frame's, the oldest one's of three, where `leads` holds, and below it otherwise, in the order of arrival. Returns the copies that went ahead of the batch, once each frame of it was admitted and each GET reached the serving core.
 fn copies_beside(passed: Passed, long: bool, leads: bool, distance: u64) -> usize {
     let told = format!("{passed:?}, a long fragment {long}, ahead {leads}, {distance} apart");
     let caps = CAPS;
@@ -3295,18 +3295,19 @@ fn copies_beside(passed: Passed, long: bool, leads: bool, distance: u64) -> usiz
         let sequence = frame.sequence + above;
         let sent = |scene: &mut Scene<'_, '_>| {
             let frame = Header { sequence, ..frame };
-            let Passed::Packed { rising } = passed else {
+            let Passed::Packed { oldest } = passed else {
                 return scene.inject_edited(PEER, &frame, &bytes, |_| {});
             };
-            let newer = Header {
-                request: request(2, 1),
-                sequence: sequence + 4,
+            let newer = [2, 3].map(|slot| Header {
+                request: request(slot, 1),
+                sequence: sequence + 2 + u64::from(slot),
                 ..frame
-            };
-            let mut gets = [frame, newer].map(|get| scene.sealed(PEER, &get, &[], |_| {}));
-            if !rising {
-                gets.reverse();
-            }
+            });
+            let mut gets = newer.to_vec();
+            gets.insert(oldest, frame);
+            let gets: Vec<_> = (gets.iter())
+                .map(|get| scene.sealed(PEER, get, &[], |_| {}))
+                .collect();
             inject_packed(scene, PEER, &gets);
         };
         if leads {
@@ -3324,7 +3325,7 @@ fn copies_beside(passed: Passed, long: bool, leads: bool, distance: u64) -> usiz
         moved = SHORT_MOVED.get();
         assert_eq!(accounts(&scene), before, "{told}: a frame was dropped");
         let gets = match passed {
-            Passed::Packed { .. } => 2,
+            Passed::Packed { .. } => 3,
             _ => u64::from(passed == Passed::Get),
         };
         let asked = scene.owner.serve_report().requests - asked;
@@ -3365,8 +3366,9 @@ fn a_short_body_s_fragment_passes_a_frame_of_its_client_inside_the_replay_window
         Passed::Invalidate,
         Passed::Long,
         Passed::Get,
-        Passed::Packed { rising: true },
-        Passed::Packed { rising: false },
+        Passed::Packed { oldest: 0 },
+        Passed::Packed { oldest: 1 },
+        Passed::Packed { oldest: 2 },
     ] {
         for (distance, moved) in [(window, 0), (window - 1, 1), (window - 4, 4)] {
             let told = format!("{passed:?}, {distance} apart");
