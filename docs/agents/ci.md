@@ -3366,6 +3366,19 @@ when the step's test selection or the nightly pin changes.
   requires `atomics` on every processor. The guard checks only that a
   non-exempt aarch64 compilation of kestrike has the feature; it says
   nothing about the flags of a deployed binary built outside the repository.
+- On aarch64, GNU `ld` does not link the library's tests in the plain dev
+  profile (`cargo test -p kestrike --lib` with no profile value set). Their code
+  is longer than the 128 MiB that a call instruction reaches, and the link ends
+  with `relocation truncated to fit`, behind tens of minutes on some hosts. At
+  optimization level 1, which the lanes set, the code is short enough. Where
+  debugging needs the plain profile, take the linker that the pinned toolchain
+  carries, beside the flag of `.cargo/config.toml`, which a set `RUSTFLAGS`
+  replaces:
+
+  ```sh
+  RUSTFLAGS="-C target-feature=+lse -C link-arg=-fuse-ld=lld -C link-arg=-B$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld" \
+    cargo test -p kestrike --lib
+  ```
 - The `fuzz` and `fuzz-smoke` lanes build the instrumented worker, a release
   build of the `sim_worker` test target, at 16 codegen units and with
   link-time optimization off (`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` and
