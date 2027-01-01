@@ -281,6 +281,8 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
                          `--uncompared` as word 1 of the optional words, where another word stands";
     const THIRD: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
                          `--uncompared` as word 3 of the optional words, where another word stands";
+    const FOURTH: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
+                          `--uncompared` as word 4 of the optional words, where another word stands";
     const RETIRE: &str = "expected a host number behind `--retire`: decimal digits alone, from 1 to \
                           18446744073709551615";
     const LOST: &str = "expected a host number behind `--lost`: decimal digits alone, from 1 to \
@@ -292,7 +294,7 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
     let head = ["--config", "/cfg", "--candidate", "/new"];
     let pair = ["--prior", "/kept", "--prior-sha256", &digest];
     let tail = ["--lock", "/lock", "--directory", "/dir"];
-    let checks: [(Vec<&str>, &str); 21] = [
+    let checks: [(Vec<&str>, &str); 22] = [
         (
             vec![],
             "expected `--config` as the first word after check, where the command line ends",
@@ -318,6 +320,14 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
         (
             [&head[..], &["--unknown-marker", "/private/value-marker"]].concat(),
             FIRST,
+        ),
+        (
+            [
+                &head[..],
+                &["--uncompared", "--retire", "4099", "--dry-run"],
+            ]
+            .concat(),
+            FOURTH,
         ),
         (
             [&head[..], &["--prior"]].concat(),
@@ -466,6 +476,7 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
 #[test]
 fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() {
     const APART: &str = "expected no `--prior` beside `--uncompared`";
+    const DIGEST_APART: &str = "expected no `--prior-sha256` beside `--uncompared`";
     let digest = "ab".repeat(32);
     let check = ["check", "--config", "/cfg", "--candidate", "/new"];
     let install = [
@@ -482,7 +493,7 @@ fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() 
         "/dir",
     ];
     let pair = ["--prior", "/kept", "--prior-sha256", &digest];
-    let tails: [(Vec<&str>, &str); 10] = [
+    let tails: [(Vec<&str>, &str); 12] = [
         (
             [&pair[..], &["--prior"]].concat(),
             "expected `--prior` at most once",
@@ -493,10 +504,18 @@ fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() 
         ),
         (vec!["--uncompared", "--prior", "/kept"], APART),
         (vec!["--prior", "/kept", "--uncompared"], APART),
-        (vec!["--uncompared", "--prior-sha256", &digest], APART),
-        (vec!["--prior-sha256", &digest, "--uncompared"], APART),
+        (
+            vec!["--uncompared", "--prior-sha256", &digest],
+            DIGEST_APART,
+        ),
+        (
+            vec!["--prior-sha256", &digest, "--uncompared"],
+            DIGEST_APART,
+        ),
         (vec!["--uncompared", "--prior"], APART),
-        (vec!["--uncompared", "--prior-sha256"], APART),
+        (vec!["--uncompared", "--prior-sha256"], DIGEST_APART),
+        ([&pair[..], &["--uncompared"]].concat(), APART),
+        (vec!["--uncompared", "--prior", "/kept", "--dry-run"], APART),
         (
             vec!["--prior", "/kept"],
             "expected `--prior-sha256 <digest>` beside `--prior <file>`",

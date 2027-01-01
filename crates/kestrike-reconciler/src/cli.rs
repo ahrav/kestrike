@@ -263,11 +263,11 @@ fn once(flag: &str, taken: bool) -> Result<(), String> {
     }
 }
 
-/// The line of `--uncompared` and a word of the prior pair on one command line, where `beside` says that the
-/// other of the two already stands.
-fn apart(beside: bool) -> Result<(), String> {
+/// The line of `--uncompared` and `flag`, a word of the prior pair, on one command line, where `beside` says
+/// that the other of the two already stands.
+fn apart(flag: &str, beside: bool) -> Result<(), String> {
     match beside {
-        true => Err("expected no `--prior` beside `--uncompared`".to_owned()),
+        true => Err(format!("expected no `{flag}` beside `--uncompared`")),
         false => Ok(()),
     }
 }
@@ -289,15 +289,16 @@ fn words(mut args: &[String]) -> Result<Words, String> {
         match args.first().map(String::as_str) {
             Some("--prior") => {
                 once("--prior", prior.is_some())?;
-                apart(words.uncompared)?;
+                apart("--prior", words.uncompared)?;
             }
             Some("--prior-sha256") => {
                 once("--prior-sha256", sha256.is_some())?;
-                apart(words.uncompared)?;
+                apart("--prior-sha256", words.uncompared)?;
             }
             Some("--uncompared") => {
                 once("--uncompared", words.uncompared)?;
-                apart(prior.is_some() || sha256.is_some())?;
+                apart("--prior", prior.is_some())?;
+                apart("--prior-sha256", sha256.is_some())?;
             }
             _ => {}
         }
