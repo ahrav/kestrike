@@ -164,6 +164,7 @@ const CREDITED: &[&str] = &[
     "measure_steps_tests.rs a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts run crate::exact_child",
     "measure_steps_tests.rs a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it run crate::exact_child",
     "measure_steps_tests.rs a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer run crate::exact_child",
+    "owner_tests/reach.rs started spawn_under crate::exact_child",
     "owner_tests.rs clean_stops_of_two_processes_draw_nonces_that_differ_and_are_not_zero spawn crate::exact_child",
     "phases_tests.rs a_gate_whose_first_thread_fails_to_start_returns_while_a_peer_holds_go_and_leaves_go_open run crate::exact_child",
     "phases_tests.rs a_later_read_of_go_takes_the_first_read_s_buffer_and_a_refused_buffer_takes_no_byte run crate::exact_child",

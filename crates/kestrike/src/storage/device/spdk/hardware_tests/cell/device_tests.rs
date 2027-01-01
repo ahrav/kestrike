@@ -172,18 +172,19 @@ impl Chain<'_> {
 }
 
 impl BuildScratch {
+    /// In a child that `binding_tests::in_namespaces` started, `new` makes its root under the directory that the parent lends it, by the path as given and with no walk of it: the parent's own root stands under a base that the parent checked, and in the child's user namespace the crate's rule refuses each base. In every other process a head tree makes the root as `ruled_root` does for the test executable's directory, and a start tree, whose crate holds no rule, makes it in that directory. `new` panics as `made` and `ruled_root` do.
     pub(crate) fn new() -> Self {
-        let executable = std::env::current_exe().unwrap();
-        Self::beside(executable.parent().unwrap())
-    }
-
-    /// `beside` makes its root under `build`, the test executable's directory, or in a head tree under the base that `based` returns for it. It panics as the two do.
-    pub(crate) fn beside(build: &Path) -> Self {
-        let base = Cell::new(build.to_owned());
-        super::binding::head_form! {
-            base.set(Self::based(build, Self::ruled(build)));
+        if let Some(lent) = std::env::var_os(super::binding_tests::LENT) {
+            return Self::made(Path::new(&lent), "cell-store");
         }
-        Self::made(&base.into_inner(), "cell-store")
+        let executable = std::env::current_exe().unwrap();
+        let build = executable.parent().unwrap();
+        let ruled = Cell::new(None);
+        super::binding::head_form! {
+            ruled.set(Some(Self::ruled_root(Self::ruled(build))));
+        }
+        let unruled = || Self::made(build, "cell-store");
+        ruled.into_inner().unwrap_or_else(unruled)
     }
 
     /// `made` requests mode 0700 under `base` and holds the directory it opens at that name until drop. If an empty directory with the same UID and permission bits 0700 replaces the new directory before the open, the fixture adopts the replacement.

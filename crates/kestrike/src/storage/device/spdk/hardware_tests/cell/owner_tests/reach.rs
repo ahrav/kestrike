@@ -1455,52 +1455,174 @@ impl super::super::device_tests::BuildScratch {
         crate::scratch::checked(build, super::super::commands_tests::euid())
     }
 
-    /// `based` returns the base of a root that belongs in `build`, the test executable's directory, by the rule's
-    /// `verdict` on it: an admitted directory itself, and for a refused one, such as a directory that its group can
-    /// write, the crate's checked base on a disk, with a panic where there is none. In a user namespace where
-    /// nobody owns `/` by the mapping, the rule refuses `/` and with it each base, as it does for a user ID that it
-    /// cannot tell from the overflow user's. The base is then `build`, unchecked.
-    pub(crate) fn based(
-        build: &std::path::Path,
-        verdict: Result<std::path::PathBuf, std::path::PathBuf>,
-    ) -> std::path::PathBuf {
-        let of_each = ["/", crate::scratch::OVERFLOW_UID].map(std::path::Path::new);
-        match verdict {
-            Ok(checked) => checked,
-            Err(entry) if of_each.contains(&entry.as_path()) => build.to_owned(),
-            Err(_) => crate::bind::fixture::disk_temp_base(),
-        }
+    /// `ruled_root` makes the root of `new` by the rule's `verdict` on the test executable's directory: in that
+    /// directory, at the path that the rule returns, where the rule admits it, and under the crate's checked base
+    /// on a disk where the rule refuses it, whatever level the refusal names. A refusal of `/` or of the user ID
+    /// holds for that base as well, and the base's selection then panics with its own refusal, as it does for each
+    /// refusal of every base it tries. So no root stands in a directory that the rule refused. `ruled_root` panics
+    /// as `made` does.
+    pub(crate) fn ruled_root(verdict: Result<std::path::PathBuf, std::path::PathBuf>) -> Self {
+        let other = |_| crate::bind::fixture::disk_temp_base();
+        Self::made(&verdict.unwrap_or_else(other), "cell-store")
     }
 }
 
-/// A build scratch stands in the executable's directory where the rule admits it. Where the directory's group can
-/// write it, the scratch stands under the checked base on a disk and makes no entry in the directory. Where the
-/// walk refuses `/`, here by a reader that fails at the first level, no base is better and the directory is kept.
-/// So the case rejects a fixture that takes the directory unread and one that stops at any refusal.
-#[test]
-fn a_build_scratch_leaves_a_directory_that_its_group_can_write_for_the_checked_base_on_a_disk() {
-    use super::super::device_tests::BuildScratch;
-    use std::os::unix::fs::PermissionsExt;
-    let own = Scratch::new();
-    let build = own.path().join("build");
-    private(&build);
-    let (owner, mounts) = (super::super::commands_tests::euid(), &crate::scratch::mount_of);
-    BuildScratch::ruled(&build).expect("premise: the rule admits the directory closed to its group");
-    let stands = |mode| {
-        std::fs::set_permissions(&build, PermissionsExt::from_mode(mode)).unwrap();
-        let scratch = BuildScratch::beside(&build);
-        let under = scratch.path().parent().unwrap().to_owned();
-        (under, std::fs::read_dir(&build).unwrap().count())
-    };
-    let other = crate::bind::fixture::disk_temp_base();
-    assert_eq!(stands(0o770), (other, 0), "a directory that its group can write");
-    let closed = std::fs::canonicalize(&build).unwrap();
-    assert_eq!(stands(0o700), (closed, 1), "the directory closed to its group");
+/// `Linked` holds a link of the test executable in a directory `build` of its own, so that a child started from it
+/// has that directory as its executable's. Where the file system refuses the link it holds a copy.
+struct Linked {
+    own: super::super::device_tests::BuildScratch,
+    build: std::path::PathBuf,
+    program: std::path::PathBuf,
+}
 
+impl Linked {
+    const PROGRAM: &str = "KESTRIKE_CELL_CASE_LINKED_PROGRAM";
+    const ROOT: &str = "root beside ";
+
+    fn new() -> Self {
+        let own = super::super::device_tests::BuildScratch::new();
+        let build = own.path().join("build");
+        private(&build);
+        let (executable, program) = (std::env::current_exe().unwrap(), build.join("kestrike"));
+        if std::fs::hard_link(&executable, &program).is_err() {
+            // A child that started during the copy would hold it open for writing, and its start would fail.
+            let _quiet = super::super::binding::spawn_quiet();
+            std::fs::copy(&executable, &program).expect("a copy of the test executable");
+        }
+        Self { own, build, program }
+    }
+
+    /// In a child that `started` runs on case `id`, `told` makes a root through `BuildScratch::new` and reports the
+    /// count of the entries beside the child's executable, with the root standing, and the root's parent. It
+    /// returns whether this process is such a child.
+    fn told(id: &str) -> bool {
+        use crate::exact_child::{entered, is_child, report};
+        if !is_child(id) {
+            return false;
+        }
+        report(&entered(id));
+        let scratch = super::super::device_tests::BuildScratch::new();
+        let executable = std::env::current_exe().unwrap();
+        let beside = std::fs::read_dir(executable.parent().unwrap()).unwrap().count();
+        report(&Self::root(beside, scratch.path().parent().unwrap()));
+        true
+    }
+
+    /// `root` is the report of `told` for a root under `under` with `beside` entries beside the executable.
+    fn root(beside: usize, under: &std::path::Path) -> String {
+        format!("{}{beside} entries, under {under:?}", Self::ROOT)
+    }
+
+    /// `started` runs case `id` in a child of the link with `env` added to its environment, and returns the report
+    /// of its `told`, or the child's whole end where it made none.
+    fn started(&self, id: &str, env: &[(&str, &std::ffi::OsStr)]) -> Result<String, String> {
+        use crate::exact_child::Outcome;
+        // `spawn_under` puts the path of this process's executable ahead of the child's words.
+        let leading = ["-c", "shift; exec \"$KESTRIKE_CELL_CASE_LINKED_PROGRAM\" \"$@\"", "sh"];
+        let mut env = env.to_vec();
+        env.push((Self::PROGRAM, self.program.as_os_str()));
+        let env = super::super::tools_tests::child_env(env.as_slice());
+        let child =
+            crate::exact_child::ExactChild::spawn_under("sh", &leading, id, env.as_slice());
+        let child = child.unwrap_or_else(|error| panic!("spawn {id} from the link: {error}"));
+        let wait = super::super::tools_tests::CHILD_WAIT;
+        let outcome = child.finish(std::time::Instant::now() + wait);
+        let root = match &outcome {
+            Outcome::Completed { reports } => reports.iter().find(|line| line.starts_with(Self::ROOT)),
+            _ => None,
+        };
+        root.cloned().ok_or_else(|| format!("{outcome:?}"))
+    }
+}
+
+fn moded(dir: &std::path::Path, mode: u32) {
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(dir, mode).unwrap();
+}
+
+/// `BuildScratch::new` makes its root in a child whose executable's directory the case controls. Where the rule
+/// admits the directory, the root stands in it. Where its group can write it, the root stands under the checked
+/// base on a disk and the directory holds the executable alone. In a child that is lent a root, the root stands
+/// under the lent path as given, here one that the rule refuses. Where the rule refuses every base, the child ends
+/// in the selection's refusal. So the case rejects a fixture that takes the executable's directory unread or for
+/// want of a base, one that takes that directory in the place of a lent root and one that asks the rule about a
+/// lent root.
+#[test]
+fn a_build_scratch_stands_beside_the_executable_by_the_rule_alone_and_under_a_lent_root_as_given() {
+    use super::super::binding_tests::LENT;
+    use super::super::device_tests::BuildScratch;
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::reach::",
+        "a_build_scratch_stands_beside_the_executable_by_the_rule_alone_and_under_a_lent_root_as_given",
+    );
+    if Linked::told(ID) {
+        return;
+    }
+    assert_eq!(super::super::tools::children_awaited(), Ok(()));
+    let linked = Linked::new();
+    let lent = linked.own.path().join("lent");
+    private(&lent);
+    moded(&lent, 0o770);
+    BuildScratch::ruled(&lent).expect_err("premise: the rule refuses the lent directory");
+    let closed = BuildScratch::ruled(&linked.build);
+    let closed = closed.expect("premise: the rule admits the directory closed to its group");
+    let other = crate::bind::fixture::disk_temp_base();
+    let given: &[(&str, &std::ffi::OsStr)] = &[(LENT, lent.as_os_str())];
+    let rows = [
+        (0o700, &[][..], 2, &closed),
+        (0o770, &[], 1, &other),
+        (0o700, given, 1, &lent),
+        (0o770, given, 1, &lent),
+    ];
+    for (mode, env, beside, under) in rows {
+        moded(&linked.build, mode);
+        let stood = Ok(Linked::root(beside, under));
+        assert_eq!(linked.started(ID, env), stood, "mode {mode:o}, {env:?}");
+    }
+    let selection = crate::scratch::select(&lent, None, super::super::commands_tests::euid());
+    let selection = selection.expect_err("premise: the selection refuses every base");
+    let env = [("TMPDIR", lent.as_os_str()), ("HOME", "relative".as_ref())];
+    let ended = linked.started(ID, &env).expect_err("with no base the child makes no root");
+    assert!(ended.contains(&selection), "the refusal of every base: {ended}");
+}
+
+/// The rule refuses the executable's directory at a level it names: `/` by a reader that fails at the first level,
+/// the file of the overflow user ID for an owner that the ID aliases, and the directory itself where its group can
+/// write it. Each refusal sends the root to the checked base on a disk and leaves the directory without an entry.
+/// So the case rejects a fixture that keeps the directory for a refusal of every base.
+#[test]
+fn a_refusal_at_any_level_keeps_a_build_scratch_out_of_the_executable_s_directory() {
+    use super::super::device_tests::BuildScratch;
+    use crate::scratch::{OVERFLOW_UID, checked, checked_on, mount_of, overflow_text};
+    let own = Scratch::new();
+    let (build, open) = (own.path().join("build"), own.path().join("open"));
+    private(&build);
+    private(&open);
+    moded(&open, 0o770);
+    BuildScratch::ruled(&build).expect("premise: the rule admits the directory closed to its group");
+    let overflow = overflow_text(OVERFLOW_UID.as_ref());
+    let overflow = overflow.and_then(|text| text.trim_end().parse::<u32>().ok());
+    let overflow = overflow.expect("premise: the kernel's overflow user ID reads");
     let unread = |_: std::os::fd::BorrowedFd<'_>| Err(std::io::Error::other("scripted"));
-    let verdict = crate::scratch::checked_on(&build, owner, &unread, mounts);
-    assert_eq!(verdict, Err("/".into()), "premise: the walk refuses the root directory");
-    assert_eq!(BuildScratch::based(&build, verdict), build, "a refusal of every base");
+    let owner = super::super::commands_tests::euid();
+    let rows = [
+        (&build, checked_on(&build, owner, &unread, &mount_of), "/".as_ref()),
+        (&build, checked(&build, overflow), OVERFLOW_UID.as_ref()),
+        (&open, BuildScratch::ruled(&open), open.as_path()),
+    ];
+    for (dir, verdict, level) in rows {
+        let canonical = match level == dir.as_path() {
+            true => std::fs::canonicalize(level).unwrap(),
+            false => level.to_owned(),
+        };
+        assert_eq!(verdict, Err(canonical), "premise: the level that the rule refuses");
+        let scratch = BuildScratch::ruled_root(verdict);
+        let under = scratch.path().parent().unwrap();
+        let other = crate::bind::fixture::disk_temp_base();
+        assert_eq!(under, other, "{}: the checked base on a disk", level.display());
+        let entries = std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(entries, 0, "{}: the directory's entries", level.display());
+    }
 }
 
 impl Scratch {

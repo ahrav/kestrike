@@ -15199,7 +15199,8 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 }
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
-const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
+/// The variable that names, in a namespace child of `in_namespaces`, the root its parent lends it. `BuildScratch::new` reads it.
+pub(super) const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
 const LENT_TO: &str = "a handoff on another mount";
 
 const PROBE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -15247,8 +15248,8 @@ fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> R
     }
 }
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started.
-/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and adds no `LENT` to its child's environment.
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. The parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started.
+/// Once the probe has passed, the parent makes the root through `Scratch::new` for the caller whose `what` is `LENT_TO`, and through `BuildScratch::new` for every other. In the head's tree each of the two checks its base from `/` and panics with the refusal where the rule refuses every base it tries, so no child of this helper runs in a directory that nobody checked.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let caller = std::thread::current();
@@ -15274,8 +15275,10 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
         return skipped(&premise);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-    let lent = (what == LENT_TO).then(Scratch::new);
-    let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
+    let handoff = (what == LENT_TO).then(Scratch::new);
+    let build = (what != LENT_TO).then(super::device_tests::BuildScratch::new);
+    let lent = (handoff.as_ref().map(Scratch::path)).or(build.as_ref().map(|build| build.path()));
+    let env = lent.map(|lent| (LENT, lent.as_os_str()));
     let env = super::tools_tests::child_env(env.as_slice());
     let child =
         crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
