@@ -21,8 +21,9 @@ use crate::readiness::RUNBOOKS;
 use crate::tools::no_python::STORED;
 
 /// `reading` is the revision that the header table of a runbook's bytes states. The table is read
-/// with U+FFFD for each byte sequence that is no UTF-8, which ends no line: such a byte in another
-/// line changes no reading, and one in the row's content is no number.
+/// with U+FFFD for each byte sequence that is no UTF-8, which ends no line. Such a byte below the
+/// table changes no reading. One in the text that finds the row, such as the cell `Content` of the
+/// header's line or the row's name, leaves no row, and one in the row's content is no number.
 fn reading(bytes: &[u8]) -> Result<u64, String> {
     header_revision(&String::from_utf8_lossy(bytes))
 }
