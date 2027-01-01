@@ -227,7 +227,14 @@
 //! - ORDERLY-BY-PROOF: a stop was orderly only where three reads agree ([`orderly`]). The supervisor's
 //!   record shows the child that the word held ahead of its request, which ran and had no end, as its
 //!   newest child still, with its end as an exit at status 0, the status of an incarnation that ended
-//!   stopped. That status is no word of the child's release: a `run` whose incarnation stopped with its
+//!   stopped, at a time that does not lie ahead of the word's reading of the boot clock right ahead of
+//!   its request, and with no byte behind that `end` line (`Run::closes` of the kernel crate's
+//!   reader). An end that the record times ahead of that reading is one the stop did not cause: the
+//!   child ended by itself between the word's first read and its request. A byte behind the `end`
+//!   line, of a whole line or of a part that a write left, is a later event of the record, as the end
+//!   of a later child whose `start` write left no whole line: the reader gives such lines to no child,
+//!   so the held child stays the record's newest. That status is no word of the child's release: a
+//!   `run` whose incarnation stopped with its
 //!   release held and a device left in reach ends at status 0 as well, on a host that its configuration
 //!   lists as one that may run with no IOMMU, with its files and its mark of the boot standing. The
 //!   child's own word of its release is that mark: a start lays it ahead of its device work and lifts it
@@ -244,9 +251,10 @@
 //!   the group is gone. No read shows that no process of the unit lives outside that group. The pin of
 //!   the child refuses a stop asked while the supervisor stands in its backoff, or inside the second
 //!   between a child's spawn and its `start` line: the record's newest child then has an end, or is not
-//!   in the record yet. One limit stays: a held child that ends at exit 0 by itself between the word's
-//!   read and its request, behind which a child starts whose `start` line left nothing, gives a proof
-//!   that names the held child for a stop that ended another. The state `inactive` alone is no proof,
+//!   in the record yet. One limit stays: the time of an `end` line is the supervisor's reading behind
+//!   its wait for the child, so a held child that ended by itself inside that wait's delay ahead of the
+//!   word's reading is timed behind the reading, and its end passes as the stop's. The state
+//!   `inactive` alone is no proof,
 //!   since a unit reads so behind a forced
 //!   kill, and neither is the result alone: a unit that the service manager has dropped prints
 //!   `success` and status 0 as its defaults, under no invocation.
@@ -282,6 +290,7 @@ use kestrike::bind::{Host, Kernel, Mappings, OwnerLock, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_recorded;
+use kestrike::storage::{BootClock, ServingClock};
 
 use crate::supervise::{FAILED, REFUSED, loaded, said};
 
@@ -441,9 +450,15 @@ read and drops it behind the read, and a lock that it does not get is a mark tha
 Ahead of its stop request the word ends at status 1 with the unit not asked to stop where the record's \
 newest child does not run, where the group's events do not read `populated 1`, and where \
 multi-user.target does not read active: so it refuses a stop asked while the supervisor stands in its \
-backoff, or inside the second between a child's spawn and its start line. One limit: a held child \
-that ends at exit 0 by itself between that read and the request, behind which a child starts whose \
-start line left nothing, gives a proof that names the held child for a stop that ended another. No \
+backoff, or inside the second between a child's spawn and its start line. Right ahead of its stop \
+request the word reads this host's boot clock, the clock of the record's times, and ends at status 1 \
+with the unit not asked to stop where the clock gives no reading. An end line of the child N whose \
+time lies ahead of that reading is no proof: the child ended by itself ahead of the request. Neither \
+is an end line with a byte of the record behind it, of a whole line or of a part that a write left: a \
+later child whose start line left no whole line is no child for the reader, and its lines stand \
+behind the end of the child N. One limit: the time of an end line is the supervisor's reading behind \
+its wait, so a child that ended by itself inside that wait's delay ahead of the word's reading is \
+timed behind the reading, and its end passes as the stop's. No \
 read shows that no process of the unit lives outside the group G. Without the proof it ends at status \
 6 and names \
 what it read: the stop is no event of the exercise, and the host is held until its next boot. From its \
@@ -578,9 +593,10 @@ pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitSt
 /// kernel's control groups, the run of
 /// `systemctl` with its words, which returns that program's standard output, the run of the bind command,
 /// whether a child of the record runs, the host's instance and boot as a bind stamps its record with
-/// them, the wait between two looks, and the two streams it prints to. The
+/// them, one reading of the host's boot clock in microseconds, the clock of the record's times, or none
+/// where the clock gives none, the wait between two looks, and the two streams it prints to. The
 /// process's own invocation gives the bind tree's tool runner and the kernel crate's run of a bind
-/// command, its reading of a recorded child, of the host's two identifiers and its pause.
+/// command, its reading of a recorded child, of the host's two identifiers, its boot clock and its pause.
 pub(crate) struct Exercise<'a> {
     pub(crate) units: &'a Path,
     pub(crate) groups: &'a Path,
@@ -588,6 +604,7 @@ pub(crate) struct Exercise<'a> {
     pub(crate) bind: Bind<'a>,
     pub(crate) running: &'a dyn Fn(&Run) -> bool,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
+    pub(crate) clock: &'a dyn Fn() -> Option<u64>,
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
@@ -642,11 +659,24 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         bind: &ran,
         running: &running,
         identity: &|| Host::system().shown_instance_and_boot(),
+        clock: &boot_us,
         pause: &pause,
         out: &mut out,
         err: &mut err,
     };
     exercise.invoked(words)
+}
+
+/// One reading of this host's boot clock in microseconds, the clock of the times of the supervisor's
+/// record, as `kill` reads it around its signal: from a clock of its own, and behind a reading that the
+/// clock refused, its acknowledgment and one reading more. `None` where the clock refused that one too:
+/// this reading takes no earlier one in its place.
+fn boot_us() -> Option<u64> {
+    let mut clock = BootClock::default();
+    clock.now_us().or_else(|| {
+        clock.clear_suspend();
+        clock.now_us()
+    })
 }
 
 /// The line of a request of `unit`, or of a look at it, that the service manager refused.
@@ -788,7 +818,9 @@ fn restart(
 
 /// The proof of an orderly end (ORDERLY-BY-PROOF), as the words of the report of `stop-proven` that name
 /// the stopped child: `held`, the child the word held ahead of its request, where `newest`, the read of
-/// the record behind the stop ([`newest`]), is that whole start with an end that is an exit at status 0;
+/// the record behind the stop ([`newest`]), is that whole start with an end that is an exit at status 0,
+/// at a time that does not lie ahead of `asked_us`, the word's reading of the boot clock right ahead of
+/// its request, and with no byte of the record behind that `end` line;
 /// `marked`, the read of the mark of the boot behind the stop ([`unmarked`]), shows no mark that stands;
 /// `shown`,
 /// the unit's properties behind its stop, holds each line the proof asks, under `invocation`, which the
@@ -800,6 +832,7 @@ pub(crate) fn orderly(
     held: &Run,
     newest: Result<Run, String>,
     marked: Result<(), String>,
+    asked_us: u64,
     invocation: &str,
     shown: &str,
     events: io::Result<String>,
@@ -816,6 +849,18 @@ pub(crate) fn orderly(
         let end = end.as_deref().unwrap_or("no end");
         return Err(format!("the record's newest child shows {end}"));
     };
+    // The end is the stop's own: the record times it at the request or behind it, and holds nothing
+    // behind it.
+    if end.at_us < asked_us {
+        let ended_us = end.at_us;
+        return Err(format!(
+            "the record's newest child ended at {ended_us}, ahead of the stop's request at {asked_us}"
+        ));
+    }
+    if !newest.closes {
+        let behind = "the record holds bytes behind the end line of its newest child";
+        return Err(behind.to_owned());
+    }
     // The status says how the incarnation ended, and the mark whether the child gave its devices back.
     marked?;
     let asked = format!(
@@ -1204,6 +1249,12 @@ impl Exercise<'_> {
             let line = format!("{act}: {error}; the unit is not asked to stop");
             return self.ended(word, FAILED, line);
         }
+        // The clock is read right ahead of the request, as `kill` reads it ahead of its signal: an end
+        // that the record times ahead of this reading is none that the stop caused.
+        let Some(asked_us) = (self.clock)() else {
+            let line = unasked("the boot clock gives no reading".to_owned());
+            return self.ended(word, FAILED, line);
+        };
         // From the request of `stop` on, the word ends with the proof or as a stop that is no event. A
         // read of the unit, of the record or of the mark that fails reads nothing, which is no proof.
         // The record is read ahead of the mark, and the mark ahead of the unit.
@@ -1217,6 +1268,7 @@ impl Exercise<'_> {
                     &held,
                     read,
                     marked,
+                    asked_us,
                     invocation,
                     &shown,
                     std::fs::read_to_string(events),

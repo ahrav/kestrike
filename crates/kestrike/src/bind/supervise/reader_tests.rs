@@ -703,7 +703,13 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// there the line is a child with its tick, its command and that digest in its start, the 32 bytes the
 /// digits spell; with the word `unread` there, and with no such field, it is the same child with no
 /// digest, where a reader of the form without the field would read the first two as no
-/// child. With 63 digits there, and with a field of another name there, it is none.
+/// child. With 63 digits there, and with a field of another name there, it is none. A child says that
+/// the bytes end with its `end` line only where that line is their last: behind it the part of a later
+/// child's `start` line that a write left, closed by a later append and followed by that child's end by
+/// a signal, which the reader gives to no child, that part alone, closed or with no line feed, a whole
+/// line of any kind, a second `end` line of the same child and an empty line each take the word from
+/// it, where a reader that took the last child's end for the record's last event would keep it; a
+/// child with no end says it of no bytes.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
     let record = concat!(
@@ -734,6 +740,7 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         serving_us,
         custody: false,
         end,
+        closes: false,
     };
     let earlier = run(
         start(9000, 900_000, 31),
@@ -827,15 +834,18 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",
         "end volume=vol-0a incarnation=8 at_us=1520 exit=0 label=stopped\n",
     );
-    let second = run(
-        start(8, 1500, 47),
-        None,
-        "/bin/owner run",
-        Phase::Serving,
-        (1510, 1510),
-        Some(1510),
-        Some(end(8, 1520, Waited::Exit(0), Some(Ended::Stopped))),
-    );
+    let second = Run {
+        closes: true,
+        ..run(
+            start(8, 1500, 47),
+            None,
+            "/bin/owner run",
+            Phase::Serving,
+            (1510, 1510),
+            Some(1510),
+            Some(end(8, 1520, Waited::Exit(0), Some(Ended::Stopped))),
+        )
+    };
     assert_eq!(
         runs(format!("{third}{again}").as_bytes()),
         [running.clone(), second.clone()]
@@ -852,4 +862,31 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
     let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
     assert_eq!(runs(short.as_bytes()), []);
     assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);
+    // The last child's incarnation, whether it has its end, and whether the bytes end with that end's
+    // line, over the third child's end with `behind` behind it.
+    let stopped = "end volume=vol-0a incarnation=8 at_us=1420 exit=0 label=stopped\n";
+    let closes = |behind: &str| {
+        let children = runs(format!("{third}{stopped}{behind}").as_bytes());
+        let last = children.last().expect("a child");
+        (
+            last.start.incarnation.get(),
+            last.end.is_some(),
+            last.closes,
+        )
+    };
+    assert_eq!(closes(""), (8, true, true));
+    let cut = "start volume=vol-0a incarnation=9 at_us=14";
+    let lost = "end volume=vol-0a incarnation=9 at_us=1500 signal=9 label=none\n";
+    for behind in [
+        format!("{cut}\r\n{lost}"),
+        format!("{cut}\r\n"),
+        cut.to_owned(),
+        "status volume=vol-0a incarnation=9 at_us=1430 phase=Serving\n".to_owned(),
+        stopped.replace("=1420 exit=0", "=1500 signal=15"),
+        "\n".to_owned(),
+    ] {
+        assert_eq!(closes(&behind), (8, true, false), "{behind:?}");
+    }
+    let open = runs(third.as_bytes());
+    assert_eq!(open.iter().filter(|child| child.closes).count(), 0);
 }

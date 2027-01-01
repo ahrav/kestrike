@@ -1354,6 +1354,8 @@ struct Stand<'s> {
     gone: &'s [u32],
     /// The instance and the boot the host reads as its own; `None` for a host whose two do not read.
     host: Option<(&'s str, &'s str)>,
+    /// The reading of the host's boot clock, in microseconds; `None` for a clock that gives none.
+    clock: Option<u64>,
     /// Whether the service manager refuses each request that is no look: a start and a stop of the unit,
     /// and the want of it under the target.
     unasked: bool,
@@ -1362,7 +1364,8 @@ struct Stand<'s> {
 }
 
 /// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`, a
-/// record whose every child's process runs, and a host that reads the lab host's instance and boot.
+/// record whose every child's process runs, a host that reads the lab host's instance and boot, and a
+/// boot clock that reads 5,000.
 const BOUND: Stand<'static> = Stand {
     bind: Some((0, "bound")),
     states: &["active"],
@@ -1374,6 +1377,7 @@ const BOUND: Stand<'static> = Stand {
     opened: &[],
     gone: &[],
     host: Some((INSTANCE, BOOT)),
+    clock: Some(5_000),
     unasked: false,
     taken: usize::MAX,
 };
@@ -1526,6 +1530,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
             .host
             .map(|(own, boot)| (own.to_owned(), boot.to_owned()))
     };
+    let clock = || stand.clock;
     let (mut out, mut err) = (Taking(stand.taken, Vec::new()), Vec::new());
     let status = {
         let mut exercise = Exercise {
@@ -1535,6 +1540,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
             bind: &bind,
             running: &running,
             identity: &identity,
+            clock: &clock,
             pause: &pause,
             out: &mut out,
             err: &mut err,
@@ -2176,12 +2182,18 @@ const SERVED: &str = "start volume=vol-0a incarnation=1 at_us=100 pid=41 started
 /// The `end` line of an owner that ended stopped, for the newest child of [`SERVED`].
 const STOPPED_END: &str = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 label=stopped\n";
 
-/// ORDERLY-BY-PROOF, by its rows. The proof stands where the record's newest child ended at exit 0, no
+/// ORDERLY-BY-PROOF, by its rows. The proof stands where the record's newest child ended at exit 0, at
+/// the time of the request or behind it and with no byte of the record behind its end line, no
 /// mark of the boot stands behind the stop and
 /// the unit reads [`ORDERLY`] under the invocation held ahead of the stop, with its group gone or reading
 /// `populated 0`, and it names that child and the time of its end. Each other row changes one reading and
 /// is no proof, by the name of what was asked: an end by a signal, an end at another status, no end and
-/// no child; a read of the mark that gave its line, which the proof hands on, where a proof that took
+/// no child; an end that the record times ahead of the request, where a proof that asked no time of the
+/// end would pass a child that ended by itself; an end line with a later child's lines behind it, a
+/// `start` line that a write cut and that child's end by a signal, which the reader gives to no child,
+/// and with the cut part alone, closed or not, where a proof that took the newest child's end for the
+/// record's last event would pass; a read of the mark that gave its line, which the proof hands on,
+/// where a proof that took
 /// the exit at status 0 for the child's word of its release would pass; seven other words of the result
 /// and one that is none, which claim no whole list of the
 /// service manager's words; a
@@ -2201,7 +2213,7 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
         let newest = children(record)
             .pop()
             .ok_or("the record shows no child".to_owned());
-        exercise::orderly(&served, newest, Ok(()), held, shown, events)
+        exercise::orderly(&served, newest, Ok(()), 5200, held, shown, events)
     };
     let stopped = format!("{SERVED}{STOPPED_END}");
     let child = Ok("volume=vol-0a incarnation=2 end_us=5200".to_owned());
@@ -2212,8 +2224,36 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     let standing = "the mark of the boot behind the stop: it stands";
     let newest = children(&stopped).pop().ok_or_else(String::new);
     let marked = Err(standing.to_owned());
-    let marked = exercise::orderly(&served, newest, marked, INVOCATION, ORDERLY, gone());
+    let marked = exercise::orderly(&served, newest, marked, 5200, INVOCATION, ORDERLY, gone());
     assert_eq!(marked, Err(standing.to_owned()));
+    // The end is held to the request: its time does not lie ahead of the request's, and no byte of the
+    // record stands behind its line.
+    let asked = |asked_us: u64, record: &str| {
+        let newest = children(record).pop().ok_or_else(String::new);
+        exercise::orderly(
+            &served,
+            newest,
+            Ok(()),
+            asked_us,
+            INVOCATION,
+            ORDERLY,
+            gone(),
+        )
+    };
+    let ahead = "the record's newest child ended at 5200, ahead of the stop's request at 5201";
+    assert_eq!(asked(5201, &stopped), Err(ahead.to_owned()));
+    assert_eq!(asked(0, &stopped), child);
+    let behind = Err("the record holds bytes behind the end line of its newest child".to_owned());
+    let cut = "start volume=vol-0a incarnation=3 at_us=60";
+    let lost = "end volume=vol-0a incarnation=3 at_us=6500 signal=9 label=none\n";
+    for tail in [
+        format!("{cut}\r\n{lost}"),
+        format!("{cut}\r\n"),
+        cut.to_owned(),
+    ] {
+        let record = format!("{stopped}{tail}");
+        assert_eq!(asked(5200, &record), behind, "{tail:?}");
+    }
     let newest = |end: &str| Err(format!("the record's newest child shows {end}"));
     for end in ["signal=15", "exit=13"] {
         let record =
@@ -2304,7 +2344,11 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// would print the proof, over a mark of the boot that stands behind the stop, at its name and where a
 /// removal set it aside, over one beside a boot id that does not read and under an owner lock that
 /// another holds, so that the mark is not read, where a word that took the child's exit at status 0 for
-/// its word of its release would print the proof, over a unit that is not loaded
+/// its word of its release would print the proof, over an end that the record times ahead of the
+/// clock's reading at the request, where a word that asked no time of the end would print the proof for
+/// a child that ended by itself, over an end with a later child's cut `start` line and that child's end
+/// by a signal behind it, where a word that took the newest listed child's end for the record's last
+/// event would print it, over a unit that is not loaded
 /// behind its stop, over one of another invocation, where a word that held the proof to the invocation
 /// of its second read would print it, over a group that holds a process, behind a look that failed, and
 /// behind a read of the proof's properties that failed, over a record and a group that prove, where a
@@ -2322,7 +2366,8 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// not run; a record that another user can write and one whose last start line reads as no child, which
 /// a word that read by the path would act on; a group with no events file and one that reads no
 /// process, which a word that never saw the group would take as gone behind the stop; a target that is
-/// not active; a refused want; a unit with no invocation or no control group, and one that lacks one of
+/// not active; a refused want; a clock that gives no reading, behind the want; a unit with no
+/// invocation or no control group, and one that lacks one of
 /// the two alone, where a word that asked for one of them would stop a unit whose group or whose
 /// invocation it cannot name; and a first read that failed. A report that
 /// standard output refuses ends the word at 1.
@@ -2480,6 +2525,39 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     let left = run(&shown, &end, &stopping, "", usize::MAX);
     unproven(left, &stands(BOOT_MARK_NAME, current));
     std::fs::remove_file(state.join(BOOT_MARK_NAME)).expect("the mark's removal");
+    // The end is held to the request. Under a clock that reads the end's own time ahead of the request
+    // the proof stands, and under one that reads a microsecond more the child ended by itself ahead of
+    // the request.
+    let at = |clock: u64| {
+        std::fs::write(&record, SERVED).expect("the record");
+        std::fs::write(&events, full).expect("the group's events");
+        let stand = Stand {
+            states: &stopping,
+            shown: &shown,
+            groups,
+            appended: &[STOPPED_END],
+            emptied: Some(""),
+            clock: Some(clock),
+            ..BOUND
+        };
+        self::stood(&files, &record, &stand, &words)
+    };
+    let met = at(5200);
+    assert_eq!((met.status, met.out.as_str()), (Some(0), printed.as_str()));
+    let early = "the record's newest child ended at 5200, ahead of the stop's request at 5201";
+    unproven(at(5201), early);
+    // Behind the held child's end a later child whose `start` write left no whole line, and that
+    // child's end by a signal: the reader gives neither line to a child, so the held child is the
+    // record's newest still, and the bytes behind its end are no proof.
+    let lost = format!(
+        "{STOPPED_END}start volume=vol-0a incarnation=3 at_us=60\r\nend volume=vol-0a \
+         incarnation=3 at_us=6500 signal=9 label=none\n"
+    );
+    let lost = run(&shown, &lost, &stopping, "", usize::MAX);
+    unproven(
+        lost,
+        "the record holds bytes behind the end line of its newest child",
+    );
     // Ahead of the want: what the word read, the unit not asked to stop, and what it had asked by then.
     let unasked = |stood: Stood, read: &str, ran: &[&str]| {
         let line = format!("kestrike-owner: stop-proven: {read}\n");
@@ -2546,6 +2624,12 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     let line = format!("{want}: Failed to connect to bus; the unit is not asked to stop");
     let asked = [&read[..], &target, &want];
     unasked(over(SERVED, 0o644, Some(full), refused), &line, &asked);
+    let clockless = Stand {
+        clock: None,
+        ..quiet()
+    };
+    let line = format!("the boot clock gives no reading, {not_asked}");
+    unasked(over(SERVED, 0o644, Some(full), clockless), &line, &asked);
     let dropped = Stand {
         shown: &[DROPPED],
         ..BOUND

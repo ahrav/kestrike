@@ -7639,16 +7639,16 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
 /// whole `start` line reads as the last listed child. It takes the newest child alone, so it holds a
 /// record to no length: where the reader's tail cuts that child's `start` line it gives no child. The
 /// reader drops a line that ends in a carriage return, and the record's writer closes a cut line so at
-/// its next append: a later child whose `start` write was cut reads as no child. So the record's last
-/// bytes are read as well, through the same hold, and end with the `end` line of the proof's child
-/// through `exit=0`.
+/// its next append: a later child whose `start` write was cut reads as no child. So the child's own
+/// word is asked as well, that the bytes read end with its `end` line (`Run::closes`): the child and
+/// that word come from the one read of the one opened file, and this function opens the record's name
+/// once.
 ///
 /// # Errors
 ///
 /// The read's error with the state's path, its own message where the read gives no child,
 /// [`ended_last`]'s, and its own for a record that ends otherwise.
 fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
-    use std::os::unix::fs::FileExt;
     let named = |error: std::io::Error| {
         // An error that names the record's own path names the state's: the path stands once.
         let (state, error) = (state.display().to_string(), error.to_string());
@@ -7663,20 +7663,7 @@ fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
          whole start line reads as no child",
     )?;
     ended_last(std::slice::from_ref(&newest), proof)?;
-    let name = std::ffi::OsStr::new(crate::bind::supervise::RECORD_NAME);
-    let record = held.regular(name, false).map_err(named)?;
-    let length = record.metadata().map_err(named)?.len();
-    let mut tail = vec![0; usize::try_from(length.min(4_096)).unwrap_or(4_096)];
-    let from = length - tail.len() as u64;
-    record.read_exact_at(&mut tail, from).map_err(named)?;
-    let (volume, child) = (newest.start.volume.as_str(), newest.start.incarnation.get());
-    let at_us = newest.end.as_ref().map_or(0, |end| end.at_us);
-    let end = format!("end volume={volume} incarnation={child} at_us={at_us} exit=0 ");
-    let whole = tail.strip_suffix(b"\n");
-    // A read that begins inside the file and holds one line feed alone holds no whole last line.
-    let whole = whole.filter(|whole| from == 0 || whole.contains(&b'\n'));
-    let last = whole.and_then(|whole| whole.rsplit(|byte| *byte == b'\n').next());
-    match last.is_some_and(|line| line.starts_with(end.as_bytes())) {
+    match newest.closes {
         true => Ok(()),
         false => Err(
             "the supervisor's record behind the mask does not end with the end line of \
@@ -8014,8 +8001,8 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     // closed by a next write of two bytes; closed and followed by a whole line of that child, which a
     // check of a last line's carriage return alone passes; and with no line feed behind it. A second
     // `end` line of the proof's child, at another time and by a signal, is none of the newest child's
-    // own end, which a check of the line's first words passes, and a last line that begins ahead of
-    // the bytes read is no whole line. The `start` lines hold no digest field, as a line of an earlier
+    // own end, which a check of the line's first words passes, and a last line that opens with another
+    // word than the writer's is no end line. The `start` lines hold no digest field, as a line of an earlier
     // build, which the reader takes with its digest unread: this read holds no digest.
     std::fs::write(&record, format!("{served}{stopped}{later}{went}")).unwrap();
     let newer = Err(format!("{newest} 3 of vol-0a with exit=0"));

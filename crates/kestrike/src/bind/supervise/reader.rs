@@ -42,7 +42,12 @@
 //! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines, the
 //!   `line` lines under [`CUSTODY`] and the `end` line that stand behind it, ahead of the next whole `start`
 //!   line, whether or not that line reads as a child, and name its volume and its incarnation. A child
-//!   takes no line behind its `end` line.
+//!   takes no line behind its `end` line. Where the bytes end with a child's `end` line the child says
+//!   so ([`Run::closes`]): a line of any kind behind that line, a part of a line that a write left
+//!   there and bytes behind the last line feed each take the word from it, though the reader gives
+//!   none of them to a child. So a reader that holds a child's end to be the record's last event asks
+//!   that word beside the end: a later child whose `start` write left no whole line is no child of the
+//!   list, and its lines behind that part are given to none.
 //!   [`read`] takes a line behind a child's `end` line as it takes every line: a `status` or a `line`
 //!   only where it names the newest start, an `end` whatever it names. [`runs`] compares no
 //!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
@@ -190,6 +195,10 @@ pub struct Run {
     pub custody: bool,
     /// The child's `end` line, and `None` while the record holds none behind its start.
     pub end: Option<Finished>,
+    /// Whether the bytes read end with the child's `end` line (RUNS-BY-ORDER): that line is their last
+    /// whole line, and no byte stands behind its line feed. Unset for a child with no end, and for
+    /// every child but the last of the bytes.
+    pub closes: bool,
 }
 
 /// The three fields every line carries, behind its kind.
@@ -342,7 +351,10 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
     // Whether the last whole `start` line is the last child of `runs`. The lines behind such a line are
     // read for that child while it has no end.
     let mut newest = true;
+    // Whether the last line that counts is the `end` line that the last child took.
+    let mut closed = false;
     for (kind, head, own) in whole(record) {
+        closed = false;
         if kind == b"start" {
             let begun = head.and_then(|head| begun(&head, own));
             newest = begun.is_some();
@@ -371,10 +383,17 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
             b"end" => {
                 if let Some(end) = finished(&head, own) {
                     run.end = Some(end);
+                    closed = true;
                 }
             }
             _ => {}
         }
+    }
+    // The reader passes over a part of a line that a write left and over the bytes behind the last
+    // line feed (WHOLE-LINES-ONLY), so the loop saw neither: each stands behind the last line that counts.
+    let whole_to_the_end = record.ends_with(b"\n") && !record.ends_with(b"\r\n");
+    if let Some(last) = runs.last_mut() {
+        last.closes = closed && whole_to_the_end;
     }
     (runs, newest)
 }
@@ -420,6 +439,7 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         serving_us: None,
         custody: false,
         end: None,
+        closes: false,
     })
 }
 
