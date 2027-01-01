@@ -60,6 +60,27 @@ it stood before this change. It now reads by the same form: the
 program's first line in the capture where that line opens with
 `kestrike-reconciler: candidate `, and where the command prints nothing
 the capture takes the rule of the withheld diagnostic. In both branches
-the file is removed only behind a line read or a count other than 1,
+the file is removed only behind a line read,
 never ahead of the branch that keeps it. One procedure cannot read one
 of its two lines by the first line and the other whole.
+
+A record that no line feed ends. The program does not retry a failed
+write of a line, so a capture can end in the middle of its first
+record. A `candidate` line of an exit 9 or 10 ends in the name of the
+copy that `install` made, and a name cut short can be the name of
+another kept copy, which the edit's cleanup would then remove. So each
+of the three commands passes on only the records of the capture that a
+line feed ends (`head -n` with the capture's count of line feeds) and
+takes the program's first of those. A record cut short shows nothing:
+the capture is kept unread, no file that it names is removed, and the
+edit's files are kept.
+
+The `unknown command` line. Its case decided from the count alone and
+had the capture removed unread. A configuration's refusal whose later
+line opens with those words counted 1 as well, and the diagnostic was
+then removed where it should be kept. The case now holds only behind
+exit 2, beside two other counts of 0, and where the program's first
+whole record opens with `unknown command`, which the operator's command
+counts and does not print, since that line copies the refused word. A
+count above 1, two counts above 0 and a count of 1 that the command
+does not confirm are kept unread, and behind them no file is removed.

@@ -1981,7 +1981,8 @@ The unit's next start takes the directory's count ([RB-census step 3](RB-census.
 `install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
 `installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. Exit 2, 6, 7 or 9 of
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with
-`$new`. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
+`$new`, where [the lines of a refusal](#the-lines-of-a-refusal) showed that line whole; behind a capture that those
+rules keep unread, remove neither and escalate. Behind exit 10 the new file stands and its rename is not shown durable: record as `$kept` the copy that its
 line names, with the digest, take the edit to its end, keep both files, and escalate the open durability. Where part 5
 ends with no line, as behind a lost session, or with exit 1, take the lock again where it was lost and hold
 `sha256sum` of `{directory_file}`, read as `{reconciler_user}`, against the digest of part 4, recorded outside the
@@ -2069,34 +2070,45 @@ the name, and `$new` holds the approved restore.
 
 Parts 4 and 5 send standard error to `$refusal`, a new file of the operator's own, and print the exit status and three
 counts, each of the lines with one fixed opening. Where `mktemp` gives no such file, leave the part out and stop.
+Each of the first three cases reads the program's first record alone, and only where that record ends in its line
+feed: `head -n "$(wc -l < "$refusal")" -- "$refusal"` passes on the records of the capture that a line feed ends and
+drops one that was cut short, and `grep -a -m 1 '^kestrike-reconciler: '` takes the program's first of them, whether
+or not a line of `sudo` stands ahead of it.
 
 - `candidate` 1: the line names the failed check or the refusal, with a line and a column, a field's name or a number
-  of the file, and copies no text of a key. Such a line is the program's first line in the capture: print the
-  program's first line where it opens so, with
-  `grep -a -m 1 '^kestrike-reconciler: ' -- "$refusal" | grep -a '^kestrike-reconciler: candidate '`, which shows
-  that line or nothing and no other line of the file, whether or not a line of `sudo` stands ahead of it. Where
+  of the file, and copies no text of a key. Such a line is the program's first record in the capture: print that
+  record where it is whole and opens so, with
+  `head -n "$(wc -l < "$refusal")" -- "$refusal" | grep -a -m 1 '^kestrike-reconciler: ' | grep -a '^kestrike-reconciler: candidate '`,
+  which shows that line or nothing and no other line of the file. Where
   it shows nothing, the counted line stands behind the program's first line, where an earlier build can print a
-  text of the file that `{config}` names: print no line of the file, keep `$refusal` unread, and take the rule of
+  text of the file that `{config}` names, or it was cut short of its line feed, where a pathname at its end can be
+  the name of another file: print no line of the file, keep `$refusal` unread, remove no file that a line of it
+  names, and take the rule of
   the last case below with its fixed label `diagnostic withheld`. Where it shows the line, read it and record
-  it, and only then remove `$refusal`, with its other lines unread.
-- `unknown command` 1: the executable holds no command of that name, so it read no file and put nothing in place.
-  Record the exit status and the counts, remove `$refusal` unread, and escalate.
+  it, and only then remove `$refusal`, with its other lines unread. A pathname is taken from that line alone.
+- `unknown command` 1, behind exit 2 and beside two other counts of 0: classify the program's first record and
+  print no part of it, with
+  `head -n "$(wc -l < "$refusal")" -- "$refusal" | grep -a -m 1 '^kestrike-reconciler: ' | grep -a -c '^kestrike-reconciler: unknown command '`,
+  which prints 1 where that record is whole and opens so, and 0 for every other capture. Where it prints 0, keep
+  `$refusal` unread and take the rule of the last case below with its fixed label `diagnostic withheld`. Where it
+  prints 1, the executable holds no command of that name, so it read no file and put nothing in place: record the
+  exit status and the counts, only then remove `$refusal` unread, and escalate.
 - `expected` 1: the executable refused the words of the command line ahead of every read, for a word that is missing,
   misspelled or out of its order, or a digest that is not 64 lowercase hexadecimal digits. Such a line is the
-  program's first line in the capture: it is written ahead of every read of a file and copies no word of the
-  command line, so it holds no text of a key. Where the count is exactly 1, print the program's first line where
-  it opens so, with
-  `grep -a -m 1 '^kestrike-reconciler: ' -- "$refusal" | grep -a '^kestrike-reconciler: expected '`, which shows
-  that line or nothing and no other line of the file, whether or not a line of `sudo` stands ahead of it. Where
+  program's first record in the capture: it is written ahead of every read of a file and copies no word of the
+  command line, so it holds no text of a key. Where the count is exactly 1, print that record where it is whole and
+  opens so, with
+  `head -n "$(wc -l < "$refusal")" -- "$refusal" | grep -a -m 1 '^kestrike-reconciler: ' | grep -a '^kestrike-reconciler: expected '`,
+  which shows that line or nothing and no other line of the file. Where
   it shows the line, read it: it names the first word the executable refused, by
   the usage's name for it and its place, as
   ``expected `--sha256` behind the value of `--candidate`, where another word stands``. An executable built
   before that naming prints one sentence for the whole command there.
   Where the count is 1 and the command shows nothing, the counted line stands behind the program's first line,
-  where an earlier build can print a text of the file that `{config}` names: print no line of the file, keep
+  where an earlier build can print a text of the file that `{config}` names, or it was cut short: print no line of
+  the file, keep
   `$refusal` unread, and take the rule of the last case below with its fixed label `diagnostic withheld`.
-  With another count than 1, print no line of
-  the file. Behind a line read, or behind another count than 1, record the exit status, the counts and the line
+  Behind a line read, record the exit status, the counts and the line
   read, and only then remove `$refusal` with its other lines unread.
   Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
   does not take: escalate.
@@ -2107,7 +2119,10 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   remove `$refusal` and take the edit to its end. In a repair, record it apart and leave `$kept`, as behind the
   `installed` line.
 - All three 0 behind another exit than 0, apart from an exit 1 of part 5 whose fourth count reads 1: leave
-  `$refusal` unread and stop. The line can carry the loader's reading of the file that `{config}`
+  `$refusal` unread and stop. A count above 1, two counts above 0, an `unknown command` of 1 behind another exit
+  than 2, and each capture that a case above sends here are kept unread as well, and behind them no file is
+  removed: keep `$new` and every copy, and escalate, since a copy that an exit 9 or 10 made is named in the capture
+  alone. The line can carry the loader's reading of the file that `{config}`
   names, and a line of an earlier build quotes a value of it, behind `invalid type`, `invalid value` or
   `unknown variant`. Where the word written for `{config}` names another file, that text can be key material. Record
   the exit status and the fixed label `diagnostic withheld`, and send the file whole to `{escalation_security}` alone,
