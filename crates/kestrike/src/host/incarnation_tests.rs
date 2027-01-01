@@ -10916,10 +10916,17 @@ fn agent_turn(
     assert!(out.refused.is_empty(), "{:?}", out.refused);
 }
 
+/// What the agent took of one status: its phase, its shard and run, and the tenure it names.
+type Took = (
+    Phase,
+    (crate::net::ownership::Shard, Run),
+    Option<(ShardGeneration, ActivatedEpoch)>,
+);
+
 /// One reading of the turn clock in [`stalled_restart`]: whether the commands that the device held at the reading
-/// before, one or more, stand unmoved at this one, the phase of each status the agent took and whether it names a
-/// tenure, and the health bit behind the agent's turn.
-type Stalled = (bool, Vec<(Phase, bool)>, bool);
+/// before, one or more, stand unmoved at this one, each status the agent took, and the health bit behind the agent's
+/// turn.
+type Stalled = (bool, Vec<Took>, bool);
 
 /// One restart of the warm volume to a tenure that serves and stops, under a record that names `standby`. The
 /// device stands halted from reading 2 of the turn clock to reading 6, inside the bring-up; reading 1 dates the
@@ -10948,7 +10955,7 @@ fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [
         agent_turn((&mut agent, &placement), now, &statuses, record);
         let took = statuses
             .iter()
-            .map(|status| (status.phase, status.tenure.is_some()));
+            .map(|status| (status.phase, (status.shard, status.run()), status.tenure));
         let row = (stands, took.collect(), agent.healthy(now));
         readings.borrow_mut().push(row);
     };
@@ -10992,9 +10999,12 @@ fn a_restart_that_loads_past_the_grace_reads_unhealthy_to_its_own_agent_until_it
         let ending = ran.ending.expect("a restart role runs its sequence");
         assert_eq!(ending.exit, Exit::Stopped, "{name}");
         assert!(ran.events.contains(&"turn"), "{name}: {:?}", ran.events);
+        let named = (inputs().shard(), run(2));
+        let epoch = ActivatedEpoch::new(2 * behind.attempts).unwrap();
+        let tenure = Some((behind.generation, epoch));
         let tenured = (read.iter())
-            .position(|(_, took, _)| took.iter().any(|(_, tenure)| *tenure))
-            .expect("the agent takes a status of the tenure");
+            .position(|(_, took, _)| took.iter().any(|(.., tenure)| tenure.is_some()))
+            .expect("the agent takes a status of a tenure");
         assert!(
             tenured > 6,
             "{name}: the bring-up outlasts the halt: {tenured}"
@@ -11002,8 +11012,8 @@ fn a_restart_that_loads_past_the_grace_reads_unhealthy_to_its_own_agent_until_it
         for (at, row) in read[..=tenured].iter().enumerate() {
             let reading = at + 1;
             let took = match reading {
-                2 => vec![(Phase::Starting, false)],
-                _ if at == tenured => vec![(Phase::Serving, true)],
+                2 => vec![(Phase::Starting, named, None)],
+                _ if at == tenured => vec![(Phase::Serving, named, tenure)],
                 _ => Vec::new(),
             };
             let silent = at < tenured && silent_from.is_some_and(|from| reading >= from);
