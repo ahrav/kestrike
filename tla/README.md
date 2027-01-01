@@ -745,9 +745,10 @@ the floor stands fixed at the crash. The issuer's durable write of its last
 generation is atomic with the issue. The recovered incarnation reuses an
 extent only once the dead incarnation's outstanding writes are proven
 stopped, after which none of them lands. Behind a takeover of a lost host the
-step in that proof's place is the detach behind two complete listings, or the
-takeover's preempt where a late attach request brings the host back, an
-assumption (FENCE-EXCLUSION, with END-foreign beside it) that
+step in that proof's place is the detach of that host's instance, which the zone
+loop sends or finds done and two settled listings confirm ahead of the
+takeover's write, or the takeover's preempt where a late attach request brings
+the host back, an assumption (FENCE-EXCLUSION, with END-foreign beside it) that
 [the decision on the reuse](../docs/decisions/2027-01-01-0455-reuse-behind-a-takeover.md)
 names with its model. `Free`'s outstanding-write conjunct
 stands for that proof by reading the old process's queue, so the model lets

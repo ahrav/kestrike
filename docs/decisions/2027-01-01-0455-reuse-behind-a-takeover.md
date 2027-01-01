@@ -5,13 +5,14 @@ does not hold, once it admits fills, and asks for no write of the former owner,
 which is `freeUnit` of `quint/displaced.qnt`. `Free` of `tla/Recovery.tla` reads
 the old process's queue in the place of the step that ended those writes.
 
-On this road that step is the detach behind two complete listings ahead of the
-takeover's write, or the takeover's preempt where a late attach request brings the
-host back: FENCE-EXCLUSION, with END-foreign beside it, of
-`docs/storage-assumptions.md`. The two listings omit the lost host's instance.
-That these steps end its writes is an external assumption. The displaced model
-takes it as the switches `DETACH` and `END_FOREIGN`, and no search and no replay
-establishes it. A switch states the premise and is no evidence for it.
+On this road that step is the detach of the lost host's instance, which the zone
+loop sends or finds done and two settled listings confirm ahead of the takeover's
+write, or the takeover's preempt where a late attach request brings the host back:
+FENCE-EXCLUSION, with END-foreign beside it, of `docs/storage-assumptions.md`. The
+two listings omit the lost host's instance. That these steps end its writes is an
+external assumption. The displaced model takes it as the switches `DETACH` and
+`END_FOREIGN`, and no search and no replay establishes it. A switch states the
+premise and is no evidence for it.
 
 **The searches.** With the switches on, `displaced-payload` and
 `displaced-bad-end` hold `safety` over their whole graphs. With them off,
