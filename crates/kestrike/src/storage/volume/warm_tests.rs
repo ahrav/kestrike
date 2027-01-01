@@ -5519,11 +5519,13 @@ fn paged(two: CoveragePage, one: CoveragePage) -> [CoveragePage; 4] {
 /// the key read missing.
 type Shown = ([u8; 32], Option<Vec<u8>>);
 
-/// What a load counted: the entries it installed and the entries it omitted, by its recovery report, and the units it
+/// What a load counted: the entries it installed, omitted and judged expired, by its recovery report, and the units it
 /// left free beyond the writer's.
+#[derive(Debug, PartialEq)]
 struct Counts {
     installed: u64,
     omitted: u64,
+    expired: u64,
     freed: u64,
 }
 
@@ -5611,6 +5613,7 @@ fn loaded_on(
             let counts = Counts {
                 installed: report.installed,
                 omitted: report.omitted,
+                expired: report.expired,
                 freed: first_publish(storage, volume),
             };
             live(storage, volume);
@@ -5921,12 +5924,12 @@ fn drawn(seed: u64) -> Drawn {
 /// exact published bytes, at the entry's drawn length and version, and omits and counts each one on them. For each
 /// of [`SEEDS`] the load ends open and the judge accepts what it showed for every captured key against the page
 /// values and the published bytes, which the case writes from the draw; the load installs the entries off the
-/// saturated pages, omits those on them and leaves one unit free for each omitted entry. Asserts as premises that
-/// each page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, and that the seeds
-/// give each of four kinds of draw: two entries on a saturated page, two on an unsaturated page beside a saturated
-/// one, a later version off the saturated pages, and both pages saturated. Asserts as a premise of each seed that the
-/// same capture, loaded under empty coverage, omits nothing and serves every drawn entry its bytes, so no entry is
-/// live-only or expired, which a load sets aside whatever its page. Held to published bytes that differ in
+/// saturated pages, omits those on them, judges none expired and leaves one unit free for each omitted entry. Asserts
+/// as premises that each page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, that
+/// the same capture loaded under empty coverage omits nothing and serves every drawn entry its bytes, so no entry is
+/// live-only or expired, which a load sets aside whatever its page, and that the seeds give each of four kinds of
+/// draw: two entries on a saturated page, two on an unsaturated page beside a saturated one, a later version off the
+/// saturated pages, and both pages saturated. Held to published bytes that differ in
 /// one byte of one drawn entry off the saturated pages, the first load fails by the judge's second rule. A storage
 /// draws its hash keys from the host when it starts, so a seed fixes the draw and not the routing of its entries.
 #[test]
@@ -5959,12 +5962,16 @@ fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_th
             .collect();
         let empty = paged(CoveragePage::default(), CoveragePage::default());
         let (counts, shown) = loaded_on(narrow, written.clone(), &empty);
+        let count = draw.keyed.len() as u64;
+        let all = Counts {
+            installed: count,
+            omitted: 0,
+            expired: 0,
+            freed: 0,
+        };
         assert_eq!(
-            (
-                (counts.installed, counts.omitted, counts.freed),
-                judged(&shown, &empty, &published)
-            ),
-            ((draw.keyed.len() as u64, 0, 0), Ok(())),
+            (counts, judged(&shown, &empty, &published)),
+            (all, Ok(())),
             "premise: every drawn entry is served under empty coverage, seed {seed}: {draw:?}"
         );
         let (counts, shown) = loaded_on(narrow, written, &pages);
@@ -5977,11 +5984,13 @@ fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_th
         let on = DRAWN.map(|(_, keys)| keyed.clone().filter(|(n, ..)| keys.contains(n)).count());
         let omitted = (0..2).filter(|&at| draw.saturated[at]).map(|at| on[at]);
         let omitted = omitted.sum::<usize>() as u64;
-        assert_eq!(
-            (counts.installed, counts.omitted, counts.freed),
-            (captured.len() as u64 - omitted, omitted, omitted),
-            "seed {seed}: {draw:?}"
-        );
+        let parted = Counts {
+            installed: count - omitted,
+            omitted,
+            expired: 0,
+            freed: omitted,
+        };
+        assert_eq!(counts, parted, "seed {seed}: {draw:?}");
         let served = |n: &u8| (0..2).any(|at| !draw.saturated[at] && DRAWN[at].1.contains(n));
         kinds[0] |= (0..2).any(|at| draw.saturated[at] && on[at] > 1);
         kinds[1] |= (0..2).any(|at| !draw.saturated[at] && on[at] > 1);
