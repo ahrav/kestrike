@@ -691,6 +691,225 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     }
 }
 
+/// The line of the completion of the write numbered `number` with the status `unsent`: the device took
+/// only a prefix of the transfer's parts, which is a failed completion whatever the write's length.
+fn unsent(number: u64) -> Value {
+    json!({ "completed": number, "status": { "unsent": true }, "ok": false })
+}
+
+/// A completion's status has three forms, and `{"unsent": true}` is the third. A record with such a line
+/// among whole ones replays to its end and counts the line as a failed completion, as it counts a failed
+/// `nvme` status in that place. A write of one piece, which the profile qualifies, that ended so over a
+/// settled piece is held to both images as one unit. A write of three pieces, which the profile does not
+/// qualify, that ended so over three settled pieces opens them: they leave the compared pieces and are
+/// counted as unjudged. A write that completes whole behind both lines settles its piece.
+///
+/// A status of `unsent` classifies as failed for every length, so the same line with `ok` true refuses
+/// the replay. So does an `unsent` that is not true, a status that holds a second member, and a landed
+/// hold's line with that status, which states no whole transfer.
+#[test]
+fn a_completion_that_states_unsent_replays_as_a_failed_one_and_in_that_one_form() {
+    assert!(qualified(UNIT, UNIT) && !qualified(4 * UNIT, 3 * UNIT));
+    let ended = |failed: &dyn Fn(u64) -> Value| {
+        record(&[
+            write(0, 0, &piece(1)),
+            completed(0, true),
+            write(1, UNIT, &piece(2)),
+            completed(1, true),
+            write(2, UNIT, &piece(3)),
+            failed(2),
+            write(3, 4 * UNIT, &pieces_of(0x30, 3)),
+            completed(3, true),
+            write(4, 4 * UNIT, &pieces_of(0x40, 3)),
+            failed(4),
+            write(5, 2 * UNIT, &piece(6)),
+            completed(5, true),
+        ])
+    };
+    let either = Judged {
+        later: vec![stated_as(2, UNIT, &piece(3))],
+        whole: true,
+        ..settled_as(1, UNIT, &piece(2))
+    };
+    let compared = vec![
+        settled_as(0, 0, &piece(1)),
+        either,
+        settled_as(5, 2 * UNIT, &piece(6)),
+    ];
+    let counted = Ok((header(1), compared, 3));
+    assert_eq!(replayed(&ended(&unsent)), counted, "an unsent completion");
+    let failed = |number: u64| completed(number, false);
+    assert_eq!(replayed(&ended(&failed)), counted, "a failed nvme status");
+    let stated = write(0, FILL, &piece(7));
+    let completion = |status: Value, ok: bool| {
+        vec![
+            stated.clone(),
+            json!({ "completed": 0, "status": status, "ok": ok }),
+        ]
+    };
+    let held = json!({ "held": {
+        "instant": HELD.name(), "kept": false, "start": FILL, "len": PIECE,
+        "status": { "unsent": true },
+    } });
+    let outside = [
+        (
+            "an unsent completion stated as whole",
+            completion(json!({ "unsent": true }), true),
+        ),
+        (
+            "an unsent that is false",
+            completion(json!({ "unsent": false }), false),
+        ),
+        (
+            "an unsent that is no boolean",
+            completion(json!({ "unsent": 1 }), false),
+        ),
+        (
+            "an unsent beside a raw status word",
+            completion(json!({ "nvme": 2, "unsent": true }), false),
+        ),
+        (
+            "an unsent beside a member of no form",
+            completion(json!({ "unsent": true, "withheld": 1 }), false),
+        ),
+        (
+            "a landed hold whose withheld status is unsent",
+            vec![stated.clone(), held],
+        ),
+    ];
+    for (what, lines) in outside {
+        let refused = replayed(&record_under(PAYLOAD_AT_FILL, &lines)).unwrap_err();
+        let no_line = format!("line 5 of {WRITES} is no line of the record");
+        assert!(refused.contains(&no_line), "{what}: {refused}");
+    }
+}
+
+/// The usage text of the writes record and the guide's passage on it name the three forms of a
+/// completion's status, and the guide's rules that count completed writes say what they do with a line
+/// of the third form: it is a completed write that failed, as a failed `nvme` status is.
+#[test]
+fn the_usage_text_and_the_guide_name_the_three_forms_of_a_completion_s_status() {
+    let flowed = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let usage = flowed(super::instant::WORDS);
+    let forms =
+        "in one of three forms: nvme with the raw status word, kernel with the result, or unsent";
+    assert!(usage.contains(forms), "{usage}");
+    let guide = flowed(include_str!("guide.md"));
+    let sentences = [
+        "in one of three forms: `{\"nvme\": n}`, the raw status word; `{\"kernel\": n}`, the result; \
+         or `{\"unsent\": true}`",
+        "So does a `completed` line whose `status` is none of the three forms",
+        "Each rule that counts completed writes takes a line of that status as a completed write \
+         that failed, as it takes a failed `nvme` status",
+        "a line whose status is `unsent` is a failed one",
+        "an `unsent` status as a failed `nvme` status, is a completed write that failed and no \
+         publication",
+    ];
+    for sentence in sentences {
+        assert!(guide.contains(sentence), "the guide: {sentence}");
+    }
+}
+
+/// An `unsent` completion ahead of a hold is judged as a failed `nvme` completion in its place is, by
+/// each rule of the replay that reads the writes ahead of a hold. Each row states one record twice, with
+/// the failed completion in one form and in the other, and holds both to the one answer.
+///
+/// The rule of the hold's first write, under regions that begin the delta region at unit 21 and the
+/// payload at unit 32, for a kept segment at unit 52: a payload write at unit 36 that failed is a write a
+/// driver took, so the hold of a later payload write is none and the record does not replay; a write of
+/// the delta region at unit 24 that failed is none the state names, and the record replays with its
+/// hold.
+///
+/// The count of the publications ahead of a point's hold, a kept segment at unit 44: a block at unit 22
+/// behind a payload write at unit 40 is a publication only where its completion states a whole
+/// transfer. Where that one block failed, the hold waited for no publication and the record does not
+/// replay. Where it failed and a second block, at unit 23 behind a payload write at unit 41, completed
+/// whole, the record counts one publication.
+///
+/// What the writes ahead left under a landed hold's piece: a qualified write that failed over a settled
+/// piece and states that piece's image again leaves the image, and one that states other bytes leaves
+/// no one image.
+#[test]
+fn an_unsent_completion_ahead_of_a_hold_is_judged_as_a_failed_nvme_completion_in_its_place() {
+    let failed = |number: u64| completed(number, false);
+    let forms: [(&str, &dyn Fn(u64) -> Value); 2] = [("unsent", &unsent), ("nvme", &failed)];
+    let regions = (21 * UNIT, 32 * UNIT);
+    let kept = |unit: u64| {
+        json!({ "held": {
+            "instant": HELD.name(), "kept": true, "start": unit * UNIT, "len": PIECE,
+            "status": null,
+        } })
+    };
+    let parked = |unit: u64| reading::Parked {
+        instant: HELD,
+        kept: true,
+        start: unit * UNIT,
+        len: PIECE as u32,
+    };
+    for (form, ended) in forms {
+        // The rule of the hold's first write.
+        let ahead = |unit: u64| {
+            let lines = [write(0, unit * UNIT, &piece(4)), ended(0), kept(52)];
+            replay(&record_under(regions, &lines)).map(|replay| replay.parked)
+        };
+        let refused = ahead(36).unwrap_err();
+        let not_first = "is not the first its state names";
+        assert!(refused.contains(not_first), "{form}: {refused}");
+        assert_eq!(ahead(24), Ok(Some(parked(52))), "{form}: a delta block");
+        // The count of the publications ahead of a point's hold.
+        let pointed = |lines: &[Value]| {
+            let text = String::from_utf8(record(lines)).unwrap();
+            let (head, behind) = text.split_once('\n').expect("the header's line");
+            let armed = json!({ "armed": {
+                "instant": HELD.name(), "delta": regions.0, "payload": regions.1,
+                "behind": "publication",
+            } });
+            let record = format!("{head}\n{armed}\n{behind}");
+            replay(record.as_bytes()).map(|replay| (replay.pointed, replay.published))
+        };
+        let fed = [write(0, 40 * UNIT, &piece(1)), completed(0, true)];
+        let block = [write(1, 22 * UNIT, &piece(2)), ended(1)];
+        let unpublished = pointed(&[&fed[..], &block, &[kept(44)]].concat()).unwrap_err();
+        let none = "is not the first its state names behind a publication";
+        assert!(unpublished.contains(none), "{form}: {unpublished}");
+        let again = [
+            write(2, 41 * UNIT, &piece(3)),
+            completed(2, true),
+            write(3, 23 * UNIT, &piece(4)),
+            completed(3, true),
+        ];
+        let once = pointed(&[&fed[..], &block, &again, &[kept(44)]].concat());
+        assert_eq!(once, Ok((true, Some(1))), "{form}: one publication");
+        // What the writes ahead left under a landed hold's piece.
+        let (landed, at) = (Instant::HeaderLanded, FILL);
+        assert!(
+            qualified(at, UNIT),
+            "premise: a write of the one piece is qualified"
+        );
+        let stood = |over: &[u8]| {
+            let held = json!({ "held": {
+                "instant": landed.name(), "kept": false, "start": at, "len": PIECE,
+                "status": { "kernel": PIECE },
+            } });
+            let lines = [
+                write(0, at, &piece(5)),
+                completed(0, true),
+                write(1, at, over),
+                ended(1),
+                write(2, at, &piece(7)),
+                held,
+            ];
+            let text = String::from_utf8(record_under(PAYLOAD_AT_FILL, &lines)).unwrap();
+            let record = text.replace(HELD.name(), landed.name());
+            replay(record.as_bytes()).map(|replay| replay.stood)
+        };
+        let image = Beneath::Image(stated_as(0, at, &piece(5)));
+        assert_eq!(stood(&piece(5)), Ok(vec![image]), "{form}: the image again");
+        let other = stood(&piece(9));
+        assert_eq!(other, Ok(vec![Beneath::Unstated]), "{form}: other bytes");
+    }
+}
+
 /// A last line with no line feed is an append that the tenure's end cut, and reads as absent. The wrapper
 /// appends no line of more than its bound, so the longest torn line it can leave is one of the bound's bytes
 /// with its line feed missing: a tail of that length reads as absent, and the record replays as its whole

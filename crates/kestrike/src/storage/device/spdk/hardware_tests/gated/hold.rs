@@ -1634,7 +1634,9 @@ struct Behind {
 /// in the record's order, which is the order of the submits, the range of each write stated ahead of
 /// the held one with a completion's line. Only such a write is one a driver took for sure: a refused
 /// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
-/// show that a driver took it.
+/// show that a driver took it. A completion's line counts whatever status it states, a whole transfer's
+/// or a failure's: a write whose completion states `unsent` is a completed write that failed, as one
+/// with a failed `nvme` status is.
 ///
 /// The rule is the wrapper's own. A hold armed by the record's regions is given each of those writes in
 /// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
@@ -1690,6 +1692,9 @@ pub(crate) struct Taken {
     /// `done` counts `write` lines and `completed` lines, respectively, before this write's `completed`
     /// line. `None` means the write has no `completed` line.
     pub(crate) done: Option<(usize, usize)>,
+    /// Whether the write's `completed` line states a whole transfer. A write whose line states a failure,
+    /// an `unsent` status as a failed `nvme` status, is a completed write that failed: it counts among
+    /// the writes a driver took and is no publication.
     pub(crate) whole: bool,
 }
 

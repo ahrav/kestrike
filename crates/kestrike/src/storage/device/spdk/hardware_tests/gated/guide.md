@@ -1191,7 +1191,7 @@ Each line is one JSON object, appended and synced at the point its row states:
 | a driver's attach | `attach` (the attach's number in the tenure, from 0), `facts` and `profile`. `facts` is null where the driver states no attach facts, else what the driver stated at the attach, whole: `serial`, `nsid`, `sector_size` and `capacity` (the identity the attach verified; the capacity in bytes), `identified` (the namespace the Identify data describe), `controller` and `namespace` (the two Identify structures of 4096 bytes, each as 8192 characters of lowercase hexadecimal), `namespace_max`, `boundary` and `command` (the transfer limits), `block_write` (`atomic` or `sealed`), `read_share` (`lent` or `kept`) and `kind` (`ebs`, `nvme` or `hdd`, the kind of the attach's acceptance record). A reader takes `facts` of the twelve members ahead of `kind` as the facts of an `ebs` device. `profile` is the summary of the persistence profile the cache derives from those facts, null where the driver states none or they support none: `sector` (the logical block's bytes), `unit` and `granularity` (blocks), `boundary` and `vendor_boundary` (each null, or `offset` and `period` in blocks) and `stripe` (the boundary in blocks at which the driver splits its commands; 0 for none). The line is about 16,700 bytes, under 2 per cent of the bound of a line | behind the attach, where the wrapper takes the driver, ahead of every line of that driver's |
 | a write passed on | `write` (the write's number in the tenure, from 0), `attach` (the number of the attach whose driver passes the write on), `start` and `len` (bytes on the device), `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own), `qualified` (whether the persistence profile of that attach qualifies the write's start and length, so that the write lands whole or not at all; false where the attach gives no profile) | ahead of the write's submission to the device |
 | a refused write | `refused` (the write's number), `reason` (the driver's own name for the refusal, as `QueueFull`; a reader refuses a record that states another) | behind a submission the device refused |
-| a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
+| a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it, in one of three forms: `{"nvme": n}`, the raw status word; `{"kernel": n}`, the result; or `{"unsent": true}`, where the device took only a prefix of the transfer's parts and the driver withheld the rest), `ok` (whether that status is a whole transfer of the write's `len`; beside `unsent` it is false whatever the length) | ahead of the completion's hand-over |
 | a read of the cache's that starts in the root area | `read` with `start` and `len` (bytes on the device) | ahead of the read's submission |
 | a hold that stands | `held` with `instant`, `kept` (whether the write was kept from the device), `start` and `len` of the held write, and `status` (null for a kept write; for a landed one the status of its withheld completion, which states a whole transfer) | once the hold stands, ahead of the trip record; the record's last line |
 | an arming that ended with no hold | `unheld` with `instant`, `start` and `len` of the write the hold had taken, and `why` | where the arming ends: ahead of the read at the hold where the tenure's layout is not the one the hold was armed by, the submit of an earlier write unwound in the driver, or an earlier write over the range is still with the driver; behind the read at the hold that the driver refused or the device failed, whose completion finds the driver lost, or whose trip record would pass the bytes its readers take; behind the refusal's line of a landed write the driver refused; ahead of the completion's line of a landed write whose completion states no whole transfer or finds the driver lost; at the driver's proven stop ahead of a landed write's completion; and at a later submit under a landed write's token, behind a submit that unwound |
@@ -1236,7 +1236,11 @@ A reader takes the record by these rules.
   return the record states a refusal alone, in the write's `refused` line; a return that took the write has
   no line. So the record does not state that the device took the write, nor that the wrapper submitted
   it: the device may hold the write's bytes or not.
-- A `completed` line whose `ok` is false states a write the device failed or cut short. For a write the
+- A `completed` line whose `ok` is false states a write the device failed or cut short. An `unsent`
+  status states one of which the device took only a prefix of the parts. Each rule that counts
+  completed writes takes a line of that status as a completed write that failed, as it takes a failed
+  `nvme` status: the pieces the write covers, the writes a driver took ahead of a hold, and the
+  publications ahead of a point's hold. For a write the
   profile does not qualify it says nothing of which of the write's bytes the device holds. For a qualified
   write the cache's landing rule, stated at the head of `crates/kestrike/src/storage/device/profile.rs`,
   covers an error status as it covers a crash and a reset: such a write leaves all old or all new bytes in
@@ -1252,7 +1256,9 @@ A reader takes the record by these rules.
   piece of its length; a `refused` line whose reason is no refusal of the driver's; and a second `completed`
   or `refused` line of one write, or one of a write the record does not state. So does a `completed` line
   whose `status`
-  is none of the two forms, or whose `ok` is not what that status states for its write's `len`: the wrapper
+  is none of the three forms, an `unsent` that is not true and a status of a second member among them,
+  or whose `ok` is not what that status states for its write's `len`, which is false beside `unsent`
+  at every length: the wrapper
   writes no such line, and a reader that took one by its `ok` would open or settle pieces against the
   device's own word.
 - A hold's line is the record's last: the wrapper states nothing behind it and latches the record with it.
@@ -1282,7 +1288,8 @@ A reader takes the record by these rules.
   a `held` line stands behind a write, stated ahead of the held write with a `completed` line, that the
   hold's state names ahead of the held one. The writes ahead are every `write` line of the record for a
   kept hold, and those ahead of the held write's line for a landed one. Only a write with a `completed`
-  line, whole or failed, is one a driver took for sure: a write with a `refused` line counts for nothing,
+  line, whole or failed, is one a driver took for sure, and a line whose status is `unsent` is a failed
+  one: a write with a `refused` line counts for nothing,
   and a `write` line with no terminal refuses nothing. The rule is the wrapper's own selection rule,
   given the completed writes in the record's order under the regions of the `armed` line. An earlier
   write of the activation record's shape refuses a hold of `activation-write`, and an earlier write of
@@ -2547,7 +2554,9 @@ record" states them. A `-write` point keeps its write from the device, and a `-l
 and withholds its completion. The hold of a point waits for a publication. A publication is a write of one
 unit inside the delta region that a driver took behind a payload write, with no other write into the delta
 region between the two, whose completion states a whole transfer and was handed to the cache: the suffix
-block that carries a fill's insert. From the first publication on, the hold takes the first write its point
+block that carries a fill's insert. A write whose completion states a failure, an `unsent` status as a
+failed `nvme` status, is a completed write that failed and no publication. From the first publication on,
+the hold takes the first write its point
 names among the writes a driver takes behind it:
 
 | Point | The held write |

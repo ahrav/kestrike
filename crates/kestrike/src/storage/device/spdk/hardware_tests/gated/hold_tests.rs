@@ -428,6 +428,66 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
     }
 }
 
+/// A record that the wrapper writes replays where its driver withheld a part of a transfer. The device
+/// takes a write above one unit as parts of one unit each and refuses the second part of a write of two
+/// units, so that write ends with the status `unsent`. The wrapper states its completion as
+/// `{"unsent": true}` with `ok` false, beside the whole completions of a write ahead of it and of one
+/// behind it. The replay takes the record to its end: the two whole writes settle their pieces, and the
+/// write that ended `unsent`, which the profile does not qualify, opens the two pieces it names, which
+/// the replay counts as unjudged.
+#[test]
+fn a_record_of_a_transfer_whose_driver_withheld_a_part_replays_to_its_end() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..3)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let scratch = Scratch::new();
+    let writes = Writes::begin(scratch.path(), &header()).unwrap();
+    let (disk, control) = attached(config_for(61));
+    control.set_part(UNIT as u32);
+    let mut held = HoldAt::new(disk, Rc::new(RefCell::new(writes)));
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    };
+    for (number, (at, count)) in [(9, 1), (10, 2), (13, 1)].into_iter().enumerate() {
+        if count == 2 {
+            control.refuse_part(1, full);
+        }
+        let memory = buffers[number].range((count * UNIT) as u32).unwrap();
+        // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the case proves.
+        let submitted =
+            unsafe { held.submit_write(token(number as u64 + 1), units(at, count), memory) };
+        assert_eq!(submitted, Ok(()), "write {number}: its first part");
+    }
+    control.tick(64);
+    let mut done = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut done, 4));
+    let mut ended: Vec<_> = (done.iter())
+        .map(|done| (done.token.raw(), done.status))
+        .collect();
+    ended.sort_by_key(|(token, _)| *token);
+    let whole = DeviceStatus::Kernel(UNIT as i32);
+    assert_eq!(ended, [(1, whole), (2, DeviceStatus::Unsent), (3, whole)]);
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+    let lines = filed(scratch.path());
+    let withheld = json!({ "completed": 1, "status": { "unsent": true }, "ok": false });
+    assert!(lines.contains(&withheld), "{lines:?}");
+    assert_eq!(stated(&lines, "completed").len(), 3, "{lines:?}");
+    let two = (lines.iter()).find(|line| line["write"] == json!(1));
+    let unqualified = two.map(|line| (line["len"].as_u64(), line["qualified"].as_bool()));
+    assert_eq!(unqualified, Some((Some(2 * UNIT), Some(false))), "premise");
+    let record = std::fs::read(scratch.path().join(WRITES)).unwrap();
+    let (_, compared, unjudged) =
+        super::reading::replayed(&record).expect("the record its writer made");
+    let settled: Vec<_> = (compared.iter())
+        .map(|piece| (piece.start, piece.settled.as_ref().map(|image| image.write)))
+        .collect();
+    assert_eq!(settled, [(9 * UNIT, Some(0)), (13 * UNIT, Some(2))]);
+    assert_eq!(unjudged, 2, "the two pieces of the withheld transfer");
+}
+
 #[test]
 fn a_recorded_attach_of_twelve_members_reads_as_ebs_and_one_of_thirteen_by_its_kind() {
     use crate::bind::DeviceKind;

@@ -273,7 +273,9 @@ enum Fate {
     /// it on: the device may have taken the write or not, and the wrapper may not have submitted it.
     Flying,
     Refused,
-    /// A `completed` line, with its `ok`.
+    /// A `completed` line, with its `ok`: a driver took the write, and the device completed it whole or
+    /// failed it. A status of `unsent` states a failed completion whatever the write's length, as a failed
+    /// `nvme` status does, so each rule that counts completed writes counts its write as one that failed.
     Completed(bool),
 }
 
@@ -507,7 +509,10 @@ fn lined(
     None
 }
 
-/// `status_stated` is the device's status that a line states in one of its two forms: `None` for another.
+/// `status_stated` is the device's status that a line states in one of its three forms, each an object with
+/// one member: `nvme`, the raw status word; `kernel`, the result; and `unsent`, which is true, the status of
+/// a transfer of which the device took only a prefix of the parts ([`DeviceStatus::Unsent`]). `None` for
+/// another: an `unsent` that is not true among them, and an object with a second member.
 fn status_stated(status: &Value) -> Option<DeviceStatus> {
     let status = status.as_object()?;
     match (status.get("nvme"), status.get("kernel"), status.len()) {
@@ -515,6 +520,7 @@ fn status_stated(status: &Value) -> Option<DeviceStatus> {
         (None, Some(result), 1) => {
             Some(DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?))
         }
+        (None, None, 1) => (status.get("unsent")?.as_bool()?).then_some(DeviceStatus::Unsent),
         _ => None,
     }
 }
@@ -956,7 +962,8 @@ pub(crate) struct Retained {
     /// Whether an `unheld` line was taken: the tenure's one arming ended with no hold. The wrapper that
     /// stated it has no hold left to state, so neither a hold's line nor a second `unheld` line follows.
     ended: bool,
-    /// `completions` counts `completed` lines.
+    /// `completions` counts `completed` lines, those of a whole transfer and those of a failed one, an
+    /// `unsent` one among the failed.
     completions: usize,
 }
 
@@ -1392,7 +1399,8 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
 /// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
 /// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
 /// hold, applied
-/// in the record's order to the writes a driver took for sure. A write the driver refused is none of
+/// in the record's order to the writes a driver took for sure: those with a completion's line, whole or
+/// failed, and a completion that states `unsent` is a failed one. A write the driver refused is none of
 /// them, and neither is a write with no terminal. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
 fn preempted(of: &Header, regions: (u64, u64), hold: &Parked, ahead: &[Stated]) -> bool {
