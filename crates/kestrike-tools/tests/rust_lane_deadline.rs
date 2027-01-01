@@ -1021,14 +1021,16 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 /// The stubborn command then runs on to the tool's `KILL` and ends by no clock of its own, so
 /// its row lasts the tool's grace of thirty seconds: a command that left at a sign of the stop
 /// would leave by itself, and the row would pass a tool that drops its group at the lane's
-/// `TERM`. The cooperative command waits for `exit.txt`, which the lane's handler writes ahead
-/// of its wait for the tool, then marks `left` and exits. The tool's grace so ends early, at the
-/// command's own end with the lane's stop pending, and a process that the tool leaves behind
-/// that early end stands in the scan.
+/// `TERM`. The cooperative command waits for `forwarded`, which the fixture's `kill` writes once
+/// the lane's handler has sent the tool its `TERM`, and then exits 0. The tool's grace so ends
+/// early, at the command's own end with the lane's stop pending, and a process that the tool
+/// leaves behind that early end stands in the scan for what remains. The tool's end record,
+/// `end`, says how each command ended: `signal 9` for the stubborn one, `exit 0` for the
+/// cooperative one.
 ///
 /// The shell's `EXIT` trap writes `leaving`: whether the tool's job still runs as the lane
-/// exits. The scan of the lane's processes follows [`watched`]'s return, which follows that exit
-/// by as long as the case's thread takes to get there.
+/// exits. That record is the case's observation at the lane's exit. The scan follows
+/// [`watched`]'s return and finds what remains of the lane by then.
 ///
 /// The trap's action names its files through the exported `EVIDENCE`. That directory's name
 /// holds a space, and `with`, the file at the first word of its path, keeps its bytes. The
@@ -1046,15 +1048,18 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let rows = [
-        ("a command that runs on to the tool's KILL", "", false),
         (
-            "a command that leaves once the lane's stop has begun",
-            "; until [ -e \"$EVIDENCE/exit.txt\" ]; do sleep 0.05; done; \
-             : > \"$EVIDENCE/left\"; exit 0",
-            true,
+            "a command that runs on to the tool's KILL",
+            "",
+            "signal 9\n",
+        ),
+        (
+            "a command that leaves once the lane has sent the tool its TERM",
+            "; until [ -e \"$EVIDENCE/forwarded\" ]; do sleep 0.05; done; exit 0",
+            "exit 0\n",
         ),
     ];
-    for (name, then, leaves) in rows {
+    for (name, then, ended) in rows {
         let lane = Lane::new();
         let evidence = directory(&lane, "with space");
         fs::write(lane.path("with"), "kept\n").expect("the neighbor is written");
@@ -1067,9 +1072,11 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         );
         let text = format!(
             "{}EVIDENCE={}\nLAUNCHER={}\n\
-             leaving() {{ if kill -0 %?lane-supervise 2>/dev/null; then echo running; \
+             kill() {{ builtin kill \"$@\" || return; \
+             [ \"$1\" != -TERM ] || : > \"$EVIDENCE/forwarded\"; }}\n\
+             leaving() {{ if builtin kill -0 '%?lane-supervise' 2>/dev/null; then echo running; \
              else echo ended; fi > \"$EVIDENCE/leaving\"; }}\ntrap leaving EXIT\n\
-             deadline 1 bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
+             deadline --end \"$EVIDENCE/end\" 1 bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
             prelude(&lane, &bodies),
             quoted_path(&evidence),
             quoted_path(&launcher),
@@ -1089,7 +1096,7 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         assert_eq!(
             tracked(&lane),
             Vec::new(),
-            "{name}: a process outlived the lane"
+            "{name}: a process of the lane remains behind it"
         );
         assert_eq!(
             lane.read("with space/leaving"),
@@ -1102,9 +1109,9 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
             "{name}"
         );
         assert_eq!(
-            present(&evidence.join("left")),
-            leaves,
-            "{name}: the command's own end"
+            lane.read("with space/end"),
+            ended,
+            "{name}: the command's end as the tool read it"
         );
         let written = lane.read("with space/said");
         assert!(
@@ -1212,7 +1219,10 @@ fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
     for (name, bodies, probed) in views {
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
-        let (ready, termed) = (lane.path("ready"), lane.path("termed"));
+        // The marks stand under a directory whose name holds a space, which the quoted action of
+        // the stand-in's trap must carry whole.
+        let marks = directory(&lane, "with space");
+        let (ready, termed) = (marks.join("ready"), marks.join("termed"));
         let standing = format!(
             "exec > /dev/null 2>&1\necho $$ > {}\ntrap {} TERM\n: > {}\n\
              while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
@@ -1260,8 +1270,11 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     let bodies = cut(&script, &["on_signal", "deadline"]);
     let lane = Lane::new();
     let (launcher, startup) = (lane.path("launcher.sh"), lane.path("startup.sh"));
-    let (ready, termed) = (lane.path("ready"), lane.path("termed"));
-    let (struck, release) = (lane.path("struck"), lane.path("release"));
+    // The marks stand under a directory whose name holds a space, which the quoted actions of
+    // the two traps must carry whole.
+    let marks = directory(&lane, "with space");
+    let (ready, termed) = (marks.join("ready"), marks.join("termed"));
+    let (struck, release) = (marks.join("struck"), lane.path("release"));
     let standing = format!(
         "exec > /dev/null 2>&1\ntrap {} TERM\n: > {}\n\
          while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
