@@ -2535,14 +2535,21 @@ mod clock_probe_tests {
     /// reading that does not pass, the report ends in `writer=admitted` and the status is 1.
     #[test]
     fn an_admitted_writer_beside_a_reading_that_does_not_pass_ends_1() {
-        for reading in [
-            Reading::untrusted(Untrusted::Unknown),
-            Reading::untrusted(Untrusted::Disrupted),
-            trusted(WIDTH + 1),
+        let unread = |cause: &str| {
+            format!(" trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged ")
+        };
+        for (reading, shown) in [
+            (Reading::untrusted(Untrusted::Unknown), unread("Unknown")),
+            (
+                Reading::untrusted(Untrusted::Disrupted),
+                unread("Disrupted"),
+            ),
+            (trusted(WIDTH + 1), " width=wider ".to_owned()),
         ] {
             let mut taken = once(reading);
             taken.observed.writer = ClockWriter::Admitted;
             let (lines, status) = report(&taken, &numeric());
+            assert!(lines.contains(&shown), "{lines}");
             assert!(lines.ends_with(" writer=admitted\n"), "{lines}");
             assert_eq!(status, 1, "{lines}");
         }

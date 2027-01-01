@@ -507,7 +507,7 @@ pub(crate) fn judge(
                     Unread::File(DirectoryError::Refused(refusal)) => directory::named(refusal),
                     Unread::File(_) | Unread::Zone { .. } => None,
                 };
-                change::renumber(&mut rows, &next, named);
+                let taken = change::renumber(&mut rows, &next, named);
                 let unkept = change::unkept(&next, &rows, named);
                 if !unkept.is_empty() {
                     return Err(Refused::Unkept {
@@ -516,6 +516,7 @@ pub(crate) fn judge(
                         unkept,
                     });
                 }
+                listing.extend(taken);
                 listing.extend(change::short(&next, &rows));
             }
             (configured, Change::Uncompared { fails, listing }, None)

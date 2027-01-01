@@ -18,6 +18,8 @@ On every tick that admits no directory, a run that took a refusal over
 also states the counts of lost volumes and stale entries that it took with
 it, as one run's loop does. Before, it stated them on the ticks that read
 the refused bytes alone, so an unread tick would hand a third run zeros.
+The counts are the last ones known: they show no new loss, and the zeros
+behind the next admission show no recovery.
 
 The format does not rise, against the entries of 2026-12-24 and 2026-12-27
 under which it rose for each new member. Reason: a build of today refuses
@@ -27,8 +29,9 @@ At format 14 that build ignores the member and keeps what it keeps now.
 
 What this gives up: a reader cannot tell by `format` whether a build
 states the member. It tells by the member itself: absent is unread, `null`
-is none kept. The one reader in this repository takes an absent member as
-it took the document before.
+is none kept. The one reader in this repository, a run at its start, takes
+a document that lacks the member by its `directory_read`, as before, and
+reads `null` as no refusal whatever `directory_read` states.
 
 Left as it was: a file of other bytes is the next run's first directory,
 also where it breaks the same rule.

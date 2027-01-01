@@ -81,8 +81,8 @@ const LISTING: &str = "iam/security-credentials/";
 /// come while the credentials are unexpired, as behind a revocation of the
 /// role's sessions. `InvalidSignatureException` is left out: a role's
 /// document gives a key and its secret together, so a signature that does
-/// not match comes from the request's date or form, which no refresh
-/// changes.
+/// not match is taken as a fault of the request and as no sign that new
+/// credentials would help.
 const REFUSALS: [&str; 6] = [
     "AccessDeniedException",
     "ExpiredTokenException",
@@ -145,13 +145,17 @@ impl Role {
         }
     }
 
-    /// `answered` marks the held credentials as refused where the name of
-    /// `code`, the error code of a reply to a request they signed, is one of
-    /// `REFUSALS`. The name is the part behind the last `#`.
-    pub(crate) fn answered(&mut self, code: &str) {
+    /// `answered` marks the held credentials as refused where they signed
+    /// `headers`, those of the request that the reply answers, and the name
+    /// of `code`, the reply's error code, is one of `REFUSALS`. The name is
+    /// the part behind the last `#`. A refresh can replace the credentials
+    /// between the signature and the reply.
+    pub(crate) fn answered(&mut self, headers: &[(String, String)], code: &str) {
         let name = code.rsplit_once('#').map_or(code, |(_, name)| name);
         if let Some(held) = &mut self.held {
-            held.refused |= REFUSALS.contains(&name);
+            let signer = format!("Credential={}/", held.keys.access_key_id);
+            let signed = headers.iter().any(|(_, value)| value.contains(&signer));
+            held.refused |= signed && REFUSALS.contains(&name);
         }
     }
 

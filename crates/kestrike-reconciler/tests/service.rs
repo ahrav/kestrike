@@ -54,6 +54,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fixture::Scratch;
@@ -582,7 +583,10 @@ fn start_with(scratch: &Scratch, scenario: &str, stderr: Stdio) -> ServiceChild 
     ServiceChild(child_command(scratch, scenario, stderr).spawn().unwrap())
 }
 
+/// Each child started here has an invocation ID of its own, by which its document names the run that wrote it.
 fn child_command(scratch: &Scratch, scenario: &str, stderr: Stdio) -> Command {
+    static STARTED: AtomicU64 = AtomicU64::new(1);
+    let invocation = format!("{:032x}", STARTED.fetch_add(1, Ordering::Relaxed));
     let stdout = fs::File::create(scratch.path().join("stdout")).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
@@ -595,6 +599,7 @@ fn child_command(scratch: &Scratch, scenario: &str, stderr: Stdio) -> Command {
         ])
         .env(CHILD, scratch.path())
         .env(SCENARIO, scenario)
+        .env("INVOCATION_ID", invocation)
         .stdout(Stdio::from(stdout))
         .stderr(stderr);
     command
@@ -722,12 +727,18 @@ fn read_json(path: &Path) -> Value {
 /// Copies the document the state directory under `scratch` holds to `tick-<tick>.json`, named by the document's own
 /// `tick`, unless that copy stands; the copy is staged and renamed, so a reader sees it whole. The service reads its
 /// clock behind each publish and ahead of the next one, so a child that calls this at each clock read keeps every
-/// tick's document, also of a tick that reads no source and so calls no fake.
+/// tick's document, also of a tick that reads no source and so calls no fake. It leaves out the document that
+/// another run wrote, which stands until this run's first publish.
 fn keep_by_tick(scratch: &Path) {
     let Ok(bytes) = fs::read(scratch.join("state").join("status.json")) else {
         return;
     };
     let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let own = std::env::var("INVOCATION_ID").ok();
+    let wrote = document["run"]["invocation"].as_str();
+    if wrote.is_some_and(|wrote| Some(wrote) != own.as_deref()) {
+        return;
+    }
     let tick = document["tick"].as_u64().unwrap();
     let kept = scratch.join(format!("tick-{tick}.json"));
     if !kept.exists() {
@@ -5250,34 +5261,34 @@ mod runs {
         let digest = json!({ "version": 2, "sha256": sha256sum(&file) });
         assert_eq!(admitted["directory_held"], digest, "{admitted}");
         assert_eq!(counts(&admitted), json!([0, 0, null]), "{admitted}");
+        let kept = admitted.get("directory_refused");
+        assert_eq!(kept, Some(&Value::Null), "{admitted}");
         assert_eq!(printed(first), 1);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
     }
 
     /// The last tick of the run that refused the file could not read it, so the last document states no refusal by
-    /// succession under `directory_read`. The file has the refused bytes and a private mode again at the next start.
+    /// succession under `directory_read`. The file stands at its name again, with the refused bytes, at the next
+    /// start, whose run reads no store record.
     #[test]
     fn a_run_refuses_the_file_that_the_run_before_it_refused_ahead_of_a_tick_that_did_not_read_it()
     {
         let scratch = Scratch::new("refused-ahead");
         let file = scratch.path().join("directory.json");
+        let away = scratch.path().join("directory.away");
         let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
-        let mode = |bits: u32| {
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(bits);
-            fs::set_permissions(&file, mode).unwrap();
-        };
         let mut child = spawn(&scratch, "directory");
         let held = next(0)["directory_held"].clone();
         scratch.directory(|directory| directory["zone_hold"] = json!(true));
         let refused = |at: &usize| next(*at)["directory_read"]["succession"] == json!("Version");
-        let at = (1..).find(refused).unwrap();
-        mode(0o640);
-        let shared = |document: Value| document["directory_read"]["check"] == json!("Shared");
-        assert!((at + 1..).map(next).any(shared));
+        let at = (1..100).find(refused).unwrap();
+        fs::rename(&file, &away).unwrap();
+        let unread = |document: Value| document["directory_read"]["outcome"] == json!("unread");
+        assert!((at + 1..at + 100).map(next).any(unread));
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
-        mode(0o600);
+        fs::rename(&away, &file).unwrap();
         let mut child = start_again(&scratch, "directory");
         let first = next(0);
         child.signal(libc::SIGTERM);
@@ -5286,6 +5297,7 @@ mod runs {
             json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
         assert_eq!(first["directory_read"], read, "{first}");
         assert_eq!(first["directory_held"], held, "{first}");
+        assert_eq!(calls(&scratch).1, ["DescribeTable"]);
     }
 
     /// A refusal outlives the unread ticks of a run that only took it over, with the counts of the run that made it. A
@@ -5296,10 +5308,6 @@ mod runs {
         let scratch = Scratch::new("refused-kept");
         let file = scratch.path().join("directory.json");
         let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
-        let mode = |bits: u32| {
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(bits);
-            fs::set_permissions(&file, mode).unwrap();
-        };
         let stop = |mut child: ServiceChild| {
             child.signal(libc::SIGTERM);
             assert_eq!(exit_code(&mut child), Some(0));
@@ -5320,9 +5328,9 @@ mod runs {
         fs::write(&last_path, last.to_string()).unwrap();
         let child = start_again(&scratch, "directory");
         assert_eq!(next(0)["directory_refused"], refusal);
-        mode(0o640);
-        let shared = |document: &Value| document["directory_read"]["check"] == json!("Shared");
-        let unread = (1..100).map(next).find(shared).unwrap();
+        fs::rename(&file, scratch.path().join("directory.away")).unwrap();
+        let gone = |document: &Value| document["directory_read"]["outcome"] == json!("unread");
+        let unread = (1..100).map(next).find(gone).unwrap();
         stop(child);
         assert_eq!(unread["directory_refused"], refusal, "{unread}");
         assert_eq!(unread["directory_held"], held, "{unread}");
@@ -5342,7 +5350,8 @@ mod runs {
             let last = read_json(&last_path);
             let admitted = json!({ "outcome": "admitted", "version": version });
             assert_eq!(last["directory_read"], admitted, "{last}");
-            assert_eq!(last["directory_refused"], Value::Null, "{last}");
+            let kept = last.get("directory_refused");
+            assert_eq!(kept, Some(&Value::Null), "{last}");
         }
     }
 

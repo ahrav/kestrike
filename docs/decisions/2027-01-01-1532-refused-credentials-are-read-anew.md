@@ -19,14 +19,20 @@ same host read at once.
   `AuthFailure` and `RequestExpired` of EC2, which the guides of this
   repository name already. `InvalidSignatureException` is left out: a
   role's document gives a key and its secret together, so a signature that
-  does not match comes from the request's date or form.
-- The cost where the role lacks the action: one read of the metadata
-  service, three requests, each 5 s for each client that is refused. The
+  does not match is taken as a fault of the request and as no sign that
+  new credentials would help. Nobody tried that against AWS.
+- The cost where the role lacks the action: for each client that is
+  refused, at most one read of the metadata service each 5 s of the host's
+  wall clock while its credentials are unexpired, of three requests where
+  it succeeds and fewer where it fails. The
   call that makes the read waits for it up to 500 ms and no longer than
   half the time the call has left.
 - Each client marks its own credentials. A mark that all clients shared
   would save a client one refused call, and a client that is never refused
   needs none.
+- A reply marks the held credentials only where they signed its request.
+  Within one group of calls a refresh can replace them between two
+  signatures, and the refusal of the replaced ones costs no further read.
 
 Rejected: a second send of the refused call, which would make one call two
 requests, and a restart of the process, which drops what the loop holds.

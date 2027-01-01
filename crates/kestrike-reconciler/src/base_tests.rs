@@ -298,10 +298,11 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
     let scratch = Scratch::new("base-left");
     let target = target(&scratch);
     let left = |read: &Value, loop_holds: &Value| {
-        published(
-            &scratch,
-            &document(&scratch, read, loop_holds, 1).to_string(),
-        );
+        let mut document = document(&scratch, read, loop_holds, 1);
+        document["part"] = json!({
+            "volumes": { "lost": 2 }, "stale_serving": 1, "stale_oldest_us": 7,
+        });
+        published(&scratch, &document.to_string());
         super::left(&target).unwrap()
     };
     let taken = super::Left {
@@ -313,7 +314,11 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
             version: 5,
             sha256: HELD.to_owned(),
         },
-        counts: super::Counts::default(),
+        counts: super::Counts {
+            volumes: super::Lost { lost: 2 },
+            stale_serving: 1,
+            stale_oldest_us: Some(7),
+        },
     };
     assert_eq!(left(&refused(Some(STANDS)), &held(HELD)), Some(taken));
     let word = |succession: &str| json!({ "outcome": "refused", "succession": succession, "sha256": STANDS });
@@ -338,6 +343,8 @@ fn a_run_takes_over_a_refusal_by_succession_alone_whatever_its_age() {
     }
 }
 
+/// A `directory_refused` of `null` states that the run kept no refusal, whatever `directory_read` holds; a document
+/// without the member keeps the one of `directory_read` (the case above).
 #[test]
 fn a_run_takes_over_the_refusal_that_a_document_keeps_behind_any_read_and_refuses_a_malformed_one()
 {
@@ -354,6 +361,11 @@ fn a_run_takes_over_the_refusal_that_a_document_keeps_behind_any_read_and_refuse
     let pair = |rule: &str, sha256: &str| Some((rule.to_owned(), sha256.to_owned()));
     let unread = json!({ "outcome": "unread", "kind": "NotFound" });
     let failed = json!({ "outcome": "refused", "check": "Syntax", "sha256": OTHER });
+    assert_eq!(
+        left(&refused(Some(STANDS)), Value::Null).unwrap(),
+        None,
+        "null is no refusal kept"
+    );
     for read in [&unread, &failed] {
         let taken = left(read, kept("Version", STANDS)).unwrap();
         assert_eq!(taken, pair("Version", STANDS), "{read}");

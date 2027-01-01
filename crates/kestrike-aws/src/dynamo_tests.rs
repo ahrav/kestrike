@@ -3367,13 +3367,13 @@ fn credentials_the_store_refuses_are_read_anew_hours_ahead_of_their_expiry() {
     }));
     let role_metadata = metadata(Arc::clone(&held));
     let store = serve(|head| {
-        Answer::Reply(if head.contains("Credential=AKIDOLD/") {
+        Answer::Reply(if head.contains("Credential=AKIDNEW/") {
+            reply("200 OK", b"{}")
+        } else {
             reply(
                 "400 Bad Request",
                 br#"{"__type":"com.amazon.coral.service#UnrecognizedClientException"}"#,
             )
-        } else {
-            reply("200 OK", b"{}")
         })
     });
     let clock = Manual::at(origin());

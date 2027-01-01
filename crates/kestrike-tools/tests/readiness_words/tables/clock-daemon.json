@@ -118,25 +118,29 @@
    "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## Laying the build on a host"}],
    "in": [
-    "Write the line `clock=segment` into the configuration file of each owner. An owner whose file lacks it loads the fixed lab clock,",
-    "without the line, adding it goes with a wipe of the volume and a `reset`: `RB-activation`, ahead of its step 1, states both acts.",
-    "kestrike-inspect clock-probe --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000",
-    "The host is ready where the probe exits 0: its read 3 then holds `trust=trusted` and `width=inside` and ends in `writer=admitted`. That last word alone is no sign.",
+    "Set the key `clock` in the configuration file of each owner to `segment`, by the one line `clock=segment`. Where a line `clock=fixture` stands, change that line: an owner refuses a file with two lines of one key.",
+    "at each restart an object gets again the life that it had left when its expiry was recorded,",
+    "and the owner stays stopped until both are done: `RB-activation`, ahead of its step 1, states both acts.",
+    "`<bound>` is the bound, in milliseconds, that the change's Timeout names:",
+    "kestrike-inspect clock-probe --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms <bound>",
+    "A change that names no bound gives `--no-wait-bound` in the place of `--wait-ms <bound>`, and the probe then prints read 3 as `blocked` and exits 1.",
+    "its read 3 `trust=trusted` and `width=inside` and, on AArch64, `writer=admitted` at its end. That last word alone is no sign.",
+    "A passed sample is the probe's own reading and does not show that the host is ready.",
     "its journal reads `the clock source this start loaded: segment`"
    ],
-   "order": ["Write the line `clock=segment`", "kestrike-inspect clock-probe --scale", "`the clock source this start loaded: segment`"]
+   "order": ["Set the key `clock`", "kestrike-inspect clock-probe --scale", "`the clock source this start loaded: segment`"]
   },
   {
    "case": "the_clock_daemon_s_page_names_the_owner_s_clock_and_the_whole_sign_of_a_ready_host",
    "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## What the reader says of the writer"}],
-   "in": ["| Nothing for the writer. Where the probe exits 1, read `cause` and `width` in the same line. |"]
+   "in": ["| Nothing for the writer. Where the probe exits 1, read the words of reads 1 and 2, and `cause`, `width` and `waited-ms` in the same line. |"]
   },
   {
    "case": "the_clock_daemon_s_page_names_the_owner_s_clock_and_the_whole_sign_of_a_ready_host",
    "document": "crates/kestrike/clock-daemon/README.md",
    "region": [{"section": "## A daemon replaced in service"}],
-   "in": ["In this tree two starts open their reader this way: the soak's (`soak/bound.rs`), and the lab owner's under `clock=segment`, which waits for at most 5 s (`WAIT` in"]
+   "in": ["In this tree two starts open their reader this way: the soak's (`soak/bound.rs`), and the lab owner's under `clock=segment`, which polls within a budget of 5 s (`WAIT` in"]
   },
   {
    "case": "the_clock_daemon_s_page_names_the_owner_s_clock_and_the_whole_sign_of_a_ready_host",
@@ -165,7 +169,8 @@
    "region": [],
    "in": [
     "pub(crate) const WAIT: Duration = Duration::from_secs(5);",
-    "let (attempts, bracket_ns) = (CLOCK_READ_ATTEMPTS, CLOCK_BRACKET_NS);"
+    "let (attempts, bracket_ns) = (CLOCK_READ_ATTEMPTS, CLOCK_BRACKET_NS);",
+    "            let attachment = SegmentV2::open_waiting(\n                segment,\n                marker,\n                contract.scale,\n                attempts,\n                bracket_ns,\n                WAIT,\n                || stop.load(Ordering::Acquire),\n                contract.max_uncertainty_ns,\n            )?;\n"
    ],
    "count": {"SegmentV2::open_waiting(": 1}
   },

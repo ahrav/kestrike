@@ -278,37 +278,73 @@ fn differing(next: &HostEntry, held: &HostEntry) -> Vec<&'static str> {
 }
 
 /// Gives a row of `named` in `held` the number under which `next` alone lists that row's values, as a row whose
-/// number was typed over. A row stays where `next` keeps its values under `named` or under an earlier number, so
-/// equal rows give one number at most, and the last row of `named` stays.
+/// number was typed over, and returns each such row as it stood with the row of `next` that took it. A row stays
+/// where `next` keeps its values under `named` or under an earlier number, so equal rows give one number at most,
+/// and the last row of `named` whose values no earlier number took stays for `named` itself.
 fn retype<T: Copy + PartialEq, N: Copy + PartialEq>(
     held: &mut [T],
     next: &[T],
     named: N,
     number: fn(&mut T) -> &mut N,
-) {
+) -> Vec<(T, T)> {
     let of = |mut row: T| *number(&mut row);
-    let own = next.iter().copied().filter(|row| of(*row) == named);
-    let mut kept: Vec<T> = own.collect();
+    let own = next.iter().copied().find(|row| of(*row) == named);
+    let mut taken: Vec<(T, T)> = Vec::new();
     for row in next {
         let mut typed = *row;
         *number(&mut typed) = named;
+        let moved = |row: &T| taken.iter().any(|(typed, _)| typed == row);
         let known = held.iter().any(|held| of(*held) == of(*row));
-        let last = !(held.iter()).any(|held| of(*held) == named && *held != typed);
+        let other = |held: &T| of(*held) == named && *held != typed && !moved(held);
+        let last = !held.iter().any(other);
+        let stays = known || last || own == Some(typed) || moved(&typed);
         let place = held.iter_mut().find(|held| **held == typed);
-        if let (false, false, false, Some(place)) = (known, last, kept.contains(&typed), place) {
+        if let (false, Some(place)) = (stays, place) {
             *place = *row;
-            kept.push(typed);
+            taken.push((typed, *row));
         }
     }
+    taken
 }
 
-/// Lists each row of `named` whose number was typed over under the number that `next` gives it.
-pub(crate) fn renumber(rows: &mut Rows, (next, _): &Keyed, named: Option<Named>) {
-    if let Some(Named::Host(host)) = named {
-        retype(&mut rows.hosts, next.hosts(), host, |row| &mut row.host);
-    }
-    if let Some(Named::Shard(shard)) = named {
-        retype(&mut rows.shards, next.shards(), shard, |row| &mut row.shard);
+fn host_row(row: &HostEntry) -> String {
+    let (number, instance) = (row.host.get(), row.instance.as_str());
+    let (placed, state) = (row.placement, state(row.state));
+    format!(
+        "host {number} with instance {instance}, zone {}, partition {}, color {}, state {state}",
+        placed.zone.0, placed.partition.0, placed.color.0
+    )
+}
+
+fn shard_row(row: &ShardEntry) -> String {
+    format!("shard {} with {}", row.shard.get(), values(row.layout))
+}
+
+/// Lists each row of `named` whose number was typed over under the number that `next` gives it, and returns one
+/// phrase for each. The file does not tell which of its rows was typed over, so each phrase names the row that
+/// `next` takes for it.
+pub(crate) fn renumber(rows: &mut Rows, (next, _): &Keyed, named: Option<Named>) -> Vec<String> {
+    match named {
+        Some(Named::Host(host)) => {
+            let taken = retype(&mut rows.hosts, next.hosts(), host, |row| &mut row.host);
+            let phrase = |(held, row): &(HostEntry, HostEntry)| {
+                let (held, number) = (host_row(held), row.host.get());
+                format!(
+                    "the candidate takes the row of {held} as host {number}, and keeps the keys that the file gives \
+                     host {number}, where it gives any"
+                )
+            };
+            taken.iter().map(phrase).collect()
+        }
+        Some(Named::Shard(shard)) => {
+            let taken = retype(&mut rows.shards, next.shards(), shard, |row| &mut row.shard);
+            let phrase = |(held, row): &(ShardEntry, ShardEntry)| {
+                let (held, number) = (shard_row(held), row.shard.get());
+                format!("the candidate takes the row of {held} as shard {number}")
+            };
+            taken.iter().map(phrase).collect()
+        }
+        Some(Named::RolesMax) | None => Vec::new(),
     }
 }
 
@@ -316,13 +352,8 @@ pub(crate) fn renumber(rows: &mut Rows, (next, _): &Keyed, named: Option<Named>)
 /// number more than once. It names each row that the candidate leaves out.
 pub(crate) fn short((next, _): &Keyed, rows: &Rows) -> Option<String> {
     let words = |hosts: &[HostEntry], shards: &[ShardEntry]| -> Vec<String> {
-        let hosts = hosts.iter().map(|row| {
-            let (host, instance) = (row.host.get(), row.instance.as_str());
-            format!("host {host} with instance {instance}")
-        });
-        let shards = (shards.iter())
-            .map(|row| format!("shard {} with {}", row.shard.get(), values(row.layout)));
-        hosts.chain(shards).collect()
+        let hosts = hosts.iter().map(host_row);
+        hosts.chain(shards.iter().map(shard_row)).collect()
     };
     let held = words(&rows.hosts, &rows.shards);
     let next = words(next.hosts(), next.shards());

@@ -487,8 +487,16 @@ configuration, and no command ends by that signal.
   typed over. Where the file's rows of the number that the error names
   differ, the candidate may list each such row beyond the first under a
   further number, with every other value as it stands, and a further host
-  keeps the keys that the file gives its number. Equal rows count as one,
-  since nothing tells a row typed over from a copy. `zone_hold` stays as it
+  keeps the keys that the file gives its number. One of the differing rows
+  stays for the number itself, also where the candidate writes other values
+  there. Equal rows count as one, since nothing tells a row typed over from
+  a copy. Nor does the file tell which of two differing rows was typed
+  over, so the listing names each row that the candidate takes for a
+  further number, as
+  `the candidate takes the row of host 12 with instance i-0abc, zone 1, partition 3, color 0, state active as host 13, and keeps the keys that the file gives host 13, where it gives any`,
+  and the person who installs the candidate first holds each such line to
+  the instance itself, or a shard's to the layout of the shard's volumes.
+  `zone_hold` stays as it
   is, and so does `host_roles_max` where the error does not name it.
   The refusal names each host, shard and value with what changed:
   ``refused: under `--uncompared` a candidate keeps every host and every shard that directory file <path> lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only what the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
@@ -2155,7 +2163,8 @@ Two readings wait on a tick that leaves a shard unread:
   counts none lost until its `loss_ticks`-th complete listing in a row.
   A run that keeps the refusal of the run before it reads no listing
   and counts, until it admits a directory, what that run's last status
-  counted.
+  counted. That count is the last one known: it shows no new loss, and the
+  0 behind the admission shows no recovery.
   The firing ends, and the volume pages again, where the evaluator
   accepts one of those statuses that counts none lost. So one volume that
   stays lost can page once
@@ -5617,8 +5626,8 @@ the action they asked for, a read first attempts one refresh
 under its deadline, unless the client's last refresh began less than 5 s
 before on the host's wall clock (`REFRESH_SPACING`): the reads of those
 5 s sign with the held credentials and send the metadata service nothing,
-so a tick of many store reads waits for at most one refresh of each
-client. Where that refresh fails, it signs with the held
+so the store reads that a tick makes inside those 5 s wait for at most one
+refresh of each client. Where that refresh fails, it signs with the held
 credentials still if a reading taken behind the refresh finds them
 unexpired, and sends no request if it finds them expired. A run and a tick
 of the service can therefore differ with no change at the provider between
@@ -5636,7 +5645,9 @@ they signed whose code is `AccessDeniedException`,
 or `UnauthorizedOperation`, `AuthFailure` or `RequestExpired` from EC2
 (`REFUSALS` in `crates/kestrike-aws/src/credentials.rs`), until a read of
 the role succeeds. No refused call is sent again: the client's later
-calls sign with what that read brought. Under a role that lacks an
+calls sign with what that read brought. A refusal of credentials that a
+read has replaced since says nothing of the new ones. Under a role that
+lacks an
 action, each client that asks for the action reads the role at most once
 each 5 s for as long as the refusals last. Each of the
 service's three clients holds its own credentials, and a call with none

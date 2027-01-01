@@ -283,11 +283,14 @@ nothing to stop.
    the record's unit in.
 7. Put the `ExecStartPre=` line of "The units" in each owner's unit, which waits at most 30 s for the record,
    and name neither unit of this directory in its `After=`, `Wants=` or `Requires=`.
-   Write the line `clock=segment` into the configuration file of each owner. An owner whose file lacks it
-   loads the fixed lab clock, and every reading of that clock is the same and trusted: an object put with a
-   life of one hour gets that hour again at each restart, and no ticket fires. For a volume that was written
-   without the line, adding it goes with a wipe of the volume and a `reset`: `RB-activation`, ahead of its
-   step 1, states both acts.
+   Set the key `clock` in the configuration file of each owner to `segment`, by the one line `clock=segment`.
+   Where a line `clock=fixture` stands, change that line: an owner refuses a file with two lines of one key. An
+   owner whose file holds `clock=fixture` or no `clock` line loads the fixed lab clock, and every reading of that
+   clock is the same and trusted. No time passes on it: at each restart an object gets again the life that it
+   had left when its expiry was recorded, less what the clock contract takes off for its error, however long it
+   has lived since and however long the owner was down. No alarm row reads which clock an owner loaded. For a
+   volume that was written under the fixed clock, the change goes with a wipe of the volume and a `reset`, and
+   the owner stays stopped until both are done: `RB-activation`, ahead of its step 1, states both acts.
 8. Read `/run/kestrike-clock-writer`: one line that names this boot, the daemon's process, its user, its
    start time, the segment file and the digest of step 1. Root owns the file, and root alone can write it.
    Where the clock is given to a container, bind the record's file read-only and the segment's directory
@@ -308,16 +311,23 @@ nothing to stop.
    `record-refused:segment-owner`: its reader needs both numbers as the host holds them. The record's directory is `/run`, which holds the runtime
    files of every service of the host, so it is not mounted for the record.
 9. Run the clock probe as the owner's user, as `RB-activation` check 12.2 states it, with the values that the
-   owner hands its own reader:
+   owner hands its own reader. `<bound>` is the bound, in milliseconds, that the change's Timeout names:
 
    ```
-   kestrike-inspect clock-probe --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms 30000
+   kestrike-inspect clock-probe --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms <bound>
    ```
 
-   The host is ready where the probe exits 0: its read 3 then holds `trust=trusted` and `width=inside` and
-   ends in `writer=admitted`. That last word alone is no sign. The probe also prints it beside a reading that
-   does not pass, as in the first seconds of a daemon or where chronyd reached no source, and then exits 1.
-   Behind the owner's next start, its journal reads `the clock source this start loaded: segment`.
+   A change that names no bound gives `--no-wait-bound` in the place of `--wait-ms <bound>`, and the probe then
+   prints read 3 as `blocked` and exits 1. The probe's sample passes where it exits 0: its read 1 then holds
+   `readable`, its read 2 `equal`, and its read 3 `trust=trusted` and `width=inside` and, on AArch64,
+   `writer=admitted` at its end. That last word alone is no sign. The probe also prints it beside a reading that
+   does not pass, as in the first seconds of a daemon or where chronyd reached no source, and then exits 1: read
+   the words of reads 1 and 2, and `cause`, `width` and `waited-ms` of read 3.
+   A passed sample is the probe's own reading and does not show that the host is ready. Check 12.2 also asks that
+   the probe's paths, settings, user, access and namespaces are shown to be the owner's, and check 12.3 asks for
+   a reading of the owner's own reader, which stays blocked for the lab owner, whose executable has no word for it.
+   Behind the owner's next start, its journal reads `the clock source this start loaded: segment`. The line names
+   the clock and stands ahead of the owner's first reading of it.
 
 The record binds a process by its start time, which the kernel prints in the time namespace of the process
 that reads it. The inspector that writes the record and each reader that takes it run in the daemon's time
@@ -340,7 +350,7 @@ inside the container: a probe on the host reads the host's record.
 
 | Word | What stands | What to do |
 |---|---|---|
-| `admitted` | A record names a living process whose digest is an entry of the table. The word says nothing of the time in the segment. | Nothing for the writer. Where the probe exits 1, read `cause` and `width` in the same line. |
+| `admitted` | A record names a living process whose digest is an entry of the table. The word says nothing of the time in the segment. | Nothing for the writer. Where the probe exits 1, read the words of reads 1 and 2, and `cause`, `width` and `waited-ms` in the same line. |
 | `no-record` | No file stands at `/run/kestrike-clock-writer`. | Read `systemctl status kestrike-clock.service`. Where it reads `inactive`, the daemon is stopped and the record's unit ended with it: start the daemon's unit when the daemon is meant to run, which starts the record's unit too, and run no restart of the record's unit, which is bound to the daemon's (`BindsTo=`) and would start it. Where a check ahead of its start failed, its journal names it, and the device is read first, `ls -l /dev/vmclock0`. Where no file stands there, no act of this row ends the unit's tries, and the case goes to the escalation of the runbook that opened this page. Where the file stands, correct chronyd's configuration and restart chronyd; the unit tries again each second. Where no check failed, read `systemctl status kestrike-clock-record.service` and its journal for the inspector's sentence, which "A record that cannot be made" reads. While the record's unit is starting it asks again once a second. Where the record was removed behind a start that made it, the unit reads `active (exited)` and asks no more: run `systemctl restart kestrike-clock-record.service`. |
 | `record-refused:owner` | The record is no regular file, root does not own it, or its group or others can write it. | Remove the file and restart the record's unit, which leaves the daemon and chronyd as they are. |
 | `record-refused:malformed` | The file is not the one line the inspector prints. | The same. |
@@ -449,8 +459,8 @@ stands outside it, the start goes on at once; on x86-64, where the reader opens 
 on at once where the marker device did not open, and, where the segment's file stands on another file system than a tmpfs, at the first reading whose cause is `UnorderedWriter`. The soak's start ends its wait at a SIGTERM as well.
 
 In this tree two starts open their reader this way: the soak's (`soak/bound.rs`), and the lab owner's under
-`clock=segment`, which waits for at most 5 s (`WAIT` in
-`crates/kestrike-aws/src/bin/kestrike-owner/run/clock.rs`). The check
+`clock=segment`, which polls within a budget of 5 s (`WAIT` in
+`crates/kestrike-aws/src/bin/kestrike-owner/run/clock.rs`) and can end one read and one sleep past it. The check
 that an owner runs before a planned restart, where its duties hold the composition of its next start
 (`Composes`, module `host::duties`), takes that start to open its reader this way as well, with the segment
 path, marker path, attempt count, bracket limit and

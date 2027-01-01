@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use kestrike::failover::loss::Health;
 use kestrike::failover::report::status::{ZonePart, health_at};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::config::Target;
 use crate::file::{self, Access, FileError};
@@ -39,9 +39,15 @@ struct File {
     run: Run,
     directory_read: Option<Read>,
     directory_held: Option<Held>,
-    directory_refused: Option<KeptRefusal>,
+    #[serde(default, deserialize_with = "stated")]
+    directory_refused: Option<Option<KeptRefusal>>,
     #[serde(default)]
     part: Counts,
+}
+
+/// `Some(None)` is a member that reads `null`; `None` is left to an absent one.
+fn stated<'de, D: Deserializer<'de>>(member: D) -> Result<Option<Option<KeptRefusal>>, D::Error> {
+    Option::deserialize(member).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -109,8 +115,8 @@ pub struct Document {
     pub succession: Option<String>,
     /// The version and the SHA-256 of `directory_held`.
     pub held: Option<(u64, String)>,
-    /// `directory_refused`, `None` as well for a document that lacks the member.
-    pub refused: Option<KeptRefusal>,
+    /// `directory_refused`: `None` for a document that lacks the member, and `Some(None)` where it reads `null`.
+    pub refused: Option<Option<KeptRefusal>>,
     pub(crate) counts: Counts,
 }
 
@@ -332,11 +338,14 @@ pub(crate) fn read(target: &Target) -> Result<Document, Unbased> {
     let held = file.directory_held.map(|Held { version, sha256 }| {
         digest("directory_held.sha256", sha256).map(|sha256| (version, sha256))
     });
-    let refused = file.directory_refused.map(|refused| {
-        digest("directory_refused.sha256", refused.sha256).map(|sha256| KeptRefusal {
-            sha256,
-            succession: refused.succession,
-        })
+    let refused = file.directory_refused.map(|stated| {
+        let checked = stated.map(|refused| {
+            digest("directory_refused.sha256", refused.sha256).map(|sha256| KeptRefusal {
+                sha256,
+                succession: refused.succession,
+            })
+        });
+        checked.transpose()
     });
     match (outcome, read, held.transpose(), refused.transpose()) {
         (Ok(outcome), Ok(read), Ok(held), Ok(refused)) => Ok(Document {
@@ -391,7 +400,8 @@ pub(crate) fn left(target: &Target) -> Result<Option<Left>, Unkept> {
             sha256: document.read?,
         })
     };
-    let refused = (document.refused.or_else(read)).filter(|refused| word(&refused.succession));
+    let refused = document.refused.unwrap_or_else(read);
+    let refused = refused.filter(|refused| word(&refused.succession));
     Ok(refused
         .zip(document.held)
         .map(|(refused, (version, sha256))| Left {

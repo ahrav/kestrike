@@ -197,20 +197,20 @@ impl<W: Wire, C: Clock> Client<W, C> {
             body_cap: self.config.service.body_cap,
         };
         let sent = self.wire.send(&request, deadline);
-        sent.inspect(|reply| self.heed(reply))
+        sent.inspect(|reply| self.heed(&headers, reply))
             .map_err(|lost| unreplied(call, start, lost))
     }
 
-    /// Hands the role the error code of a 4xx `reply`. The body of any
-    /// other reply is not parsed here.
-    fn heed(&mut self, reply: &Reply) {
+    /// Hands the role the error code of a 4xx `reply` to the request signed
+    /// with `headers`. The body of any other reply is not parsed here.
+    fn heed(&mut self, headers: &[(String, String)], reply: &Reply) {
         let code = match reply.status {
             400..=499 if self.is_ec2() => ec2::error_code(&reply.body),
             400..=499 => dynamo::error_code(reply),
             _ => None,
         };
         if let Some(code) = code {
-            self.role.answered(&code);
+            self.role.answered(headers, &code);
         }
     }
 
@@ -266,7 +266,11 @@ impl<W: Wire, C: Clock> Client<W, C> {
         if sent.len() != requests.len() {
             sent.clear();
         }
-        sent.iter().flatten().for_each(|reply| self.heed(reply));
+        for (headers, sent) in signed.iter().flatten().zip(&sent) {
+            if let Ok(reply) = sent {
+                self.heed(headers, reply);
+            }
+        }
         let mut sent = sent.into_iter();
         calls
             .iter()
