@@ -705,10 +705,28 @@ fn unsent(number: u64) -> Value {
 /// counted as unjudged. A write that completes whole behind both lines settles its piece.
 ///
 /// A status of `unsent` classifies as failed for every length, so the same line with `ok` true refuses
-/// the replay. So does an `unsent` that is not true, a status that holds a second member, and a landed
-/// hold's line with that status, which states no whole transfer.
+/// the replay. So does an `unsent` that is not true and a status that holds a second member. The
+/// reader of a status gives the third form as [`DeviceStatus::Unsent`] itself, and no status of
+/// another form for it.
+///
+/// A landed hold's line states the status of a whole transfer. Under `segment-landed`, a record of the
+/// landed write and its hold's line replays where that status is the kernel's count of the write's
+/// bytes, and the same record with the one status changed to `unsent` does not.
 #[test]
 fn a_completion_that_states_unsent_replays_as_a_failed_one_and_in_that_one_form() {
+    let read = |status: Value| reading::status_stated(&status);
+    assert_eq!(
+        read(json!({ "unsent": true })),
+        Some(DeviceStatus::Unsent),
+        "the third form"
+    );
+    assert_eq!(read(json!({ "nvme": 2 })), Some(DeviceStatus::Nvme(2)));
+    assert_eq!(
+        read(json!({ "kernel": -1 })),
+        Some(DeviceStatus::Kernel(-1))
+    );
+    assert_eq!(read(json!({ "unsent": false })), None);
+    assert_eq!(read(json!({ "unsent": true, "kernel": -1 })), None);
     assert!(qualified(UNIT, UNIT) && !qualified(4 * UNIT, 3 * UNIT));
     let ended = |failed: &dyn Fn(u64) -> Value| {
         record(&[
@@ -747,10 +765,24 @@ fn a_completion_that_states_unsent_replays_as_a_failed_one_and_in_that_one_form(
             json!({ "completed": 0, "status": status, "ok": ok }),
         ]
     };
-    let held = json!({ "held": {
-        "instant": HELD.name(), "kept": false, "start": FILL, "len": PIECE,
-        "status": { "unsent": true },
-    } });
+    let landed = Instant::SegmentLanded;
+    let held = |status: Value| {
+        let held = json!({ "held": {
+            "instant": HELD.name(), "kept": false, "start": FILL, "len": PIECE, "status": status,
+        } });
+        let lines = [stated.clone(), held];
+        let text = String::from_utf8(record_under(PAYLOAD_AT_FILL, &lines)).unwrap();
+        replayed(text.replace(HELD.name(), landed.name()).as_bytes())
+    };
+    let whole = held(json!({ "kernel": PIECE }));
+    assert_eq!(
+        whole.map(|(of, ..)| of.instant),
+        Ok(landed),
+        "a whole transfer"
+    );
+    let no_line = format!("line 5 of {WRITES} is no line of the record");
+    let withheld = held(json!({ "unsent": true })).unwrap_err();
+    assert!(withheld.contains(&no_line), "a landed hold: {withheld}");
     let outside = [
         (
             "an unsent completion stated as whole",
@@ -772,14 +804,9 @@ fn a_completion_that_states_unsent_replays_as_a_failed_one_and_in_that_one_form(
             "an unsent beside a member of no form",
             completion(json!({ "unsent": true, "withheld": 1 }), false),
         ),
-        (
-            "a landed hold whose withheld status is unsent",
-            vec![stated.clone(), held],
-        ),
     ];
     for (what, lines) in outside {
         let refused = replayed(&record_under(PAYLOAD_AT_FILL, &lines)).unwrap_err();
-        let no_line = format!("line 5 of {WRITES} is no line of the record");
         assert!(refused.contains(&no_line), "{what}: {refused}");
     }
 }
@@ -828,7 +855,8 @@ fn the_usage_text_and_the_guide_name_the_three_forms_of_a_completion_s_status() 
 ///
 /// What the writes ahead left under a landed hold's piece: a qualified write that failed over a settled
 /// piece and states that piece's image again leaves the image, and one that states other bytes leaves
-/// no one image.
+/// no one image. The landed write is a header's: a payload write one unit above it completed just
+/// ahead of it, so it is the first payload write that starts below the one before it.
 #[test]
 fn an_unsent_completion_ahead_of_a_hold_is_judged_as_a_failed_nvme_completion_in_its_place() {
     let failed = |number: u64| completed(number, false);
@@ -896,7 +924,9 @@ fn an_unsent_completion_ahead_of_a_hold_is_judged_as_a_failed_nvme_completion_in
                 completed(0, true),
                 write(1, at, over),
                 ended(1),
-                write(2, at, &piece(7)),
+                write(2, at + UNIT, &piece(8)),
+                completed(2, true),
+                write(3, at, &piece(7)),
                 held,
             ];
             let text = String::from_utf8(record_under(PAYLOAD_AT_FILL, &lines)).unwrap();
@@ -10325,8 +10355,11 @@ fn a_kept_hold_behind_a_refused_or_unterminated_write_of_its_shape_is_no_history
 ///
 /// What keeps its answer: a hold that lands its write is asked of the writes with a completion's line
 /// alone, so a refused payload write and one with no terminal ahead of a landed segment refuse
-/// nothing; and a record that a point armed keeps its own rule, under which a payload write that the
-/// driver refused ahead of the held segment refuses nothing.
+/// nothing; and a record that a point armed keeps its own rule, which counts each write that the
+/// driver did not refuse. Behind a publication, a payload write that the driver refused ahead of the
+/// held segment refuses nothing, and the same write with no terminal is the first payload write
+/// behind the publication, so the hold of a later one is none. The payload write that feeds a
+/// publication's block need not have completed: the block's whole completion is the publication.
 #[test]
 fn a_kept_fill_s_hold_is_refused_behind_each_write_of_its_kind_whatever_the_write_s_terminal() {
     let not_first = "is not the first its state names";
@@ -10415,23 +10448,216 @@ fn a_kept_fill_s_hold_is_refused_behind_each_write_of_its_kind_whatever_the_writ
         let both = replays(instant, &ahead, earlier, unit);
         assert_eq!(both, [replayed; 2], "{what}: refused, and no terminal");
     }
-    // A record that a point armed: a publication, then a payload write that the driver refused, then
-    // the kept segment.
-    let pointed = [
-        done(0, 40),
-        done(1, 22),
-        vec![write(2, 48 * UNIT, &piece(9)), refused(2)],
-        vec![held(HELD, 44)],
-    ]
-    .concat();
-    let text = String::from_utf8(record(&pointed)).unwrap();
-    let (head, behind) = text.split_once('\n').expect("the header's line");
-    let armed = json!({ "armed": {
-        "instant": HELD.name(), "delta": regions.0, "payload": regions.1, "behind": "publication",
-    } });
-    let counted = replay(format!("{head}\n{armed}\n{behind}").as_bytes());
-    let counted = counted.map(|replay| (replay.pointed, replay.published));
+    // A record that a point armed, of the lines `lines` behind its attach's line.
+    let pointed = |lines: Vec<Value>| {
+        let text = String::from_utf8(record(&lines)).unwrap();
+        let (head, behind) = text.split_once('\n').expect("the header's line");
+        let armed = json!({ "armed": {
+            "instant": HELD.name(), "delta": regions.0, "payload": regions.1,
+            "behind": "publication",
+        } });
+        let counted = replay(format!("{head}\n{armed}\n{behind}").as_bytes());
+        counted.map(|replay| (replay.pointed, replay.published))
+    };
+    // A publication, then a payload write with the terminal `ended`, then the kept segment.
+    let behind_a_publication = |ended: Vec<Value>| {
+        let later = vec![write(2, 48 * UNIT, &piece(9))];
+        let hold = vec![held(HELD, 44)];
+        pointed([done(0, 40), done(1, 22), later, ended, hold].concat())
+    };
+    let counted = behind_a_publication(vec![refused(2)]);
     assert_eq!(counted, Ok((true, Some(1))), "a point's record");
+    let taken = behind_a_publication(Vec::new()).unwrap_err();
+    let none = "is not the first its state names behind a publication";
+    assert!(taken.contains(none), "a point's record: {taken}");
+    // The publication's own payload write with no terminal, and its block completed whole.
+    let fed = vec![write(0, 40 * UNIT, &piece(9))];
+    let counted = pointed([fed, done(1, 22), vec![held(HELD, 44)]].concat());
+    assert_eq!(
+        counted,
+        Ok((true, Some(1))),
+        "a block fed by a write with no terminal"
+    );
+}
+
+/// A kept hold with no point is replayed as the wrapper's hold ran, so a write that the driver refused
+/// and a write with no terminal are told apart. Ahead of such a hold's line a write with no terminal
+/// is one a driver took, which the hold counted at its accepted submit, and a refused write reached no
+/// device and counts for nothing. The regions begin the delta region at unit 21 and the payload at
+/// unit 32.
+///
+/// Behind a payload write at unit 40 with no terminal, a refused payload write at unit 38 is one a
+/// kept header's hold had taken, and a refused unit of the delta region at unit 24 is one a kept
+/// suffix block's hold had taken: neither record replays, and the reason says that such a hold takes
+/// the write ahead of its line. So it is with a completed payload write at unit 44 behind one at unit
+/// 50 with no terminal, ahead of a kept header. Behind the payload write with no terminal alone, the
+/// header at unit 36 and the block at unit 22 replay: the write ahead need not have completed. Where
+/// the driver refused that payload write, where none stands ahead, and where the one ahead starts at
+/// the header's own start, the wrapper's hold passes the held write on, and the record does not
+/// replay; its reason says so. The hold passes on a write of another shape than its state's too:
+/// under `activation-write` the record's own unit replays and the unit behind it does not, and under
+/// `root-slot-write` a unit at byte 0 replays and a unit at unit 5, which is no slot's start, does
+/// not.
+#[test]
+fn a_kept_hold_counts_a_write_with_no_terminal_as_one_a_driver_took_and_a_refused_one_as_none() {
+    use crate::failover::records::ACTIVATION_UNIT;
+    let regions = (21 * UNIT, 32 * UNIT);
+    let not_first = "is not the first its state names";
+    let taken_ahead = "a hold that keeps its write takes such a write ahead of its line";
+    let passed_on = "a hold that keeps its write passes such a write on";
+    let flying = |number: u64, unit: u64| vec![write(number, unit * UNIT, &piece(9))];
+    let turned_down =
+        |number: u64, unit: u64| vec![write(number, unit * UNIT, &piece(4)), refused(number)];
+    let done = |number: u64, unit: u64| {
+        vec![
+            write(number, unit * UNIT, &piece(number as u8)),
+            completed(number, true),
+        ]
+    };
+    let (header, suffix) = (Instant::HeaderWrite, Instant::SuffixWrite);
+    let rows = [
+        (
+            "a refused payload write below a fill with no terminal, ahead of the header",
+            (header, [flying(0, 40), turned_down(1, 38)].concat(), 36),
+            Some(taken_ahead),
+        ),
+        (
+            "a refused unit of the delta region behind a fill with no terminal, ahead of the block",
+            (suffix, [flying(0, 40), turned_down(1, 24)].concat(), 22),
+            Some(taken_ahead),
+        ),
+        (
+            "a completed payload write below a fill with no terminal, ahead of the header",
+            (
+                header,
+                [done(0, 40), flying(1, 50), done(2, 44)].concat(),
+                36,
+            ),
+            Some(taken_ahead),
+        ),
+        (
+            "a header below a fill with no terminal",
+            (header, flying(0, 40), 36),
+            None,
+        ),
+        (
+            "a block behind a fill with no terminal",
+            (suffix, flying(0, 40), 22),
+            None,
+        ),
+        (
+            "a header below a refused fill",
+            (header, turned_down(0, 40), 36),
+            Some(passed_on),
+        ),
+        (
+            "a block behind a refused fill",
+            (suffix, turned_down(0, 40), 22),
+            Some(passed_on),
+        ),
+        (
+            "a header behind no payload write",
+            (header, Vec::new(), 36),
+            Some(passed_on),
+        ),
+        (
+            "a block behind no payload write",
+            (suffix, Vec::new(), 22),
+            Some(passed_on),
+        ),
+        (
+            "a header at the start of the payload write before it",
+            (header, done(0, 36), 36),
+            Some(passed_on),
+        ),
+        (
+            "the activation record's own unit",
+            (Instant::ActivationWrite, Vec::new(), ACTIVATION_UNIT),
+            None,
+        ),
+        (
+            "the unit behind the activation record's",
+            (Instant::ActivationWrite, Vec::new(), ACTIVATION_UNIT + 1),
+            Some(passed_on),
+        ),
+        (
+            "a first root slot at byte 0",
+            (Instant::RootSlotWrite, Vec::new(), 0),
+            None,
+        ),
+        (
+            "a unit in the root area that is no slot's start",
+            (Instant::RootSlotWrite, Vec::new(), 5),
+            Some(passed_on),
+        ),
+    ];
+    for (what, (instant, ahead, unit), refusal) in rows {
+        let held = json!({ "held": {
+            "instant": HELD.name(), "kept": true, "start": unit * UNIT, "len": PIECE,
+            "status": null,
+        } });
+        let lines = [&ahead[..], &[held]].concat();
+        let text = String::from_utf8(record_under(regions, &lines)).unwrap();
+        let replayed = replay(text.replace(HELD.name(), instant.name()).as_bytes());
+        let parked = replayed.map(|replay| replay.parked.map(|hold| hold.start));
+        match refusal {
+            None => assert_eq!(parked, Ok(Some(unit * UNIT)), "{what}"),
+            Some(reason) => {
+                let why = parked.expect_err(what);
+                let named = why.contains(not_first) && why.contains(reason);
+                assert!(named, "{what}: {why}");
+            }
+        }
+    }
+}
+
+/// The refusal reaches the cell's check, beside a completion that states `unsent`. Under
+/// `header-write` and the same regions the record states a write of two pieces at unit 12, below the
+/// delta region, that ended `unsent`; a payload write at unit 40 with no terminal; and the kept
+/// header at unit 36. Its trip record matches, the medium holds the unit as it stood, and the cell's
+/// own check passed. That record is one the wrapper writes, and the gated check passes it. With a
+/// refused payload write at
+/// unit 38 ahead of the hold's line, the wrapper's hold had taken that write: the reading replays no
+/// record and states no unit, and the check reads `check:reading`.
+#[test]
+fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading() {
+    let regions = (21 * UNIT, 32 * UNIT);
+    let instant = Instant::HeaderWrite;
+    let not_first = "is not the first its state names";
+    let taken_ahead = "a hold that keeps its write takes such a write ahead of its line";
+    let (old, new, at) = (piece(5), piece(7), 36 * UNIT);
+    let withheld = [write(0, 12 * UNIT, &pieces_of(0x40, 2)), unsent(0)];
+    let flying = [write(1, 40 * UNIT, &piece(9))];
+    let turned_down = [write(2, 38 * UNIT, &piece(4)), refused(2)];
+    // The medium holds the held unit as it stood, and bytes of another content around it.
+    let image = medium_with(&[], at, &old);
+    for (between, passes) in [(&[][..], true), (&turned_down[..], false)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let lines = [&withheld[..], &flying, between].concat();
+        held_within(
+            dir,
+            instant,
+            record_under(regions, &lines),
+            (at, &old, &new),
+        );
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
+        let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked_at(dir, instant, &passing_cell());
+        let why = report.observed.unread.clone().unwrap_or_default();
+        let printed = if passes {
+            (true, "Warm")
+        } else {
+            (false, "check:reading")
+        };
+        assert_eq!(verdict(&result), printed, "{why}");
+        let replayed = (report.writer.is_some(), report.held.is_some());
+        assert_eq!(replayed, (passes, passes), "{why}");
+        let named = why.contains(not_first) && why.contains(taken_ahead);
+        assert_eq!(named, !passes, "{why}");
+    }
 }
 
 /// The rows of the replay's rule, state by state, over records that state the regions their holds were
@@ -10440,7 +10666,9 @@ fn a_kept_fill_s_hold_is_refused_behind_each_write_of_its_kind_whatever_the_writ
 /// write of the state's shape; a root slot's write at the held start, or two at two starts, of the held
 /// write's width; a payload write ahead of a held segment, at whatever start; a payload write that
 /// starts below the one before it, ahead of a held header; and a unit of the delta region behind a
-/// payload write, ahead of a held suffix block, at whatever start. A hold of a write that lies elsewhere
+/// payload write, ahead of a held suffix block, at whatever start. Ahead of a kept suffix block that
+/// unit refuses the hold behind a payload write with no terminal too: a driver took that write, so
+/// the wrapper's hold had taken the unit. A hold of a write that lies elsewhere
 /// than its state names its write under those regions is refused whatever stands ahead of it: a
 /// segment or a header below the payload, and a suffix block below the delta region or past its end.
 /// What keeps its answer: the other
@@ -10607,11 +10835,11 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
             false,
         ),
         (
-            "a unit of the delta region behind a fill with no terminal",
+            "a unit of the delta region behind a fill with no terminal, ahead of the kept block",
             Instant::SuffixWrite,
             [vec![write(0, 40 * UNIT, &piece(9))], done(1, 24)].concat(),
             22,
-            true,
+            false,
         ),
         (
             "a held segment below the payload's first unit",
@@ -11628,9 +11856,10 @@ fn held_within(
 /// A landed write of four pieces takes four reads, and passes where they give the write's bytes. A report
 /// whose two lists state other reads of one piece is none of a reading's, and reads `check:reading`.
 /// The landed write over a settled piece is a header's: a payload write behind the piece completed
-/// ahead of it, and the held write starts below that one. The kept write is a header's too: the write
-/// with no terminal under it is a payload write behind no completed one, which a kept header's state
-/// does not name, where a kept segment's hold takes the tenure's first payload write ahead of its line.
+/// ahead of it, and the held write starts below that one. The kept write is a header's too: a
+/// qualified write of its piece failed over fresh space, which leaves the record no one image of the
+/// piece and no write of it with a driver, and a payload write one unit above completed just ahead
+/// of the held write, which starts below that one.
 #[test]
 fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read() {
     let (at, old, new) = (FILL, piece(5), piece(7));
@@ -11644,7 +11873,16 @@ fn a_piece_of_the_plan_and_of_the_held_unit_is_read_once_and_judged_by_that_read
         completed(2, true),
         write(3, at, &new),
     ];
-    let open = vec![write(1, at, &piece(9))];
+    assert!(
+        qualified(at, UNIT),
+        "premise: a write of the one piece is qualified"
+    );
+    let open = vec![
+        write(1, at, &piece(9)),
+        completed(1, false),
+        write(2, at + UNIT, &above),
+        completed(2, true),
+    ];
     let rows = [
         ("a landed write to fresh space", landed, fresh, &new, &old),
         (

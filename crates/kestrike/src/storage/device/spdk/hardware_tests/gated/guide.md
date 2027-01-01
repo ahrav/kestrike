@@ -1287,20 +1287,31 @@ A reader takes the record by these rules.
   delta region, from the `delta` byte to the `payload` byte; or
   a `held` line stands behind a write, stated ahead of the held write, that the
   hold's state names ahead of the held one. The writes ahead are every `write` line of the record for a
-  kept hold, and those ahead of the held write's line for a landed one. Only a write with a `completed`
-  line, whole or failed, is one a driver took for sure, and a line whose status is `unsent` is a failed
-  one: a write with a `refused` line and a `write` line with no terminal count for nothing among the
+  kept hold, and those ahead of the held write's line for a landed one. A write with a `completed`
+  line, whole or failed, is one a driver took, and a line whose status is `unsent` is a failed
+  one; a write with a `refused` line reached no device and counts for nothing among the
   writes a driver took. The rule is the wrapper's own selection rule,
-  given the completed writes in the record's order under the regions of the `armed` line.
+  given the writes a driver took in the record's order under the regions of the `armed` line. Under
+  a `-landed` state in a record with no point those are the writes with a `completed` line alone: a
+  `write` line with no terminal counts for nothing there.
   A hold of `activation-write`, `root-slot-write`, `segment-write`, `header-write` or `suffix-write`
-  in a record with no point is asked of every write ahead of it, whatever its terminal. The wrapper
+  in a record with no point is replayed as the wrapper's hold ran. The wrapper
   asks its hold at a write's submit, ahead of the write's line and of the driver, and a kept write
   takes no line, so while such a hold is armed no write that its state names has a line. A `write`
   line of one ahead of the `held` line refuses the record with a `completed` line, with a `refused`
-  line and with no terminal alike; the writes that count as taken ahead of it stay those with a
-  `completed` line. Under a `-landed` state a write with a `refused` line and a `write` line with no
-  terminal refuse nothing, and a record that a point armed is held by the rule of its point, which
-  "The point of a crash exercise's kill" states. An earlier
+  line and with no terminal alike. Ahead of such a hold's line a `write` line with no terminal is of
+  a write a driver took: a refusal has its line just behind the write's, a line that does not sync
+  latches the record, which takes no `held` line then, and a submit that unwinds voids the arming.
+  So the writes that count as taken ahead of that hold are those with a `completed` line and those
+  with no terminal, and a write with a `refused` line is none of them. Behind those writes the held
+  write must be one the hold takes, or the record does not replay: it has its state's shape, a held
+  header starts below the last payload write taken ahead of it, and a held suffix block stands behind
+  a payload write taken ahead of it. That payload write need not have a `completed` line. Under a
+  `-landed` state in a record with no point a write with a `refused` line and a `write` line with no
+  terminal refuse nothing, and the held write is not asked what the writes ahead make of it. A record
+  that a point armed is held by the rule of its point, which
+  "The point of a crash exercise's kill" states: among the writes ahead of its hold that rule counts
+  each one with no `refused` line, with a `completed` line or with no terminal. An earlier
   write of the activation record's shape refuses a hold of `activation-write`, and an earlier write of
   a root slot's shape a hold of `root-slot-write`. Under `root-slot-landed` the root slots' writes of
   the held write's width ahead of the held one all start where the first of them did, and elsewhere
@@ -1309,8 +1320,9 @@ A reader takes the record by these rules.
   `payload` byte, refuses a held segment, whether it starts below the held write or past it. An earlier
   payload write that starts below the payload write before it refuses a held header. An earlier write
   of one unit inside the delta region, from the `delta` byte to the `payload` byte, behind an earlier
-  payload write refuses a held suffix block, at whatever start. The payload write before a header's
-  and the payload write ahead of a suffix block are there writes with a `completed` line. An earlier
+  payload write refuses a held suffix block, at whatever start. Under a `-landed` state in a record
+  with no point the payload write before a header's
+  and the payload write ahead of a suffix block are writes with a `completed` line. An earlier
   write that the regions place
   in the checkpoint slots or the delta region refuses no held segment and no held header.
 - A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold,

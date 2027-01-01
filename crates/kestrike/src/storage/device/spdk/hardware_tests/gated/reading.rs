@@ -268,9 +268,11 @@ impl Judged {
 }
 
 /// What the record's lines behind a write's line state of it.
-enum Fate {
+#[derive(Clone, Copy)]
+pub(crate) enum Fate {
     /// Neither a `completed` nor a `refused` line. The write's line states that the wrapper was about to pass
     /// it on: the device may have taken the write or not, and the wrapper may not have submitted it.
+    /// Ahead of the line of a hold that keeps its write it is of a write a driver took ([`refuted`]).
     Flying,
     Refused,
     /// A `completed` line, with its `ok`: a driver took the write, and the device completed it whole or
@@ -513,7 +515,7 @@ fn lined(
 /// one member: `nvme`, the raw status word; `kernel`, the result; and `unsent`, which is true, the status of
 /// a transfer of which the device took only a prefix of the parts ([`DeviceStatus::Unsent`]). `None` for
 /// another: an `unsent` that is not true among them, and an object with a second member.
-fn status_stated(status: &Value) -> Option<DeviceStatus> {
+pub(crate) fn status_stated(status: &Value) -> Option<DeviceStatus> {
     let status = status.as_object()?;
     match (status.get("nvme"), status.get("kernel"), status.len()) {
         (Some(raw), None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
@@ -1269,7 +1271,8 @@ pub(crate) fn replay_within(
     // is none the wrapper's hold would have taken. A write stated ahead of the held one, with its
     // completion's line, that the state names ahead of it is one the wrapper's hold would have taken,
     // and so is a write stated ahead of a kept hold with no point, whatever its terminal: that hold
-    // takes its write ahead of the write's line.
+    // takes its write ahead of the write's line. A kept hold with no point is also held to take its
+    // own write behind the writes ahead that a driver took: one it would pass on is none it held.
     // Either way the record is no history of a tenure's hold, and no trip record beside it is read as
     // one.
     let ahead = &writes[..landed.unwrap_or(writes.len())];
@@ -1400,12 +1403,17 @@ fn stood_under(ahead: &[Stated], held: &Stated) -> Vec<Beneath> {
 /// tenure, `of`, names its write under them, or a write of `ahead`, the writes the record states ahead
 /// of it, is one that the state names ahead of that write. It is the selection rule of the wrapper's
 /// hold, applied
-/// in the record's order to the writes a driver took for sure: those with a completion's line, whole or
+/// in the record's order. Each write of `ahead` goes to the rule with what the record states came of
+/// it ([`Fate`]), so a write the driver refused and a write with no terminal reach it apart. A hold
+/// that lands its write is held by the writes a driver took for sure: those with a completion's line,
+/// whole or
 /// failed, and a completion that states `unsent` is a failed one. A write the driver refused is none of
 /// them, and neither is a write with no terminal. A hold that keeps its write, under a record with no
 /// point, is asked of each write of `ahead` all the same, whatever its terminal: the wrapper's hold
 /// takes a kept write ahead of that write's line, so a write the state names has no line ahead of
-/// the hold's. For a kept hold, whose write has no line,
+/// the hold's. Ahead of that hold's line a write with no terminal is one a driver took, and a refused
+/// one is none, and behind the writes a driver took the held write must be one the hold takes: a
+/// write it would pass on is none it held. For a kept hold, whose write has no line,
 /// `ahead` is every write of the record; for a landed one, the writes ahead of the held write's line.
 fn preempted(
     of: &Header,
@@ -1414,10 +1422,7 @@ fn preempted(
     ahead: &[Stated],
 ) -> Option<&'static str> {
     // `lined` admitted each write's length as a device range's, which fits.
-    let stated = |write: &Stated| {
-        let completed = matches!(write.fate, Fate::Completed(_));
-        ((write.start, write.len as u32), completed)
-    };
+    let stated = |write: &Stated| ((write.start, write.len as u32), write.fate);
     let ahead: Vec<_> = ahead.iter().map(stated).collect();
     refuted(of, regions, &ahead, (hold.start, hold.len))
 }

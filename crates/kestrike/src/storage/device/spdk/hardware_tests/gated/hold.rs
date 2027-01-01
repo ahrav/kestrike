@@ -119,7 +119,7 @@ use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
 use super::owner::{Admitting, Attacher, Gated, Inside, Restarting, Stored, Tenured};
-use super::reading::{Attached, Owed};
+use super::reading::{Attached, Fate, Owed};
 use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
@@ -1632,40 +1632,51 @@ struct Behind {
 /// ([`Writes::regioned`]), did not take the write of `held`, its start and its length, as the first its
 /// state names, or `None` where they prove no such thing. `ahead` holds,
 /// in the record's order, which is the order of the submits, the range of each write stated ahead of
-/// the held one, and whether the record states a completion's line of it. Only a write with such a line
-/// is one a driver took for sure: a refused
-/// write reached no device and counts for nothing ([`Hold::passed`]), and a write's line alone does not
-/// show that a driver took it. A completion's line counts whatever status it states, a whole transfer's
+/// the held one, and what the record states came of it ([`Fate`]): a completion's line, a refusal's
+/// line, or neither. A write with a completion's line is one a driver took. A refused
+/// write reached no device and counts for nothing ([`Hold::passed`]). A write with neither line is
+/// counted as the hold's own rule below says. A completion's line counts whatever status it states, a
+/// whole transfer's
 /// or a failure's: a write whose completion states `unsent` is a completed write that failed, as one
 /// with a failed `nvme` status is.
 ///
-/// The rule is the wrapper's own. A hold armed by the record's regions is given each completed write in
-/// its order, as the wrapper's hold is given each write a driver took: where it would have taken one
+/// The rule is the wrapper's own. A hold armed by the record's regions is given the writes a driver
+/// took in their order, as the wrapper's hold is given them: where it would have taken one
 /// ([`Hold::takes`]), that write was the one the state names, or the state's first was ahead of it,
 /// and the hold of a later write is refuted; the write then counts as the wrapper counts it
 /// ([`Hold::passed`]). So an activation record's write and a first root slot's are the first of their
 /// shape; a segment's is the tenure's first payload write; a header's is the first payload write that
 /// starts below the payload write before it; and a suffix block's is the first write of one unit in
-/// the delta region behind a payload write. A write's line with no terminal counts for nothing among
-/// the writes a driver took,
+/// the delta region behind a payload write.
+///
+/// A hold that lands its write is given the writes with a completion's line alone. A write's line
+/// with no terminal counts for nothing among them,
 /// so the writes counted are a part, in their order, of the writes a driver took, and each of those
 /// rules, which a write ahead of the held one in that part meets, was met by it among them all.
 ///
-/// A hold that keeps its write, in a record with no point, is asked of every write stated ahead of it,
-/// whatever came of that write ([`asks_each`]): the wrapper asks its hold at a write's submit, ahead of
+/// A hold that keeps its write, in a record with no point, is replayed as the wrapper's hold ran
+/// ([`asks_each`]). The wrapper asks its hold at a write's submit, ahead of
 /// the write's line and of the driver ([`HoldAt::held`]), and a kept write takes no line. So while such
 /// a hold is armed, a write that it would take has no line, and a line of one ahead of the hold's line,
-/// with a completion, with a refusal or with no terminal, is none the wrapper wrote: the hold is
-/// refuted. Such a write counts among the writes a driver took only with its completion's line, as
-/// every write does: the replay's hold counts a part of the writes the wrapper's hold counted. Where
-/// it would take a write stated ahead, the wrapper's hold had taken that write or one ahead of it, and
-/// the record, latched from a kept write's hold on, took no line behind it.
+/// with a completion, with a refusal or with neither, is none the wrapper wrote: the hold is
+/// refuted. Ahead of such a hold's line, a write with neither line is one a driver took: the wrapper
+/// states a driver's refusal in the line behind the write's own, a line that does not sync latches
+/// the record, which then takes no hold's line, and a submit that unwinds voids the arming, whose
+/// write passes on behind an `unheld` line. So the replay's hold counts each write ahead that has a
+/// completion's line or neither line, as the wrapper's hold counted it at its accepted submit, and
+/// no refused one: a refused write and one with no terminal are told apart. Behind those writes the
+/// held write must be one the hold takes. A header that starts at or past the last payload write a
+/// driver took ahead of it, or behind none, a suffix block behind no payload write that a driver
+/// took, and a write of another shape than the state's are writes the wrapper's hold passes on, and
+/// the hold of one is refuted. The payload write ahead of a header or of a suffix block need not
+/// have completed.
 ///
 /// The held write is itself held to the regions first: a write that lies elsewhere than its state names
 /// its write under them ([`placed`]) is none a hold armed by those regions takes, whatever stands
-/// ahead of it, and its hold is refuted. What the writes ahead must have been for the held write to be
-/// the state's, a payload write ahead of a suffix block or of a header, is not asked of them: a write
-/// a driver took may stand in the record with no terminal.
+/// ahead of it, and its hold is refuted. For a hold that lands its write, what the writes ahead must
+/// have been for the held write to be the state's, a payload write ahead of a suffix block or of a
+/// header, is not asked of them: under its rule a write a driver took may stand in the record with no
+/// terminal, uncounted.
 ///
 /// The other root slot's write is the one rule that names its write by the first write a driver took
 /// of a root slot's shape, which a line with no terminal may state. It is held by what the completed
@@ -1675,19 +1686,22 @@ struct Behind {
 pub(crate) fn refuted(
     of: &Header,
     (delta, payload): (u64, u64),
-    ahead: &[((u64, u32), bool)],
+    ahead: &[((u64, u32), Fate)],
     held: (u64, u32),
 ) -> Option<&'static str> {
     const COMPLETED: &str =
         "a write stated ahead of it, with its completion, is one the state names";
     const STATED: &str = "a write stated ahead of it is one the state names, and a hold that keeps \
                           its write takes such a write ahead of its line, whatever came of it";
+    const PASSED_ON: &str = "behind the writes stated ahead of it that a driver took it is none the \
+                             state names, and a hold that keeps its write passes such a write on";
     let instant = of.instant;
     if !placed(instant, (delta, payload), held) {
         return Some("it lies outside the region its state names its write in");
     }
+    let completed = |fate: Fate| matches!(fate, Fate::Completed(_));
     if instant == Instant::RootSlotLanded {
-        let taken = ahead.iter().filter(|(_, completed)| *completed);
+        let taken = ahead.iter().filter(|(_, fate)| completed(*fate));
         let slots = taken.filter(|(range, _)| shaped(instant, *range) && range.1 == held.1);
         let mut starts = slots.map(|((start, _), _)| *start);
         let first = starts.next();
@@ -1697,21 +1711,27 @@ pub(crate) fn refuted(
     }
     let each = asks_each(instant);
     let mut hold = Hold::replaying(of, (delta, payload), None);
-    let named = ahead
-        .iter()
-        .enumerate()
-        .any(|(number, (range, completed))| {
-            let named = (each || *completed) && hold.takes(*range);
-            if *completed {
-                hold.passed(number as u64, *range);
-            }
-            named
-        });
-    named.then_some(if each { STATED } else { COMPLETED })
+    for (number, (range, fate)) in ahead.iter().enumerate() {
+        // Whether the hold is asked of the write, and whether it counts the write as one a driver took.
+        let (asked, taken) = match fate {
+            Fate::Completed(_) => (true, true),
+            Fate::Flying => (each, each),
+            Fate::Refused => (each, false),
+        };
+        if asked && hold.takes(*range) {
+            return Some(if each { STATED } else { COMPLETED });
+        }
+        if taken {
+            hold.passed(number as u64, *range);
+        }
+    }
+    (each && !hold.takes(held)).then_some(PASSED_ON)
 }
 
-/// Whether a hold of `instant`, in a record with no point, is asked of every write stated ahead of it,
-/// whatever its terminal ([`refuted`]): the five states that keep their write and name it by the
+/// Whether a hold of `instant`, in a record with no point, is replayed as the wrapper's hold ran
+/// ([`refuted`]): asked of every write stated ahead of it, whatever its terminal, given each of them
+/// that a driver took, with a completion's line or with no terminal, and held to take its own write
+/// behind them. They are the five states that keep their write and name it by the
 /// shape, the place and the order of the tenure's writes. A `-landed` state's hold is asked of the
 /// writes with a completion's line alone. A checkpoint's and an invalidation's states are a point's:
 /// their hold waits for a publication, an invalidation's passes a block on that carries no removal,

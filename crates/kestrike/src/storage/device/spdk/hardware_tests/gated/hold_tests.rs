@@ -2433,6 +2433,63 @@ fn the_completions_picked_ahead_of_the_read_at_the_hold_reach_the_caller_in_the_
     }
 }
 
+/// A hold that keeps its write counts a write from its driver's acceptance of the submit, ahead of
+/// any completion, and counts no write the driver refused. Under `header-write` a payload write at
+/// unit 44 is with the driver, no pick behind it, when a payload write at unit 36 is submitted: the
+/// hold keeps the write at unit 36, and the record states the write at unit 44 with no terminal and
+/// the hold's line behind it. Where the driver refuses the write at unit 44, the refusal's line is
+/// the line just behind that write's, and the write at unit 36 is
+/// none the state names: it passes on behind a line of its own, and no hold's line stands. Under
+/// `suffix-write` the two rows hold for a unit of the delta region, unit 24, behind that payload
+/// write. Each record replays, with the hold the wrapper stated or with none.
+#[test]
+fn a_kept_hold_counts_a_write_from_its_accepted_submit_and_no_refused_one() {
+    let arena = arena();
+    let buffers: Vec<_> = (0..2)
+        .map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap())
+        .collect();
+    let memory = |at: usize| buffers[at].range(UNIT as u32).unwrap();
+    let full = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(7),
+    };
+    for (instant, below) in [(Instant::HeaderWrite, 36), (Instant::SuffixWrite, 24)] {
+        for refused in [false, true] {
+            let what = format!("{}, refused {refused}", instant.name());
+            let mut case = holding(instant);
+            if refused {
+                case.control.refuse_next(full);
+            }
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            let fill = unsafe { case.held.submit_write(token(1), units(44, 1), memory(0)) };
+            assert_eq!(fill.is_err(), refused, "{what}: the payload write");
+            // SAFETY: as above.
+            let named = unsafe { case.held.submit_write(token(2), units(below, 1), memory(1)) };
+            assert_eq!(named.is_err(), !refused, "{what}: the write below it");
+            let lines = case.lines();
+            let count = |member: &str| stated(&lines, member).len();
+            let counts = (
+                count("write"),
+                count("refused"),
+                count("completed"),
+                count("held"),
+            );
+            let expected = if refused { (2, 1, 0, 0) } else { (1, 0, 0, 1) };
+            assert_eq!(counts, expected, "{what}: {lines:?}");
+            let fill = lines.iter().position(|line| line["write"] == json!(0));
+            let next = fill.and_then(|at| lines.get(at + 1));
+            let turned_down = next.is_some_and(|line| line["refused"] == json!(0));
+            assert_eq!(turned_down, refused, "{what}: {lines:?}");
+            let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+            let replayed = super::reading::replay(&record);
+            let parked = replayed.map(|replay| replay.parked.map(|hold| hold.start));
+            let held = (!refused).then_some(below * UNIT);
+            assert_eq!(parked, Ok(held), "{what}: the wrapper's record replays");
+            case.stopped();
+        }
+    }
+}
+
 /// A landed write's hold is its driver's. A second driver of the tenure that submits a write under the
 /// same token, picks that write's completion and stops neither ends the hold nor trips it: its write
 /// passes on behind its own lines, and the first driver's completion then leaves the trip record of the
