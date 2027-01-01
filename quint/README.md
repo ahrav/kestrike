@@ -1213,8 +1213,11 @@ the latter's control `-fails-ahead-of-landing`, by the mutants
 `reclaim-takeover-register-ignores-decided-preempt` and
 `reclaim-arm-register-ignores-decided-preempt`, by the search
 `tenure-reclaim-afterDecidedPreempt` with its mutant and by the reach case
-`registerAheadOfDecision`; the seven directed cases of its one-process
-schedule run on the model's own fence. `stale_register()` is carried by the runs
+`registerAheadOfDecision`, and by the runs `readyWaitsOutTheLaterLanding` and
+`registerWaitsOutTheLaterLanding` with their `-reached` companions and their
+controls; the seven directed cases of its one-process
+schedule and the search `tenure-reclaim-afterTwoDecisions` with its mutants
+run on the model's own fence. `stale_register()` is carried by the runs
 `lateRegisterAfterDrop`, `droppedKeyHolderReportHolds`,
 `droppedKeyHolderRestartHolds` and `registerVoidsAbsence`, each with its
 `-reached` companion, by the mutants `reclaim-judges-ignore-ended-key`,
@@ -2475,7 +2478,15 @@ Rust.
   naming an ended key that does not hold (`endedPreempt(k)`), and the preempt
   lands later (`endedPreemptLands(effect)`), however late: it removes the
   key's registrations, or reports success and changes nothing; the next Report
-  is its only receipt (D17). One decided preempt is in flight at a time.
+  is its only receipt (D17). One decided preempt of a host is in flight at a
+  time, and two hosts can each have one out: an owner's volume submits its
+  next only once its last has completed (`authority.preempt` in
+  `Volume::owner_reclaim`), and each host's process has a volume of its own.
+  `rc.due` holds the preempt decided while no other stood, and `st.beside`
+  each one that another host's owner decides beside it
+  (`endedPreemptBeside(k)`, which lands by `besideLands(effect)`). `reclaimStep`
+  decides one at a time; the cases of two issuers stand with
+  READY-COVERS-RECLAIM below.
   The preempt names another key than the owner's own attach's, as Rust's
   `EndedPreempt::resolve` refuses the own key: `endedOwnerNamesNoOwnKey`
   offers an owner serving past its FB under its own ended key, which does
@@ -2603,7 +2614,8 @@ ready wait itself can fail while a preempt stands (`restartDeviceFail` from
 (`resumeFail`) takes no wait: no schedule that steps it decides an ended-key
 preempt. Below `BOUND` a state that holds a decided
 preempt enables its landing, and the landing, where a schedule takes it, ends
-the wait. The cases check the order of the steps and no progress.
+the wait of its own issuer's host and no other host's. The cases check the
+order of the steps and no progress.
 
 The first two waits state the product's order, and the third is the model's
 own. The owner's reclaim step submits the ended-key preempt through its
@@ -2735,6 +2747,37 @@ runs on the model with `unfenced()`, as the witness does:
   whose ready step and takeover Register wait and whose arm Register does
   not as `restartRegister` takes it, breaks the property in 40 steps.
 
+Two hosts can have a decided preempt out at once. An owner that drains decides
+one and transfers the record, and its target's restart reaches FB, serves and
+decides its own ahead of that landing: the schedule of
+`drainDecidedPreemptLandsAfterTargetArm` ahead of its last step, at `EMAX = 6`
+and `REQUESTS = 6` with `unfenced()`. Each landing ends one host's wait, in
+either order:
+
+- `readyWaitsOutTheLaterLanding`: the earlier owner's preempt lands first. The
+  target's next restart still waits at its ready step for the target's own,
+  and the run offers that step beside the later landing, which alone is
+  enabled.
+- `registerWaitsOutTheLaterLanding`: the target's lands first. The earlier
+  owner is named standby again and takes over, and its Register still waits
+  for its own.
+
+Each has a control `-first-landing-ends-both`, whose first landing ends the
+other host's wait too: it takes the waiting step and reaches another end
+(`waitEnd`). `tenure-reclaim-afterTwoDecisions` searches 11 turns of
+`besideStep` past the same boundary on the model's own fence, at `EMAX = 5` and
+`REQUESTS = 5`: the two landings in either order, a further decision, and the
+restarts and takeovers of the issuers' hosts. It checks `reclaimSafety` and
+`IssuersWait`, which reads the standing preempts themselves and refuses a ready
+step or an issued Register of a host that has one out. Three mutants break
+`IssuersWait` there: one without the waits, and one for each landing that ends
+both. No key whose preempt stands there has a process that can take the
+reservation, so the search says nothing of the move. On the schedule with
+`unfenced()` a stale takeover preempt of the target's key breaks
+`TransferRetainsVolume`, whose holders name no such preempt; a takeover behind
+the fence leaves no live attach under that key, and the two directed runs hold
+none of its steps.
+
 One schedule reaches the move with the three waits and the landing's issuer
 check in place: `tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision`,
 39 steps at `EMAX = 7` and `REQUESTS = 7`, with six takeover processes and,
@@ -2774,12 +2817,13 @@ stands on the directed cases above. For the same limit the search and its
 mutant read a copy of the model whose lines that open with `///` are
 removed (`UNDOCUMENTED` in `quint_check/tenure/ready.rs`, `undocumented` in
 `quint_check/forms.rs`): Quint repeats each doc comment of a case's
-copy in that string, twice in its table and once in its modules. With the
-resume of a first acquisition in the model the search's string holds
-20,323,562 characters over the copy with its doc comments, which the server
-refuses with `error: error`, and 19,815,899 over the copy without them;
-every other line of the copy stands, and every other case of the family
-reads its copy with its doc comments. The prefix leaves one process number and one
+copy in that string, twice in its table and once in its modules. The search's
+string holds 19,978,546 characters over the copy without them, and the server
+refuses a longer one than its limit with `error: error`; every other line of
+the copy stands, and every other case of the family reads its copy with its
+doc comments. The longest of the strings of those that were counted is that of
+`tenure-reclaim-paused-h4`, 19,978,698 characters, so a further field of `rc`
+or `st` has to take its room from the model's text. The prefix leaves one process number and one
 increment of `E`, so the search admits one further attempt and one further
 committed write, holds at most one unended process a host, and meets the
 ready step's wait alone; the takeover's and the arm's Register waits rest on
@@ -2876,7 +2920,8 @@ searches, the searches of `witnessFourthEntry`, `reclaim-no-end` and
 The cases of READY-COVERS-RECLAIM run at `EMAX` and `REQUESTS` 5, the seven
 directed cases of its one-process schedule at 6, and its
 three cases of the arm's Register with their `-reached` companion and the
-reach case `registerAheadOfDecision` at 7.
+reach case `registerAheadOfDecision` at 7. The directed cases of two issuers
+run at 6 and their search with its mutants at 5.
 Each of four prefix roots runs `reclaimSafety`, `safety` and the nine reclaim
 properties, exhaustively at three and four hosts under `EMAX = 3` and
 `REQUESTS = 4`, so a root's search commits at most two takeovers, its

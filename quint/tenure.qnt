@@ -257,8 +257,11 @@ module tenure {
   /// Three hold the listing an owner adopted while its view was out: the listing (`listing`) and the owner and `E`
   /// its read saw (`listedBy`, "" for none, and `listedE`). `asked` holds the attach entries whose second attach
   /// request is out. `landedOver` holds who held ahead of the last landing of an ended-key preempt, "" for nobody.
+  /// `beside` holds each decided ended-key preempt that stands beside the one of `rc.due`, with the key it names and
+  /// the key of its issuer: two hosts can each have one out, as an owner that transferred the record and its target do.
   type Start = { page: int, stale: Set[int], paused: Set[int], markOut: str, markOwed: str,
-    listing: Set[str], listedBy: str, listedE: int, asked: Set[int], landedOver: str }
+    listing: Set[str], listedBy: str, listedE: int, asked: Set[int], landedOver: str,
+    beside: Set[(str, str)] }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
   pure val VOLUMES = Set("v1", "v2", "v3", "v4")
   /// A stale attacher is a fleet host whose attach event the volume record holds; an unrecorded one is software
@@ -389,7 +392,8 @@ module tenure {
     rereads: Set(), report2s: Set(), rekeys: Set(), judged: Set()
   }
   pure val ST0: Start = { page: 0, stale: Set(), paused: Set(), markOut: "", markOwed: "",
-    listing: Set(), listedBy: "", listedE: 0, asked: Set(), landedOver: "" }
+    listing: Set(), listedBy: "", listedE: 0, asked: Set(), landedOver: "",
+    beside: Set() }
   action init = all {
     rec' = { g: 1, active: "v1", owner: "h1", e: 0, spare: "v2", spareHost: "h2", standby: "h2" },
     pending' = Set(), decided' = Map(), procs' = Map(), activations' = Set(), history' = Set((1, "v1")), bumps' = Set(),
@@ -649,7 +653,8 @@ module tenure {
   action endedPreempt(k: str): bool = {
     val issuable = endedKey(k) and k != attachKey(rec.owner) and servingPastFb(rec.owner) and not(holding and holder == k)
     all {
-      issuable, rc.due == "", advance("endedPreempt", 0), unchangedShard, unchangedAttachments,
+      issuable, rc.due == "", not(preemptStands(rec.owner)), advance("endedPreempt", 0), unchangedShard,
+      unchangedAttachments,
       rc' = { ...rc, due: k, dueBy: attachKey(rec.owner) },
       preempts' = preempts.union(Set((rec.owner, k, endedEvidence(rec.owner, k)))),
       holding' = holding, holder' = holder, unchangedCard, fb' = fb,
@@ -675,13 +680,40 @@ module tenure {
       queued' = queued, landed' = landed, fb' = fb, recordsRead' = recordsRead, unchangedActs,
     }
   }
+  /// The owner decides the preempt of ended key `k` under the conditions of `endedPreempt`, while one that another
+  /// host decided has not landed. One stands for a host at most, as an owner's volume holds one in the code
+  /// (`Volume::owner_reclaim`). `reclaimStep` decides one preempt at a time; `besideStep` takes this step.
+  action endedPreemptBeside(k: str): bool = all {
+    rc.due != "", not(preemptStands(rec.owner)), endedForm(rec.owner, k), turned("endedPreempt", 0),
+    unchangedShard, unchangedAttachments, rc' = rc,
+    st' = { ...st, beside: st.beside.union(Set((k, attachKey(rec.owner)))) },
+    preempts' = preempts.union(Set((rec.owner, k, endedEvidence(rec.owner, k)))),
+    holding' = holding, holder' = holder, unchangedCard, fb' = fb, recordsRead' = recordsRead, unchangedActs,
+  }
+  /// The landing of a preempt that stands beside the one of `rc.due`, the step of `endedPreemptLands` for it. Each
+  /// landing ends the wait of its own issuer's host alone (`preemptStands`), whichever of the two lands first.
+  action besideLands(effect: bool): bool = {
+    nondet d = st.beside.oneOf()
+    val takes = effect and rc.regs.contains(d._2)
+    val removes = takes and rc.regs.contains(d._1)
+    val moves = takes and holding and holder == d._1
+    all {
+      turned("endedPreemptLands", if (removes) 1 else 0), unchangedShard, unchangedAttachments,
+      st' = { ...st, landedOver: holder, beside: st.beside.exclude(Set(d)) },
+      rc' = { ...rc, regs: if (removes) rc.regs.exclude(Set(d._1)) else rc.regs,
+        spared: rc.spared.union(Set((d._1, removes and liveKey(d._1), moves))) },
+      holding' = holding, holder' = if (moves) d._2 else holder, preempts' = preempts, unchangedCard,
+      fb' = fb, recordsRead' = recordsRead, unchangedActs,
+    }
+  }
   /// Whether a decided ended-key preempt of host `h` stands: decided under the key of an attach of `h` and not yet
   /// landed. READY-COVERS-RECLAIM: `restartReady`, the Register of `takeoverReport1` and the Register that
   /// `restartRegister` issues or `restartDeviceFail` fails wait while one stands for their host. Below `BOUND` a
   /// state that holds a decided preempt enables `endedPreemptLands`, and that step clears `rc.due`, which ends the
   /// wait. The wait ends at the landing alone, so the model places the preempt's effect ahead of those three steps,
   /// a premise on the device.
-  def preemptStands(h: str): bool = rc.due != "" and keyHost(rc.dueBy) == h
+  def preemptStands(h: str): bool = (rc.due != "" and keyHost(rc.dueBy) == h)
+    or st.beside.exists(d => keyHost(d._2) == h)
   /// The record-named owner, serving past its FB, active or draining, drops the pair of ended entry `i` after a
   /// Report of its own tenure showed the entry's key absent with no Register of that key since. `rc.drops` records the drop with whether
   /// that absence is the current tenure's, the entry ended, the owner serving and the key unregistered. The step
@@ -820,8 +852,10 @@ module tenure {
     or fenced(rc.attaches.get(i).host))
   /// TAKEOVER-FENCE at the restart's lineage arm (`VolumeRecord::preemptable`): the entry under key `k` is live, or
   /// is ended, keeps its pair and stands behind the fence's mark.
-  def preemptable(k: str): bool = keyEntries(k).exists(i => rc.attaches.get(i).state == "live"
-    or (rc.attaches.get(i).state == "ended" and rc.attaches.get(i).pair and rc.attaches.get(i).req == "deposed"))
+  def preemptable(k: str): bool = keyEntries(k).exists(i => {
+    val a = rc.attaches.get(i)
+    a.state == "live" or (a.state == "ended" and a.pair and a.req == "deposed")
+  })
   /// The takeover fence's end of host `h`, a host other than the record's standby whose newest entry is live
   /// (`Reconciler::deposition` of `h`, then `Reconciler::end_deposed`, for the record-named owner and for every
   /// other host of the set): while the record is fenceable, the reconciler ends the entry by one
@@ -1192,7 +1226,10 @@ module tenure {
   /// The entries under key `k`.
   def keyEntries(k: str): Set[int] = rc.attaches.keys().filter(i => rc.attaches.get(i).key == k)
   /// Whether the record holds a pair under key `k`, of a live or an ended attach.
-  def paired(k: str): bool = keyEntries(k).exists(i => rc.attaches.get(i).state != "gone" and rc.attaches.get(i).pair)
+  def paired(k: str): bool = keyEntries(k).exists(i => {
+    val a = rc.attaches.get(i)
+    a.state != "gone" and a.pair
+  })
   /// Whether `k` is an ended key: the key of an ended entry, or of a gone one, whose gone event the record keeps.
   def endedKey(k: str): bool = keyEntries(k).exists(i => Set("ended", "gone").contains(rc.attaches.get(i).state))
   /// Whether a holder under key `k` is a recorded attachment: the record holds a pair under `k`, or `k` is an ended
@@ -2210,6 +2247,26 @@ module tenure {
     pollEntries,
     pollSuperseded,
     reportPoll,
+  }
+
+  /// The schedule behind two decided ended-key preempts of two hosts: their landings in either order, a further
+  /// decision, and the restarts and takeovers of the issuers' hosts with their ready steps, Registers, Reports and
+  /// preempts, beside the serving owner's Report and a deposing status, with the store deciding requests in any order.
+  action besideStep = any {
+    nondet r = pending.union(Set({ id: 0, kind: "none", g: 0, active: "", owner: "", e: 0, spare: "", spareHost: "", to: "" })).oneOf()
+    decide(r),
+    nondet p = 1.to(REQUESTS).oneOf()
+    any { reply(p), takeoverReport1(p), takeoverPreempt(p), restartReport2(p), restartReady(p), restartReport1(p),
+      restartBump(p), restartPreempt(p, false), restartRegister(p), restartReread(p), restartLineagePreempt(p),
+      restartDeviceFail(p), planDrain(p), planRestart(p) },
+    nondet h = HOSTS.oneOf()
+    any { takeoverStart(h), nameStandby(h), restartRecords(h) },
+    nondet k = KEY_VALUES.oneOf()
+    any { endedPreempt(k), endedPreemptBeside(k) },
+    nondet effect = Set(true, false).oneOf()
+    any { endedPreemptLands(effect), besideLands(effect) },
+    reportPoll,
+    statusDeposition(false),
   }
 
   /// The mark schedule over `reclaimInit`: the takeover fence with its mark as a write of its own, which is
