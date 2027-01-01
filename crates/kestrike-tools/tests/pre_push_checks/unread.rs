@@ -58,10 +58,23 @@ fn listed(commit: &str, paths: &[&str]) -> Vec<String> {
     vector
 }
 
+/// Whether `command` lists a tree for the plan or for the step on the workload files' rows, whatever
+/// options its subcommand has: `ls-tree` is the first word behind Git's own options, of which `-c` takes
+/// the word behind it. The two scans list trees too: the one of weakened tests gives Git
+/// `--literal-pathspecs`, and the one of research artifacts `--no-replace-objects`.
 fn lists(command: &[String]) -> bool {
-    command
-        .windows(2)
-        .any(|pair| pair[0] == "ls-tree" && pair[1] == "-z")
+    let mut words = command.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        match word {
+            "-c" => {
+                words.next();
+            }
+            "--literal-pathspecs" | "--no-replace-objects" => return false,
+            option if option.starts_with('-') => {}
+            subcommand => return subcommand == "ls-tree",
+        }
+    }
+    false
 }
 
 fn lost(top: &Path, object: &str) -> [PathBuf; 2] {
