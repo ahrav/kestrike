@@ -27,6 +27,7 @@ use {
     super::super::ena::PortError,
     super::super::env::EnvError,
     super::LIVE,
+    super::{check, free, trusted},
     std::sync::OnceLock,
     std::sync::atomic::{AtomicUsize, Ordering},
 };
@@ -47,6 +48,8 @@ const PARKED_HELD: &str = "native::hosted_tests::boot_mark::a_start_that_parks_w
 const REFUSED: &str = "native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused";
 #[cfg(all(debug_assertions, not(loom)))]
 const REFUSED_ATTACH: &str = "native::hosted_tests::boot_mark::a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_allocation_refused";
+#[cfg(all(debug_assertions, not(loom)))]
+const RECORDED: &str = "native::hosted_tests::boot_mark::a_refused_attach_over_a_live_function_publishes_its_end_record_with_every_allocation_refused";
 #[cfg(all(debug_assertions, not(loom)))]
 const SWEPT: &str = "native::hosted_tests::boot_mark::a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base";
 const UNLIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_mark_is_not_lifted_ends_at_one_and_names_the_reboot";
@@ -623,12 +626,13 @@ fn notice(why: &str) -> usize {
     }
 }
 
-/// Runs a `start-fail` through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on, with `script` as the stage that refuses and what the script plants. `armed` runs on the polling thread where it has built its scripted process, and sets the place at which the case refuses every allocation of the process; the refusal then stands until both threads have parked. The start's function answers that it is not shown stopped, so the start is contained. Asserts what the claim of such a start is: the polling thread parks with the notice of a function in reach and the starter with the contained notice; the polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked; none of the starter's requests was refused, and each one it made under the refusal would have been; the function was asked once and reads as it stood; the mark stands; and no `end` record does. `whole` says what the release gave back by then, read from the stages' record of their release steps and from the platform of the start's arena: with it, the release ran to its end ahead of the asking, the arena given back and no range of it left mapped; without it, the release is held at its port's stop, with no release step of the stages recorded, so no finish of the environment, no arena given back, no unmap taken, and the arena mapped.
+/// Runs a `start-fail` through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on, with `script` as the stage that refuses and what the script plants. `armed` runs on the polling thread where it has built its scripted process, and sets the place at which the case refuses every allocation of the process; the refusal then stands until both threads have parked. The start's function answers that it is not shown stopped, so the start is contained. Asserts what the claim of such a start is: the polling thread parks with the notice of a function in reach and the starter with the contained notice; the polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked; none of the starter's requests was refused, and each one it made under the refusal would have been; the function was asked once and reads as it stood; and the mark stands. `end` is the start's `end` record where both threads have parked: `None` for a start that publishes none, and for one that publishes its record the stage it names as refused and the stage it names as held, in a record that the program's one reader takes as whole. `whole` says what the release gave back by then, read from the stages' record of their release steps and from the platform of the start's arena: with it, the release ran to its end ahead of the asking, the arena given back and no range of it left mapped; without it, the release is held at its port's stop, with no release step of the stages recorded, so no finish of the environment, no arena given back, no unmap taken, and the arena mapped.
 #[cfg(all(debug_assertions, not(loom)))]
 fn parks_under_a_refusal(
     script: (Stage, Option<Plant>),
     armed: impl FnOnce(&Process, Box<dyn FnMut()>) + Send + 'static,
     whole: bool,
+    end: Option<[&str; 2]>,
 ) {
     use crate::instrument::{allocations, refusals, refuse_behind, refuse_every};
     use crate::storage::device::connect::HELD as PARK;
@@ -721,11 +725,33 @@ fn parks_under_a_refusal(
         assert_ne!(live, 0, "the arena stands mapped");
     }
     assert_eq!(held_at(&site.entry()), laid(), "the mark stands");
-    let end = site.client.state.join("end");
-    assert!(
-        !end.exists(),
-        "a start that did not come up has no end record"
-    );
+    let state = &site.client.state;
+    match end {
+        None => assert!(
+            !state.join("end").exists(),
+            "a start that did not come up has no end record"
+        ),
+        Some(named) => {
+            assert!(
+                state.join("end").exists(),
+                "the start's end record stands where both threads have parked"
+            );
+            let published = record(state, "end");
+            assert_eq!(
+                ["failed", "held"].map(|key| value(&published, key)),
+                named,
+                "the stage the record names as refused and the stage it names as held"
+            );
+            // The program's one reader takes the record as whole: `check`, over the start's first count as the host's, judges the release the record names, where a record the reader rejects reads `check:record`.
+            let (_, said) = check(Ok((&held(state), trusted())), &mut || free(10));
+            let said = said.expect("a check of a record that names a held stage says why");
+            let judged = format!("the release held at {}", named[1]);
+            assert!(
+                said.starts_with("check:release: ") && said.contains(&judged),
+                "the one reader's reading of the record: {said}"
+            );
+        }
+    }
     assert!(!start.is_finished(), "the start ended behind its park");
     std::mem::forget(start);
 }
@@ -748,7 +774,7 @@ fn a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocat
             });
             process.script.initialization.replace(Some(initialization));
         };
-        parks_under_a_refusal((Stage::Environment, None), armed, true);
+        parks_under_a_refusal((Stage::Environment, None), armed, true, None);
     });
 }
 
@@ -767,7 +793,27 @@ fn a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_alloc
             process.script.at_refused_attach.replace(Some(refuse));
         };
         let identity = Some(Plant::Attach(PortError::Identity));
-        parks_under_a_refusal((Stage::PortAttach, identity), armed, false);
+        parks_under_a_refusal((Stage::PortAttach, identity), armed, false, None);
+    });
+}
+
+/// A start whose port's attach is refused over a function that is not shown stopped publishes its `end` record with nothing asked of the allocator. The record is the one word such a start leaves that names its run and its stages, and a later start over its state directory is held off by it. In a child process of the case's own, a `start-fail` runs as [`parks_under_a_refusal`] runs it: the scripted attach has the test allocator refuse every allocation of the process where it refuses, for a port whose identity the environment does not show, and the refusal stands from there, ahead of the asking, until both threads have parked. The release asks the function once, inside its port's stop stage, is answered that the function is not shown stopped and is held there. Where both threads have parked, the state directory holds the `end` record: it names the port's attach as the stage that refused and the port's stop as the stage held, and the program's one reader takes it as whole. The polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked, and none of the starter's requests was refused.
+///
+/// The case rejects a contained start that publishes no record. It rejects the record's writer as it asks the allocator: a record of owned pairs, a staging name copied from the record's name and a refusal's text each meet the refusal and end the child, and a reservation that is tried and whose failure is ignored is read by the counts.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_attach_over_a_live_function_publishes_its_end_record_with_every_allocation_refused() {
+    run_in_scratch(RECORDED, DEADLINE, || {
+        let armed = |process: &Process, refuse: Box<dyn FnMut()>| {
+            process.script.at_refused_attach.replace(Some(refuse));
+        };
+        let identity = Some(Plant::Attach(PortError::Identity));
+        let named = Some(["PortAttach", "PortStop"]);
+        parks_under_a_refusal((Stage::PortAttach, identity), armed, false, named);
     });
 }
 
