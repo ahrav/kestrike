@@ -1524,7 +1524,7 @@ bucket keeps every object.
 ## Run a stored suspect line again
 
 A suspect line names the `build`, `campaign`, `profile`, `run` and
-`counts` of a run. On any host of the pinned image, with `jq` on `PATH`:
+`counts` of a run, and under `memory` the bytes its worker was held to. On any host of the pinned image, with `jq` on `PATH`:
 
 1. Download the build and check both parts against their records before
    anything runs:
@@ -1558,7 +1558,15 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
 
 2. In a delegated cgroup, configure a state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
-   describes, then admit the line's run and dispatch it:
+   describes, with two of its values from the line: `tree_memory` the
+   line's `memory`, and `processes` that of the assignment the host swept
+   under. Step 3 gives each attempt 2 GiB and the first example's
+   assignment gives a worker 1 GiB, so under step 3's own value a suspect
+   of class `out of memory` can pass, as it can on the host, whose
+   `confirm` gives 2 GiB as well. A line that an earlier build wrote holds
+   no `memory`: take the assignment's. The limit of an attempt covers the
+   launcher beside the worker, so a run that came close to its limit in
+   the sweep can pass it here. Then admit the line's run and dispatch it:
 
    ```sh
    ./campaign admit --state "$STATE" --archive archive --campaign "$CAMPAIGN" \
@@ -1569,7 +1577,8 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
 
 The job's seed is the line's `seed`, since admission derives it from the
 same archive, campaign, profile, run and counts. A run that fails records
-a finding as it did on the host that swept it. `admit` refuses a control
+a finding as it did on the host that swept it; one that a limit ended fails
+again only under that limit. `admit` refuses a control
 profile's run and a history whose expected result is not a pass, as step 2
 of that README section states.
 

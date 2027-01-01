@@ -1431,7 +1431,8 @@ impl Frozen<'_> {
     /// whose replay differs is listed with `first`, the digest the sweep
     /// read for the run and the ending it counted the run under, beside
     /// the code and summary of `block`, which the replay printed. Every
-    /// line carries `key`, the `suspect_keys` entry that counts it. A
+    /// line carries `memory`, the limit its worker ran under, and `key`,
+    /// the `suspect_keys` entry that counts it. A
     /// line past [`LINE_BOUND`] is written with a null `summary` and
     /// `first`, so every line names its job within the reader's bound.
     fn list(
@@ -1450,6 +1451,7 @@ impl Frozen<'_> {
             "counts": self.plan.counts,
             "seed": seed,
             "build": self.pins.build.as_str(),
+            "memory": self.plan.memory,
             "class": class,
             "code": block.and_then(|block| block.code),
             "summary": block.map(Block::fields),

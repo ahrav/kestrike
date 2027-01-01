@@ -2815,6 +2815,24 @@ fn a_profile_keys_a_bounded_number_of_failure_identities() {
     assert_eq!(listed(&plan), KEYS + EXAMPLES);
 }
 
+/// Each listed suspect names the memory limit that its worker ran under, so that a later run of the
+/// line can take the same: under more memory a run that the limit ended can pass. The sweep here has
+/// another limit than its neighbours, and its suspect is one that the limit ended, with no output.
+#[test]
+fn a_listed_suspect_names_the_memory_limit_of_its_sweep() {
+    let case = Case::new();
+    let mut plan = plan(&case, 1);
+    plan.memory = 1 << 30;
+    let frozen = frozen(&plan, "");
+    frozen
+        .suspect(&word("upload"), 3, 7, "out of memory", None)
+        .unwrap();
+    let text = std::fs::read_to_string(plan.root.join("suspects.jsonl")).unwrap();
+    let line: Value = serde_json::from_str(text.trim_end()).unwrap();
+    assert_eq!(line["key"], "out of memory: ");
+    assert_eq!(line["memory"], 1_073_741_824_u64, "{line}");
+}
+
 #[test]
 fn a_listed_suspect_names_the_key_that_counts_it() {
     let case = Case::new();
