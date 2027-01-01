@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 120 |
+| Revision | 121 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1288,9 +1288,12 @@
       failed (`ConfigRefusal`), which is not always a field of `{config}`, and behind the name the requirement
       of that check, with each field between backquotes and each fixed bound by its value, as
       ``zone configuration refused: TickFloor: `tick_us` must be at least 1000``; behind `Bounds(...)`
-      it states the owners' requirement by the members of `owner`, as `` `owner.window` must be above 0 ``. `Zero(<field>)`, `FreshPeriods`,
+      it states the owners' requirement by the members of `owner`, as `` `owner.window` must be above 0 ``. `Zero(<field>)`,
+      `Bounds(Zero(<member>))`, `FreshPeriods`,
       `LossTicks`, `TickFloor`, `ReportPeriod`, `EnrollStuck`, `CreateAttempts`, `HostHold`, `PopulationCap` and
-      `PairCap` each name one field; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
+      `PairCap` each name one field; `Bounds(Zero(<member>))` is one member of `owner` that is 0, which the line
+      names as `owner.<member>`, and its repair is that member's value in the last configuration the service
+      admitted, never a value chosen only because it is above 0; `PairCap` is the owners' `registrant_max` below 3, and `TickFloor` is a `tick_us` below 1000, a
       period written in another unit than microseconds. Its repair writes the approved period in
       microseconds, which is 1000 where one millisecond is the approved period, since the check admits a
       `tick_us` of 1000, and never a value chosen only because it clears the bound. `ReportPeriod` is a
@@ -1317,7 +1320,7 @@
       the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`; a
       `window` that an earlier executable admitted can read so),
       `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
-      `Overflow` and every other `Bounds(...)`. The line states the relation, or the owners'
+      `Overflow` and `Bounds(Overflow)` (the owners' sum of periods past 64 bits). The line states the relation, or the owners'
       requirement, and for a relation neither it nor this host
       says which
       of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
