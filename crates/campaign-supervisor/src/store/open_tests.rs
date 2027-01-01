@@ -369,11 +369,15 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
 }
 
 /// A mount directly below a sticky directory that others can write covers
-/// an entry that another account can own. Both walks refuse the entry
-/// below such a directory where the two mount IDs, planted here, differ:
-/// a directory on the way, and for [`ancestors`](super::ancestors) the
-/// path itself. Both refuse it where either ID is unread, by an error
-/// scripted at each step that reads one.
+/// an entry that another account can own. The reader plants the mount IDs of
+/// the sticky directory and of the entries below it, and a third ID above
+/// them, as where the sticky directory is itself a mount. Both walks refuse
+/// the entry below the sticky directory where the two IDs differ and every
+/// user or the group alone can write that directory: a directory on the way,
+/// and for [`ancestors`](super::ancestors) the path itself. Both pass it
+/// where the two IDs are one, and where the sticky directory has no write
+/// bit but its owner's. Both refuse it where either ID is unread, by an
+/// error scripted at each step that reads one.
 #[test]
 fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() {
     let case = Case::new();
@@ -381,7 +385,6 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
     let level = sticky.join("level");
     fs::create_dir_all(level.join("state")).expect("the directories are created");
     fs::set_permissions(&level, fs::Permissions::from_mode(0o700)).expect("the mode changes");
-    fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode changes");
     let sentence = format!(
         "the mount ID of {} is unread or is not that of {}, the sticky directory above it that \
          its group or others can write",
@@ -392,14 +395,33 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
         Err(Error::Refused(refusal)) => assert_eq!(refusal.to_string(), sentence, "{at}"),
         walked => panic!("{at}: {walked:?}"),
     };
-    let planted = |path: &Path| Ok(if path == level { 8 } else { 7 });
     let inner = level.join("state");
     let below = level.join("absent/state");
-    for path in [&level, &inner] {
-        refused(view::ancestors_by(path, planted), "ancestors");
-    }
-    for path in [&level, &inner, &below] {
-        refused(view::given_ancestors_by(path, planted), "given_ancestors");
+    for (mode, id, refuses) in [
+        (0o1775, 8, true),
+        (0o1775, 7, false),
+        (0o1755, 8, false),
+        (0o1777, 8, true),
+        (0o1777, 7, false),
+    ] {
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode changes");
+        let planted = |path: &Path| {
+            Ok(match path {
+                path if path.starts_with(&level) => id,
+                path if path == sticky => 7,
+                _ => 5,
+            })
+        };
+        let held = |walked: Result<(), Error>, walk: &str| match refuses {
+            true => refused(walked, &format!("{walk} {mode:o} {id}")),
+            false => walked.unwrap_or_else(|error| panic!("{walk} {mode:o} {id}: {error:?}")),
+        };
+        for path in [&level, &inner] {
+            held(view::ancestors_by(path, planted), "ancestors");
+        }
+        for path in [&level, &inner, &below] {
+            held(view::given_ancestors_by(path, planted), "given_ancestors");
+        }
     }
     let absent = sticky.join("absent");
     let found = |path: &Path| match path == absent {
