@@ -1,4 +1,16 @@
 pub(in super::super) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
+/// The words of the phases of fills that stand behind `load`, in the order a run writes them.
+pub(super) const FILLS: [&str; 2] = ["fills-load", BACK];
+/// The phase of fills that a run holds only where its tape's steady rows fill nothing.
+const BACK: &str = "fills-back";
+
+/// `stepped` returns the words of a run of `phases`, with those of `FILLS` behind the first where the run is
+/// `filled` behind its load.
+pub(super) fn stepped(phases: &[&'static str], filled: bool) -> Vec<&'static str> {
+    let fills = FILLS.iter().filter(|_| filled);
+    let (first, rest) = phases.split_at(phases.len().min(1));
+    first.iter().chain(fills).chain(rest).copied().collect()
+}
 
 pub(super) enum Heard {
     Word(String),
@@ -30,7 +42,7 @@ struct Owner {
 }
 
 pub(super) struct Gate {
-    words: &'static [&'static str],
+    words: Vec<&'static str>,
     load_at_us: u64,
     owners: Vec<Owner>,
     sending: bool,
@@ -40,9 +52,9 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    pub(super) fn new(owners: usize, words: &'static [&'static str], load_at_us: u64) -> Gate {
+    pub(super) fn new(owners: usize, words: &[&'static str], load_at_us: u64) -> Gate {
         Gate {
-            words,
+            words: words.to_vec(),
             load_at_us,
             owners: vec![Owner::default(); owners],
             sending: false,
@@ -70,8 +82,22 @@ impl Gate {
         self.opened
     }
 
+    /// The first owner to stand where `BACK` is due decides for all: where it writes the word behind `BACK`, the
+    /// gate takes `BACK` out of its words, and each other owner is held to the words that are left.
+    fn passed_over(&mut self, at: usize, word: &str) {
+        let said = self.owners[at].said;
+        let first = self.owners.iter().all(|owner| owner.said <= said);
+        let behind = self.words.get(said + 1).is_some_and(|next| *next == word);
+        if first && behind && self.words.get(said) == Some(&BACK) {
+            self.words.remove(said);
+        }
+    }
+
     pub(super) fn heard(&mut self, at: usize, heard: Heard) {
-        let (words, phase) = (self.words, self.opened.len());
+        if let Heard::Word(word) = &heard {
+            self.passed_over(at, word);
+        }
+        let (words, phase) = (&self.words, self.opened.len());
         let owner = &mut self.owners[at];
         let due = words.get(owner.said).filter(|_| owner.said == owner.sent);
         let fault = match heard {

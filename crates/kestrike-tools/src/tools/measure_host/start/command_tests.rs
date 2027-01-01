@@ -19,6 +19,9 @@ fn read(line: &str, environ: &[(&str, &str)]) -> Result<super::Asked, String> {
 }
 
 const LIMIT: (&str, &str) = ("KESTRIKE_CELL_LIMIT_S", "90");
+const COMPOSED_INPUT: &str = include_str!(
+    "../../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/input.rs"
+);
 
 #[test]
 fn a_call_gives_each_owner_its_drive_and_processors_and_reads_the_words_from_the_run_s_end() {
@@ -129,6 +132,58 @@ fn a_faulty_call_is_refused_by_its_reason() {
         let refused = read(line, &environ).err().expect(reason);
         assert!(refused.contains(reason), "{reason}: {refused}");
     }
+}
+
+#[test]
+fn a_phase_of_fills_puts_its_words_behind_load_and_a_value_that_names_none_is_refused_ahead_of_a_start()
+ {
+    let line = "--owner /dev/nvme0n1=A@0-1 --dir /d -- m";
+    let short = ("KESTRIKE_CELL_ENDS", "saturation");
+    let filled = ["load", "fills-load", "fills-back", "steady", "saturation"];
+    for (fills, words) in [
+        ("load", &filled[..]),
+        ("load,reads", &filled[..]),
+        ("reads", &["load", "steady", "saturation"][..]),
+    ] {
+        let asked = read(line, &[LIMIT, short, ("KESTRIKE_CELL_FILLS", fills)]).expect(fills);
+        assert_eq!(asked.words, words, "{fills}");
+    }
+    let whole = read(line, &[LIMIT, ("KESTRIKE_CELL_FILLS", "load")]).expect("a call");
+    let five = [&filled[..], &["restart", "refill"]].concat();
+    assert_eq!(whole.words, five);
+    let scratch = Scratch::secluded("measure-host-start-fills");
+    let dir = scratch.0.join("run");
+    let line = format!("--owner /dev/nvme0n1=A@0-1 --dir {} -- m", dir.display());
+    let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+    for fills in [
+        "",
+        "back",
+        "reads,load",
+        "load, reads",
+        "fills-load",
+        "Load",
+    ] {
+        let environ = [LIMIT, short, ("KESTRIKE_CELL_FILLS", fills)];
+        let environ = environ.map(|(name, value)| (name.into(), value.into()));
+        let refused = prepared(&args, environ.into()).err().expect(fills);
+        let reason =
+            format!("KESTRIKE_CELL_FILLS reads {fills:?} and takes load, reads or load,reads");
+        assert!(refused.starts_with(&reason), "{fills}: {refused}");
+        assert!(!dir.exists(), "{fills}: no owner's directory is made");
+    }
+    let odd = OsString::from_vec(b"load\xff".to_vec());
+    let environ = vec![
+        (LIMIT.0.into(), LIMIT.1.into()),
+        ("KESTRIKE_CELL_FILLS".into(), odd),
+    ];
+    let refused = prepared(&args, environ).err().expect("a value of no UTF-8");
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_FILLS reads"),
+        "{refused}"
+    );
+    let rule = "    pub(super) const RULE: &'static str = \"load, reads or load,reads\";";
+    let held = COMPOSED_INPUT.lines().filter(|line| *line == rule).count();
+    assert_eq!(held, 1, "the composed measure takes the same three values");
 }
 
 #[test]

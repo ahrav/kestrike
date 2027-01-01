@@ -1,8 +1,11 @@
-use super::{Act, Gate, Heard, WORDS};
+use super::{Act, FILLS, Gate, Heard, WORDS, stepped};
 use crate::measure::samples::PHASES;
 
 const CELL: &str =
     include_str!("../../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/phases.rs");
+const COMPOSED: &str = include_str!(
+    "../../../../../kestrike/src/storage/device/spdk/hardware_tests/cell/plan_tests/composed/run.rs"
+);
 
 fn word(word: &str) -> Heard {
     Heard::Word(word.to_owned())
@@ -130,4 +133,87 @@ fn a_word_that_one_owner_does_not_take_reaches_no_owner_behind_it_and_opens_no_p
         assert_eq!(gate.act(4), Act::Done);
         assert_eq!(gate.opened(), []);
     }
+}
+
+/// The composed measure stops at a word where its run calls `stepped` or `waited` with it.
+#[test]
+fn the_words_of_a_filled_run_are_the_stops_of_the_composed_measure_in_their_order() {
+    let stop = |line: &'static str| {
+        let call = ["self.stepped(rig, tenure, \"", "self.waited(\""];
+        let word = call.iter().find_map(|call| line.split_once(call))?.1;
+        word.split_once('"').map(|(word, _)| word)
+    };
+    let stops: Vec<&str> = COMPOSED.lines().filter_map(stop).collect();
+    assert_eq!(stops, stepped(&WORDS[..3], true));
+    assert_eq!(
+        stepped(&WORDS[..3], true),
+        ["load", "fills-load", "fills-back", "steady", "saturation"]
+    );
+    assert_eq!(stepped(&WORDS, false), WORDS);
+    assert_eq!(FILLS, ["fills-load", "fills-back"]);
+}
+
+fn filled(owners: usize) -> Gate {
+    Gate::new(owners, &stepped(&WORDS[..3], true), 0)
+}
+
+#[test]
+fn owners_that_write_fills_back_are_released_at_it_and_owners_that_pass_it_over_are_asked_for_none()
+{
+    for back in [true, false] {
+        let mut gate = filled(2);
+        let words = stepped(&WORDS[..3], true);
+        let said = words.iter().filter(|word| back || **word != "fills-back");
+        for phase in said.clone() {
+            (0..2).for_each(|owner| gate.heard(owner, word(phase)));
+            opened(&mut gate, 2, phase, 5);
+        }
+        (0..2).for_each(|owner| gate.heard(owner, Heard::End));
+        assert_eq!(gate.act(6), Act::Done, "{back}");
+        let opened: Vec<&str> = gate.opened().iter().map(|(word, _)| *word).collect();
+        assert_eq!(opened, said.copied().collect::<Vec<_>>(), "{back}");
+    }
+}
+
+#[test]
+fn owners_that_part_at_fills_back_and_a_word_of_fills_that_is_not_due_close_the_gate() {
+    type Said = (usize, &'static str);
+    let parted: [(&[Said], &str); 4] = [
+        (
+            &[(0, "fills-back"), (1, "steady")],
+            "owner 1 wrote \"steady\" where fills-back was due",
+        ),
+        (
+            &[(0, "steady"), (1, "fills-back")],
+            "owner 1 wrote \"fills-back\" where steady was due",
+        ),
+        (
+            &[(0, "saturation")],
+            "owner 0 wrote \"saturation\" where fills-back was due",
+        ),
+        (
+            &[(0, "steady"), (1, "steady"), (0, "fills-back")],
+            "owner 0 wrote \"fills-back\" where no word was due",
+        ),
+    ];
+    for (said, why) in parted {
+        let mut gate = filled(2);
+        for phase in ["load", "fills-load"] {
+            (0..2).for_each(|owner| gate.heard(owner, word(phase)));
+            opened(&mut gate, 2, phase, 1);
+        }
+        said.iter()
+            .for_each(|(owner, said)| gate.heard(*owner, word(said)));
+        assert_eq!(gate.act(2), Act::Close(why.to_owned()));
+    }
+    let mut gate = Gate::new(2, &WORDS[..3], 0);
+    (0..2).for_each(|owner| gate.heard(owner, word("load")));
+    opened(&mut gate, 2, "load", 1);
+    gate.heard(0, word("fills-load"));
+    let why = "owner 0 wrote \"fills-load\" where steady was due";
+    assert_eq!(
+        gate.act(2),
+        Act::Close(why.to_owned()),
+        "a run that names no phase of fills"
+    );
 }

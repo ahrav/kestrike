@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::gate::{Act, Gate, Heard, WORDS};
+use super::super::gate::{Act, Gate, Heard, WORDS, stepped};
 use super::{Asked, Owner, Ran, Started, first_line, heard, mask};
 use crate::hardware_host::{Clocks, System};
 use crate::paths::tests::Scratch;
@@ -33,7 +33,7 @@ echo "given $KESTRIKE_CELL_DEVICE $KESTRIKE_CELL_STATE $KESTRIKE_CELL_HUGEPAGES"
 ls -l /proc/$$/fd
 echo "gate $$ $go"
 if [ "$HOLD" ]; then until_file "$HOLD"; fi
-for word in load steady saturation; do
+for word in ${STEPS:-load steady saturation}; do
   case "$FAULT" in
   "$own $word") echo "measure: $word is refused" >&2; exit 3;;
   "$own $word helper") sleep 8 & exit 3;;
@@ -100,7 +100,7 @@ fn asked(scratch: &Path, fault: &str) -> Asked {
         owners: ["A", "B", "C"].into_iter().enumerate().map(owner).collect(),
         dir: scratch.join("run"),
         pages: 5,
-        words: &WORDS[..3],
+        words: WORDS[..3].to_vec(),
         load_at_us: 0,
         limit_us: 60_000_000,
     }
@@ -194,6 +194,59 @@ fn three_owners_are_released_phase_by_phase_on_their_own_processors_and_pipes() 
     }
     assert_eq!(pipes.len(), 6, "two owners hold one pipe");
     assert!(self::ran(&asked).is_err(), "the directory is taken");
+}
+
+#[test]
+fn three_owners_of_a_filled_run_stop_and_go_at_its_phases_of_fills_and_close_a_gate_that_names_none()
+ {
+    let filled = |steps: &str, words: Vec<&'static str>| {
+        let scratch = Scratch::new("measure-host-start");
+        let mut asked = asked(&scratch.0, "");
+        asked.words = words;
+        asked.environ.push(("STEPS".into(), steps.into()));
+        let ran = self::ran(&asked).expect("the owners run");
+        let outs = [0, 1, 2].map(|at| said(&asked, at));
+        (ran, log(&scratch), outs)
+    };
+    for steps in [
+        "load fills-load steady saturation",
+        "load fills-load fills-back steady saturation",
+    ] {
+        let (ran, log, _) = filled(steps, stepped(&WORDS[..3], true));
+        assert_eq!(ran.refusal, None, "{steps}");
+        assert_eq!(exits(&ran), [(Some(0), None); 3], "{steps}");
+        let released: Vec<_> = ran.released_us.iter().map(|(word, _)| *word).collect();
+        let said: Vec<&str> = steps.split(' ').collect();
+        assert_eq!(released, said, "{steps}");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 3 * said.len(), "{log}");
+        for (word, group) in said.iter().zip(lines.chunks(3)) {
+            let mut group = group.to_vec();
+            group.sort_unstable();
+            let each = ["A", "B", "C"].map(|serial| format!("{serial} {word}"));
+            assert_eq!(
+                group, each,
+                "no owner goes on ahead of the last one's stop: {log}"
+            );
+        }
+    }
+    let (ran, log, outs) = filled("load fills-load steady saturation", WORDS[..3].to_vec());
+    let why = ran.refusal.as_deref().expect("a refusal");
+    let named = |owner: usize| format!("owner {owner} wrote \"fills-load\" where steady was due");
+    assert!((0..3).any(|owner| why == named(owner)), "{why}");
+    assert_eq!(exits(&ran), [(Some(4), None); 3], "no owner is signalled");
+    let closed = ["load", "fills-load"].map(|word| format!("closed at {word}\n"));
+    for out in outs {
+        let at_a_stop = closed.iter().any(|closed| out.ends_with(closed));
+        assert!(at_a_stop, "each owner ends at its gate: {out}");
+    }
+    let past_load = log.lines().filter(|line| !line.ends_with(" load"));
+    assert_eq!(
+        past_load.count(),
+        0,
+        "no owner is released past load: {log}"
+    );
+    assert!(ran.released_us.len() <= 1);
 }
 
 #[test]
@@ -519,7 +572,7 @@ fn child(program: &str) -> Started {
 fn an_exited_owner_s_gate_has_one_deadline_whatever_the_others_say_meanwhile() {
     let scratch = Scratch::new("measure-host-start");
     let asked = asked(&scratch.0, "");
-    let mut gate = Gate::new(1, asked.words, 0);
+    let mut gate = Gate::new(1, &asked.words, 0);
     let mut started = [child("/bin/true")];
     started[0].child.wait().expect("the owner exits");
     let ((said, hears), looks) = (mpsc::channel(), AtomicUsize::new(0));
@@ -550,8 +603,8 @@ fn an_exited_owner_s_gate_has_one_deadline_whatever_the_others_say_meanwhile() {
 fn a_signal_that_arrives_in_the_wait_for_an_exited_owner_s_gate_sends_no_word_behind_it() {
     let scratch = Scratch::new("measure-host-start");
     let mut asked = asked(&scratch.0, "");
-    asked.words = &WORDS[..1];
-    let mut gate = Gate::new(2, asked.words, 0);
+    asked.words = WORDS[..1].to_vec();
+    let mut gate = Gate::new(2, &asked.words, 0);
     for at in [0, 1] {
         gate.heard(at, Heard::Word("load".to_owned()));
     }

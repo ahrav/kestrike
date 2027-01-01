@@ -52,7 +52,7 @@ pub(in super::super) struct Asked {
     pub(in super::super) owners: Vec<Owner>,
     pub(in super::super) dir: PathBuf,
     pub(in super::super) pages: u64,
-    pub(in super::super) words: &'static [&'static str],
+    pub(in super::super) words: Vec<&'static str>,
     pub(in super::super) load_at_us: u64,
     pub(in super::super) limit_us: u64,
 }
@@ -400,7 +400,7 @@ impl Asked {
             return Err(io::Error::other(why));
         }
         let dir = private(&self.dir)?;
-        let mut gate = Gate::new(self.owners.len(), self.words, self.load_at_us);
+        let mut gate = Gate::new(self.owners.len(), &self.words, self.load_at_us);
         let (asks, still) = self.freed(now_us, held, interrupt);
         gate.close(still);
         let end_us = now_us().unwrap_or(now).saturating_add(self.limit_us);

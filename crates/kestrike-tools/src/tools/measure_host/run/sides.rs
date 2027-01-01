@@ -303,7 +303,7 @@ impl Run<'_> {
             owners: self.drives.clone(),
             dir: self.dir.join(format!("{name}-owners")),
             pages: self.pages,
-            words: &WORDS[..3],
+            words: WORDS[..3].to_vec(),
             load_at_us,
             limit_us: (self.plan.limit_s + START_SLACK_S) * 1_000_000,
         }

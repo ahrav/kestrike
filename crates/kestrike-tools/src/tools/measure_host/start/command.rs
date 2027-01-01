@@ -7,7 +7,7 @@ use super::super::command::said;
 use super::super::record::or_null;
 use super::super::share::rows::members;
 use super::super::unit::{in_host_time, listed, namespace};
-use super::gate::WORDS;
+use super::gate::{WORDS, stepped};
 use super::held::holder;
 use super::owners::{Asked, CPUS_BELOW, KIND, LOCAL, OWN, Owner, Ran};
 use crate::environ::{self, Environ};
@@ -26,6 +26,7 @@ const RECORD: &str = "start-record";
 const NODE: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
 const COUNT_MAX_BYTES: usize = 4096;
 const HOST_PID_INO: u64 = 0xEFFF_FFFC;
+const FILLS: &str = "KESTRIKE_CELL_FILLS";
 
 const USAGE: &str = "\
 usage: measure-host start --owner DEVICE=SERIAL@CPUS [--owner DEVICE=SERIAL@CPUS]... --dir DIR
@@ -56,7 +57,11 @@ udev opens a drive again behind a writer's close, and an owner refuses to bind a
 An owner writes a phase's word when it is ready for the phase. The command writes the word back to all once
 every owner's stands, and load not before --load-at-us, microseconds of the host's CLOCK_MONOTONIC in this
 boot, which has to come ahead of the command's own end. The words are load, steady, saturation, restart and
-refill, or the first three where KESTRIKE_CELL_ENDS reads saturation.
+refill, or the first three where KESTRIKE_CELL_ENDS reads saturation. Where KESTRIKE_CELL_FILLS reads load or
+load,reads, the composed measure's run stops at its phases of fills too: fills-load stands behind load, and
+fills-back behind it where the first owner to stand there writes that word; where it writes steady, no owner
+is asked for fills-back. reads adds no word, since that phase has no stop, and another value is refused ahead
+of any start.
 An owner that exits or ends its gate early or writes another word closes every gate, and so do SIGINT, SIGTERM
 and SIGHUP to this command: each owner then ends by itself at its next wait. An owner that exits while a
 process it started holds its gate open is a fault as well. PROGRAM leaves its gate's ends
@@ -169,6 +174,18 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
         Some(end) if end == "saturation" => &WORDS[..3],
         Some(end) => return Err(format!("KESTRIKE_CELL_ENDS reads {end:?}")),
     };
+    let filled = match environ::get(&environ, FILLS) {
+        None => false,
+        Some(fills) => match fills.to_str() {
+            Some("load" | "load,reads") => true,
+            Some("reads") => false,
+            _ => {
+                let rule = "takes load, reads or load,reads";
+                return Err(format!("{FILLS} reads {fills:?} and {rule}"));
+            }
+        },
+    };
+    let words = stepped(words, filled);
     Ok(Asked {
         program: program.clone(),
         args: rest.to_vec(),
