@@ -4466,6 +4466,54 @@ fn a_preparation_over_a_spelling_the_kernel_declines_is_refused_and_makes_nothin
     assert!(target.join("made").is_dir(), "the twin made its level");
 }
 
+/// A level is made where the kernel would make it, and fails as the kernel's creation does elsewhere. The
+/// kernel makes no directory under a spelling that ends in `.` behind a missing name, and none over a
+/// dangling link: each expected value is the answer of the kernel's own `mkdir` over the same spelling. A
+/// maker that took the spelling's last name and made it below the held directory would make `new` for
+/// `new/.` and succeed, and one that walked a standing entry ahead of its kind would answer the walk's
+/// missing target for the link. The act plants the link at the end of the walk of the nearest existing
+/// ancestor, behind the lookup that found the level missing.
+#[test]
+fn a_level_the_kernel_would_not_make_fails_as_its_creation_does() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("unmade-level");
+    let base = scratch.path().join("base");
+    fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+    let kind = |made: io::Result<()>| made.map_err(|error| error.kind());
+
+    let dotted = base.join("new").join(".");
+    let prepared = kind(prepare_state_dir(&dotted, euid()));
+    let made = kind(super::binder::make_state_dir(&dotted, euid()));
+    assert_eq!(
+        (prepared, made, base.join("new").exists()),
+        (
+            kind(fs::create_dir(&dotted)),
+            Err(io::ErrorKind::NotFound),
+            false
+        ),
+        "(a preparation of `new/.`, a making of it, `new` stands afterwards)"
+    );
+
+    let (link, state) = (base.join("missing"), base.join("missing").join("state"));
+    let planted = super::replay_control::ahead_of("walkEnd", {
+        let (absent, link) = (base.join("absent"), link.clone());
+        move || symlink(absent, link).unwrap()
+    });
+    let prepared = kind(prepare_state_dir(&state, euid()));
+    drop(planted);
+    let made = kind(super::binder::make_state_dir(&link, euid()));
+    assert_eq!(
+        (prepared, made, base.join("absent").exists()),
+        (
+            kind(fs::create_dir(&link)),
+            Err(io::ErrorKind::AlreadyExists),
+            false
+        ),
+        "(a preparation whose level became a dangling link, a making over that link, the link's target \
+         stands afterwards)"
+    );
+}
+
 #[test]
 fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
