@@ -213,11 +213,19 @@ fn a_served_tenure_that_parks_publishes_the_entry_of_an_authority_that_withdrew_
 
 /// The third road of a served tenure to an exit that parks is the hook `incarnate` takes from its caller: the
 /// hook returns the exit on a serving turn, with the authority as it stands. The turn's ending status is built
-/// behind the hook from that authority, and the park publishes its entry under the phase `Parked`. The case
-/// holds each parked status and each sealed entry of such a park to a serving state other than `Serving`, for
-/// each of the three exits that park.
+/// behind the hook from that authority, and the park publishes its entry under the phase `Parked` with the
+/// serving state that turn left, `Serving`. A parked status keeps the entry of the tenure that ended, as the
+/// text of [`VolumeEntry::in_service`] states the rule, and
+/// `a_tenure_its_hook_ends_parks_on_the_status_of_that_turn_behind_the_hook` of `incarnation_tests.rs` asserts
+/// that entry on the parked status of this road. This case reads what the road publishes and what a reader
+/// takes from it, for each of the three exits that park. Each of the park's four statuses and each of the six
+/// entries sealed behind them reads the phase `Parked`, and all ten carry the state `Serving`, so the comparison
+/// names each of the six sealed entries. None of the six is in service by [`VolumeEntry::in_service`], which
+/// reads the phase ahead of the serving state: a reader that asks present service by it takes no service from
+/// this park.
 #[test]
-fn a_tenure_its_hook_parks_while_its_authority_serves_publishes_no_entry_that_reads_serving() {
+fn a_tenure_its_hook_parks_while_its_authority_serves_keeps_serving_under_the_phase_parked_and_is_not_in_service()
+ {
     type Parks = fn(Target) -> Exit;
     let retire: Parks = Exit::Retire;
     let refused: Parks = |_| Exit::Refused(Refusal::Restart(restart::Check::Named));
@@ -246,15 +254,20 @@ fn a_tenure_its_hook_parks_while_its_authority_serves_publishes_no_entry_that_re
         }
         let serves = |(_, serving): &&Reading| *serving == Some(State::Serving);
         let serve = taken.iter().chain(&reported).filter(serves).count();
-        let entries = behind.iter().flat_map(|(_, sealed)| sealed);
-        let named = entries.filter(|entry| serves_under_a_park_or_a_hold(entry));
-        (row, serve, named.count())
+        let entries = || behind.iter().flat_map(|(_, sealed)| sealed);
+        let named = entries().filter(|entry| serves_under_a_park_or_a_hold(entry));
+        let in_service = entries().filter(|entry| entry.in_service());
+        (row, serve, named.count(), in_service.count())
     });
     assert_eq!(
         read,
-        [("retire", 0, 0), ("refused", 0, 0), ("retired", 0, 0)],
-        "for each exit of the hook: the parked statuses and sealed entries that read `Serving`, of ten, and \
-         the sealed entries the comparison names, of six"
+        [
+            ("retire", 10, 6, 0),
+            ("refused", 10, 6, 0),
+            ("retired", 10, 6, 0)
+        ],
+        "for each exit of the hook: the parked statuses and sealed entries that read `Serving`, of ten; the \
+         sealed entries the comparison names, of six; and the sealed entries in service, of six"
     );
 }
 
