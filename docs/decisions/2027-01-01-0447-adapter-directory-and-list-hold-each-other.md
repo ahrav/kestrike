@@ -18,19 +18,22 @@ with its file; the tool `workload-inputs` does that. The case takes its lines fr
   a comparison of two counts passes a file that takes the place of another, and a row whose file
   is gone pins nothing.
 - An entry under the directory that is neither a regular file nor a directory is refused by its
-  own name and is held to no other rule. The cases plant a symbolic link with a row onto a
-  regular file with a row, a second link with a row onto a file with none, a link with no row,
-  one under a test file's name, one to a directory and one whose target does not stand, and a
-  FIFO under a test file's name with no row. The case reads an entry's kind as the directory
-  gives it and does not walk a linked directory. The helper gives such an entry its refusal and
-  opens nothing through it; the cases count that for one file. The link's case watches the file
-  that its second listed link names, a file with no row of its own, for opens across the two
-  calls of the helper that it makes on its links, counts none, and then counts its own one read
-  of the file; the limits say what that count holds. Reason: a row that names a link would pass
-  as the file that the link names, and the tool `workload-inputs` refuses such a row, so the
-  case and the tool agree; a helper that admits a listed link where its target has a row as
-  well would pass the first link; an entry of another kind under a test file's name would pass
-  with no row; and a read through a link that is made and thrown away changes no line.
+  own name and is held to none of the comparison's three rules, the two of the point above and
+  the third rule below. The floor is none of the three: a link that the manifest names as the
+  root gets the floor's line as well, as a root that is no regular file. The cases plant a
+  symbolic link with a row onto a regular file with a row, a second link with a row onto a file
+  with none, a link with no row, one under a test file's name, one to a directory and one whose
+  target does not stand, and a FIFO under a test file's name with no row. The case reads an
+  entry's kind as the directory gives it and does not walk a linked directory. The helper gives
+  such an entry its refusal and opens nothing through it; the cases count that for one file. The
+  link's case watches the file that its second listed link names, a file with no row of its own,
+  for opens across the two calls of the helper that it makes on its links, counts none, and then
+  counts its own one read of the file; the limits say what that count holds. Reason: a row that
+  names a link would pass as the file that the link names, and the tool `workload-inputs`
+  refuses such a row, so the case and the tool agree; a helper that admits a listed link where
+  its target has a row as well would pass the first link; an entry of another kind under a test
+  file's name would pass with no row; and a read through a link that is made and thrown away
+  changes no line.
 - The floor: the file that `crates/kestrike/Cargo.toml` names as the root of the end-to-end
   program, by the `path` of its `bin` table named `kestrike-end-to-end`, is a regular file under
   the directory and has a row. The table is taken by its name, ahead of another `bin` table or
@@ -68,22 +71,24 @@ regular file. Reason: a test file needs no row, so a listed file that reads a fi
 declares a test file as a module of every build, would bring a file with no row into the
 program.
 
-The rule reads each line as text. It reads no token and parses no predicate: a line that holds
-`_tests` passes where the line directly ahead, without the blanks at its ends, is the text
-`#[cfg(test)]`. The gate is that whole line, so a comment that holds its text opens nothing, and
-it opens the text `_tests` alone: a line that holds `fixture` is turned down directly behind it
-as well. Reason: the adapter's files name the cache library, which the list leaves out, so
-the token scan that holds the three tool directories is not turned on them, and a search of text
-errs toward a refusal. It turns down a comment that names a fixture or a test file as well. It
+The rule reads each line as text. It reads no token, parses no predicate and knows no comment: a
+line that holds `_tests` passes where the line directly ahead, without the blanks at its ends, is
+the text `#[cfg(test)]`. The gate is that one whole line, so a line comment that holds its text
+beside other text opens nothing, and a line of a block comment that is that text alone opens the
+gate. The gate opens the text `_tests` alone: a line that holds `fixture` is turned down directly
+behind it as well. Reason: the adapter's files name the cache library, which the list leaves out,
+so the token scan that holds the three tool directories is not turned on them. The rule turns
+down a comment that holds the text `fixture`, and one that holds the text `_tests` unless it
+stands directly behind a gate line, where it gets no line, as a module there gets none. It
 does not find a path that a file puts together from parts, or a declaration that a macro writes,
 so a pass does not show that no listed file reaches a test file.
 
-A module of a test file under `#[cfg(all(test, unix))]` is turned down, as it is under
-`#[cfg(any(test, unix))]` and under a `#[cfg(test)]` that stands one line further up, behind
-another attribute. Reason: a rule that reads text cannot tell a predicate that requires `test`
-from one that holds without it, so it takes one form, the line `#[cfg(test)]`. Each line that
-holds `_tests` in a file that the rule reads in the checkout stands directly behind that line,
-or the checkout's case fails.
+A module of a test file directly behind the line `#[cfg(all(test, unix))]` is turned down, as it
+is directly behind the line `#[cfg(any(test, unix))]` and under a `#[cfg(test)]` that stands one
+line further up, behind another attribute. Reason: a rule that reads text cannot tell a predicate
+that requires `test` from one that holds without it, so it takes one form, the line
+`#[cfg(test)]`. Each line that holds `_tests` in a file that the rule reads in the checkout
+stands directly behind that line, or the checkout's case fails.
 
 ## Where the rule differs from the one on the three tool directories
 
@@ -92,8 +97,8 @@ case `the_three_measuring_tools_name_std_their_own_directory_and_listed_files_al
 three tool directories of the kind to the same list, by another rule. That entry stands as it is.
 The two differ in seven places:
 
-- Direction. That case holds each file of a tool directory to the list and holds no row to a
-  directory. This case holds the directory and the list both ways.
+- Direction. That case holds each entry of a tool directory that is no test file to the list and
+  holds no row to a directory. This case holds the directory and the list both ways.
 - Depth. That case reads a tool directory's own entries and refuses one whose name does not end in
   `.rs`, a directory among them. This case reads every depth.
 - Test files. There a test file is an entry of the directory whose name ends in `_tests.rs`. Here
@@ -101,7 +106,8 @@ The two differ in seven places:
 - What is read of a file. There the token scan judges, of the names that reach other code, each
   `use`, each path written with `::`, each module's declaration, each `extern crate`, the word
   `super` in a root and the names of the three loading macros, and code that a text reaches by
-  none of these passes it. Here the case reads two texts a line and nothing that a file names.
+  none of these passes it. Here the case searches each line for two texts, compares the line
+  ahead with a third and reads nothing that a file names.
 - The `cfg` of a test module. There the words of the attribute are read, and `cfg(test)` and
   `cfg(all(test, ..))` with `test` its first predicate pass. Here the line `#[cfg(test)]` directly
   ahead passes alone.
@@ -163,8 +169,9 @@ The cases of that file that plant a tree hold each rule to a wrong form:
 - `a_manifest_with_no_bin_table_of_the_program_s_name_and_a_path_ends_the_floor_s_read` the read
   that takes another table's file, or none, for the root;
 - `a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_read` the read that
-  asks for a `path` where the named table stands and takes another table's file where no table
-  carries the name;
+  takes a table where the program's name opens the table's name, and the read that asks for a
+  `path` where the named table stands and takes another table's file where no table carries the
+  name;
 - `a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_opens_is_refused`
   a matcher that takes the directory's name with no `/` behind it, or a standing file's name for
   each row that it opens;

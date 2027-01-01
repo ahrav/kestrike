@@ -10,7 +10,8 @@
 //! depth and hold the regular files to the paths of the list, both ways; [`adapter_held`] states what
 //! passes. An entry that is neither a regular file nor a directory, a link among them, is refused by its
 //! own name, and the cases open nothing through it. Of a regular file of that directory that has a row and
-//! is no test file they read each line for the texts `fixture` and `_tests`, and nothing else of its text;
+//! is no test file they search each line for the texts `fixture` and `_tests`, compare the line ahead of
+//! it, without the blanks at its ends, with the text `#[cfg(test)]`, and read nothing else of its text;
 //! that rule reads no other file of the list. They leave out what the adapter's files name: those files
 //! name the cache library, which the list leaves out, so [`scan`] is not turned on them.
 //! [`adapter_present`] holds the directory and the list to a floor: the root of the end-to-end program,
@@ -1086,12 +1087,15 @@ fn standing(top: &Path) -> BTreeMap<String, bool> {
 /// file that a listed link names, by its inode, and counts no event of an open of it across the helper's
 /// two calls on the links. That count says nothing of another file.
 ///
-/// The third rule searches each line as text and parses no predicate: a line that holds `_tests` passes
-/// where the line directly ahead, without the blanks at its ends, is the text `#[cfg(test)]`. A comment that
-/// names a fixture or a test file is turned down as well, and so is a module of a test file under a `cfg` of
-/// another form, `cfg(all(test, ..))` among them, which is meant: the rule errs toward a refusal. It does
-/// not find a path that the file puts together from parts or a declaration that a macro writes, so a pass
-/// does not show that no listed file reaches a test file.
+/// The third rule searches each line as text, parses no predicate and knows no comment: a line that holds
+/// `_tests` passes where the line directly ahead, without the blanks at its ends, is the text
+/// `#[cfg(test)]`. The gate is that one whole line: a line comment that holds its text beside other text
+/// opens nothing, and a line of a block comment that is that text alone opens the gate. A comment that
+/// holds the text `fixture` is turned down as well, and one that holds the text `_tests` unless it stands
+/// directly behind a gate line, where it gets no line, as a module there gets none. A module of a test file
+/// under a `cfg` of another form, `cfg(all(test, ..))` among them, is turned down, which is meant. The rule
+/// does not find a path that the file puts together from parts or a declaration that a macro writes, so a
+/// pass does not show that no listed file reaches a test file.
 ///
 /// A row is one below the directory where its path opens with [`ADAPTER`] and a `/`, as written. The cases
 /// read no other spelling of the directory: the tool `workload-inputs` refuses a row whose path holds an
@@ -1650,14 +1654,15 @@ fn a_manifest_with_no_bin_table_of_the_program_s_name_and_a_path_ends_the_floor_
 }
 
 /// The floor's read of the manifest ends in the same panic where no `bin` table carries the program's name
-/// at all: the one table has another name and a `path`, and its file stands with a row. A read that asks
-/// for a `path` where the named table stands, and takes another table's file where no table carries the
-/// name, gives the floor that file for the root and passes the tree.
+/// at all: the one table has another name, `kestrike-end-to-end-extra`, which the program's name opens, and
+/// a `path`, and its file stands with a row. A read that takes a table where the program's name opens the
+/// table's name gives the floor that file for the root and passes the tree. So does a read that asks for a
+/// `path` where the named table stands, and takes another table's file where no table carries the name.
 #[test]
 #[should_panic(expected = "the manifest names the program's root")]
 fn a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_read() {
     let manifest =
-        "[[bin]]\nname = \"kestrike-measure\"\npath = \"benches/end_to_end/measure.rs\"\n";
+        "[[bin]]\nname = \"kestrike-end-to-end-extra\"\npath = \"benches/end_to_end/measure.rs\"\n";
     let tree = planted(&[("measure.rs", "")]);
     written(&tree, "crates/kestrike/Cargo.toml", manifest);
     adapter_present(&tree.0, &rows(&["measure.rs"]));
@@ -1666,9 +1671,9 @@ fn a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_re
 /// A line of a listed file that names a test file is refused where the line directly ahead is not the text
 /// `#[cfg(test)]`: a module under `#[cfg(all(test, unix))]`, which the rule on the three tool directories
 /// takes, and a module under a `#[cfg(test)]` that stands one line further up, behind another attribute. A
-/// comment that names a test file is refused in the same words. A rule that reads `all(test, ..)` as the
-/// tool directories' rule does passes the first, a rule that looks further up than one line passes the
-/// second, and a rule that reads code alone passes the third.
+/// comment that names a test file, behind a line that is no gate, is refused in the same words. A rule that
+/// reads `all(test, ..)` as the tool directories' rule does passes the first, a rule that looks further up
+/// than one line passes the second, and a rule that reads code alone passes the third.
 #[test]
 fn a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file() {
     let text = "#[cfg(all(test, unix))]\nmod page_tests;\n#[cfg(test)]\n#[allow(dead_code)]\n\
@@ -1691,10 +1696,12 @@ fn a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file() {
 
 /// The gate of the third rule is the whole line `#[cfg(test)]`, without the blanks at its ends, and it
 /// opens the text `_tests` alone. A line that holds `fixture` directly behind the gate is refused, where a
-/// rule that lets the gate open both texts passes it. A module of a test file behind a comment that holds
-/// the gate's text is refused, where a rule that looks for that text anywhere in the line ahead passes it.
-/// A module behind a gate with blanks at both ends passes, where a rule that compares the line with its
-/// blanks refuses it.
+/// rule that lets the gate open both texts passes it. A module of a test file behind a line comment that
+/// holds the gate's text behind its two slashes is refused, where a rule that looks for that text anywhere
+/// in the line ahead passes it. A module behind a gate with blanks at both ends passes, where a rule that
+/// compares the line with its blanks refuses it. The rule knows no comment: a line of a block comment that
+/// is the gate's text alone opens the gate, and a comment that holds `_tests` directly behind a gate line
+/// gets no line, as a module there gets none. No case plants either.
 #[test]
 fn the_gate_of_the_third_rule_is_the_whole_line_and_opens_the_text_tests_alone() {
     let text = "#[cfg(test)]\nconst PLAN: &str = include_str!(\"fixture/plan\");\n\
