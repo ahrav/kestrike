@@ -126,6 +126,7 @@ impl Unit {
         let out = std::fs::File::create(dir.join("out")).unwrap();
         command.stdin(Stdio::null()).stderr(out.try_clone().unwrap());
         let (tell, said) = channel();
+        let end = Rc::default();
         // SAFETY: between the fork and the exec the closure calls `fcntl` alone, which is async-signal-safe, on two descriptors that this function holds open across the spawn.
         unsafe {
             command.pre_exec(move || {
@@ -145,7 +146,7 @@ impl Unit {
             child,
             go: Some(go),
             said,
-            end: Rc::default(),
+            end,
         };
         drop(quiet);
         drop((go_in, ready_in));
