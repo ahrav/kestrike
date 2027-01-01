@@ -1460,8 +1460,9 @@ fn an_excess_stands_where_no_request_the_baseline_may_lack_undoes_it() {
         unobserved_entry(&lines)
     };
     let ended_at = |end: &str| format!("observation ends on the restoration at {end}");
-    let (from_90, from_80) = (run_in(90, 10), run_in(80, 10));
+    let (from_90, from_80, from_60) = (run_in(90, 10), run_in(80, 10), run_in(60, 10));
     let (at_92, at_82) = (requested_at(&[92.0; 12]), requested_at(&[82.0; 12]));
+    let at_76 = requested_at(&[76.0; 20]);
     let at_92_and_99 = requested_at(&[[92.0; 12].as_slice(), &[99.0]].concat());
     let (two, four) = (
         requested_at(&[50.0, 51.0]),
@@ -1473,12 +1474,16 @@ fn an_excess_stands_where_no_request_the_baseline_may_lack_undoes_it() {
     );
     // The span alone ends at 91: the log keeps its twelve rows at 92.
     let declared_to_91 = stale_span("origin.jsonl", "to", int(91));
-    let from_80_on = collected_from("origin.jsonl", int(80));
+    let (from_80_on, from_75_on) = (
+        collected_from("origin.jsonl", int(80)),
+        collected_from("origin.jsonl", int(75)),
+    );
     let in_nineties = run_in(40, 90);
     let behind = requested_at(&[110.0, 111.0, 112.0, 113.0, 114.0]);
     let (one, error) = (clock_error(int(1)), clock_error(int(3)));
     let (unsent_at_100, unsent_at_95) = (aborted("signal", None, 100), aborted("signal", None, 95));
-    let (back_at_101, back_at_102) = (restored(int(101)), restored(int(102)));
+    let (back_at_101, back_at_102, back_at_110) =
+        (restored(int(101)), restored(int(102)), restored(int(110)));
     let cut_low: Plants<'_> = vec![
         &run_from_before_the_baseline,
         &unstopped,
@@ -1487,7 +1492,7 @@ fn an_excess_stands_where_no_request_the_baseline_may_lack_undoes_it() {
         &unsent_at_100,
     ];
     let cut_nineties: Plants<'_> = vec![&from_90, &unstopped, &error, &unsent_at_95, &back_at_101];
-    let rows: [(&str, Plants<'_>, _); 9] = [
+    let rows: [(&str, Plants<'_>, _); 11] = [
         (
             // m requests in (95, 100) leave (12 + m) / 10 - (12 + m) / 100, which is 1.08 at the least.
             "the log lacks (95, 100), which lies in the interval [90, 100)",
@@ -1525,6 +1530,20 @@ fn an_excess_stands_where_no_request_the_baseline_may_lack_undoes_it() {
             withheld(
                 &["the collection of origin.jsonl spans [80, 400], short of [40, 400)"],
                 undone("[40, 130)", (LOG, "[70, 80)"), "[70, 100)", "70", NO_CAP),
+            ),
+        ),
+        (
+            // m requests in [70, 75) leave (20 + m) / 10 - (20 + m) / 30, which is 4 / 3 at the least.
+            "the log lacks [70, 75), the start of the baseline window, which lies in the interval [70, 80)",
+            vec![
+                &run_from_before_the_baseline,
+                &from_60,
+                &unstopped,
+                &at_76,
+                &from_75_on,
+            ],
+            confirmed(
+                "[70, 80) holds 20 observed origin requests in 10 s against the baseline's 20 observed in 30 s",
             ),
         ),
         (
@@ -1573,6 +1592,25 @@ fn an_excess_stands_where_no_request_the_baseline_may_lack_undoes_it() {
             "the log is whole, and observation ends at 99 behind each of its rows",
             [cut_low.as_slice(), &[&two, &back_at_102]].concat(),
             confirmed("[40, 70) holds 2 origin requests in 30 s against the baseline's 0 in 30 s"),
+        ),
+        (
+            // A bound of 0.05: each row of the log is read, and the log ends at 95. Two requests behind it bring
+            // the two rates together, also where observation ends later, at 107.
+            "the log lacks (95, 100), and observation ends at 107 behind each of its rows",
+            [cut_low.as_slice(), &[&two, &to_95, &back_at_110]].concat(),
+            withheld(
+                &[
+                    "the collection of origin.jsonl spans [0, 95], short of [40, 107)",
+                    &ended_at("107"),
+                ],
+                undone(
+                    "[40, 70)",
+                    (LOG, "(95, 100)"),
+                    "[70, 100)",
+                    "95.00000000000001",
+                    NO_CAP,
+                ),
+            ),
         ),
         (
             "the log is whole, and observation ends at 98 behind each of its rows",
