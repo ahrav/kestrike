@@ -1,9 +1,12 @@
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::held::{History, judged};
 use super::late::{Kept, Late, Line, Plan, Reports, Run};
+use super::owner::WINDOW_US;
 use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, SimControl, StatusForm, sim};
 use crate::storage::gate_fixture::{self, Reserving};
@@ -21,6 +24,8 @@ struct Case {
     now: Rc<Cell<Option<u64>>>,
     /// The clock unwinds at the reading that brings this count from 1 to 0, and answers at every other.
     trip: Rc<Cell<u32>>,
+    /// The clock's next readings, each given once, ahead of the one that `now` holds.
+    steps: Rc<RefCell<VecDeque<u64>>>,
     reports: Rc<RefCell<Reports>>,
     arena: &'static BufferArena<TestPlatform>,
 }
@@ -39,12 +44,13 @@ fn case(plan: Plan) -> Case {
     let (disk, _) = gate_fixture::reserving(disk);
     let now = Rc::new(Cell::new(Some(0)));
     let trip = Rc::new(Cell::new(0_u32));
-    let (clock, left) = (Rc::clone(&now), Rc::clone(&trip));
+    let steps = Rc::<RefCell<VecDeque<u64>>>::default();
+    let (clock, left, next) = (Rc::clone(&now), Rc::clone(&trip), Rc::clone(&steps));
     let read = move || {
         if left.replace(left.get().saturating_sub(1)) == 1 {
             std::panic::resume_unwind(Box::new("the clock unwound"));
         }
-        clock.get()
+        next.borrow_mut().pop_front().or(clock.get())
     };
     let reports = Rc::new(RefCell::new(Reports::new(plan, Box::new(read))));
     Case {
@@ -52,6 +58,7 @@ fn case(plan: Plan) -> Case {
         control,
         now,
         trip,
+        steps,
         reports,
         arena: Box::leak(Box::new(gate_fixture::arena())),
     }
@@ -190,13 +197,24 @@ fn a_pick_whose_clock_read_fails_delivers_the_held_completion() {
     assert_eq!((held.handed, held.handed_us), (true, None));
 }
 
-/// A pick whose clock unwinds at a Report hands on each completion once. The write ahead of the Report reached the
-/// sink, so the next pick takes the Report alone, with its plan, and holds it to its release. A wrapper that kept the
-/// pushed write until its batch's end would hand it on a second time, and one that took the Report's plan ahead of
-/// its clock reading would hand the Report on at once and leave its line with no end and no handing.
+/// A pick whose clock unwinds at a Report hands on each completion once. It reads the clock for itself, behind the
+/// driver's pick, and at the Report. Where the third reading unwinds, the write ahead of the Report reached the sink, so
+/// the next pick takes the Report alone. Where the second one does, no push came ahead of it, and the time at which the
+/// driver gave the Report stays unread: the next pick's own reading is none of it. In both the next pick holds the
+/// Report to its release. A wrapper that kept the pushed write until its batch's end would hand it on a second time, and
+/// one that took the Report's plan ahead of its clock reading would hand the Report on at once.
 #[test]
 fn a_pick_whose_clock_unwinds_at_a_report_hands_on_the_write_ahead_of_it_once_and_holds_the_report_to_its_release()
  {
+    for (trip, ahead, behind, ended) in [
+        (2, vec![], vec![9], None),
+        (3, vec![9], vec![], Some(1_150)),
+    ] {
+        unwound_at(trip, (&ahead, &behind), ended);
+    }
+}
+
+fn unwound_at(trip: u32, (ahead, behind): (&[u64], &[u64]), ended: Option<u64>) {
     let mut case = case(Plan::new(2, 300, Run::One).unwrap());
     case.report(1, 1_000);
     assert_eq!(case.picked(Some(1_010)), [1]);
@@ -214,31 +232,94 @@ fn a_pick_whose_clock_unwinds_at_a_report_hands_on_the_write_ahead_of_it_once_an
     case.report(2, 1_100);
     case.now.set(Some(1_150));
     case.control.tick(64);
-    // The pick reads the clock once for itself and once more at the Report, where the clock unwinds.
-    case.trip.set(2);
+    case.trip.set(trip);
     let mut sink = Vec::with_capacity(8);
     let pick = || (case.disk).pick_completions(&mut CompletionSink::new(&mut sink, 8));
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_err();
     let handed: Vec<u64> = sink.iter().map(|done| done.token.raw()).collect();
     assert_eq!(
         (unwound, handed, case.disk.drained()),
-        (true, vec![9], false),
-        "the pick unwinds at the Report, behind the write's push"
+        (true, ahead.to_vec(), false),
+        "the pick unwinds at its reading {trip}"
     );
     assert_eq!(
         [case.picked(Some(1_200)), case.picked(Some(1_400))],
-        [vec![], vec![2]],
-        "the next pick takes the Report alone and holds it, and the pick at its release hands it on"
+        [behind.to_vec(), vec![2]],
+        "reading {trip}: the next pick holds the Report, and the pick at its release hands it on"
     );
-    let lines = [
-        line(1, 1_000, None, 1_010, 1_010),
-        line(2, 1_100, Some(1_400), 1_200, 1_400),
-    ];
+    let held = Line {
+        ended_us: ended,
+        ..line(2, 1_100, Some(1_400), 1_150, 1_400)
+    };
+    let lines = [line(1, 1_000, None, 1_010, 1_010), held];
     assert_eq!(
         case.lines(),
         lines,
-        "the Report's line holds one end, at the pick that took it, and one handing, at its release"
+        "reading {trip}: the Report's line holds the end of the pick that took it or none, and one handing"
     );
+}
+
+/// The clock unwinds behind the driver's take of the plan's Report. The Report keeps its number, so the plan falls on no
+/// later one, and its submission stays unread: it gets no release, and the judge finds no late Report. A wrapper that
+/// listed the Report behind its reading would number the next one 2 and hold it.
+#[test]
+fn a_report_whose_submission_clock_unwinds_keeps_its_number_and_its_unread_submission() {
+    let mut case = case(Plan::new(2, 300, Run::One).unwrap());
+    case.report(1, 1_000);
+    assert_eq!(case.picked(Some(1_010)), [1]);
+    case.trip.set(1);
+    let submit = std::panic::AssertUnwindSafe(|| case.report(2, 1_100));
+    assert!(
+        std::panic::catch_unwind(submit).is_err(),
+        "the clock unwinds"
+    );
+    assert_eq!(case.picked(Some(1_150)), [2]);
+    case.report(3, 1_500);
+    assert_eq!(
+        case.picked(Some(1_510)),
+        [3],
+        "the plan falls on no other Report"
+    );
+    let unread = Line {
+        submitted_us: None,
+        ..line(2, 0, None, 1_150, 1_150)
+    };
+    let lines = [
+        line(1, 1_000, None, 1_010, 1_010),
+        unread,
+        line(3, 1_500, None, 1_510, 1_510),
+    ];
+    assert_eq!(case.lines(), lines);
+    let none = judged(History::One, (&[], &[]), &lines, (10_000, 100));
+    assert_eq!(none.unwrap_err(), "the record holds no late Report");
+}
+
+/// A pick reads the clock for the held Report, loses its processor, and then takes Report 3 from the driver and hands it
+/// on. Report 3 carries the readings behind the driver's pick and behind the wrapper's push. A wrapper that dated it by
+/// the pick's first reading would state 9 ms of its 120.
+#[test]
+fn a_report_is_dated_behind_the_driver_s_pick_and_behind_the_wrapper_s_push() {
+    let mut case = case(Plan::new(2, 300_000, Run::One).unwrap());
+    case.report(1, 1_000);
+    assert_eq!(case.picked(Some(1_010)), [1]);
+    case.report(2, 100_000);
+    assert_eq!(case.picked(Some(110_000)), [0_u64; 0]);
+    case.report(3, 201_000);
+    case.steps.borrow_mut().extend([210_000, 210_000, 320_000]);
+    assert_eq!(case.picked(Some(321_000)), [3]);
+    let lines = case.lines();
+    assert_eq!(lines[2], line(3, 201_000, None, 320_000, 321_000));
+    assert_eq!(case.picked(Some(400_000)), [2]);
+    case.report(4, 400_100);
+    assert_eq!(case.picked(Some(400_200)), [4]);
+    let held = judged(
+        History::One,
+        (&[], &[]),
+        &case.lines(),
+        (WINDOW_US, 100_000),
+    )
+    .unwrap();
+    assert_eq!(held.late, [2, 3]);
 }
 
 #[test]

@@ -2252,6 +2252,10 @@ reads ahead of the write's, and the write ended with the generic status 0x83; an
 checks of the line, the digest and the instants show that a record agrees with itself. `driver_stopped` is
 true where the tenure's stop reads clean and the environment's teardown succeeded.
 
+A Report whose completion the tenure took and whose time it could not read stands as `ended` with its status and
+its bytes, and both members of its `at` are null. Such a record fails on the order of the two instants. Where that is
+its one fault, the cycle shows nothing of the device and is run again.
+
 `handed_back` states whether the owner's own parting handed the device back. It reads false on a sound
 cycle: the parting's read of the block node is a read under the successor's reservation, which the device
 refuses. The start's release, or the cell's `stop`, hands the device back, as behind any refused gated open.
@@ -3771,6 +3775,7 @@ metadata commands and reservation commands. The count is the polling thread's at
 the device held in that instant: a command that the device has ended and no poll has picked up counts as open,
 and a poll picks up no more terminals than its batch has room for. A read and a write
 below the metadata prefix of the layout the tenure runs on, the volume record's, count as metadata commands.
+A write of several pieces is one command of its kind.
 The file holds 24 header words and the last 4,096 entries, each word 8 bytes, little-endian; the header states
 the run, the cycle and the full load. The full load is the shape's read commands and its open writes, each
 held apart. Every word is written through a shared mapping, so the file keeps what a killed owner wrote.
@@ -3784,6 +3789,8 @@ held apart. Every word is written through a shared mapping, so the file keeps wh
 - The first poll that returns a command ended by a reservation conflict, a preempt abort, an abort request or a
   queue deletion, or that reads the device lost, is the shut-out: the ring states its entry and the status,
   takes no entry behind it, and that poll runs neither `end_fulls` nor `tell`.
+- A poll in which the driver's pick unwinds has its entry, or is the shut-out. It counts as no full poll and runs
+  neither `end_fulls` nor `tell`, so no kill ends the owner inside a failed pick.
 
 **The hold.** With `hold` the driver's wrapper stops ahead of the submit of the successor's first Register, so the
 volume lists no registration of the successor while the former owner fills its table:

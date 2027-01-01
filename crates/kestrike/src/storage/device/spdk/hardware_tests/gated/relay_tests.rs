@@ -595,8 +595,9 @@ fn an_armed_relay_hands_on_what_its_driver_pushed_ahead_of_an_unwind_and_samples
     let write = |disk: &mut Relayed<SimDisk>, token: u64| {
         let device = DeviceRange::new(token * u64::from(BLOCK), BLOCK).unwrap();
         let memory = buffers[token as usize - 1].range(BLOCK).unwrap();
-        // SAFETY: The case holds both buffers past its last driver call, gives each to one write, and names each
-        // write by a token of its own. The simulated device reads a write's memory at a tick on this thread alone.
+        // SAFETY: The case holds both buffers past the pick that hands on their writes, gives each to one write, and
+        // names each write by a token of its own. The simulated device reads a write's memory at a tick on this thread
+        // alone.
         let submitted = unsafe { disk.submit_write(CommandToken::from_raw(token), device, memory) };
         assert_eq!(
             submitted,
@@ -625,13 +626,19 @@ fn an_armed_relay_hands_on_what_its_driver_pushed_ahead_of_an_unwind_and_samples
         (true, vec![1]),
         "the next pick returns and hands on nothing"
     );
+    control.tick(64);
+    assert_eq!(
+        picked(&mut disk),
+        (true, vec![1, 2]),
+        "write 2 ends ahead of its buffer's drop"
+    );
     let ring = std::fs::read(setup.state.join("cell-cut-ring.1")).unwrap();
     let open: Vec<u16> = (Stated::read(&ring).unwrap().entries.iter())
         .map(|(_, held)| held.writes)
         .collect();
     assert_eq!(
         open,
-        [0, 1],
-        "the ring states the pick that unwound, with its write ended, and the next pick, with the write behind it open"
+        [0, 1, 0],
+        "the ring states the pick that unwound, with its write ended, the next pick, with the write behind it open, and the pick that ended it"
     );
 }

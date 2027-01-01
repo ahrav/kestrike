@@ -260,6 +260,79 @@ fn the_judge_of_a_run_that_ends_ahead_of_the_end_finds_a_request_kept_and_a_requ
 }
 
 #[test]
+fn a_planned_release_and_a_handing_at_an_unread_time_are_no_late_report() {
+    let prompt = [asked(600_000, 600_400, "hit")];
+    let planned = Line {
+        release_us: Some(400_000),
+        ended_us: Some(100_500),
+        handed_us: None,
+        handed: false,
+        ..report(8, 100_000, 100_500)
+    };
+    let unread = Line {
+        handed: true,
+        ..planned
+    };
+    let (ahead, behind) = (report(7, 0, 1_000), report(9, 500_000, 501_000));
+    for line in [planned, unread] {
+        let lines = [ahead, line, behind];
+        let none = judged(History::One, (&prompt, &[]), &lines, (WINDOW, DEADLINE));
+        assert_eq!(
+            none.unwrap_err(),
+            "the record holds no late Report",
+            "{line:?}"
+        );
+    }
+    let late = report(9, 500_000, 800_000);
+    let back = report(10, 900_000, 901_000);
+    let prompt = [asked(902_000, 902_400, "hit")];
+    let why = "Report 8 was held for its plan and never reached the owner";
+    let lines = [ahead, planned, late, back];
+    assert_eq!(findings(History::One, &lines, &prompt), [why]);
+    let why = "Report 8 reached the owner at an unread time, so no reading shows the window's end";
+    for lines in [
+        [ahead, unread, late, back],
+        [ahead, late, unread, back],
+        [ahead, late, back, unread],
+    ] {
+        assert_eq!(findings(History::One, &lines, &prompt), [why], "{lines:?}");
+    }
+    let unstated = Line {
+        submitted_us: None,
+        ..report(8, 100_000, 100_500)
+    };
+    let lines = [ahead, unstated, late, back];
+    assert_eq!(findings(History::One, &lines, &prompt), [why]);
+}
+
+#[test]
+fn a_report_that_never_came_gives_the_window_no_later_end() {
+    let never = Line {
+        ended_us: None,
+        handed_us: None,
+        handed: false,
+        ..report(7, 100_000, 100_500)
+    };
+    let late = report(8, 200_000, 500_000);
+    let back = report(9, 13_200_000, 13_201_000);
+    let lines = [report(6, 0, 1_000), never, late, back];
+    let served = asked(13_201_300, 13_201_600, "hit");
+    let behind = asked(10_050_000, 10_051_000, "hit");
+    let requests = [behind, served.clone()];
+    let held = judged(History::Past, (&requests, &[]), &lines, (WINDOW, DEADLINE)).unwrap();
+    assert_eq!((held.last_timely_before_us, held.end_us), (0, 10_000_000));
+    assert_eq!(
+        findings(History::Past, &lines, &requests),
+        ["admitted behind the computed end"],
+        "a judge that counts from the submission of Report 7 ends the window at 10,100,000"
+    );
+    assert_eq!(
+        findings(History::Past, &lines, &[served]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn the_judge_leaves_out_of_a_request_s_time_the_stretches_in_which_the_owner_picks_no_completion() {
     let (lines, mut requests) = past();
     requests[1].answered_us = 13_199_000;

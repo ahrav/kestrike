@@ -67,15 +67,30 @@ pub(crate) struct Judged {
     pub(crate) findings: Vec<String>,
 }
 
-fn timely(line: &Line, deadline_us: u64) -> bool {
-    match (line.handed, line.submitted_us, line.handed_us) {
-        (true, Some(submitted), Some(handed)) => handed.saturating_sub(submitted) <= deadline_us,
-        _ => false,
-    }
+/// What the readings of a Report's line show of its delivery. A release that the plan gave it is no delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    /// Two readings no more than the deadline apart.
+    InTime,
+    /// Two readings more than the deadline apart.
+    Late,
+    /// The owner received it, and one of its two times is unread: it can have been in time or late.
+    Unread,
+    /// The owner never received it, so it gave the owner no window.
+    Outstanding,
 }
 
-fn late(line: &Line, deadline_us: u64) -> bool {
-    !timely(line, deadline_us) && (line.handed || line.release_us.is_some())
+fn delivery(line: &Line, deadline_us: u64) -> Delivery {
+    match (line.handed, line.submitted_us, line.handed_us) {
+        (false, ..) => Delivery::Outstanding,
+        (true, Some(submitted), Some(handed))
+            if handed.saturating_sub(submitted) <= deadline_us =>
+        {
+            Delivery::InTime
+        }
+        (true, Some(_), Some(_)) => Delivery::Late,
+        (true, ..) => Delivery::Unread,
+    }
 }
 
 /// The microseconds of `from..to` that lie in the stretches `away`.
@@ -85,6 +100,8 @@ fn away_in(away: &[(u64, u64)], from: u64, to: u64) -> u64 {
         .sum()
 }
 
+/// The window counts from the submission of the last Report that two readings show in time ahead of the first late one. A Report at an unread time behind that one can have given the owner a later window, and one that the plan held and that never came is no late delivery: each gives a finding.
+///
 /// `away` holds the stretches in which the owner picked no completion. An owner that waits for a `Report` picks completions in every turn, so a request's time in such a stretch is no wait for a `Report`, and neither the deadline nor [`ROAD_US`] counts it.
 pub(crate) fn judged(
     history: History,
@@ -92,22 +109,41 @@ pub(crate) fn judged(
     lines: &[Line],
     (window_us, deadline_us): (u64, u64),
 ) -> Result<Judged, String> {
+    let of = |line: &Line| delivery(line, deadline_us);
     let first_late = (lines.iter())
-        .position(|line| late(line, deadline_us))
+        .position(|line| of(line) == Delivery::Late)
         .ok_or("the record holds no late Report")?;
-    let base = (lines[..first_late].iter().rev())
-        .find_map(|line| line.submitted_us)
+    let anchor = (lines[..first_late].iter())
+        .rposition(|line| of(line) == Delivery::InTime)
         .ok_or("no Report in time stands ahead of the first late one")?;
+    let base = (lines[anchor].submitted_us).ok_or("the last Report in time has no submission")?;
     let end = base.saturating_add(window_us);
     let late: Vec<u64> = (lines.iter())
-        .filter(|line| late(line, deadline_us))
+        .filter(|line| of(line) == Delivery::Late)
         .map(|line| line.number)
         .collect();
-    let returned = (lines[first_late..].iter())
-        .find(|line| timely(line, deadline_us))
+    let behind = (lines[first_late..].iter()).position(|line| of(line) == Delivery::InTime);
+    let until = behind.map_or(lines.len(), |at| first_late + at);
+    let returned = (lines.get(until))
         .and_then(|line| Some((line.number, line.submitted_us?, line.handed_us?)));
     let back = returned.map_or(u64::MAX, |(.., handed)| handed);
     let mut findings = Vec::new();
+    for line in lines[anchor..]
+        .iter()
+        .filter(|line| of(line) == Delivery::Unread)
+    {
+        findings.push(format!(
+            "Report {} reached the owner at an unread time, so no reading shows the window's end",
+            line.number
+        ));
+    }
+    let held = |line: &&Line| line.release_us.is_some() && of(line) == Delivery::Outstanding;
+    for line in lines.iter().filter(held) {
+        findings.push(format!(
+            "Report {} was held for its plan and never reached the owner",
+            line.number
+        ));
+    }
     match (history, returned) {
         (_, None) => findings.push("no Report in time follows the late ones".to_owned()),
         (History::One | History::Short, Some((number, _, handed))) if handed >= end => {
@@ -279,10 +315,11 @@ pub(crate) fn stated(judged: &Judged, lines: &[Line], deadline_us: u64) -> Strin
     let _ = writeln!(text, "Reports: number, submitted, delivered, verdict");
     for line in lines {
         let at = |reading: Option<u64>| reading.map_or("none".to_owned(), ms);
-        let verdict = match (timely(line, deadline_us), late(line, deadline_us)) {
-            (true, _) => "in time",
-            (false, true) => "late",
-            (false, false) => "outstanding",
+        let verdict = match delivery(line, deadline_us) {
+            Delivery::InTime => "in time",
+            Delivery::Late => "late",
+            Delivery::Unread => "unread",
+            Delivery::Outstanding => "outstanding",
         };
         let (submitted, handed) = (at(line.submitted_us), at(line.handed_us));
         let _ = writeln!(

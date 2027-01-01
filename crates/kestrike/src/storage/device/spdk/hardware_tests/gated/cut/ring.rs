@@ -151,7 +151,15 @@ impl Ring {
         }
     }
 
-    pub(crate) fn looked(&self, at_ns: u64, picked: &[Completion], lost: bool) {
+    /// `entered` writes the entry of a poll, and the shut-out's words where the poll shows one. It returns the open
+    /// commands and the entry's index, or `None` behind a shut-out. It counts no full poll and runs no hook, so a pick of
+    /// the driver that unwound stands in the ring and ends no cut.
+    pub(crate) fn entered(
+        &self,
+        at_ns: u64,
+        picked: &[Completion],
+        lost: bool,
+    ) -> Option<(Held, u64)> {
         let mut deposed = None;
         for completion in picked {
             if let Some(kind) = self.open.borrow_mut().remove(&completion.token.raw()) {
@@ -162,7 +170,7 @@ impl Ring {
             deposed = deposed.or(shuts.then_some(status));
         }
         if self.shut.get() {
-            return;
+            return None;
         }
         let (held, index) = (self.held.get(), self.next.get());
         let slot = HEAD + 2 * (index as usize % ENTRIES);
@@ -180,8 +188,16 @@ impl Ring {
             };
             self.set(SHUT_AT, index);
             self.set(SHUT_WORD, word);
-            return;
+            return None;
         }
+        Some((held, index))
+    }
+
+    /// `looked` is [`entered`](Self::entered) for a pick that returned: a full poll counts, and runs the hook that is due.
+    pub(crate) fn looked(&self, at_ns: u64, picked: &[Completion], lost: bool) {
+        let Some((held, index)) = self.entered(at_ns, picked, lost) else {
+            return;
+        };
         let (mut begun, below) = self.stretch.get();
         if !held.holds(self.full) {
             self.stretch.set((begun, below.min(at_ns)));

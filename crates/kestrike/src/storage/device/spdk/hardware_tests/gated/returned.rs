@@ -222,6 +222,8 @@ impl<D: Disk> Barred<D> {
         BARRED
     }
 
+    /// `kept` states the status and the bytes of a Report ahead of its reading of the clock. Where that reading unwinds the
+    /// Report stands as ended at an unread time, which [`At`] holds as two failed reads.
     fn kept(&mut self, completion: Completion) {
         let held = |(token, ..): &(CommandToken, usize, DmaRange)| *token == completion.token;
         let Some(at) = self.reports.iter().position(held) else {
@@ -238,18 +240,22 @@ impl<D: Disk> Barred<D> {
         // finished writing the buffer, and the submit's caller takes the buffer back when this completion
         // reaches its sink after `kept` returns.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) }.to_vec();
-        let ended = Outcome::Ended {
+        let ended = |at: At, bytes: Vec<u8>| Outcome::Ended {
             status: completion.status,
-            at: (self.clock)(),
+            at,
             bytes,
         };
-        if let Some(asked) = self.seen.borrow_mut().commands.get_mut(index) {
-            asked.ended = ended;
-        }
+        let stated = |ended: Outcome| {
+            if let Some(asked) = self.seen.borrow_mut().commands.get_mut(index) {
+                asked.ended = ended;
+            }
+        };
+        stated(ended(At::default(), bytes.clone()));
+        stated(ended((self.clock)(), bytes));
     }
 
     /// `handed` moves completions from `fresh` to `sink` in the driver's order. A completion leaves `fresh` behind its
-    /// push, so one whose `kept` unwinds stays for the next pick. `kept` then finds no entry for it and records nothing.
+    /// push, so one whose `kept` unwinds stays for the next pick. `kept` then finds no entry for it and leaves its record.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) {
         while sink.remaining() > 0 && !self.fresh.is_empty() {
             let completion = self.fresh[0];

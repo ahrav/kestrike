@@ -1178,10 +1178,12 @@ fn the_bar_refuses_and_counts_each_command_but_a_report_ahead_of_the_driver() {
     assert_eq!(registry.medium, 0, "the driver saw no read and no write");
 }
 
-/// The bar hands on each completion that its driver delivered once and in the driver's order, also where its observer
-/// unwinds on one of them: that completion stays for the next pick, and its Report's record stays pending, since no pick
-/// observes a completion a second time. A bar that took a completion out of its queue ahead of its observer would lose
-/// the second one, and a bar that pushed ahead of its observer would hand on a completion whose Report it still reads.
+/// The bar hands on each completion that its driver delivered once and in the driver's order, which is not the order of
+/// the tokens here, also where its observer unwinds on one of them: that completion stays for the next pick, and its
+/// Report's record states its status and its bytes at an unread time. Each Report has the length that the driver's limits
+/// give it. A bar that took a completion out of its queue ahead of its observer would lose the second one, one that
+/// sorted its queue by token would hand on 2 ahead of 3, and one that stated a Report behind its clock alone would leave
+/// a Report pending that its caller holds.
 #[test]
 fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds_on_one() {
     use crate::storage::PoolKind;
@@ -1201,10 +1203,13 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
     });
     let mut barred = Barred::new(conflicting(disk, &registry()), Rc::clone(&seen), clock);
     let buffers = [0; 3].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
-    let tokens = [1, 2, 3].map(CommandToken::from_raw);
+    let tokens = [1, 3, 2].map(CommandToken::from_raw);
+    let length = barred.reservation_limits().unwrap().report_bytes();
+    assert_eq!(length, 640, "a Report of eight registrants");
     for (token, buffer) in tokens.into_iter().zip(&buffers) {
         let report = ReservationCommand::Report { not_before: 0 };
-        let memory = buffer.range(BLOCK).unwrap();
+        let block = buffer.range(BLOCK).unwrap();
+        let memory = DmaRange::new(block.addr(), block.offset(), length);
         // SAFETY: `memory` is the prefix of an arena buffer that the case holds past its last pick and hands to no
         // other command, and each token names one command.
         let submitted = unsafe { barred.submit_reservation(token, report, memory) };
@@ -1234,13 +1239,14 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
     );
     let seen = seen.borrow();
     let ends = seen.commands.iter().map(|asked| match &asked.ended {
-        Outcome::Ended { at, .. } => Ok(*at),
+        Outcome::Ended { status, at, bytes } => Ok((*status, *at, bytes.len())),
         other => Err(other.clone()),
     });
+    let ended = |at: At| Ok((DeviceStatus::Nvme(0), at, length as usize));
     assert_eq!(
         ends.collect::<Vec<_>>(),
-        [Ok(at(1)), Err(Outcome::Pending), Ok(at(3))],
-        "the first and the third Report ended at their own readings, and the second is as the unwind left it"
+        [ended(at(1)), ended(At::default()), ended(at(3))],
+        "each Report ended with its bytes, the second at a time that the unwind left unread"
     );
 }
 
@@ -2067,14 +2073,20 @@ fn the_judge_holds_the_write_to_its_line_its_block_and_the_report_s_instant() {
         let verdict = judged(&record, limits).unwrap();
         assert_eq!(verdict.faults, [fault], "peer.{member} of a third host");
     }
-    let mut late = case.record.clone();
-    late["report"]["at"]["boot_us"] = json!(5000);
-    late["commands"][0]["at"]["boot_us"] = json!(5000);
-    let verdict = judged(&late, limits).unwrap();
-    assert_eq!(
-        verdict.faults,
-        ["the Report's instant does not read ahead of the write's"]
-    );
+    for (reading, what) in [
+        (json!(5000), "a Report behind the write"),
+        (serde_json::Value::Null, "a Report at an unread time"),
+    ] {
+        let mut record = case.record.clone();
+        record["report"]["at"]["boot_us"] = reading.clone();
+        record["commands"][0]["at"]["boot_us"] = reading;
+        let verdict = judged(&record, limits).unwrap();
+        assert_eq!(
+            verdict.faults,
+            ["the Report's instant does not read ahead of the write's"],
+            "{what}"
+        );
+    }
 }
 
 #[test]
