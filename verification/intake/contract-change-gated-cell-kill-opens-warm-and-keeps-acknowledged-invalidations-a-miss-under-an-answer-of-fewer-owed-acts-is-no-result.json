@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations-a-miss-under-an-answer-of-fewer-owed-acts-is-no-result",
+  "kind": "contract-change",
+  "changed": "In the invariant of gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations, the clause on the planted miss under a record of no owed act turns from a pass to no result. It read: \"the same miss passes and is counted after the case sets owed to zero in the interrupted owner's instant record, leaving the ledger unchanged\". It now reads: \"the same miss is counted and the check ends with exit 1 and a null RESULT after the case sets owed to zero in the interrupted owner's instant record, leaving the ledger unchanged: that record is an answer that counts fewer owed acts than its session has rows of the pattern, and such an answer lowers no debt\". The record's test storage::device::spdk::hardware_tests::gated::crash_tests::a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_judges_each_miss asserted exit 0, a RESULT with ok true and the miss in the report's counts; it now asserts exit 1, a null RESULT and the same counts, with words that name the record's count, the session's rows and the key that missed. The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "gated-cell-kill-opens-warm-and-keeps-acknowledged-invalidations",
+    "reason": "The fill of the no-instant case ends only once its owner's record counts each act that it sent as owed, so an answer below the session's rows is none that such a fill ended on, and the crash check no longer lets it excuse a miss. The record states the stricter verdict, and its test fails on a check that passes the miss. The clause is of the judgment of a planted cycle and states no promise of the cache."
+  }
+}
