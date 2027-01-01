@@ -849,8 +849,8 @@ fn restarts_beside_a_designation(named: impl Fn() -> Named, attempts: u32) {
 /// The rerun loads for thirty seconds, so three reports in a row count the owned role missing and the alarm row
 /// fires. The health is that rerun's: its `Starting` status under the label `held` reaches the agent at second 8, ahead
 /// of each sync that names a standby. The host reads healthy throughout while the synced record names none, and
-/// unhealthy from the second of the sync that names one to the first serving status. No sync falls inside the first
-/// hold, whose host this says nothing of.
+/// unhealthy from the second of the sync that names one to the first serving status. No sync that names a standby falls
+/// inside the first hold, whose host this says nothing of.
 fn a_designation_behind_a_held_restart(named: &Named, attempts: u32) {
     let (world, standby) = (&named.world, named.standby);
     world.registry.borrow_mut().mutation_status = Some(conflict());
