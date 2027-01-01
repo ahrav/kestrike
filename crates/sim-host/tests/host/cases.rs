@@ -5890,29 +5890,78 @@ fn a_cut_after_the_commit_record_is_repaired_without_a_rebuild() {
     fs::write(case.dir.join("git.head"), &head).expect("the head");
     fs::write(case.dir.join("aws.fail.put-object.current.json"), "").expect("a failing put");
     let publisher = publish(&case);
-    case.wait_for("a failed pointer put after the commit record", |case| {
-        case.object(&format!("commits/{head}.json")).is_some() && puts(case, "current.json") >= 1
-    });
+    // The fake logs a put's call ahead of its look at the control, so a
+    // call in the log is no failed put. The control stands until the
+    // publisher has stored the record of a pass that failed for this head
+    // and names the pointer as its reason: a put of the pointer has then
+    // found the control and failed.
+    case.wait_for(
+        "the record of a pass whose put of the pointer failed",
+        |case| {
+            publisher_records(case).iter().any(|(_, record)| {
+                record["outcome"] == "failed"
+                    && record["head"] == head
+                    && record["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.starts_with("current.json: "))
+            })
+        },
+    );
+    assert!(
+        case.object(&format!("commits/{head}.json")).is_some(),
+        "the cut stands behind the commit record"
+    );
     assert!(case.object("current.json").is_none());
     fs::remove_file(case.dir.join("aws.fail.put-object.current.json")).expect("the put works");
     case.wait_for("the repaired pointer", |case| published(case, &head));
-    // The pass that repairs the pointer finds the commit record stored and
-    // ends with the outcome `current`. A pass makes its work directory at
-    // its start and removes it behind a publication alone, so the fake
-    // reads an empty directory as it stores that pass's record, ahead of
-    // the next pass, which removes the directory and makes it again.
+    // The pass that repairs the pointer finds the commit record stored,
+    // puts the pointer and ends with the outcome `current`; the publisher
+    // stores that pass's record ahead of the next pass, which begins with
+    // a fetch. So behind the `done` line of the pointer's put, the first
+    // line that is either a record of a pass's outcome or a call of a
+    // fetch is the repair pass's own record. A pass makes its work
+    // directory at its start and removes it behind a publication alone,
+    // so the fake reads an empty directory as it stores that record.
     let repair = |case: &Case| {
-        case.events("aws", "stored")
-            .into_iter()
-            .find(|stored| stored["body"]["outcome"] == "current" && stored["body"]["head"] == head)
+        let log = case.log();
+        let put = log.iter().position(|entry| {
+            entry["command"] == "aws"
+                && entry["event"] == "done"
+                && entry["op"] == "put-object"
+                && entry["key"] == "current.json"
+        })?;
+        log[put..]
+            .iter()
+            .find(|entry| {
+                (entry["command"] == "aws"
+                    && entry["event"] == "stored"
+                    && entry["body"]["outcome"] != "running")
+                    || (entry["command"] == "git"
+                        && entry["event"] == "call"
+                        && entry["args"][0] == "fetch")
+            })
+            .cloned()
     };
-    case.wait_for("the record of the repair pass", |case| {
-        repair(case).is_some()
-    });
-    let repaired = repair(&case).expect("the record of the repair pass");
+    case.wait_for(
+        "the record of the pass that put the pointer, or the next pass's fetch",
+        |case| repair(case).is_some(),
+    );
+    let repaired = repair(&case).expect("the line behind the pointer's put");
     assert_eq!(
-        repaired["work"], "empty",
-        "the repair pass leaves an empty work directory: {repaired}"
+        (
+            &repaired["event"],
+            &repaired["body"]["outcome"],
+            &repaired["body"]["head"],
+            &repaired["work"]
+        ),
+        (
+            &json!("stored"),
+            &json!("current"),
+            &json!(head),
+            &json!("empty")
+        ),
+        "the pass that put the pointer stores its outcome `current` ahead of the next \
+         pass's fetch, with an empty work directory: {repaired}"
     );
     stop(publisher);
     assert_eq!(calls(&case, "cargo").len(), 1, "the head is built once");
