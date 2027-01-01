@@ -31,6 +31,12 @@ const VISITED: &[&str] = &[
 ];
 
 #[rustfmt::skip]
+const OVERFULL: &[&str] = &[
+    "bind(0,0)", "publish(0)", "bind(1,1)", "publish(1)", "bind(2,2)", "publish(2)", "start", "remove(0)", "remove(1)",
+    "remove(2)",
+];
+
+#[rustfmt::skip]
 const BOUND_EXCLUDED: &[&str] = &[
     "bind(0,0)", "start", "publish(0)", "scan", "scan", "scan", "complete", "crash", "load",
 ];
@@ -60,7 +66,7 @@ pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 4] = [
 
 /// Each mutant's invariant is its name up to the first `-`.
 #[rustfmt::skip]
-const MUTANTS: [(&str, &[&str], forms::Mutation); 8] = [
+const MUTANTS: [(&str, &[&str], forms::Mutation); 9] = [
     ("CaptureConsistent", REUSE, (
         "val save = st.phase == \"capture\" and not(st.abandoned) and e.insert <= st.t0 and e.slot >= st.cursor",
         "val save = false",
@@ -86,6 +92,8 @@ const MUTANTS: [(&str, &[&str], forms::Mutation); 8] = [
         "alarm:alarm,bound:admitted,",
         "alarm:alarm,bound:admitted.map(e => {...e, id: e.id + 1}),",
     )),
+    // A removal that saves past the cap holds a third entry beside the two that the cap allows.
+    ("SideBounded", OVERFULL, ("side:if (grown.size() > CAP) st.side else grown", "side:grown")),
 ];
 
 /// Each named mutant's rule breaks at the paired action of its recipe, counted from zero among that

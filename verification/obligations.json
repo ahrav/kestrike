@@ -8227,6 +8227,10 @@
         {
           "test": "capture-mutant-LoadRetains-other-id",
           "violation": "violation LoadRetains"
+        },
+        {
+          "test": "capture-mutant-SideBounded",
+          "violation": "violation SideBounded"
         }
       ],
       "reference": "quint/capture.qnt at the BOUND crates/kestrike-tools/src/quint_check/capture.rs states, with each run's BOUND its recipe length; the mutants are text replacements of the model's copy in crates/kestrike-tools/src/quint_check/capture.rs"

@@ -625,6 +625,7 @@
 {"family": "join", "name": "join-prefix-saturation-mutant-floor-at-capture-passes-a-reachable-cut", "after": "join-prefix-saturation-mutant-floor-at-capture"},
 {"family": "join", "name": "join-coverage-replacement-mutant-invalidate-keeps-the-entry", "after": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage"},
 {"family": "join", "name": "join-coverage-replacement-mutant-refused-write-observed", "after": "join-coverage-replacement-mutant-invalidate-keeps-the-entry"},
-{"family": "join", "name": "join-coverage-replacement-mutant-moved-record-spends-the-requests", "after": "join-coverage-replacement-mutant-refused-write-observed"}
+{"family": "join", "name": "join-coverage-replacement-mutant-moved-record-spends-the-requests", "after": "join-coverage-replacement-mutant-refused-write-observed"},
+{"family": "capture", "name": "capture-mutant-SideBounded", "after": "capture-mutant-LoadRetains-other-id"}
 ]
 }
