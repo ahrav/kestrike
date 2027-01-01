@@ -394,10 +394,11 @@ fn read_through(cache: &DrainingRun) -> &Report {
 /// serving duties drive in the run, of the restart, whose lineage arm the target runs, or of one of four further
 /// families that a fleet run reaches (the rollout gate, the serving duties' transfer controls, the owner's drain
 /// and the deploy phase), by the guard's words for each and ahead of the cache. Each plant of the machine, the
-/// restart's `NoLineage` and one plant of each further family are refused on an empty cache, which the refusal
-/// leaves empty, and on a cache that holds the run's report. The test makes both caches, so the order of the tests
-/// decides nothing, and it catches each refusal inside the plant's closure, so the plant is cleared behind it. An
-/// unarmed caller reads the filled cache's report.
+/// restart's `NoLineage`, one plant of each further family and, with no plant, the owner drain's countdown to a
+/// lost gate read are refused on an empty cache, which the refusal leaves empty, and on a cache that holds the
+/// run's report. The test makes both caches, so the order of the tests decides nothing, and it catches each refusal
+/// ahead of the control's clearing, so the control is cleared behind it. An unarmed caller reads the filled cache's
+/// report.
 #[test]
 fn the_draining_run_refuses_an_armed_plant_of_six_listed_families_on_an_empty_and_on_a_filled_cache()
  {
@@ -448,6 +449,16 @@ fn the_draining_run_refuses_an_armed_plant_of_six_listed_families_on_an_empty_an
     callers.push((
         format!("the owner drain's {fills:?}"),
         Box::new(move |cache| drain::with_plant(fills, || read(cache))),
+        "an owner drain plant is armed: true",
+    ));
+    callers.push((
+        "the owner drain's countdown to a lost gate read".to_string(),
+        Box::new(move |cache| {
+            drain::lose_at_gate_read(1);
+            let caught = read(cache);
+            drain::lose_at_gate_read(0);
+            caught
+        }),
         "an owner drain plant is armed: true",
     ));
     let retired = deploy::Plant::RetiredKept;
@@ -544,7 +555,6 @@ const UNREAD_CELLS: &[(&str, &str, &str)] = &[
     ("host/duties_transfer_tests.rs", "SEALED_FOR", "record"),
     ("net/owner_drain_tests.rs", "COVER_SCANS", "count"),
     ("net/owner_drain_tests.rs", "ROWS_ENDED", "count"),
-    ("net/owner_drain_tests.rs", "GATE_READS_TO_LOSS", "switch"),
     ("net/owner_drain_tests.rs", "LEFT_OPEN", "count"),
 ];
 
