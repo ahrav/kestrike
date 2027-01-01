@@ -174,7 +174,9 @@ fn a_latency_line_s_note_states_the_rise_of_the_client_s_get_retries_or_that_it_
 /// no line of the read-back, reads as that form: the command prints the lines it prints from
 /// the same rows in the form that states counters, the record's `counters` is `null` where the
 /// other record states the port's readings, and each latency line's note states the rise of
-/// the GET retries as unknown. The two records differ in no other member but the digest of
+/// the GET retries as unknown. The earlier form states no reading of the polling thread
+/// either, so the record's `poll` is `null` where the other record states each phase's count
+/// of turns. The two records differ in no other member but the digest of
 /// the file's bytes.
 #[test]
 fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counters() {
@@ -197,6 +199,7 @@ fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counte
         .collect();
     assert_eq!(ended.err, notes);
     assert_eq!(held(&record, &["counters"]), "null");
+    assert_eq!(held(&record, &["poll"]), "null");
     let (Value::Object(stated), Value::Object(record)) = (stated, record) else {
         panic!("a record is no object");
     };
@@ -205,7 +208,7 @@ fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counte
         .zip(record.iter())
         .filter(|(one, other)| one != other);
     let differing: Vec<String> = differing.map(|((key, _), _)| key.to_string()).collect();
-    assert_eq!(differing, ["samples_sha256", "counters"]);
+    assert_eq!(differing, ["samples_sha256", "counters", "poll"]);
     assert_eq!(stated.len(), record.len());
     // The cap holds the lines of the earlier form as it holds the other's: at the kind's rate
     // both files print the same lines, the fill line at its cap of 453,357,029.
@@ -832,24 +835,327 @@ fn the_record_s_uncapped_rate_stands_where_a_throughput_row_gives_a_note_and_no_
     assert_eq!(held(&record, &["throughput"]), throughput);
 }
 
-/// The count of the poll's turns belongs to a phase's bound: a driver's file whose header's
-/// `members` name `poll_turns` is refused by its path at exit 1, with standard output empty
-/// and no record created, whatever number the member holds.
+/// The three readings of the polling thread belong to a phase's bound: a driver's file whose
+/// header's `members` name `poll_turns`, `poll_cpu_us` or `poll_longest_us` is refused by its
+/// path at exit 1, with standard output empty and no record created, whatever number the
+/// member holds. The refusal names the member. A reader that reserved the count's name alone
+/// takes the other two as settings of the run.
 #[test]
 fn a_header_whose_members_name_the_count_of_the_poll_s_turns_is_refused() {
     let desk = Desk::new();
-    for number in [0, 1, 4_000] {
-        let mut named = driver();
-        let member = format!("\"members\":{{\"poll_turns\":{number}}}");
-        named[0] = stating(&named[0], "\"members\":{}", &member);
-        let ended = desk.lines(&named, &[]);
+    for name in ["poll_turns", "poll_cpu_us", "poll_longest_us"] {
+        for number in [0, 1, 4_000] {
+            let mut named = driver();
+            let member = format!("\"members\":{{\"{name}\":{number}}}");
+            named[0] = stating(&named[0], "\"members\":{}", &member);
+            let ended = desk.lines(&named, &[]);
+            assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+            let refusal = format!(
+                "measure-pair: {:?}: line 1: is a header whose members name {name}, a member of \
+                 a phase line",
+                desk.path("samples.jsonl")
+            );
+            assert_eq!(ended.err, [refusal]);
+            desk.unrecorded(&text(&named), &ended);
+        }
+    }
+}
+
+/// The polling thread's cumulative CPU time, in microseconds, that [`timed`] writes on the
+/// eight phase lines of a driver's file, in the file's order: the two of the load, of the
+/// steady phase, of the read-back and of the saturation. The thread takes 250 microseconds
+/// over the load, 500 over the steady phase and 80 over the saturation.
+const CPU_US: [u64; 8] = [100, 350, 400, 900, 900, 900, 950, 1_030];
+
+/// The polling thread's longest turn, in microseconds, that [`timed`] writes on the four
+/// closing lines, in the file's order.
+const LONGEST_US: [u64; 4] = [9, 5, 3, 12];
+
+/// The lines of `driver` with the polling thread's two times behind the count of its turns on
+/// each phase line, as [`CPU_US`] and [`LONGEST_US`] give them, and the places of those eight
+/// lines among the file's lines, in the file's order.
+fn timed(driver: &[String]) -> (Vec<String>, [usize; 8]) {
+    let phases = ["load", "steady", "saturation"].map(|name| rows(driver, name));
+    let [load, steady, saturation] = phases;
+    let places = [
+        load.start - 1,
+        load.end,
+        steady.start - 1,
+        steady.end,
+        steady.end + 1,
+        steady.end + 2,
+        saturation.start - 1,
+        saturation.end,
+    ];
+    let mut lines = driver.to_vec();
+    for (bound, at) in places.into_iter().enumerate() {
+        let open = lines[at]
+            .strip_suffix('}')
+            .expect("a phase line is an object");
+        let longest = match bound % 2 {
+            1 => format!(",\"poll_longest_us\":{}", LONGEST_US[bound / 2]),
+            _ => String::new(),
+        };
+        lines[at] = format!("{open},\"poll_cpu_us\":{}{longest}}}", CPU_US[bound]);
+    }
+    (lines, places)
+}
+
+/// The record of a driver's file states under `poll`, for each of its three phases, the CPU
+/// time that the thread that turns the client's poll took in the phase, the closing line's
+/// `poll_cpu_us` less the opening line's, the count of that thread's turns in the phase, the
+/// same difference of `poll_turns`, and the thread's longest turn of the phase as the closing
+/// line states it. The made file's thread takes 250, 500 and 80 microseconds of CPU time over
+/// the three phases, a thousand turns in each, and its longest turns are of 9, 5 and 12
+/// microseconds. The two times move no line and no note, and no member of the record but
+/// `poll` and the digest of the file's bytes; the read-back's two lines enter no member.
+/// Behind the three phases `poll` states once, as `longest_span`, the fixed word for what a
+/// longest turn spans, `turn-call`, whether or not a line states a longest turn.
+///
+/// A reading that the lines do not state is `null` and never 0: the file without the two
+/// times states the count alone. A line without its count, and a count that stands lower
+/// behind the phase than ahead of it, leave no record: the reader refuses each, as
+/// `the_command_refuses_a_driver_s_file_by_its_count_of_the_poll_s_turns` holds. A CPU time
+/// that does not move over a phase
+/// is a reading of 0 and is stated as 0. A file of the earlier form, whose phase lines state
+/// no counters, has `null` for the member.
+#[test]
+fn the_record_states_each_phase_s_cpu_time_turns_and_longest_turn_of_the_polling_thread() {
+    let desk = Desk::new();
+    let driver = driver();
+    let (base, untimed) = recorded(&desk, &driver, "base.json");
+    let unknown = concat!(
+        r#"{"load": {"cpu_us": null, "turns": 1000, "longest_us": null}, "#,
+        r#""steady": {"cpu_us": null, "turns": 1000, "longest_us": null}, "#,
+        r#""saturation": {"cpu_us": null, "turns": 1000, "longest_us": null}, "#,
+        r#""longest_span": "turn-call"}"#,
+    );
+    assert_eq!(held(&untimed, &["poll"]), unknown);
+
+    let (lines, places) = timed(&driver);
+    let (ended, record) = recorded(&desk, &lines, "timed.json");
+    assert_eq!((&ended.out, &ended.err), (&base.out, &base.err));
+    let poll = concat!(
+        r#"{"load": {"cpu_us": 250, "turns": 1000, "longest_us": 9}, "#,
+        r#""steady": {"cpu_us": 500, "turns": 1000, "longest_us": 5}, "#,
+        r#""saturation": {"cpu_us": 80, "turns": 1000, "longest_us": 12}, "#,
+        r#""longest_span": "turn-call"}"#,
+    );
+    assert_eq!(held(&record, &["poll"]), poll);
+    let (Value::Object(untimed), Value::Object(members)) = (&untimed, &record) else {
+        panic!("a record is no object");
+    };
+    let differing = untimed
+        .iter()
+        .zip(members.iter())
+        .filter(|(one, other)| one != other);
+    let differing: Vec<String> = differing.map(|((key, _), _)| key.to_string()).collect();
+    assert_eq!(differing, ["samples_sha256", "poll"]);
+    assert_eq!(untimed.len(), members.len());
+
+    // A CPU time that stands over the saturation.
+    let [.., last] = places;
+    let mut changed = lines.clone();
+    changed[last] = stating(
+        &changed[last],
+        "\"poll_cpu_us\":1030,",
+        "\"poll_cpu_us\":950,",
+    );
+    let (ended, record) = recorded(&desk, &changed, "changed.json");
+    assert_eq!((&ended.out, &ended.err), (&base.out, &base.err));
+    let poll = concat!(
+        r#"{"load": {"cpu_us": 250, "turns": 1000, "longest_us": 9}, "#,
+        r#""steady": {"cpu_us": 500, "turns": 1000, "longest_us": 5}, "#,
+        r#""saturation": {"cpu_us": 0, "turns": 1000, "longest_us": 12}, "#,
+        r#""longest_span": "turn-call"}"#,
+    );
+    assert_eq!(held(&record, &["poll"]), poll);
+
+    let (_, record) = recorded(&desk, &earlier(&driver), "earlier.json");
+    assert_eq!(held(&record, &["poll"]), "null");
+    assert_eq!(held(&record, &["counters"]), "null");
+}
+
+/// THE THREAD'S TWO TIMES ARE STATED WHOLE OR NOT AT ALL: in a file of which a phase line
+/// states the polling thread's CPU time or its longest turn, each opening and each closing
+/// line of the three phases states the CPU time and each of their closing lines the longest
+/// turn. With one of those nine readings taken out alone, the file is refused by its path at
+/// exit 1 at the line that lacks the reading, which the refusal names, with standard output
+/// empty and no record created: a reader that took such a file would state a phase's reading
+/// as unknown in a record of a file that states the others. The read-back's two lines bound
+/// no phase of rows: without their readings the file reads as the whole file does, to the
+/// same record but for the digest of its bytes.
+#[test]
+fn a_file_that_lacks_one_of_the_polling_thread_s_times_is_refused_at_its_line() {
+    let desk = Desk::new();
+    let (lines, places) = timed(&driver());
+    let (base, whole) = recorded(&desk, &lines, "whole.json");
+    let cpu = |bound: usize| format!(",\"poll_cpu_us\":{}", CPU_US[bound]);
+    let longest = |bound: usize| format!(",\"poll_longest_us\":{}", LONGEST_US[bound / 2]);
+    let mut taken = Vec::new();
+    for bound in [0, 1, 2, 3, 6, 7] {
+        taken.push((bound, cpu(bound), "poll_cpu_us"));
+        if bound % 2 == 1 {
+            taken.push((bound, longest(bound), "poll_longest_us"));
+        }
+    }
+    assert_eq!(taken.len(), 9);
+    for (bound, reading, name) in taken {
+        let at = places[bound];
+        let mut lacking = lines.clone();
+        lacking[at] = stating(&lacking[at], &reading, "");
+        let ended = desk.lines(&lacking, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
         let refusal = format!(
-            "measure-pair: {:?}: line 1: is a header whose members name poll_turns, a member of \
-             a phase line",
-            desk.path("samples.jsonl")
+            "measure-pair: {:?}: line {}: states no {name} in a file whose phase lines state \
+             the polling thread's times",
+            desk.path("samples.jsonl"),
+            at + 1
         );
+        assert_eq!(ended.err, [refusal], "{reading}");
+        desk.unrecorded(&text(&lacking), &ended);
+    }
+
+    let mut bare = lines.clone();
+    bare[places[4]] = stating(&bare[places[4]], &cpu(4), "");
+    let closing = format!("{}{}", cpu(5), longest(5));
+    bare[places[5]] = stating(&bare[places[5]], &closing, "");
+    let (ended, record) = recorded(&desk, &bare, "bare.json");
+    assert_eq!((&ended.out, &ended.err), (&base.out, &base.err));
+    let (Value::Object(whole), Value::Object(record)) = (whole, record) else {
+        panic!("a record is no object");
+    };
+    let differing = whole
+        .iter()
+        .zip(record.iter())
+        .filter(|(one, other)| one != other);
+    let differing: Vec<String> = differing.map(|((key, _), _)| key.to_string()).collect();
+    assert_eq!(differing, ["samples_sha256"]);
+}
+
+/// A closing line whose CPU time of the polling thread stands under its opening line's is
+/// refused at that line: the reading is cumulative, and a difference the record took from
+/// such a pair would be no time the thread ran. A reading that is no whole number is no
+/// reading: `null`, a negative number, a fraction and a text in the place of the CPU time or
+/// of the longest turn, and a longest turn on an opening line, which states none, each leave
+/// a line that is no phase line. Each such file is refused by its path at exit 1 with
+/// standard output empty and no record created, and none reads with a 0 in the reading's
+/// place.
+#[test]
+fn a_cpu_time_that_falls_and_a_reading_that_is_no_whole_number_are_refused() {
+    let desk = Desk::new();
+    let (lines, places) = timed(&driver());
+    let refused = |changed: &[String], at: usize, what: &str| {
+        let ended = desk.lines(changed, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        let path = desk.path("samples.jsonl");
+        let refusal = format!("measure-pair: {path:?}: line {}: {what}", at + 1);
         assert_eq!(ended.err, [refusal]);
-        desk.unrecorded(&text(&named), &ended);
+        desk.unrecorded(&text(changed), &ended);
+    };
+    let falls = "states a poll_cpu_us under its opening line's";
+    // Over the saturation, and between the read-back's two lines.
+    for (bound, from, to) in [(7, "1030", "949"), (5, "900", "899")] {
+        let at = places[bound];
+        let mut fallen = lines.clone();
+        let (from, to) = (
+            format!("\"poll_cpu_us\":{from},"),
+            format!("\"poll_cpu_us\":{to},"),
+        );
+        fallen[at] = stating(&fallen[at], &from, &to);
+        refused(&fallen, at, falls);
+    }
+    let unformed = "is no phase line the file's order admits";
+    let at = places[3];
+    for value in ["null", "-1", "1.5", "\"900\""] {
+        let mut other = lines.clone();
+        let cpu = format!("\"poll_cpu_us\":{value},");
+        other[at] = stating(&other[at], "\"poll_cpu_us\":900,", &cpu);
+        refused(&other, at, unformed);
+        let mut other = lines.clone();
+        let longest = format!("\"poll_longest_us\":{value}}}");
+        other[at] = stating(&other[at], "\"poll_longest_us\":5}", &longest);
+        refused(&other, at, unformed);
+    }
+    let at = places[2];
+    let mut opening = lines.clone();
+    let stated = "\"poll_cpu_us\":400,\"poll_longest_us\":5}";
+    opening[at] = stating(&opening[at], "\"poll_cpu_us\":400}", stated);
+    refused(&opening, at, unformed);
+}
+
+/// A phase whose two lines state equal counts of turns counted no turn, so it has no longest
+/// turn: its closing line states none, the file reads, and the record states 0 turns and
+/// `null` for the longest turn of that phase, beside its CPU time. A longest turn stated over
+/// such a phase is refused at its line: no turn stands behind it. A reader that required the
+/// longest turn of every closing line refuses the lawful file, and one that took every stated
+/// one takes a maximum of no turn.
+#[test]
+fn a_phase_that_counts_no_turn_states_no_longest_turn() {
+    let desk = Desk::new();
+    let (lines, places) = timed(&driver());
+    let at = places[3];
+    let mut stated = lines.clone();
+    stated[at] = stating(&stated[at], "\"poll_turns\":3000,", "\"poll_turns\":2000,");
+    let ended = desk.lines(&stated, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+    let refusal = format!(
+        "measure-pair: {:?}: line {}: states a poll_longest_us of a phase in which its lines \
+         count no turn",
+        desk.path("samples.jsonl"),
+        at + 1
+    );
+    assert_eq!(ended.err, [refusal]);
+    desk.unrecorded(&text(&stated), &ended);
+
+    let mut empty = stated.clone();
+    empty[at] = stating(&empty[at], ",\"poll_longest_us\":5", "");
+    let (_, record) = recorded(&desk, &empty, "empty.json");
+    let steady = r#"{"cpu_us": 500, "turns": 0, "longest_us": null}"#;
+    assert_eq!(held(&record, &["poll", "steady"]), steady);
+    let load = r#"{"cpu_us": 250, "turns": 1000, "longest_us": 9}"#;
+    assert_eq!(held(&record, &["poll", "load"]), load);
+}
+
+/// One time on one line puts the whole file under THE THREAD'S TWO TIMES ARE STATED WHOLE OR
+/// NOT AT ALL. The file of a driver that states the count alone reads; with exactly one time
+/// added to it, a CPU time on the read-back's closing line, a longest turn on the
+/// saturation's closing line, or either as a zero, it is refused at the load's opening line,
+/// the first line of a phase of rows, which lacks its CPU time, with standard output empty
+/// and no record created. A reader that held the rule only once a line of a phase of rows
+/// stated a CPU time, or that took a zero for no reading, takes each of these files.
+#[test]
+fn one_time_on_one_line_puts_the_whole_file_under_the_rule_of_the_two_times() {
+    let desk = Desk::new();
+    let driver = driver();
+    assert_eq!(
+        desk.lines(&driver, &[]).code,
+        0,
+        "the file with no time reads"
+    );
+    let (_, places) = timed(&driver);
+    let [first, .., last] = places;
+    let read_back = places[5];
+    for (at, time) in [
+        (read_back, "\"poll_cpu_us\":900"),
+        (read_back, "\"poll_cpu_us\":0"),
+        (last, "\"poll_longest_us\":12"),
+        (last, "\"poll_longest_us\":0"),
+    ] {
+        let mut one = driver.clone();
+        let open = one[at]
+            .strip_suffix('}')
+            .expect("a phase line is an object");
+        one[at] = format!("{open},{time}}}");
+        let ended = desk.lines(&one, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+        let refusal = format!(
+            "measure-pair: {:?}: line {}: states no poll_cpu_us in a file whose phase lines \
+             state the polling thread's times",
+            desk.path("samples.jsonl"),
+            first + 1
+        );
+        assert_eq!(ended.err, [refusal], "{time}");
+        desk.unrecorded(&text(&one), &ended);
     }
 }

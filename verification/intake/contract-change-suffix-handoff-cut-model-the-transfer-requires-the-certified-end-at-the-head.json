@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-handoff-cut-model-the-transfer-requires-the-certified-end-at-the-head",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-handoff-cut-model said that the transfer follows a certify through the head, the durable end of the sealed suffix. It says that the transfer requires the certified end to equal the head, that same end. The model's transfer asks for that equality and for no certify ahead of it, since a recovery sets both ends. No model, no search and no code changes, and the property TransferAtCertifiedHead stands.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's words named an event that the model does not ask for. What the property compares, the certified end with the head and the open block with none, is as it was."
+  }
+}

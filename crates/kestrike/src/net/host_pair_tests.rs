@@ -95,6 +95,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) use self::lent::lent;
+pub(crate) use self::raw_wire::{TAPE_LINES_BYTES, TAPE_ROW_BYTES, tape_bytes};
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::auth::KeyEntry;

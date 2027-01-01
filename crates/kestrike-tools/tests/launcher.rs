@@ -22,9 +22,10 @@
 //!
 //! A case runs each launcher call through [`finish`], which at a limit panics, behind a signal to
 //! the call's process group and a kill of the leader it holds where it finds that leader unreaped.
-//! Six cases start stand-ins of their own through [`finish_within`], the loop of [`finish`]: one
+//! Eight cases start stand-ins of their own through [`finish_within`], the loop of [`finish`]: one
 //! holds that the limit's group signal finds an ended leader unreaped, one that the helper kills
-//! and waits through its handle and sends nothing where a look through it finds no child, one that
+//! and waits through its handle and sends nothing where a look through it finds no child, two that
+//! a link and a FIFO at the name of the sleeper's id change nothing for two stand-ins, one that
 //! a call that hangs still ends in the limit's kill and panic, one that a leader that no group
 //! signal reaches ends in the helper's own kill of it, one that a member of the call's group that
 //! the signal function spares outlives the call, and one that a call whose leader ends ahead of a
@@ -42,7 +43,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -239,11 +240,12 @@ echo "decoy $0 $*" >> '@ROOT@/log'
 exit 3
 "#;
 
+use rustix::fs::{CWD, FileType, Mode, OFlags, fcntl_getfl, fcntl_setfl, mknodat};
 use rustix::process::{getpgrp, setpgid};
 
 use crate::chaos_receipt_replay::collected;
 use crate::pre_push_checks::push::{self, waited};
-use crate::process_support::{Pinned, Stat, answering, continued, failure, marker, report};
+use crate::process_support::{Pinned, Stat, answering, continued, failure, hearing, report};
 use crate::stand_in::executable as script;
 
 /// The absolute path of `bash` on the test process's own `PATH`, resolved against the test process's
@@ -489,10 +491,10 @@ fn finish_within(
     }
 }
 
-/// The limit that four cases give [`finish_within`]: the case of an ended leader, the case of the
-/// helper's handle, the case of a call that hangs and the case of a member that the signal
-/// function spares. Each row of theirs that runs to it waits for it once, and a stand-in's own
-/// steps, a shell's start and its writes, end well inside it.
+/// The limit that six cases give [`finish_within`]: the case of an ended leader, the case of the
+/// helper's handle, the two cases of an entry at a stand-in's name, the case of a call that hangs
+/// and the case of a member that the signal function spares. Each row of theirs that runs to it waits
+/// for it once, and a stand-in's own steps, a shell's start and its writes, end well inside it.
 const SHORT: Duration = Duration::from_secs(3);
 
 /// The budget of [`waited`]'s poll, within which [`settled`] reads a leader that is about to end: a
@@ -513,16 +515,16 @@ const TOKEN: &str = "LAUNCHER_CASE_TREE";
 /// A leader that ends while a process outside its group holds a stream of the call open. Job
 /// control (`set -m`) makes the sleeper a job in a process group of its own. The job keeps the
 /// leader's standard input, and a row puts in the place of `@REST@` the redirections that take from
-/// the job each output stream it is not to hold. The leader writes the sleeper's id to the file `$1`
-/// names and ends with status 0. Under `set -C` that write makes the file, and it fails where the
-/// name resolves to a regular file or is a link to no entry. A sleeper that no case ends runs for a
-/// minute.
-const LEAVER: &str = r#"set -m; sleep 60 @REST@ & set -C; echo "$!" > "$1""#;
+/// the job each output stream it is not to hold. The leader writes the sleeper's id to the
+/// descriptor whose number is `$1`, the write end that [`handing`] gives it, and ends with status 0:
+/// the write opens no name. The sleeper starts with that descriptor closed, so it holds no end of
+/// the pipe while it sleeps. A sleeper that no case ends runs for a minute.
+const LEAVER: &str = r#"set -m; eval "sleep 60 @REST@ $1>&- &"; echo "$!" >&"$1""#;
 
 /// [`LEAVER`] with job control off, so that the sleeper stays in the leader's group, with
 /// `/dev/null` on its standard input. The leader also writes its own id, which is its group's
 /// number, to its standard output before it ends.
-const STAYER: &str = r#"sleep 60 @REST@ & set -C; echo "$!" > "$1"; echo "$$""#;
+const STAYER: &str = r#"eval "sleep 60 @REST@ $1>&- &"; echo "$!" >&"$1"; echo "$$""#;
 
 /// What one `waitid` call reads of the process of an id where the calling thread is that process's
 /// parent or traces it: a child that the thread started, or another process that [`through`]
@@ -575,32 +577,112 @@ fn settled(id: u32) -> Leader {
     read
 }
 
-/// The process id that a stand-in wrote, with a line feed behind it, to the file `name` of `tree`.
-/// The line feed is the last byte of the write, so an id that is read with it is whole.
-///
-/// # Errors
-///
-/// The file does not read or holds no such id.
-fn written(tree: &Tree, name: &str) -> io::Result<libc::pid_t> {
-    let bytes = marker(&tree.at(name))?;
-    std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(|id| id.strip_suffix('\n'))
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(|| {
-            let what = format!("{name} holds {bytes:?}, which is no process id");
-            io::Error::new(io::ErrorKind::InvalidData, what)
-        })
+/// Gives `command` the number of the descriptor `end` as its next argument and holds `end` open
+/// across its exec. `command` keeps `end` until it is dropped.
+fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) {
+    command.arg(end.as_raw_fd().to_string());
+    // SAFETY: between fork and exec the child reads the number of `end`, a pipe's end or the number
+    // itself, and makes the one `fcntl` call, which is async-signal-safe. The closure allocates
+    // nothing and takes no lock.
+    unsafe {
+        command.pre_exec(
+            move || match libc::fcntl(end.as_raw_fd(), libc::F_SETFD, 0) {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            },
+        );
+    }
 }
 
-/// Pins the process whose id a stand-in wrote to the file `name` of `tree`, as [`written`] reads
+/// The read end of a pipe over which a stand-in hands its case one process id, and the bytes that
+/// reads have taken from it.
+struct Ids {
+    pipe: io::PipeReader,
+    taken: Vec<u8>,
+}
+
+impl Ids {
+    /// Makes the pipe and returns it with its write end. A read waits for nothing: where the pipe
+    /// holds no byte it fails or finds the pipe's end.
+    fn new() -> (Self, io::PipeWriter) {
+        let (pipe, sink) = io::pipe().expect("the case makes its pipe");
+        fcntl_setfl(&pipe, OFlags::NONBLOCK).expect("the read end takes its flag");
+        let taken = Vec::new();
+        (Self { pipe, taken }, sink)
+    }
+
+    /// The process id that was written to the pipe with a line feed behind it. The line feed ends
+    /// the line, so an id that is read with it is whole, and a read that meets a part of the line
+    /// keeps that part for the next. An empty pipe whose write end is open ends a read with
+    /// `WouldBlock`, which fails nothing by itself.
+    ///
+    /// # Errors
+    ///
+    /// The read fails otherwise, or the bytes that this read and the ones ahead of it took are no such
+    /// line.
+    fn read(&mut self) -> io::Result<libc::pid_t> {
+        let read = match self.pipe.read_to_end(&mut self.taken) {
+            Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
+            read => read,
+        };
+        std::str::from_utf8(&self.taken)
+            .ok()
+            .and_then(|id| id.strip_suffix('\n'))
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| {
+                let taken = &self.taken;
+                let what = format!("the pipe gave {taken:?}, which is no process id: {read:?}");
+                io::Error::new(io::ErrorKind::InvalidData, what)
+            })
+    }
+}
+
+/// Makes the pipe over which a stand-in that `command` starts hands its case one process id. The
+/// write end is the next argument of `command`, by [`inheriting`].
+fn handing(command: &mut Command) -> Ids {
+    let (ids, sink) = Ids::new();
+    inheriting(command, sink);
+    ids
+}
+
+/// Pins the process whose id a stand-in of `tree` wrote to the pipe of `ids`, as [`Ids::read`] gives
 /// it, once that process's environment names the tree under [`TOKEN`].
 ///
 /// # Errors
 ///
-/// The errors of [`written`], or [`Pinned::carrying`] refuses the process.
-fn published(tree: &Tree, name: &str) -> io::Result<Pinned> {
-    Pinned::carrying(written(tree, name)?, TOKEN, tree.root.as_os_str())
+/// The errors of [`Ids::read`], or [`Pinned::carrying`] refuses the process.
+fn published(tree: &Tree, ids: &mut Ids) -> io::Result<Pinned> {
+    Pinned::carrying(ids.read()?, TOKEN, tree.root.as_os_str())
+}
+
+/// A shell may write an id and its line feed apart, and a poll can fall between two writes. A
+/// reader that drops what it took ahead of the line's end reads no id here, or another.
+#[test]
+fn an_id_that_comes_in_parts_is_read_whole() {
+    let (mut ids, mut sink) = Ids::new();
+    let flags = fcntl_getfl(&ids.pipe).expect("the read end has its flags");
+    assert!(
+        flags.contains(OFlags::NONBLOCK),
+        "a read of the empty pipe would wait for this thread, which holds the write end: {flags:?}"
+    );
+    for part in ["", "12", "34"] {
+        sink.write_all(part.as_bytes())
+            .expect("the pipe takes the part");
+        assert!(ids.read().is_err(), "{part:?}: a line with no end is no id");
+    }
+    sink.write_all(b"\n").expect("the pipe takes the line feed");
+    assert_eq!(ids.read().ok(), Some(1234));
+}
+
+/// A read that fails gives its own error and no id, also where the bytes that were taken ahead of it are
+/// a whole line. The pipe's write end stands in the place of its read end here, so the read fails with
+/// `EBADF`. In the case above the last read meets an empty pipe, and it gives the id.
+#[test]
+fn a_read_of_the_pipe_that_fails_gives_its_error_and_no_id() {
+    let (mut ids, sink) = Ids::new();
+    (ids.pipe, ids.taken) = (OwnedFd::from(sink).into(), b"1234\n".to_vec());
+    let read = ids.read().map_err(|error| error.raw_os_error());
+    assert_eq!(read, Err(Some(libc::EBADF)));
 }
 
 /// The signals that were sent to the process `pid` as a whole and that it has not acted on, a bit
@@ -669,21 +751,28 @@ fn killed(process: &Pinned, adopted: bool) {
 #[test]
 fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
     let full = vec![b'x'; FULL];
-    let rows: [(&str, &str, &[u8]); 3] = [
-        ("the writer runs", ">/dev/null 2>&1", &full),
-        ("the reader of standard output runs", "2>/dev/null", b""),
-        ("the reader of standard error runs", ">/dev/null", b""),
-    ];
-    for (runs, rest, stdin) in rows {
-        let tree = Tree::new(workflow_text("\n").as_bytes());
+    ended_leaders(
+        &Tree::new(workflow_text("\n").as_bytes()),
+        &[
+            ("the writer runs", ">/dev/null 2>&1", &full),
+            ("the reader of standard output runs", "2>/dev/null", b""),
+            ("the reader of standard error runs", ">/dev/null", b""),
+        ],
+    );
+}
+
+/// Makes `rows` of the case above over `tree`, each with the thread that runs to the limit, the
+/// redirections of the sleeper and the bytes of the call's standard input.
+fn ended_leaders(tree: &Tree, rows: &[(&str, &str, &[u8])]) {
+    for &(runs, rest, stdin) in rows {
         let mut command = Command::new(bash());
         command
             .args(["-c", &LEAVER.replace("@REST@", rest), "bash"])
-            .arg(tree.at("sleeper"))
             .current_dir(tree.at("caller"))
             .env_clear()
             .env("PATH", PATH_TAIL)
             .env(TOKEN, &tree.root);
+        let mut ids = handing(&mut command);
         let mut seen = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(command, stdin, SHORT, |group| {
@@ -695,7 +784,7 @@ fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
             })
         }));
         // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
-        let sleeper = published(&tree, "sleeper");
+        let sleeper = published(tree, &mut ids);
         let payload = match ended {
             Err(payload) => payload,
             Ok(output) => {
@@ -834,30 +923,29 @@ fn the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_
 fn kills_through_the_handle() {
     push::subreaper();
     let tree = Tree::new(workflow_text("\n").as_bytes());
-    let leaver = LEAVER.replace("@REST@", "2>/dev/null");
+    let leaver = LEAVER.replace("@REST@", "2>/dev/null $2>&-");
     let mut command = Command::new(bash());
     command
         .args([
             "-c",
-            &format!(r#"{leaver}; read -r; echo "$$" > "$2""#),
+            &format!(r#"{leaver}; read -r; echo "$$" >&"$2""#),
             "bash",
         ])
-        .arg(tree.at("sleeper"))
-        .arg(tree.at("leader"))
         .current_dir(tree.at("caller"))
         .env_clear()
         .env("PATH", PATH_TAIL)
         .env(TOKEN, &tree.root);
+    let (mut sleeper, mut leader) = (handing(&mut command), handing(&mut command));
     let begun = Instant::now();
     let mut signalled = None;
     let (ended, took, planted, met) = thread::scope(|scope| {
         let other = scope.spawn(|| {
-            let mut leader = None;
+            let mut read = None;
             waited(|| {
-                leader = written(&tree, "leader").ok();
-                leader.is_some()
+                read = leader.read().ok();
+                read.is_some()
             });
-            let leader = leader?;
+            let leader = read?;
             let pin = Pinned::unreaped(u32::try_from(leader).ok()?);
             let gone = waited(|| pin.ended()) && !push::group_alive(leader);
             pin.released();
@@ -887,7 +975,7 @@ fn kills_through_the_handle() {
     }));
     let unreaped = calls(taken.2);
     // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
-    let sleeper = published(&tree, "sleeper");
+    let sleeper = published(&tree, &mut sleeper);
     let payload = match ended {
         Err(payload) => payload,
         Ok(output) => panic!("the call ended with no panic: {output:?}; the sleeper: {sleeper:?}"),
@@ -991,41 +1079,45 @@ fn waits_through_the_handle() {
     );
 }
 
+/// Marks the open file of the descriptor `number`, and returns whether an earlier call had marked it
+/// or `None` where the file takes no mark. The mark is the process that the file would send its signals
+/// for input and output to, here the test process. A duplicate of the descriptor shows the mark, and
+/// another open of the same process does not, also where it got the number of a descriptor that was
+/// closed. The file is not set to send such signals, so the mark changes nothing for the helper.
+fn marked(number: u64) -> Option<bool> {
+    let number = libc::c_int::try_from(number).ok()?;
+    let own = libc::c_int::try_from(std::process::id()).ok()?;
+    // SAFETY: both calls take their arguments by value.
+    let (found, set) = unsafe {
+        (
+            libc::fcntl(number, libc::F_GETOWN, 0),
+            libc::fcntl(number, libc::F_SETOWN, own),
+        )
+    };
+    (set == 0).then_some(found == own)
+}
+
 /// The row of the waits' names. Each `waitid` call of the helper names its process by a pidfd,
 /// the helper's handle, and none names the leader by its number: the look and the poll of a call
 /// that returns, and the two looks and the wait of a call whose leader still runs at a limit of
 /// zero. A wait by the number has the same answer as one through the handle while the number is
-/// the leader's, so the row reads how each call names its process. The filter reports each
-/// `waitid` call of the helper's thread, and that thread stands in the call until the listener
-/// answers: the listener reads the call's first argument, the kind of the id, from the thread's
-/// record in the process file system, and lets the call run. Behind both calls the row reads
-/// the second leader by its number, with [`leader`], and the listener must read that one call as
-/// a call by a process's number. The record is the row thread's alone, while the filter also
-/// reports the `waitid` calls of each thread and process that the thread starts: the listener
-/// reads such a call as the row thread's own where that thread stands in a `waitid` call within
-/// the budget of [`waited`], and tells no kind for it otherwise.
+/// the leader's, and so has a wait through a pidfd that is opened by the number right ahead of it,
+/// so the row reads how each call names its process and, by [`marked`], through which open file:
+/// every wait of one call of the helper goes through the file of its first look. The filter reports
+/// each `waitid` call of the helper's thread and of each thread and process that the thread starts,
+/// and the listener takes the call's first two arguments, the kind of the id and the id, and the
+/// thread that made it from the kernel's notice of that call, and lets the call run. Behind both
+/// calls the row reads the second leader by its number, with [`leader`], and the listener must read
+/// that one call as a call of the row's thread by a process's number.
 fn waits_name_the_handle() {
-    let record = fs::read_link("/proc/thread-self").expect("the row's thread has a record");
-    let record = Path::new("/proc").join(record).join("syscall");
+    let handle = u64::from(libc::P_PIDFD);
     let (tell, told) = std::sync::mpsc::channel();
-    drop(answering(libc::SYS_waitid, move |_| {
-        // The record shows the call's number and arguments once the reported thread has blocked
-        // in the call, which it does at the latest a moment behind its report.
-        let mut kind = None;
-        waited(|| {
-            let call = fs::read_to_string(&record).unwrap_or_default();
-            let mut words = call.split_whitespace();
-            let number = words.next().and_then(|number| number.parse().ok());
-            if number != Some(libc::SYS_waitid) {
-                return false;
-            }
-            let first = words.next().and_then(|first| first.strip_prefix("0x"));
-            kind = first.and_then(|first| libc::idtype_t::from_str_radix(first, 16).ok());
-            true
-        });
-        let _ = tell.send(kind);
+    drop(hearing(libc::SYS_waitid, move |_, [kind, id], thread| {
+        let met = (kind == handle).then(|| marked(id)).flatten();
+        let _ = tell.send((kind, met, thread));
         continued()
     }));
+    let heard = || told.try_iter().collect::<Vec<_>>();
     let mut command = Command::new(bash());
     command
         .args(["-c", "echo early; exit 7"])
@@ -1034,6 +1126,7 @@ fn waits_name_the_handle() {
     let output = finish_within(command, b"", LIMIT, |group| {
         panic!("the limit of {LIMIT:?} signals the group {group}")
     });
+    let returned = heard();
     let mut hang = Command::new(bash());
     hang.args(["-c", "exec sleep 5"])
         .env_clear()
@@ -1042,10 +1135,14 @@ fn waits_name_the_handle() {
     let hung = catch_unwind(AssertUnwindSafe(|| {
         finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
     }));
-    let mut kinds: Vec<_> = told.try_iter().collect();
-    kinds.dedup();
+    let calls = [
+        ("returns", returned),
+        ("has its leader running at the limit", heard()),
+    ];
     let behind = reached.map(leader);
-    let own: Vec<_> = told.try_iter().collect();
+    let own = heard();
+    // SAFETY: `gettid` has no precondition.
+    let thread = u32::try_from(unsafe { libc::gettid() }).expect("a thread's id is positive");
     let hung = hung
         .err()
         .and_then(|payload| payload.downcast_ref::<String>().cloned());
@@ -1058,10 +1155,17 @@ fn waits_name_the_handle() {
         ),
         "premise: the first call's exit code, the panic of the call whose leader runs at the limit, and that leader behind the panic"
     );
+    for (call, waits) in calls {
+        let mut each = waits.iter().enumerate();
+        assert!(
+            waits.len() > 1 && each.all(|(at, wait)| *wait == (handle, Some(at > 0), thread)),
+            "in the helper's call that {call}, the thread {thread} makes each `waitid` call by the kind {handle}, a pidfd, and all through the open file of the first; each call's kind, whether an earlier one named its open file, and its thread: {waits:?}"
+        );
+    }
     assert_eq!(
-        (kinds, own),
-        (vec![Some(libc::P_PIDFD)], vec![Some(libc::P_PID)]),
-        "the kinds of id by which the `waitid` calls of the helper's two calls name their process, and the kind of the row's own read of a leader by its number; `None` where the thread's record does not show the call"
+        own,
+        [(u64::from(libc::P_PID), None, thread)],
+        "the kind of the row's own read of a leader by its number, with the row's thread"
     );
 }
 
@@ -1131,18 +1235,9 @@ fn a_first_look_that_fails(errno: libc::c_int) {
             r#"echo "$$" >&"$1"; eval "exec $1>&-"; exec sleep 30 > /dev/null 2>&1"#,
             "bash",
         ])
-        .arg(inherited.to_string())
         .env_clear()
         .env("PATH", PATH_TAIL);
-    // SAFETY: between fork and exec the child makes the one `fcntl` call, which is
-    // async-signal-safe, and the closure allocates nothing and takes no lock. The call keeps the
-    // write end of the row's pipe open across the exec.
-    unsafe {
-        command.pre_exec(move || match libc::fcntl(inherited, libc::F_SETFD, 0) {
-            -1 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        });
-    }
+    inheriting(&mut command, inherited);
     let ended = catch_unwind(AssertUnwindSafe(|| {
         finish_within(command, b"", LIMIT, |group| {
             panic!("the limit of {LIMIT:?} signals the group {group}")
@@ -1367,26 +1462,33 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
 /// sleeper's group keeps from every other process while the sleeper runs.
 #[test]
 fn a_member_that_the_signal_function_spares_outlives_the_call() {
-    let rows = [
-        ("the limit", ">/dev/null", SHORT, true),
-        ("a return", ">/dev/null 2>&1", LIMIT, false),
-    ];
-    for (row, rest, limit, held) in rows {
-        let tree = Tree::new(workflow_text("\n").as_bytes());
+    spared_members(
+        &Tree::new(workflow_text("\n").as_bytes()),
+        &[
+            ("the limit", ">/dev/null", SHORT, true),
+            ("a return", ">/dev/null 2>&1", LIMIT, false),
+        ],
+    );
+}
+
+/// Makes `rows` of the case above over `tree`, each with the redirections of the sleeper, the limit
+/// of the call and whether the sleeper holds the call to that limit.
+fn spared_members(tree: &Tree, rows: &[(&str, &str, Duration, bool)]) {
+    for &(row, rest, limit, held) in rows {
         let mut command = Command::new(bash());
         command
             .args(["-c", &STAYER.replace("@REST@", rest), "bash"])
-            .arg(tree.at("sleeper"))
             .current_dir(tree.at("caller"))
             .env_clear()
             .env("PATH", PATH_TAIL)
             .env(TOKEN, &tree.root);
+        let mut ids = handing(&mut command);
         let mut spared = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(command, b"", limit, |group| spared = Some(group))
         }));
         // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
-        let sleeper = published(&tree, "sleeper");
+        let sleeper = published(tree, &mut ids);
         let group: u32 = match ended {
             Err(payload) if held => {
                 assert_eq!(
@@ -1439,6 +1541,49 @@ fn a_member_that_the_signal_function_spares_outlives_the_call() {
             i64::from(stat.parent) == i64::from(std::process::id()),
         );
     }
+}
+
+/// Makes a row of [`LEAVER`]'s case and one of [`STAYER`]'s over a tree where `place` has put an
+/// entry at the name `sleeper`, which a stand-in that published the sleeper's id by name would
+/// open. The rows hold what they hold with no entry there, and the entry stands behind them as it
+/// was put.
+fn beside_an_entry(place: impl Fn(&Path)) {
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let at = tree.at("sleeper");
+    place(&at);
+    let stand = || {
+        let entry = fs::symlink_metadata(&at).expect("the entry stands");
+        (entry.ino(), entry.mode(), entry.mtime(), entry.mtime_nsec())
+    };
+    let before = stand();
+    ended_leaders(
+        &tree,
+        &[("the reader of standard output runs", "2>/dev/null", b"")],
+    );
+    spared_members(&tree, &[("a return", ">/dev/null 2>&1", LIMIT, false)]);
+    assert_eq!(
+        stand(),
+        before,
+        "the entry's inode, its mode and its last write"
+    );
+}
+
+/// A shell's write by name goes through a link to a device, under `noclobber` as well, so a case
+/// that waits for an id at the name reads none. The device keeps no mark of a write: a stand-in
+/// that hands its id over the pipe and writes it through the link as well passes here, and fails
+/// beside the FIFO.
+#[test]
+fn a_link_to_a_device_at_a_stand_in_s_name_takes_no_process_id() {
+    beside_an_entry(|at| symlink("/dev/null", at).expect("the link is made"));
+}
+
+/// A shell's write by name blocks in the open of a FIFO that nobody reads, whether the stand-in
+/// hands its id over the pipe as well or not.
+#[test]
+fn a_fifo_at_a_stand_in_s_name_blocks_no_stand_in() {
+    beside_an_entry(|at| {
+        mknodat(CWD, at, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    });
 }
 
 /// A call whose leader ends while a process of its group still writes returns the leader's status

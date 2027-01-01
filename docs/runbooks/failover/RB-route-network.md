@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The operator knows which hosts suspect themselves and has opened the procedure its row names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `network`. |
@@ -14,7 +14,7 @@
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
 | Verification | The procedure the table names is open, or the observation is recorded. |
-| Escalation | `{escalation_network}` |
+| Escalation | `{escalation_network}`; `{escalation_owner}` as well where `verdicts.lost` reads above 0 or nothing read shows a network fault (step G1). |
 | Entry points | `self-suspect-host` (page); `self-suspect-zone` (ticket). |
 | Evidence | The alarm record and the fields read, in `{evidence_store}`. |
 
@@ -24,7 +24,7 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 | Alarm | Severity | Means | Read first | Procedure |
 | --- | --- | --- | --- | --- |
-| `self-suspect-host` | page | The host's detector holds self-suspicion: at least `self_suspect` peers held a suspicion at one tick with no veto, no fresh declared reading and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host nominates no takeover, refuses revalidation and reports its repair demand for the arbiter's dwell (SELF-SUSPICION in `failover/detect/host.rs`). | `detector.self_suspect_us`, `detector.peers` | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
+| `self-suspect-host` | page | The host's detector holds self-suspicion: at least `self_suspect` peers held a suspicion at one tick with no veto, no fresh declared reading and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host nominates no takeover, refuses revalidation and reports its repair demand until the first successful tick, at or after the deadline that the last such tick set, that counts fewer (SELF-SUSPICION in `failover/detect/host.rs`). | `detector.self_suspect_us`, `detector.peers` | [RB-blocker](RB-blocker.md#a-host-that-suspects-itself) |
 | `self-suspect-zone` | ticket | The reconciler counts hosts with a fresh report whose detector holds self-suspicion. | `zones.hosts.self_suspect`, a count that names no host and that `status.json` prints as `part.hosts.self_suspect` ([reading the reconciler status](README.md#reading-the-reconciler-status)): record the count with the document's `tick`. The alarm record names the row, the series, the time and the severity and carries no count (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`). Then the fresh host reports' `detector.self_suspect_us` (step G1) | Observation; read each host's `self-suspect-host`. |
 
 ### Step G1: Read the detector
@@ -49,8 +49,15 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   but for one whose attach the takeover fence has already ended: the host takes that shard over once
   the fence has marked every displaced host ([RB-blocker](RB-blocker.md#a-host-that-suspects-itself)).
 - **Timeout:** the arbiter's dwell.
-- **Deviation:** several partitions' hosts suspect themselves together: a zone network event; escalate to
-  `{escalation_network}`. While the partitions are unread, several hosts of the zone that suspect themselves
+- **Deviation:** several partitions' hosts suspect themselves together: a zone network event is one possible cause.
+  Three lost hosts can give the same reading without a network fault if each observer's last accepted sync still
+  names them as owners or standbys and all three count as suspects on a tick at that observer. `detector.peers`
+  gives the suspected and tracked counts, not the peers' names; `detector.self_suspect_us` gives the dwell left
+  at the last tick. These fields do not distinguish the two causes. In either case escalate to
+  `{escalation_network}`. Read `verdicts.lost` of `status.json`: where it is above 0, or nothing read shows a network
+  fault, include that zone count and send the escalation to `{escalation_owner}` as well. The count is the zone's and
+  names none of this detector's peers, and one that reads null or was not read is not zero. While the partitions are
+  unread, several hosts of the zone that suspect themselves
   together are escalated the same way, with the record that their partitions were not read.
 - **Retry or reconcile:** read the next report.
 - **Rollback or roll-forward:** none.

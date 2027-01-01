@@ -461,6 +461,16 @@ fn holds_block(unit: &[u8], session: u64, lsn: u64) -> Result<(), String> {
     })
 }
 
+/// The first LSN from `from` on whose block of `session` does not stand whole on `media`. Each unit is read alone and
+/// held to the shard, the session and the LSN of its block, so the end is not taken from the replay that a restart
+/// runs. A block written under `BlockWrite::Sealed` does not decode here and reads as a hole.
+pub(super) fn first_hole(media: &Media, session: u64, from: u64) -> u64 {
+    let holed = |lsn: &u64| block_decodes(&unit_at(media, *lsn), session, *lsn).is_err();
+    let mut lsns = from..=from + region();
+    lsns.find(holed)
+        .expect("a unit of the region holds the block of one LSN alone")
+}
+
 const TURNED: Shape = Shape {
     cover: true,
     replace: true,

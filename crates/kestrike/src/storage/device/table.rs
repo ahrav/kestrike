@@ -1167,6 +1167,18 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             .collect()
     }
 
+    /// The command the device owes an answer in each slot, by its token, in slot order: one the driver accepted,
+    /// whether it stands attached or a cancel or a Report's deadline detached it. A free or retired slot reads
+    /// `None`, and so does a command whose driver call never returned, which the device may never have had. No
+    /// later issue repeats a token, so a token names one command for the table's life. The view reads the
+    /// records through a shared borrow and changes nothing.
+    pub(crate) fn owed(&self) -> impl ExactSizeIterator<Item = Option<CommandToken>> + '_ {
+        self.records.iter().map(|record| {
+            let command = record.command.as_ref()?;
+            (command.shape.phase() != Phase::Reserved).then_some(record.token)
+        })
+    }
+
     #[inline]
     pub(crate) fn pools(&self) -> &'a Pools {
         self.pools
