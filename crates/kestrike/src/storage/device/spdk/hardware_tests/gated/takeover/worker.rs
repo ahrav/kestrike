@@ -10,13 +10,20 @@
 //!   confirm: the entry at the record's name can then be another writer's.
 //! - STORE-LISTED: in the forms of a made mark each record of a stream states the store of this state directory, listed
 //!   on this thread directly ahead of the publication. The later records of one stream's end repeat the first one's.
+//! - ONE-LEDGER: in those forms each record of a stream states one reading of this state directory's ledger too, the one
+//!   that this thread took ahead of the stream's first answer. The second host starts behind that answer, so each row of
+//!   the reading was acknowledged ahead of the preempt. An answer to a later ask that finds another reading states null,
+//!   and so does each record of that stream behind it: no one length then stands ahead of both answers. A record of the
+//!   stream's end takes no reading.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
+use super::super::super::cell::boundary::closed;
 use super::super::super::cell::exercise::{opening, record_name};
 use super::super::super::cell::inputs::Base;
+use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::state;
 use super::super::instants::{self, recorded};
@@ -24,6 +31,7 @@ use super::super::reading::launched;
 use super::form::Form;
 use super::records::{ASK, Answer, Ask, Pending};
 use super::store::{Listing, listed};
+use super::stream::LedgerRead;
 
 /// What the owner's thread hands the worker: a look for an ask whose number is above `answered`, or a record's line.
 pub(super) enum Piece {
@@ -98,7 +106,8 @@ thread_local! {
 /// The worker's side, with the state directory and the start whose records it reads and writes. `started` is the digest of
 /// that start's record as it stood at the tenure's entry, or `None` where it did not read then. `lists` is whether the
 /// stream's records state the store ([`Form::made`]), and `closing` is the listing that the first record of a stream's
-/// end stated, under the number of that stream's first block.
+/// end stated, under the number of that stream's first block. `ledger` is the reading that the stream's answers share,
+/// under the same number (ONE-LEDGER).
 pub(super) struct Worker {
     dir: PathBuf,
     base: Base,
@@ -106,6 +115,7 @@ pub(super) struct Worker {
     started: Option<String>,
     lists: bool,
     closing: Option<(u64, Listing)>,
+    ledger: Option<(u64, Option<LedgerRead>)>,
     pieces: Receiver<Piece>,
     done: SyncSender<Done>,
     ahead: Option<Ahead>,
@@ -130,6 +140,7 @@ impl Worker {
             ordinal,
             lists: form.made(),
             closing: None,
+            ledger: None,
             pieces: handed,
             done: answers,
             ahead: AHEAD.take(),
@@ -181,7 +192,8 @@ impl Worker {
         Ok(Some(ask))
     }
 
-    /// `listing` puts the store's listing into a record of the stream, in a start whose records state it, and leaves every
+    /// `listing` puts the store's listing and the ledger's reading into a record of the stream, in a start whose records
+    /// state them, and leaves every
     /// other record as it came. It lists the store directly ahead of the publication: for each record of a stream that
     /// runs, and for the first one of a stream's end, whose listing each later one of that end repeats. So the second
     /// listing is as near to the stream's end as this thread comes. A look for an ask waits behind a listing.
@@ -198,11 +210,37 @@ impl Worker {
             _ => listed(&self.dir),
         };
         let (listing, unlisted) = stated;
+        let unlisted = unlisted.map(|why| format!("the listing of the store: {why}"));
         if record.ended.is_some() {
             self.closing = Some((record.first, listing.clone()));
         }
         record.store_files = Some(listing);
-        (instants::line(&record), unlisted)
+        let (ledger, unread) = self.read(record.first, record.ended.is_none());
+        record.ledger = Some(ledger);
+        (instants::line(&record), unlisted.or(unread))
+    }
+
+    /// `read` is the ledger's reading in a record of the stream whose first block is `first` (ONE-LEDGER), with the reason
+    /// beside one that is null for this record's own cause. `answers` is whether the record answers an ask.
+    fn read(&mut self, first: u64, answers: bool) -> (Option<LedgerRead>, Option<String>) {
+        let standing = self.ledger.take().filter(|(of, _)| *of == first);
+        let standing = standing.map(|(_, read)| read);
+        let (read, unread) = match (standing, answers) {
+            (Some(standing), false) => (standing, None),
+            (None, false) => (None, None),
+            (standing, true) => match (closed(&self.dir.join(LEDGER)), standing) {
+                (Err(error), _) => (None, Some(format!("the ledger: {:?}", error.kind()))),
+                (Ok(now), None) => (Some(now.into()), None),
+                (Ok(now), Some(before)) => {
+                    let same = before.filter(|before| *before == now.into());
+                    let other = "the ledger reads otherwise than at an earlier ask of the stream";
+                    let unread = same.is_none().then(|| other.to_owned());
+                    (same, unread)
+                }
+            },
+        };
+        self.ledger = Some((first, read.clone()));
+        (read, unread)
     }
 
     /// `publish` writes `line` under the name of the start's record of `kind`, with its syncs.

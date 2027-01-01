@@ -30,7 +30,9 @@
 //! - ONCE-PER-CYCLE: each target is published at most once per probe cycle that reached a quorum, and
 //!   [`Watch::revalidate`] accepts a nomination only while that cycle holds and the arbiter still accepts its votes.
 //! - SELF-SUSPICION: when at least `self_suspect` peers hold a suspicion, no veto, no fresh declared reading,
-//!   no recovery from a declared hold and no return from a silent suspicion at one tick, the observer suspects itself for the arbiter's dwell, publishes
+//!   no recovery from a declared hold and no return from a silent suspicion at one tick, the observer suspects itself
+//!   until a successful tick counts fewer at or after the deadline that the last such tick set, the arbiter's dwell
+//!   behind it. Until then it publishes
 //!   no nomination, refuses revalidation and reports the repair demand. A fresh declared reading rests on an
 //!   authenticated heartbeat that arrived, so it is no evidence that the observer is cut off. A peer recovers from
 //!   a declared hold ([`Peer::recovers`](super::Peer::recovers)) from the healthy heartbeat with progress that ends

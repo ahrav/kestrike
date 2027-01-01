@@ -70,7 +70,7 @@ const fn entry(name: &'static str, class: Class) -> Entry {
 
 /// Every fixed profile name admission accepts, beside the `settled-`
 /// family and the composed histories.
-pub(crate) const FIXED: [Entry; 71] = [
+pub(crate) const FIXED: [Entry; 72] = [
     entry("upload", Class::Live),
     entry("recovery-16k", Class::Recovery),
     entry("recovery-512", Class::Recovery),
@@ -100,6 +100,7 @@ pub(crate) const FIXED: [Entry; 71] = [
     entry("boundary-real-counter-corrupted", Class::Control),
     entry("long", Class::Live),
     entry("long-planted", Class::Control),
+    entry("warm-covered-entry", Class::Live),
     entry("rekey", Class::Live),
     entry("rekey-stalled", Class::Control),
     entry("replacing", Class::Live),

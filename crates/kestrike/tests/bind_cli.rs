@@ -90,7 +90,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
     let synopsis = [
         "kestrike-bind --wc-manifest <file> <devices>",
         "[--allow-no-iommu] [--earlier-boot] [--owner-file <file>]",
-        "kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-dir /run/kestrike]",
+        "kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached] | --record <identity>]",
         "kestrike-bind --move-kept --state-dir <dir>\n",
         "moved the staging entry \"<name>\" to \"<new name>\" in \"<directory>\": <type>, user <uid>, names <count>, bytes <size>, device <number>, inode <number>, sha256 <hex>\n",
         "kestrike-bind --help\n",
@@ -124,7 +124,7 @@ fn help_prints_the_help_file_and_exits_zero_before_any_effect() {
         "`namespace`, `nsid`, `queue/logical_block_size`, `serial` or `size`, or its PCI function's `driver_override`, is missing or malformed.",
         "the metadata's `mac`, `device-number`, `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the device's `addr_assign_type`, `device` or `driver_override`, is missing or malformed.",
         "`local-ipv4s` also stands for a metadata address that is not the interface's one address inside its subnet or that the device does not carry, and for one inside its subnet that names no single station: the unspecified address `0.0.0.0`, a loopback address (127.0.0.0/8), a multicast address (224.0.0.0/4) or the limited broadcast address `255.255.255.255`. `addr_assign_type` also stands for a MAC that is not the device's permanent one.",
-        "`Format` also stands for a well-formed value that the read refuses, and names its field: `eni.ipv4` for an ENI address outside the subnet that `eni.cidr` records, for one that names no single station, as `local-ipv4s` states above, and for one that the saved addresses of `eni.addresses` lack; `eni.mac` for a MAC that is all zeros or a group address, the broadcast address among them; and `eni.next_hops` for a next hop under such a MAC and for a second MAC under one hop address, which is a peer's own address inside the ENI's subnet and the subnet's router for every peer outside it. So the tool can refuse a record of its own `format` that an earlier build admitted, as the paragraph on installing another build states below.",
+        "`Format` also stands for a well-formed value that the read refuses, and names its field: `eni.ipv4` for an ENI address outside the subnet that `eni.cidr` records, for one that names no single station, as `local-ipv4s` states above, and for one that the saved addresses of `eni.addresses` lack; `eni.mac` for a MAC that is all zeros or a group address, the broadcast address among them; and `eni.next_hops` for a next hop under such a MAC and for a second MAC under one hop address, which is a peer's own address inside the ENI's subnet and the subnet's router for every peer outside it; and `eni.bdf` for an ENI at the PCI address of the record's controller. So the tool can refuse a record of its own `format` that an earlier build admitted, as the paragraph on installing another build states below.",
         "A bare kind or operating system error names none on the first line: `Lock(Kind(PermissionDenied))` stands, among others, for a device lock directory that its group or other users can reach.",
         "A remedy that gives a release command names `--other-state-dir` for each other owner's state directory beside the binding's own `--state-dir`",
         "a manifest that is absent, a symbolic link or behind more links than the kernel follows, a directory, a FIFO, a socket or a device, below an entry that is no directory or named with a trailing separator, opened with a device, an inode or a mount ID that the tool could not read, denied permission at its open, file system type read, `fstat` or read,",
@@ -510,8 +510,29 @@ fn assert_usage_lines(stderr: &str) {
 fn choose_one_action_names_the_condition_the_request_meets() {
     let dir = scratch("choose-one");
     let state = dir.join("state");
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
-    let cases: [(&[&str], &str); 5] = [
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let cases: [(&[&str], &str); 7] = [
+        (
+            &[
+                "--release",
+                "--volume",
+                "vol-0123456789abcdef0",
+                "--record",
+                "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0",
+            ],
+            "--record came with --volume or --detached",
+        ),
+        (
+            &[
+                "--wc-manifest",
+                "m",
+                "--volume",
+                "vol-0123456789abcdef0",
+                "--record",
+                "eni.id=eni-0123456789abcdef0",
+            ],
+            "--record came with no --release",
+        ),
         (
             &["--release", "--peer", "10.0.0.1"],
             "--release came with --peer, an option of a bind",
@@ -978,7 +999,7 @@ mod format_set {
         assert_eq!(refused.stdout, b"");
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
+            "kestrike-bind: format-set takes no argument; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements\n"
         );
         let behind = bind(&[named[0], named[1], "--release".as_ref(), word]);
         assert_eq!(behind.status.code(), Some(2));
@@ -1141,6 +1162,45 @@ fn every_invalid_request_exits_with_usage_before_any_effect() {
             "10.0.0.2".as_ref(),
         ],
         vec!["--release".as_ref(), "--other-state-dir".as_ref()],
+        vec!["--release".as_ref(), "--record".as_ref()],
+        vec!["--release".as_ref(), "--record".as_ref(), non_utf8],
+        vec![
+            "--release".as_ref(),
+            "--record".as_ref(),
+            "nvme.volume=vol-0123456789abcdef0".as_ref(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--record".as_ref(),
+            "eni.id=eni-0123456789abcdef0".as_ref(),
+            "--record".as_ref(),
+            "eni.id=eni-0123456789abcdef0".as_ref(),
+        ],
+        vec![
+            "--record".as_ref(),
+            "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0".as_ref(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--record".as_ref(),
+            "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0".as_ref(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+        ],
+        vec![
+            "--release".as_ref(),
+            "--record".as_ref(),
+            "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0".as_ref(),
+            "--detached".as_ref(),
+        ],
+        vec![
+            "--wc-manifest".as_ref(),
+            manifest.as_os_str(),
+            "--volume".as_ref(),
+            "vol-0123456789abcdef0".as_ref(),
+            "--record".as_ref(),
+            "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0".as_ref(),
+        ],
         vec![
             "--wc-manifest".as_ref(),
             manifest.as_os_str(),
@@ -1635,10 +1695,19 @@ fn move_kept_takes_the_state_directory_alone() {
     let state = dir.join("state");
     state_dir(&state);
     fs::write(state.join("mappings.tmp"), b"abc").unwrap();
-    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
+    let usage = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements";
     let with: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
-    let cases: [(Vec<&OsStr>, &str); 4] = [
+    let cases: [(Vec<&OsStr>, &str); 5] = [
         (vec![], "--move-kept came with no --state-dir"),
+        (
+            vec![
+                with[0],
+                with[1],
+                "--record".as_ref(),
+                "eni.id=eni-0123456789abcdef0".as_ref(),
+            ],
+            "--move-kept came with --record, which a bind or a release takes",
+        ),
         (
             vec![with[0], with[1], "--earlier-boot".as_ref()],
             "--move-kept came with --earlier-boot, which a bind or a release takes",
