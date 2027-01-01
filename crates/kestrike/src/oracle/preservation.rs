@@ -296,8 +296,8 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 /// whose fence it was read behind, the first one activated behind it. One
 /// that may take hold there or above may have removed the entry behind the
 /// read, so its row stays. A publication of another label whose own clock
-/// sample cannot fit the clock of its fill's tenure still counts here as one
-/// that may have removed the entry.
+/// sample cannot fit the clock of its fill's tenure lands in no order, so it
+/// removed nothing and the entry stays owed.
 fn bound(
     rows: &[&Row],
     live: &[&Row],
