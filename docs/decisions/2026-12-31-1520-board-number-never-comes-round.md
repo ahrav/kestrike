@@ -53,6 +53,19 @@ profile the stop the dev profile already had.
 No path of the product reaches the bound, and no number or counter
 that a hosted caller reads changes.
 
+The panic unwinds out of `ClientNamespace::new` of
+`crates/kestrike/src/net/client_namespace.rs`, which charges its
+caller's budget ahead of the attachment, and the engine's budget has
+no refund. The constructor therefore stages the charge and publishes
+it once the namespace is built, as the client's own builder stages its
+charges: a caller's budget is charged for a namespace that was built,
+and for nothing else. A caller that builds a namespace directly and
+catches the panic keeps its bytes for a later build. The case
+`an_attachment_refused_at_the_board_s_last_number_leaves_the_caller_s_budget_as_it_stood`
+of `crates/kestrike/src/net/client_namespace_tests.rs` holds it, and
+rejects a charge written to the caller's budget ahead of the
+attachment.
+
 The case `a_board_at_its_last_number_attaches_no_further_namespace` of
 `crates/kestrike/src/net/fetch_tests.rs` attaches a namespace under
 `u64::MAX`, runs a method of its core, and requires the next

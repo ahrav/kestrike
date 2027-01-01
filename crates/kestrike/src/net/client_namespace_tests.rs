@@ -258,6 +258,33 @@ fn a_successor_namespace_continues_the_board() {
     assert!(RequestId::from_wire(next).generation() > RequestId::from_wire(wire).generation());
 }
 
+/// A caller's budget is charged for a namespace that was built, and for nothing else. A board at its last number refuses the attachment by a panic, which unwinds out of the constructor behind its charge: the budget of a direct caller stands as it stood, and its bytes build a namespace on another board. The table of eight request slots over two peers of four wire slots charges 1,472 bytes, as the case of the charge works out, and the budget holds those bytes once.
+#[test]
+fn an_attachment_refused_at_the_board_s_last_number_leaves_the_caller_s_budget_as_it_stood() {
+    let releases = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+    releases.start_board_at(u64::MAX);
+    let mut budget = EngineBudget::new(1_472);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &releases, &mut budget).is_ok()
+    }));
+    assert!(
+        refused.is_err(),
+        "premise: the board attaches no namespace behind its last number"
+    );
+    assert_eq!(
+        budget,
+        EngineBudget::new(1_472),
+        "the refused attachment charged the caller nothing"
+    );
+    let other = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+    let built = ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &other, &mut budget);
+    assert!(
+        built.is_ok(),
+        "the budget still holds the bytes of one namespace"
+    );
+    assert_eq!(budget.used(), 1_472);
+}
+
 #[test]
 fn routing_requires_the_admitting_peer() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
