@@ -367,3 +367,90 @@ fn the_pin_rejects_a_changed_outcome_a_missing_case_and_a_case_of_a_named_owner(
     check(pin, &["capture", "join", "route"]).unwrap_err();
     check(pin, &["capture", "join", "session"]).unwrap_err();
 }
+
+/// The values at the top of `text`'s modules, each name with its definition joined to one line.
+fn values(text: &str) -> BTreeMap<&str, String> {
+    let mut held = BTreeMap::new();
+    let mut open = None;
+    for line in text.lines() {
+        let declared = ["  val ", "  temporal "]
+            .iter()
+            .find_map(|head| line.strip_prefix(head))
+            .and_then(|rest| rest.split_once('='));
+        if let Some((name, body)) = declared {
+            let name = name.split(':').next().unwrap().trim();
+            held.insert(name, body.trim().to_owned());
+            open = Some(name);
+        } else if let Some(name) = open.filter(|_| line.starts_with("    ")) {
+            let body = held.get_mut(name).unwrap();
+            body.push(' ');
+            body.push_str(line.trim());
+        } else {
+            open = None;
+        }
+    }
+    held
+}
+
+/// `unbroken` names each clause of the model `text` that no case shows to fail. A clause is a value with a capital
+/// first letter. `broken` holds the names that a case violates: a clause needs its own there or, where its
+/// definition is named values joined by `and`, each of theirs.
+fn unbroken(text: &str, broken: &BTreeSet<&str>) -> Vec<String> {
+    fn shown(name: &str, values: &BTreeMap<&str, String>, broken: &BTreeSet<&str>) -> bool {
+        let name = name.rsplit("::").next().unwrap();
+        let named = |part: &str| part.chars().all(|c| c.is_alphanumeric() || c == ':');
+        broken.contains(name)
+            || values.get(name).is_some_and(|body| {
+                let mut parts = body.split(" and ");
+                parts.all(|part| named(part) && shown(part, values, broken))
+            })
+    }
+    let values = values(text);
+    let clauses = values
+        .keys()
+        .filter(|name| name.starts_with(char::is_uppercase));
+    let missing = clauses.filter(|name| !shown(name, &values, broken));
+    missing.map(|name| (*name).to_owned()).collect()
+}
+
+/// A case violates a clause where its invariant or its temporal property has the clause's name and its family reads
+/// the clause's model. A name that models of two families share therefore counts for each of them apart, and one that
+/// two models of one family share counts once.
+#[test]
+fn each_clause_of_a_model_has_a_case_that_violates_it_or_joins_values_that_have_one() {
+    let cases = DISPATCH.cases(&source()).unwrap();
+    let mut broken: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let violations = cases.iter().map(Case::fields);
+    for f in violations.filter(|f| f.expected == Expected::Violation) {
+        let names = f.invariant.iter().chain(&f.temporal).map(String::as_str);
+        broken.entry(&f.family).or_default().extend(names);
+    }
+    let models: BTreeSet<&String> = READ.values().flatten().collect();
+    let mut missing = Vec::new();
+    for model in models {
+        let readers = READ.iter().filter(|(_, read)| read.contains(model));
+        let names = readers.filter_map(|(family, _)| broken.get(family.as_str()));
+        let names = names.flatten().copied().collect();
+        let text = fs::read_to_string(source().join(model)).unwrap();
+        let clauses = unbroken(&text, &names).into_iter();
+        missing.extend(clauses.map(|clause| format!("{model}: {clause}")));
+    }
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "no case violates these clauses"
+    );
+}
+
+#[test]
+fn a_clause_that_no_case_violates_is_named_and_one_that_joins_violated_values_is_not() {
+    let model = "module made {\n  val Kept = a == b\n  /// What it says.\n  val low = true\n  \
+                 val Joined = other::Kept\n    and low\n  temporal Ends = always(a)\n  \
+                 val Spread =\n    a == b and\n      b == c\n  def Helper(x: int): bool = x > 0\n}\n";
+    let names = |broken: &[&str]| unbroken(model, &broken.iter().copied().collect());
+    assert_eq!(names(&[]), ["Ends", "Joined", "Kept", "Spread"]);
+    assert_eq!(names(&["Kept", "Ends", "Spread"]), ["Joined"]);
+    assert_eq!(names(&["low", "Ends", "Spread"]), ["Joined", "Kept"]);
+    assert_eq!(names(&["Joined"]), ["Ends", "Kept", "Spread"]);
+    assert_eq!(names(&["Kept", "low", "Ends", "Spread"]), [""; 0]);
+}

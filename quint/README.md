@@ -344,6 +344,15 @@ recipe changed.
 
 ### Registry, counts and the recipe step
 
+A clause of a model is a value at a module's top with a capital first letter. Each
+one has a case that violates it, or it joins named values that each have one: the
+case `each_clause_of_a_model_has_a_case_that_violates_it_or_joins_values_that_have_one`
+of `crates/kestrike-tools/src/quint_check/names_tests.rs` names a clause that has
+neither. With such a case the lane turns red where a change empties the clause. Three
+things pass the check: a clause that is made weaker and still breaks in its case, a
+value with a small first letter that no case violates, and a clause of one model
+whose name a case of the same family violates in another.
+
 `verification/quint/expected.json` restates each runner case in its `cases`
 map, one line per case, beside the `tests` list of case names and the
 `blocked` map. An entry holds `outcome`: `ok` for a typecheck, a replay or the
@@ -739,7 +748,10 @@ healthy flat window as declared and the last by letting a declared vote mask a
 gray one, and further controls break `DeclaredNeedsOnsetCount` by starting the
 declared kind at two windows and `HealthyWindowNeverDeclares` by keeping a
 declared suspicion across a healthy heartbeat. A window with no heartbeat keeps
-the declared count, and a healthy heartbeat in a gap ends it.
+the declared count, and a healthy heartbeat in a gap ends it. A control breaks
+`DuplicateChangesNothing` by merging the health of a heartbeat whose number the
+detector has read, and another breaks `GapUnobserved` by counting an unobserved
+close as an empty window.
 `DeclaredCountFollowsWindows` states the count at every observed close: one
 more, up to the onset count, after a window that admitted a heartbeat and no
 healthy one, zero after a healthy heartbeat, the same after a window with
@@ -4245,7 +4257,8 @@ checked with `BOUND` set to the recipe's length, each with its reachability
 witness. `cxT1` is the unit-reuse trace: a member published before the
 start is removed and released before the scan reaches it, a later fill
 reuses its unit, the pass completes, and after a crash the checkpoint
-loads. Eight mutations each break one property: dropping the removal save,
+loads. Nine mutations each break one property: dropping the removal save,
+saving removals past the cap (judged by `SideBounded`),
 dropping the scan's `t0` filter (judged by `UnitsExclusive` and by
 `LoadGuardNeverFires`), dropping the release's unit return, saving members
 the cursor already passed, releasing a live entry before the hook, and, on
@@ -5571,8 +5584,8 @@ terminal ended are lost the same way, durable as they were:
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 | `DrainLossAccountsDamage` | It speaks behind a host loss that ended a drain phase (`fillsStopped`, `published` or `sealed`), until the tenure that opens behind that loss acts in `serving`. The ghost `drainLoss` holds the phase, the cut, the head and the certified end at the loss. On members: where the loss ended `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live set at the loss. On damage: behind a loss in any drain phase a warm load ends in `refused` exactly when it reports damage, and a `fallBack`, which drops the whole record, has a fault on a block from the cut at the loss up to, and not including, the head that the loss left. `drain-loss-with-open-block` breaks the clause on members, and `drain-loss-drop-without-damage` and `drain-loss-drop-behind-older-damage` the clause on damage. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 276 cases, twelve of them
-over the second module, `suffixClosed`, and twenty-six over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 278 cases, twelve of them
+over the second module, `suffixClosed`, and twenty-seven over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `first-entry-on-unit-one-safety` and `first-entry-on-unit-two-safety`
@@ -5958,6 +5971,7 @@ behind the publish, and the next takeover does not load the entry.
 | `run-lostBlockInsideItsCommand` | No ring turns here. One command carries blocks 0 and 1: block 1 lands, block 0 completes and a fault damages it. The load finds a block of the hole's own command behind it, takes the hole for the tail, reports no damage and installs nothing, and the acknowledged fill of block 0 is gone with no report. |
 | `run-twoLateBlocksLand` | No ring turns here. One command carries blocks 1 and 2, a fill of Y and the removal of X, and the host is lost with neither landed. The successor's load leaves both late, both land behind it, and its two store writes close the lost suffix at 1. The next takeover reads nothing of the two blocks: it loads X alone, and Y returns at no later load (`NoLateReturn`). |
 | `mutant-stray-keeps-the-ring` | Breaks `HistoryNotReused`: a made-up completion leaves the ring turning, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
+| `mutant-stray-keeps-the-ring-over-a-pending-write` | The same fault, stopped at the seal of block 4: its pending write and the stray attempt of block 0 hold one unit, which breaks `AttemptsApart` ahead of any landing. |
 | `mutant-reuse-ahead-of-the-publication` | Breaks `HistoryNotReused`: a sent Publish raises the start and the capacity as an answered one does, and block 4 lands on the unit of block 0 while the record's cut is 0. |
 | `mutant-completed-lands-later` | Breaks `HistoryNotReused`: the posted completion leaves the hidden attempt of block 0, which lands over block 4. |
 | `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: an ended ring gets room as a turning one does, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
@@ -6229,6 +6243,7 @@ and the search holds the whole graph.
 | `attempt-mutant-read-asks-no-checksum` | The old bytes under the entry's own header are handed off, which breaks `StaleAttemptServesNoHit`. |
 | `attempt-mutant-read-asks-the-key-alone` | The old header with the old bytes, under the same key, is taken for the entry's, which breaks `StaleAttemptServesNoHit`. A read that asks no identity at all hands off the same bytes. |
 | `attempt-mutant-hand-off-reads-the-unit-again` | A read that checks its buffer and hands off what the unit holds then breaks `StaleAttemptServesNoHit`. |
+| `attempt-mutant-abort-loses-the-unit` | An ended fill that leaves its unit in no list breaks `OneHolder` in 2 steps. |
 | `attempt-early-return-serves-no-hit` | With both checks left out `StaleAttemptServesNoHit` still holds in all 1,421,898 states up to 12 steps: an early return can cost the later entry its hit and serves no old byte. Where the earlier attempt ends before the later fill writes, that entry still hits. |
 | `attempt-joined-safety` | `joinedSafety` holds: 1,577 distinct states, depth 15, 8 seconds. |
 | `attempt-joined-reach-neverBothMembersPublished` | Both members of one run have entries, in 9 steps. |
@@ -6858,7 +6873,7 @@ ends with a unit command out is `stray(k)` and then `abandonStage(k)`.
 | `StepKeepsReservation` | The set that a suffix step returns holds the reservation that the step's copy named, whatever the step's end (RESERVED-APART). |
 | `SecondUseIsSettled` | A slot is reserved a second time, and written a second time, only where no attempt of an earlier unit write can still land on it. |
 | `WriteMissesNamed` | A unit write lands on a slot other than the one the store names. |
-| `RefusalChangesNothing` | A refused suffix, append or reservation leaves both parts unchanged. The refusal actions assign both parts unchanged, so this holds by construction and records the model's refusal events rather than evidence for R9. |
+| `RefusalChangesNothing` | A refused suffix, append or reservation leaves both parts unchanged. The refusal actions assign both parts unchanged, so this holds by construction and records the model's refusal events rather than evidence for R9. `refusal-moves-the-head` shows that the statement can fail. |
 
 Two statements of the model before this one are replaced. `logInv` held the
 capacity within `J` of the lower of the floor and the tenure's first LSN, and
@@ -6916,8 +6931,8 @@ that its copy admitted, an append of a turning tenure past its first region
 (`witnessSecondLap`), a reservation of a slot that the tenure wrote before
 (`witnessReservedAgain`), and a bad end beside a suffix step whose copy names
 a slot in its second use (`witnessStrayBesideStep`).
-Each mutant replaces model text and must break its part's invariant one step
-after a start state of the inductive case.
+Each mutant replaces model text and must break its part's invariant, or the one
+clause that its row names, one step after a start state of the inductive case.
 
 | Mutant | Breaks |
 |---|---|
@@ -6939,6 +6954,10 @@ after a start state of the inductive case.
 | `reserve-ignores-the-flag` | `SlotInductive`: a reservation takes a quarantined slot whatever the flag reads, on which an attempt of an earlier unit write can still land. |
 | `write-beside-a-step-skips-the-flag` | `SlotInductive`: beside a suffix step a unit write goes into a slot in its second use by the step's copy alone, behind a bad end that came while the step was out. |
 | `stray-leaves-the-flag` | `SlotInductive`: a unit command ends badly and `reuses` stays up. |
+| `refused-step-drops-the-reservation` | `StepKeepsReservation`: a refused suffix step puts the slot that its copy named into quarantine. |
+| `second-reserve-ignores-the-flag` | `SecondUseIsSettled`: the fault of `reserve-ignores-the-flag`, judged by this clause alone. |
+| `write-takes-the-named-slot` | `WriteMissesNamed`: a unit write goes into any slot that is not free, the store's among them. |
+| `refusal-moves-the-head` | `RefusalChangesNothing`: a refusal moves the log's head. |
 
 The model counts blocks and slots and carries no record, payload or replay;
 the suffix and preservation models check those. It states and does not
@@ -7362,21 +7381,23 @@ not return the shortest trace, and trace lengths vary between runs. The row
 of coverage-preserve is from the run that its bounds row names, one run of this
 text, with `cover-at-submission` from a later run of it, and the rows of
 coverage-replacement and of pass-publication are from the runs that their bounds
-rows name:
+rows name. The mutants of `CheckpointRecovered`, `LiveAgrees`, `AcksAgree`,
+`FloorBelowReachable`, `NoCoveredBytesOnceAdopted`, `ObservedIsAdopted` and
+`RequestsSuffice` are from one later run each, at six workers:
 
 | Projection | Witnesses (steps) | Mutants (property, steps) |
 |---|---|---|
-| capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15) |
-| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17), `cover-at-submission` (`ExclusionCovered`, 16) |
-| prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
-| coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
+| capture-suffix | `witnessSavedExcluded` (18), `witnessSavedKept` (16), `witnessReuseAfterDurable` (24), `witnessLostMidPass` (11), `witnessAbandonedRecovered` (15), `witnessRefusedInPass` (12) | `release-ignores-hold` (`AllocatorHonorsHold`, 10), `pass-published-at-completion` (`CutIsCapture`, 15), `pass-published-at-completion-loses-a-saved-entry` (`CheckpointRecovered`, 17), `remove-without-its-record` (`LiveAgrees`, 9) |
+| coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17), `acknowledgment-drops-as-expiry` (`AcksAgree`, 8), `cover-at-submission` (`ExclusionCovered`, 16) |
+| prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6), `floor-at-capture-passes-a-reachable-cut` (`FloorBelowReachable`, 3) |
+| coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11), `invalidate-keeps-the-entry` (`NoCoveredBytesOnceAdopted`, 8), `refused-write-observed` (`ObservedIsAdopted`, 11), `moved-record-spends-the-requests` (`RequestsSuffice`, 10) |
 | pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 16), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 20) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
 fallback's two cases and the mutants `acknowledged-entry-stays-live`,
 `recover-reads-acks-alone` and `cover-at-submission`. The
-fourteen cases of coverage-replacement took 614 seconds one case at a time in
+first fourteen cases of coverage-replacement took 614 seconds one case at a time in
 the run that its bounds row names. These are not lane measurements.
 
 The mutant `generation-write-clears-the-pages` breaks by this history: tenure
@@ -7394,7 +7415,13 @@ checkpoint behind the generation write, so that open loads no saved entry.
 `label-compare-admits-any-disk` breaks once tenure 2 serves from disk 1 under a
 record that holds no label. `displaced-fill-ignores-coverage` breaks behind
 tenure 1's acknowledged INVALIDATE and the generation write, at a FILL of the
-acknowledged version by tenure 1.
+acknowledged version by tenure 1. `invalidate-keeps-the-entry` leaves the entry
+in the tenure's live set, and `refused-write-observed`, the change of
+`refused-write-acknowledged`, breaks `ObservedIsAdopted` at the observation itself.
+`moved-record-spends-the-requests` is made up: behind the generation write each
+step that leaves the coverage alone spends the requests that are left. It shows
+that `RequestsSuffice` speaks where a history runs out of them, and it stands for
+no fault of the protocol.
 
 ### The replay of capture with suffix
 
@@ -12216,7 +12243,7 @@ refuses one wrong order:
 
 | Statement | Guarantee | The order it refuses | Reached by | Broken by |
 |---|---|---|---|---|
-| `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries` |
+| `AckedKept` (`ackedOnPage`, `ackedCovered`) | No INVALIDATE that an owner acknowledged is lost: each stands in page 0's entries and in the coverage of the owner whose session is the page's fence. | A seal that lands over a cover it did not read. | `witnessSealed`, `witnessSuccessorServes` | `seal-ignores-version`, `seal-drops-entries`, `fence-adopts-no-entry` |
 | `ServesOwnVolume` | No owner serves from a volume that is detached or displaced; an owner on a volume that reads lost is excepted. | A fence of page 0 that lands behind the step's read of the page and ahead of the detach or the flip. | `witnessFenceBehindSeal`, `witnessSealWithdraws`, `witnessReturnBehindDetach` | `step-skips-seal`, `seal-below-next-generation` |
 | `HostLossCreatesNothing` (`exitNeedsLoss`, `exitNeedsUnfenced`, `lossEndNeedsLost`, and the loss model's statement) | A host loss creates nothing for a shard whose first volume was never reported lost, a step flips only beside a lost owner, no step replaces a generation a session of which fenced page 0 under a receipt that kept the exit's cause, and the write that ends the exit as a volume loss stands only where the active volume of the generation it ends reads lost, with the loss road's flip behind the detach of that volume. | A flip behind a fence of the generation it replaces, under a receipt of the exit; an end written beside a volume that reads healthy. | `witnessExit`, `witnessFencedRetained`, `witnessSealBehindFence`, `witnessLivingRetained`, `witnessNewShardWaits` | `step-ignores-fence`, `step-skips-seal-replaces-fenced`, `step-ignores-living-owner`, `step-admits-first-generation`, `end-ignores-volume-loss` |
 | `exitReplacesRead` | Every committed flip of the step replaced a record of the generation its shard read showed. | A flip behind another flip of the same read. | `witnessFlipBehindBump`, `witnessBumpBehindFlip`, `witnessSealFound` | `flip-ignores-version` |
@@ -12277,7 +12304,7 @@ volume the step displaces holds no acknowledged INVALIDATE and no fill.
 ### Cases
 
 [The loss family](../crates/kestrike-tools/src/quint_check/loss_unfenced.rs)
-lists the module's 56 cases behind the loss model's own. The module
+lists the module's 57 cases behind the loss model's own. The module
 declares no constant, so a case's frame imports it whole and its `rooted`
 wrapper bounds the free turns. Thirteen roots search `safety`, each a fixed
 prefix and every free action behind it, with the root's stand checked at
@@ -12317,8 +12344,11 @@ coverage and acknowledges one of its own; and
 lands between the step's second shard read and its flip, the flip is
 refused, and a second step finds the seal and flips.
 
-Seventeen mutations each break the statement the table names. Sixteen are
+Eighteen mutations each break the statement the table names. Seventeen are
 found by the search of their root, from a state that meets the root's stand.
+`fence-adopts-no-entry` lets the owner that replaced the lost one serve with an
+empty coverage, so the INVALIDATE that its predecessor acknowledged stands on
+page 0 alone.
 `end-ignores-volume-loss` and `end-displaces-served-volume` are one
 replacement, a step of a loop with no release that starts beside a healthy
 volume: from the `fencing` root the end is written beside a volume that
@@ -12348,7 +12378,7 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The 56 cases took 740 case-seconds, the sum of the cases' own times, in
+The first 56 cases took 740 case-seconds, the sum of the cases' own times, in
 one run at eight workers, one case at a time, on a 32-vCPU Graviton4
 (Neoverse V2) host with nothing beside it,
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
