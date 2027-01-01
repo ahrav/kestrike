@@ -4706,7 +4706,8 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// excludes it (version 0 is judged by its key); one that holds only another key's entry does not; one under
 /// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page; a
 /// saturated version whose entry bytes do not decode is no evidence; and an entry held for another tenure stays
-/// unsettled. The history records each excluded object's INVALIDATE as unanswered and covered, and none as acknowledged.
+/// unsettled. The history records the INVALIDATE of each excluded object once, as unanswered and covered, that of no other
+/// object, and none as acknowledged. Each row states the count of entries left unsettled and the excluded objects.
 #[test]
 fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed_row() {
     use super::super::{Event, Left};
@@ -4737,28 +4738,20 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         cell.unsettled.push((1, page, held_by));
         let events = cell.world.events.len();
         cell.settle_held(T);
-        let invalidated = cell.invalidated.contains(&1);
-        let logged = &cell.world.events[events..];
-        assert_eq!(
-            invalidated,
-            !logged.is_empty(),
-            "{row}: an invalidation is logged"
-        );
-        let covered = |event: &Event| {
-            matches!(
-                event,
-                Event::Unanswered {
-                    tenure: T,
-                    left: Some(Left::Covered),
-                    ..
-                }
-            )
-        };
-        assert!(
-            logged.iter().all(covered),
-            "{row}: no client read an acknowledgment"
-        );
-        (invalidated, cell.unsettled.len(), cell.invalidated.len())
+        let logged = cell.world.events[events..].iter().map(|event| match event {
+            Event::Unanswered {
+                n,
+                tenure: T,
+                left: Some(Left::Covered),
+                ..
+            } => *n,
+            _ => panic!("{row}: no client read an acknowledgment"),
+        });
+        let mut logged: Vec<u8> = logged.collect();
+        logged.sort_unstable();
+        let excluded: Vec<u8> = cell.invalidated.iter().copied().collect();
+        assert_eq!(logged, excluded, "{row}: one row for each excluded object");
+        (cell.unsettled.len(), excluded)
     };
     let fence = |tenure: Tenure| (tenure.g << 32) | tenure.a;
     let page = |tenure: Tenure, saturated, entries: Vec<u8>| CoveragePage {
@@ -4776,41 +4769,40 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
             )
         }
     };
+    let none = Vec::new();
     assert_eq!(
         settled("the key at version 0", &own_key(0), T),
-        (true, 0, 1)
+        (0, vec![1])
     );
     assert_eq!(
         settled("the key at versions 5 to 9", &own_key(5), T),
-        (true, 0, 1)
+        (0, vec![1])
     );
     let others = |cell: &Cell| {
         let key = other(cell).expect("a second object on object 1's page");
         page(T, false, encode_entries(&[(key, interval(0, 4))]))
     };
-    assert_eq!(settled("another key alone", &others, T), (false, 0, 0));
+    assert_eq!(settled("another key alone", &others, T), (0, none.clone()));
     let foreign = |_: &Cell| {
         let entries = encode_entries(&[(object_key(1), interval(0, 4))]);
         page(Tenure { g: 3, a: 14 }, false, entries)
     };
     assert_eq!(
         settled("another tenure's fence", &foreign, T),
-        (false, 0, 0)
+        (0, none.clone())
     );
     let saturated = |_: &Cell| page(T, true, Vec::new());
-    let (credited, left, excluded) = settled("saturated", &saturated, T);
     // Every object on object 1's page, and no other, leaves the retained set.
-    let on_page = {
+    let on_page: Vec<u8> = {
         let config = Config::host_loss(1);
         let mut draws = Draws::record(config.root);
         let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
         let cell = &fleet.cells[0];
         let page = cell.page_key(1);
-        (cell.world.objects.iter())
-            .filter(|object| cell.page_key(object.n) == page)
-            .count()
+        let objects = cell.world.objects.iter().map(|object| object.n);
+        objects.filter(|&n| cell.page_key(n) == page).collect()
     };
-    assert_eq!((credited, left, excluded), (true, 0, on_page));
+    assert_eq!(settled("saturated", &saturated, T), (0, on_page));
     // A key of another page beside the object's key is a page the warm loader refuses.
     let off_page = |cell: &Cell| {
         let own = cell.page_key(1);
@@ -4821,14 +4813,14 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
     };
     assert_eq!(
         settled("a key of another page", &off_page, T),
-        (false, 0, 0)
+        (0, none.clone())
     );
     let torn = |_: &Cell| page(T, true, vec![0xAB; 7]);
-    assert_eq!(settled("undecodable entries", &torn, T), (false, 0, 0));
+    assert_eq!(settled("undecodable entries", &torn, T), (0, none.clone()));
     let held = Tenure { g: 3, a: 10 };
     assert_eq!(
         settled("another tenure's hold", &own_key(0), held),
-        (false, 1, 0)
+        (1, none)
     );
 }
 
