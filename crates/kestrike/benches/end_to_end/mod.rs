@@ -41,6 +41,14 @@ mod client;
 mod closed;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/content.rs"]
 mod content;
+// The driver calls one method of the determinism lint's list, `std::thread::Builder::spawn`, for
+// the thread that writes the lines of the load's progress, so that no turn of the load waits for
+// the write of a line. The expectation stands at the declaration and so covers the
+// whole file in this program.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the writer of the load's progress is a thread of a measuring program on a host, which no simulated code runs"
+)]
 #[path = "../../../kestrike-tools/src/tools/measure_drive/driver.rs"]
 mod driver;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/plan.rs"]
