@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-history-oracle-account-counts-the-entries-of-a-dropped-cut-a-kept-entry-counts-once",
+  "kind": "contract-change",
+  "changed": "In the invariant of history-oracle-account-counts-the-entries-of-a-dropped-cut, the figures of a kept cut count entries, where they counted capture rows. A limit read: \"members counts each capture row of a retained set, so the two figures differ in unit where a cut captures one entry in two rows, and no cited case keeps such a cut, so that unit of members rests on the judgment's code and on no case of this record;\" It now reads: \"no case of this record checks that an unserved entry of two capture rows stands once in excused, which the record history-oracle-judges-positive-preservation checks;\" The invariant gains, ahead of its limits: \"A KEPT CUT, four histories: a cut that captured one entry twice on the same units, which its tenure restores and serves, reads 1 member, 1 served, 48 bytes and 0 dropped; a cut that captured an entry, one of another key and the first again on another row unit and another payload unit reads 2, 2, 96 bytes and 0; and an entry that its cut captured on two row units, with damage on the first alone or on the second alone, restored and then missed, fails as never served.\" The transition gains the four histories and names the two that the judgment fails, and the tests gain two cases. The rest of the invariant and the control stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "A figure of the account that counted capture rows counts entries, and no property is added."
+  }
+}
