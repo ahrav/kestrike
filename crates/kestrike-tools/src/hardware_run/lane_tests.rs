@@ -41,6 +41,7 @@ pub(crate) struct Place {
     pub(crate) observer: PathBuf,
     out: PathBuf,
     err: PathBuf,
+    ready: PathBuf,
 }
 
 impl Place {
@@ -57,6 +58,7 @@ impl Place {
             observer: scratch.0.join("observer"),
             out: scratch.0.join("out"),
             err: scratch.0.join("err"),
+            ready: scratch.0.join("ready"),
             proc,
             boot,
             scratch,
@@ -69,6 +71,12 @@ impl Place {
 
     pub(crate) fn stderr(&self) -> &Path {
         &self.err
+    }
+
+    /// The path a case of this place is named as its readiness file, at which nothing stands
+    /// until a case makes a file there.
+    pub(crate) fn ready(&self) -> &Path {
+        &self.ready
     }
 
     pub(crate) fn host<'p>(&'p self, observer: &'p OsStr) -> Host<'p> {

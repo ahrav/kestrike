@@ -938,6 +938,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         cwd: None,
         stdout: place.stdout(),
         stderr: place.stderr(),
+        ready: place.ready(),
     };
     if name == "unready" {
         entry.insert("ready", Value::Null);
@@ -1450,6 +1451,7 @@ fn a_group_that_outlives_its_acknowledged_sigkill_keeps_its_own_custody_alone() 
         cwd: None,
         stdout: place.stdout(),
         stderr: place.stderr(),
+        ready: place.ready(),
     };
     let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
     let pid = handle.pid();

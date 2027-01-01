@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use super::{Ended, Start, Supervised};
 use crate::environ::Environ;
 use crate::hardware_host::{Clocks, ObserverError, System};
+use crate::hardware_run::case::READY_FILE;
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::failure;
 use crate::hardware_run::lane::tests::{
@@ -41,6 +42,10 @@ const STARTED: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_STARTED";
 const ROLE: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_ROLE";
 const CASE: &str = "hardware_run::supervise::tests::role_of_the_supervised_cases";
 const LIMIT: Duration = Duration::from_secs(60);
+
+/// The line of a program that a role started: it holds the role's readiness string `READY` behind
+/// words of its own, as a line does that a case forwards or quotes.
+const FORWARDED: &str = "a started program's line: READY";
 
 /// The role sets SIGKILL as its parent-death signal and then writes `ran`, so from `ran` on it ends
 /// with the test process. `ready` and `observe` print `READY` and `observe: x y`, respectively, and
@@ -62,6 +67,10 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// cause, `held-ready` writes the notice of one line and then `READY`, both to standard error, and
 /// `ready-held-out` writes a line of its own to standard error and then `READY` and the notice of
 /// one line to standard output; the four then sleep for 120 seconds as `ready` does.
+/// `made-forwarded` makes the file that [`READY_FILE`] names, with no byte in it, and then prints
+/// [`FORWARDED`]; `made-line` does the same and then appends the line `READY` to its file;
+/// `made-link` puts at that path a link to a file of its directory that holds the line `READY`
+/// and then prints `READY`; the three then sleep as `ready` does.
 #[test]
 fn role_of_the_supervised_cases() {
     let tester = std::os::unix::process::parent_id();
@@ -136,6 +145,21 @@ fn role_of_the_supervised_cases() {
             thread::sleep(Duration::from_millis(500));
             println!("READY");
         }
+        "made-forwarded" => {
+            let _made = made();
+            println!("{FORWARDED}");
+        }
+        "made-line" => {
+            let file = made();
+            println!("{FORWARDED}");
+            wrote(file, "READY\n");
+        }
+        "made-link" => {
+            let target = directory.join("linked");
+            fs::write(&target, "READY\n").expect("the link's target is written");
+            std::os::unix::fs::symlink(&target, named()).expect("the role puts a link at the path");
+            println!("READY");
+        }
         "observe" => println!("\nobserve: x y"),
         "observe-three" => println!("\nobserve: a 1\nobserve: b 2\nobserve: c 3"),
         "observe-exit" => {
@@ -157,6 +181,19 @@ fn role_of_the_supervised_cases() {
 
 /// The C library's `syscall` takes each operand as a long word.
 type Word = libc::c_long;
+
+/// The path the role is named as its readiness file, under [`READY_FILE`].
+fn named() -> PathBuf {
+    let path = std::env::var_os(READY_FILE).expect("the role is named its readiness file");
+    PathBuf::from(path)
+}
+
+/// `made` makes the role's readiness file, at whose path nothing may stand, and returns it open
+/// for writing.
+fn made() -> File {
+    let made = File::options().write(true).create_new(true).open(named());
+    made.expect("the role makes its readiness file")
+}
 
 /// The cause a role names in its custody notice.
 const CAUSE: &str = "the case's device may still reach memory";
@@ -452,6 +489,7 @@ impl Run {
             ("TMPDIR".into(), place.scratch.0.clone().into_os_string()),
             (STARTED.into(), token.place().as_os_str().to_owned()),
             (ROLE.into(), directory.clone().into_os_string()),
+            (READY_FILE.into(), place.ready().into()),
         ];
         Self {
             _token: token,
@@ -482,6 +520,7 @@ impl Run {
             cwd: Some(&place.scratch.0),
             stdout: place.stdout(),
             stderr: place.stderr(),
+            ready: place.ready(),
         }
     }
 }
@@ -1009,6 +1048,7 @@ fn left(argv: &[&str], mut entry: Object, arrange: &dyn Fn(&Place, &Interrupt)) 
         cwd: Some(&place.scratch.0),
         stdout: place.stdout(),
         stderr: place.stderr(),
+        ready: place.ready(),
     };
     let mut lane = live(
         &place,
@@ -1454,6 +1494,7 @@ fn a_start_that_start_leader_refuses_removes_the_sentinel() {
             cwd: None,
             stdout,
             stderr: place.stderr(),
+            ready: place.ready(),
         };
         match lane.supervise(&case("60"), &mut entry(), &start) {
             Err(Error::Start(Stop::Refused { code, .. })) => assert_eq!(code, REJECTED),
@@ -2228,6 +2269,7 @@ fn two_spellings_of_one_output_file_are_relayed_as_one_stream() {
             cwd: None,
             stdout: Path::new(stdout),
             stderr: Path::new(stderr),
+            ready: Path::new("case.ready"),
         };
         super::streams(&start).len()
     };
@@ -2633,6 +2675,177 @@ fn a_readiness_line_on_standard_error_is_noted() {
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
+/// `readiness` starts the role in `mode` under a role that declares `READY` and a kill of 0.1
+/// seconds, with a deadline of half a second, on a clock that steps 0.05 seconds a turn and holds
+/// its first turn until `gate` holds. It returns three readings: the count of the role's `ready`
+/// events, whether a role under `after` starts behind them, which is what [`Lane::wait_after`]
+/// of a second lane over the same log returns, that lane's custody standing in `beside`, and how
+/// the case ended.
+fn readiness(
+    (place, beside): (&Place, &Place),
+    mode: &str,
+    gate: impl Fn() -> bool + 'static,
+) -> (usize, bool, Ended) {
+    let interrupt = Interrupt::new();
+    let run = Run::new(place, mode);
+    let mut clocks = stepped(place, 50_000_000);
+    gated(&mut clocks, gate);
+    let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
+    let mut lane = live(place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, place, &run, "0.5", &mut entry);
+    let ended = ended(&reaped, Held::Running);
+    let waiter = role("standby", r#"{"after": "owner"}"#);
+    let unsignalled = Interrupt::new();
+    let mut after = live(beside, &place.observer, waiter, &unsignalled, System);
+    let starts = match after.wait_after(&case("5"), Duration::from_millis(300)) {
+        Ok(acknowledged) => acknowledged.is_some(),
+        Err(error) => panic!("the wait under `after` reads the log: {error}"),
+    };
+    let events = observer_events(place, "ready");
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (place, &run), "T");
+    (events, starts, ended)
+}
+
+/// A case that made its readiness file is ready by a line of that file alone. The role makes the
+/// file with no byte in it and then prints [`FORWARDED`], a line that holds `READY` as a started
+/// program's line does; the first turn runs once that line stands in the stream, so the file
+/// stands at every turn. No `ready` event is appended, a role under `after` does not start, and
+/// the `kill` is not counted: the case runs to its deadline. A search that reads the streams of a
+/// case that made its file gives one event, the start and the kill.
+#[test]
+fn a_case_that_made_its_file_is_not_ready_by_a_line_of_its_streams() {
+    let place = Place::new("run-ready-made");
+    let beside = Place::new("run-ready-made-after");
+    let gate = printed(place.stdout(), "READY");
+    assert_eq!(
+        readiness((&place, &beside), "made-forwarded", gate),
+        (0, false, Ended::Stopped(Text::from("deadline"))),
+        "(the ready events, a start under `after`, the case's end)"
+    );
+}
+
+/// The same case with the line `READY` in its file is ready once: the event is appended on the
+/// turn that finds the line, a role under `after` starts behind it, and the `kill` is counted from
+/// it, two turns on, with no second event from those turns or from the stream's line.
+#[test]
+fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
+    let place = Place::new("run-ready-line");
+    let beside = Place::new("run-ready-line-after");
+    let gate = printed(place.ready(), "READY\n");
+    assert_eq!(
+        readiness((&place, &beside), "made-line", gate),
+        (1, true, Ended::Kill),
+        "(the ready events, a start under `after`, the case's end)"
+    );
+}
+
+/// An entry at the path of the readiness file that is no regular file gives nothing, and the
+/// streams give nothing either, since an entry stands there. The role puts a link at the path, to
+/// a file that holds the line `READY`, and then prints `READY`. A search that reads the file
+/// through the link, and one that takes a link for no file and reads the stream, each give one
+/// event, the start and the kill.
+#[test]
+fn a_link_at_the_file_s_path_gives_no_readiness_and_the_streams_give_none() {
+    let place = Place::new("run-ready-link");
+    let beside = Place::new("run-ready-link-after");
+    let gate = printed(place.stdout(), "READY");
+    assert_eq!(
+        readiness((&place, &beside), "made-link", gate),
+        (0, false, Ended::Stopped(Text::from("deadline"))),
+        "(the ready events, a start under `after`, the case's end)"
+    );
+}
+
+/// A file made behind the turn that found the string in a stream does not take the readiness
+/// back. The role prints `READY` and makes no file, the first turn appends the event, and the
+/// case's hand then puts a file with no line at the path. The event stands once, and the kill is
+/// counted from it and falls due on the third turn. A search that reads a case anew from the file
+/// it made later runs this case to its deadline.
+#[test]
+fn a_file_made_behind_the_readiness_of_a_stream_takes_nothing_back() {
+    let place = Place::new("run-ready-then-file");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "READY"));
+    clocks.on_sleep = Box::new(|slept| {
+        if slept == 0 {
+            let noted = observer_events(&place, "ready");
+            assert_eq!(noted, 1, "the first turn notes the stream's line");
+            fs::write(place.ready(), "").expect("the file is made");
+        }
+    });
+    assert_eq!(kill_edge(&place, "ready", "0.5", clocks), Ended::Kill);
+    assert_eq!(observer_events(&place, "ready"), 1);
+}
+
+/// In a readiness file the string counts only where it opens a whole line, and a line that turns
+/// cut is noted. The role prints nothing and makes no file: the case's hand makes the file and
+/// writes it between the turns. Three texts stand there that no turn may note: [`FORWARDED`], a
+/// whole line that holds `READY` behind other words, which a search for the string anywhere
+/// notes; `REA`, half of the string at the start of a line; and `READY` with words behind it and
+/// no line feed, which is no line yet. The turn behind the line feed notes that line. Its first
+/// bytes stood three turns back and its words pass the bytes the search keeps, so a search that
+/// keeps a line's last bytes, as the search of a stream does, never notes it.
+#[test]
+fn a_line_of_the_file_that_turns_cut_is_noted_once_its_line_feed_stands() {
+    let place = Place::new("run-ready-file-turns");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let noted = || observer_events(&place, "ready") > 0;
+    let (behind, half, unended, whole) = (
+        Cell::new(false),
+        Cell::new(false),
+        Cell::new(false),
+        Cell::new(None),
+    );
+    let append = |text: &str| {
+        let file = fs::OpenOptions::new().append(true).open(place.ready());
+        wrote(file.expect("the file opens"), text);
+    };
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.on_sleep = Box::new(|slept| match slept {
+        0 => {
+            assert!(run.armed(), "the role runs");
+            fs::write(place.ready(), format!("{FORWARDED}\n")).expect("the file is made");
+        }
+        1 => {
+            behind.set(noted());
+            append("REA");
+        }
+        2 => {
+            half.set(noted());
+            append("DY, with words behind it that pass the kept bytes");
+        }
+        3 => {
+            unended.set(noted());
+            append("\n");
+        }
+        turn => {
+            if noted() && whole.get().is_none() {
+                whole.set(Some(turn));
+            }
+            if whole.get().is_some() || turn == 12 {
+                interrupt.record(libc::SIGTERM);
+            }
+        }
+    });
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(
+        !behind.get(),
+        "a line that holds the string behind other words is noted"
+    );
+    assert!(!half.get(), "half of the string is noted");
+    assert!(!unended.get(), "a line with no line feed is noted");
+    assert_eq!(whole.get(), Some(4), "the turn behind the line feed");
+    assert_eq!(observer_events(&place, "ready"), 1);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
 /// A turn searches the bytes of a stream that stand behind the turn before it, with that turn's
 /// last bytes kept ahead of them. The role prints nothing to standard error, and the case writes
 /// that stream between the turns. Three texts stand there that no turn may note: `READY` written
@@ -2728,26 +2941,11 @@ fn a_turn_searches_the_bytes_behind_the_turn_before_it_and_notes_a_text_two_turn
 fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_searched_to_its_end()
 {
     let place = Place::new("run-ready-budget");
-    let ready = Text::from("READY");
     let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
     let turns = |name: &str, length: u64, at: u64| {
         let stream = place.scratch.0.join(name);
-        fs::write(&stream, "a line ahead of the text\n").expect("the stream is written");
-        let mut sought = super::Sought::of((stream.clone(), 0));
-        assert!(
-            !sought.holds(&ready),
-            "{name}: the first turn holds no text"
-        );
-        let file = fs::File::options().write(true).open(&stream);
-        let file = file.expect("the stream opens");
-        crate::hit_gate::test_support::sparse(&file, length);
-        file.write_all_at(b"READY", at)
-            .expect("the text is written");
-        let found = sought.holds(&ready);
-        crate::hit_gate::test_support::sparse(&file, length + 6);
-        file.write_all_at(b"READY\n", length)
-            .expect("the text is written behind the stream's end");
-        (found, sought.holds(&ready))
+        let sought = super::Sought::of((stream.clone(), 0));
+        three_turns(sought, &stream, length, (at, b"READY"))
     };
     assert_eq!(
         turns("past", budget + 1, 25),
@@ -2758,6 +2956,57 @@ fn a_stream_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_se
         turns("whole", budget, budget - 5),
         (true, false),
         "a stream of the budget: the text ends at its last byte, then one behind the budget"
+    );
+}
+
+/// Three turns of `sought` over `stream`, which it searches for `READY`. Ahead of the first the
+/// stream holds one line of 25 bytes; ahead of the second it reaches `length` bytes, with `text`
+/// written at `at`; ahead of the third the line `READY` is written behind those bytes.
+/// `three_turns` asserts that the first turn finds nothing and returns what the second and the
+/// third find.
+fn three_turns(
+    mut sought: super::Sought,
+    stream: &Path,
+    length: u64,
+    (at, text): (u64, &[u8]),
+) -> (bool, bool) {
+    let ready = Text::from("READY");
+    fs::write(stream, "a line ahead of the text\n").expect("the stream is written");
+    assert!(!sought.holds(&ready), "the first turn holds no text");
+    let file = fs::File::options().write(true).open(stream);
+    let file = file.expect("the stream opens");
+    crate::hit_gate::test_support::sparse(&file, length);
+    file.write_all_at(text, at).expect("the text is written");
+    let found = sought.holds(&ready);
+    crate::hit_gate::test_support::sparse(&file, length + 6);
+    file.write_all_at(b"READY\n", length)
+        .expect("the text is written behind the stream's end");
+    (found, sought.holds(&ready))
+}
+
+/// A readiness file is read within the budget of a transcript, as a stream is. A file one byte
+/// past the budget gives the search nothing, also of the line `READY` that stands whole within
+/// the budget, right behind the first turn's bytes, and it is searched no more. A file of
+/// exactly the budget is read to its end: its last line is `READY`, and that line's line feed is
+/// the file's last byte. A search with no budget notes the first, and one that stops a byte
+/// short of the budget misses the second.
+#[test]
+fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read_to_its_end() {
+    let place = Place::new("run-ready-file-budget");
+    let budget = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits");
+    let turns = |name: &str, length: u64, written: (u64, &[u8])| {
+        let file = place.scratch.0.join(name);
+        three_turns(super::Sought::lines(&file), &file, length, written)
+    };
+    assert_eq!(
+        turns("past", budget + 1, (25, b"READY\n")),
+        (false, false),
+        "a file past the budget: the line within the budget, then one behind it"
+    );
+    assert_eq!(
+        turns("whole", budget, (budget - 7, b"\nREADY\n")),
+        (true, false),
+        "a file of the budget: the line ends at its last byte, then one behind the budget"
     );
 }
 
@@ -4007,6 +4256,7 @@ fn a_case_without_an_interpreter_line_is_unstarted_and_no_shell_runs_it() {
             cwd: Some(&place.scratch.0),
             stdout: place.stdout(),
             stderr: place.stderr(),
+            ready: place.ready(),
         };
         let interrupt = Interrupt::new();
         let mut lane = live(
@@ -4093,6 +4343,7 @@ fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_r
         cwd: None,
         stdout: place.stdout(),
         stderr: place.stderr(),
+        ready: place.ready(),
     };
     fs::write(place.stdout(), "READY\n").expect("the stream is written");
     fs::write(place.stderr(), "a line\n").expect("the stream is written");

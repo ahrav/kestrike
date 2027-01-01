@@ -1332,6 +1332,27 @@ fn killing(case: &str) -> Object {
     profile(r#"{"ready":"READY","kill":0}"#, case)
 }
 
+/// A case gives its readiness by a line of the file the lane names it. The stand-in prints no
+/// line and writes `READY` to the path it finds under [`READY_FILE`]; the role declares that
+/// string and a kill at once behind it. The lane reads the path it named: the `ready` event
+/// stands, the kill goes out behind it, and the role is credited. A lane that names one path and
+/// reads another finds no readiness and runs the case to its deadline.
+#[test]
+fn a_line_a_case_writes_to_the_file_the_lane_names_it_is_the_role_s_readiness() {
+    let ran = went("case-ready-file", killing("{}"), &[], |bench| {
+        bench.set("out", "");
+        let then = format!("echo READY > \"${READY_FILE}\"\n{}", waits(bench));
+        bench.set("then", &then);
+    });
+    assert_eq!((ran.halt, ran.failure.as_deref()), (None, None));
+    assert_eq!(ran.kinds, ["start", "ready", "killed", "exit"]);
+    assert!(
+        matches!(ran.get("ready"), Value::Object(_)),
+        "{:?}",
+        ran.entry
+    );
+}
+
 /// The lane reads the built process table. A second thread waits for the marker of the case's
 /// group, writes a row of another member of that group in state `S` and gives the cue; the leader
 /// prints its readiness line behind the cue, so the row stands when the lane sends SIGKILL.

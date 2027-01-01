@@ -32,6 +32,7 @@ impl Execution<'_> {
         cwd: Option<&Path>,
         stdout: &Path,
         stderr: &Path,
+        ready: &Path,
     ) -> Result<Option<Option<i32>>, Halt> {
         let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
         let mut fields = Object::new();
@@ -63,6 +64,7 @@ impl Execution<'_> {
             cwd,
             stdout,
             stderr,
+            ready,
         };
         let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
         let mut supervised = match lane.supervise(case, entry, &start) {

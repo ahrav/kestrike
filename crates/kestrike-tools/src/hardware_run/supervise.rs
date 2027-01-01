@@ -8,7 +8,7 @@
 
 use std::any::Any;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
@@ -58,6 +58,9 @@ pub struct Start<'c> {
     pub cwd: Option<&'c Path>,
     pub stdout: &'c Path,
     pub stderr: &'c Path,
+    /// The path of the case's readiness file, which the case is named in its environment. The
+    /// lane makes no file there and reads what the case makes, as [`Search`] states.
+    pub ready: &'c Path,
 }
 
 /// Why [`Lane::supervise`] returned with the leader held unreaped.
@@ -368,7 +371,7 @@ impl<C: Clocks> Lane<'_, C> {
         relayed: &mut [(PathBuf, u64)],
     ) -> Result<Ended, Error> {
         let mut ready_at = None;
-        let mut sought: Vec<Sought> = streams(start).into_iter().map(Sought::of).collect();
+        let mut sought = Search::of(start);
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         loop {
@@ -476,8 +479,11 @@ impl<C: Clocks> Lane<'_, C> {
     }
 
     /// `note_ready` appends a `ready` event with `case.id` in the `case` field when a turn of the
-    /// search finds the role's readiness string in one of the case's streams and `entry` lacks a
-    /// `ready` key. Each stream is searched by itself, through its [`Sought`]: a turn reads the
+    /// search finds the role's readiness and `entry` lacks a `ready` key. The search is
+    /// [`Search`]'s: a case that made its readiness file is ready by a whole line of that file
+    /// that opens with the role's readiness string, and a case that made none by the string in
+    /// one of its streams. Each stream is searched by itself, through its [`Sought`]: a turn
+    /// reads the
     /// bytes that stand behind the turn before it and searches them with that turn's last bytes
     /// ahead of them, so a string that two turns cut is found, and no turn reads a stream from
     /// its first byte again. A string whose head ends one stream and whose tail opens the other
@@ -494,7 +500,7 @@ impl<C: Clocks> Lane<'_, C> {
         &mut self,
         case: &Case,
         entry: &mut Object,
-        sought: &mut [Sought],
+        sought: &mut Search,
         ready_at: &mut Option<u64>,
     ) -> Result<Option<Text>, Error> {
         let Some(ready) = &self.role.ready else {
@@ -503,7 +509,7 @@ impl<C: Clocks> Lane<'_, C> {
         if entry.get("ready").is_some() {
             return Ok(None);
         }
-        if !sought.iter_mut().any(|stream| stream.holds(ready)) {
+        if !sought.holds(ready) {
             return Ok(None);
         }
         let delivered = Delivered::new();
@@ -826,13 +832,64 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
     relayed
 }
 
-/// The place of the readiness search in one stream of a case: the count of the stream's bytes
-/// that its turns have searched, and the last of those bytes, kept for a string that two turns
-/// cut.
+/// The readiness search of one case: its place in the case's readiness file and in each of the
+/// case's streams, and whether a turn has found an entry at the file's path.
+///
+/// A role's readiness is its case's own word. A case's streams also carry lines that the case
+/// forwards or quotes from the programs it starts, and such a line can hold the role's readiness
+/// string ahead of the case's readiness. So a case that made the file [`Start::ready`] names is
+/// read from that file alone, by whole lines, and a case that made none is read from its two
+/// streams, where the string counts anywhere.
+struct Search {
+    file: Sought,
+    streams: Vec<Sought>,
+    made: bool,
+}
+
+impl Search {
+    fn of(start: &Start<'_>) -> Self {
+        Self {
+            file: Sought::lines(start.ready),
+            streams: streams(start).into_iter().map(Sought::of).collect(),
+            made: false,
+        }
+    }
+
+    /// Whether this turn finds the role's readiness `ready`. The turn looks first at the path of
+    /// the readiness file: at the entry itself, through no link. Where the look shows that no
+    /// entry stands there, and no earlier turn found one, the turn searches the two streams, each
+    /// through its [`Sought`]. From the first turn whose look does not show that, the streams
+    /// count for nothing, also where the entry is gone again: the turn searches the file where
+    /// the entry is a regular file, and finds nothing at every other entry, a link, a directory
+    /// and a FIFO among them, and at a look that fails by another error than a missing entry,
+    /// which does not show the path empty.
+    ///
+    /// The look and the read are two calls on the path, and the read, which is [`past`]'s,
+    /// follows a link. A program that puts a link in the file's place between the two is read
+    /// through the link; it holds the path in its environment and could as well have written
+    /// the line.
+    fn holds(&mut self, ready: &Text) -> bool {
+        let entry = fs::symlink_metadata(&self.file.stream);
+        let none = matches!(&entry, Err(error) if error.kind() == io::ErrorKind::NotFound);
+        if none && !self.made {
+            return self.streams.iter_mut().any(|stream| stream.holds(ready));
+        }
+        self.made = true;
+        entry.is_ok_and(|entry| entry.file_type().is_file()) && self.file.holds(ready)
+    }
+}
+
+/// The place of the readiness search in one stream of a case, or in its readiness file: the
+/// count of the bytes that its turns have searched, and the bytes kept of them for a string
+/// that two turns cut. Of a stream the search keeps the last of those bytes. Of a readiness
+/// file, where the string counts only at the start of a line, it keeps the first bytes of the
+/// line that has no line feed yet.
 struct Sought {
     stream: PathBuf,
     offset: u64,
     tail: Vec<u8>,
+    /// Whether the string counts only where it opens a whole line, the rule of a readiness file.
+    lines: bool,
 }
 
 impl Sought {
@@ -841,6 +898,17 @@ impl Sought {
             stream,
             offset,
             tail: Vec::new(),
+            lines: false,
+        }
+    }
+
+    /// The search of the readiness file at `file`, from its first byte, by whole lines.
+    fn lines(file: &Path) -> Self {
+        Self {
+            stream: file.to_owned(),
+            offset: 0,
+            tail: Vec::new(),
+            lines: true,
         }
     }
 
@@ -869,6 +937,16 @@ impl Sought {
     /// memory does not follow a stream's length; the read behind the case fails the role of a
     /// transcript past the budget. The read checks no close of the stream, where the read of a
     /// whole transcript gives no text behind a failed close.
+    ///
+    /// In a readiness file the string counts only where it opens a whole line: the turn finds
+    /// it where a line that a line feed ends begins with the string's bytes, compared as the
+    /// file holds them, with no decoding. A line with no line feed behind it is no line yet.
+    /// The turn keeps that line's first bytes, twice the string's length as of a stream, and
+    /// the turn that reads its line feed judges the line by them, so the search's memory does
+    /// not follow a line's length either. A string that holds a line feed ahead of its last
+    /// byte opens no line. The place and the budget hold as in a stream: a file that is cut and
+    /// written again is not read from its first byte, so a case appends its lines, and a file
+    /// past the budget gives nothing.
     fn holds(&mut self, ready: &Text) -> bool {
         let budget = u64::try_from(TRANSCRIPT_BYTES).unwrap_or(u64::MAX);
         if self.offset >= budget {
@@ -887,8 +965,15 @@ impl Sought {
         }
         let mut window = std::mem::take(&mut self.tail);
         window.extend_from_slice(&fresh);
-        let text = Text::from(newlines(String::from_utf8_lossy(&window).into_owned()));
         let kept = ready.as_bytes().len().saturating_mul(2);
+        if self.lines {
+            let whole = window.iter().rposition(|&byte| byte == b'\n');
+            self.tail = window.split_off(whole.map_or(0, |last| last + 1));
+            self.tail.truncate(kept);
+            let mut lines = window.split_inclusive(|&byte| byte == b'\n');
+            return lines.any(|line| line.starts_with(ready.as_bytes()));
+        }
+        let text = Text::from(newlines(String::from_utf8_lossy(&window).into_owned()));
         self.tail = window.split_off(window.len().saturating_sub(kept));
         text.contains(ready)
     }

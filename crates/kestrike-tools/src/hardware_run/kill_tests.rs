@@ -188,6 +188,7 @@ fn served_by<'a>(
         cwd: Some(&place.scratch.0),
         stdout: place.stdout(),
         stderr: place.stderr(),
+        ready: place.ready(),
     };
     let supervised = match lane.supervise(&case, &mut entry, &start) {
         Ok(supervised) => supervised,
