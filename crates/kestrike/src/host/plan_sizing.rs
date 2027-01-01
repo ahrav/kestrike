@@ -30,7 +30,7 @@ pub struct Sizing {
     pub budgets: u64,
     /// Metadata and body bytes of the largest object the storage places.
     pub placed_bytes: u64,
-    /// The most objects of `placed_bytes` at rest.
+    /// The most objects of `placed_bytes` at rest by the marks with which a start begins.
     pub rest: u64,
     /// The fills a second whose removals the free slots of a full table hold for [`Rest::CALLS_WAIT_MS`].
     pub fills: u64,
