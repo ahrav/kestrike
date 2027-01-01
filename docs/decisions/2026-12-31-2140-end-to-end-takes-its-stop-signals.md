@@ -52,10 +52,11 @@ and the samples file then states the close as unanswered.
   guard in `run`, behind its entry and ahead of its starts, reads the record
   there and at each pass of the wait in `ran`, and its adapter answers the
   driver's ask with the record (`adapter.rs`). `ran` forms the run's lines
-  and writes none. `run` stops the client and then writes the run's report:
-  behind a stop whose report holds no release only behind the library's call
-  that sets the three signals of a refused write ignored, and in the stop's
-  frame where the stop unwinds, ahead of the unwind's way on.
+  and writes none. `run` stops the client and then writes the run's report.
+  Behind a stop whose report holds no release, and in the stop's frame where
+  the stop unwinds, ahead of the unwind's way on, it writes the report only
+  behind the library's call that sets the three signals of a refused write
+  ignored, and not at all where that call is refused.
 
 **Reason.** By the hosted client's contract
 (`docs/agents/hosted-client.md`) nothing stops the runtime for a service: a
@@ -117,9 +118,10 @@ the read-back under `load`, ahead of the starts and inside the client's
 stop, and a `SIGINT` in a child that was started with it ignored. One case
 holds the stop ahead of the report over the double, whose streams read at
 their first write whether the client is stopped: behind a stop that reported
-a release, behind one that unwound and, in a child, behind one that reported
-none. No run on a device stands behind this entry, and no run under a service
-manager.
+a release and, each in a child that was started with `SIGXFSZ` at its default
+action, behind one that unwound and behind one that reported none, where the
+streams read as well that the process ignores that signal. No run on a device
+stands behind this entry, and no run under a service manager.
 
 This adds to the entry of 2026-12-29 in [Decisions](../DECISIONS.md) that
 opens "The measuring driver asks its client for the volume's statistics page":

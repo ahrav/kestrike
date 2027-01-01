@@ -1939,20 +1939,31 @@ const MISSED: &str =
     "kestrike-end-to-end: the run stopped in read_back at the GET of key 8: miss\n";
 const BEGAN: &str = "statuses load {}\nstatuses steady {}\n";
 
-/// The child of the case below, for a stop whose report holds no release: the program's body
-/// under `load` over [`missing_a_read_back`] in `room`. It leaves the bytes of the body's two
-/// streams in the files `out` and `err` and what each stream recorded at its first write in
-/// the file `first`, and ends at status 3 where the body stays behind the sentence of a stop
-/// that returned on a containment's notice, and at status 4 otherwise.
-fn unreleased(room: &Path) -> ! {
-    let (ended, out, err) = reported(room, missing_a_read_back(), "load", Stops::Unreleased);
+/// The child of the case below, for a stop that leaves the process no exit status: the
+/// program's body under `load` over [`missing_a_read_back`] in `room`, whose client's stop
+/// ends as `row` names it, `unwinding` by a panic and `unreleased` with a report that holds
+/// no release. It leaves the bytes of the body's two streams in the files `out` and `err` and
+/// what each stream recorded at its first write in the file `first`. It ends at status 5
+/// where the body unwound behind the first, at status 3 where the body stays behind the
+/// second, with the sentence of a stop that returned on a containment's notice, and at
+/// status 4 otherwise.
+fn unstatused(row: &str, room: &Path) -> ! {
+    let stops = match row {
+        "unwinding" => Stops::Unwinds,
+        "unreleased" => Stops::Unreleased,
+        _ => panic!("a row of the case: {row}"),
+    };
+    let (ended, out, err) = reported(room, missing_a_read_back(), "load", stops);
     fs::write(room.join("out"), &out.bytes).expect("the lines' file");
     fs::write(room.join("err"), &err.bytes).expect("the sentence's file");
     let first = format!("{:?} {:?}", out.first, err.first);
     fs::write(room.join("first"), first).expect("the first writes' file");
     let notice = "the hosted client's stop returned on a containment's notice: ";
-    match ended {
-        Some(Behind::Stays(why)) if why.starts_with(notice) => std::process::exit(3),
+    match (stops, ended) {
+        (Stops::Unwinds, None) => std::process::exit(5),
+        (Stops::Unreleased, Some(Behind::Stays(why))) if why.starts_with(notice) => {
+            std::process::exit(3)
+        }
         _ => std::process::exit(4),
     }
 }
@@ -1962,23 +1973,24 @@ fn unreleased(room: &Path) -> ! {
 /// records at its first write whether the double reads stopped, and each stream that takes a
 /// byte reads that it does. A wait that finds no session ends at status 2 with its sentence
 /// and no line; a run that closes ends at status 0 with its three `statuses` lines and its
-/// digest and no sentence. A stop that unwinds leaves the lines and the sentence of its run
-/// on the streams, and the unwind then goes on through the body. A stop whose report holds
-/// no release is a child, this executable started again on this case alone with `SIGXFSZ` at
-/// its default action: the body stays there, behind the run's lines and its sentence, and
-/// each stream reads at its first write that the process ignores `SIGXFSZ`, which the
-/// library's call of the three signals of a refused write set.
+/// digest and no sentence. A stop that unwinds and a stop whose report holds no release
+/// leave the process no exit status, and each is a child, this executable started again on
+/// this case alone with `SIGXFSZ` at its default action. Behind the first the lines and the
+/// sentence of the run stand on the streams and the unwind goes on through the body; behind
+/// the second the body stays, behind the run's lines and its sentence. In both, each stream
+/// reads at its first write that the process ignores `SIGXFSZ`, which the library's call of
+/// the three signals of a refused write set.
 ///
 /// A body that wrote the run's report ahead of its client's stop reads the double as not
 /// stopped at each first write. One that dropped the report behind a stop that unwound or
-/// that reported no release leaves a stream empty, and one that wrote behind a report with no
-/// release ahead of the library's call reads `SIGXFSZ` at its default action.
+/// that reported no release leaves a stream empty, and one that wrote behind either of the
+/// two ahead of the library's call reads `SIGXFSZ` at its default action.
 #[test]
 fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence() {
     const CASE: &str =
         "the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence";
-    if let Some(room) = std::env::var_os(ROOM) {
-        unreleased(Path::new(&room));
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        unstatused(row.to_str().expect("a row is text"), Path::new(&room));
     }
     // What a stream took: what it recorded of the double's stop at its first write, and its
     // text.
@@ -1996,7 +2008,6 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
             "measure",
             Stops::Released,
         ),
-        ("unwinding", missing_a_read_back(), "load", Stops::Unwinds),
     ];
     // What each row's body returned and its two streams took, and the row's samples file.
     let (mut left, mut files) = (Vec::new(), Vec::new());
@@ -2017,19 +2028,20 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
     let stated = [
         ("unseen", Some(ends(2)), untouched.clone(), said(unseen)),
         ("closing", Some(ends(0)), said(&closed), untouched),
-        ("unwinding", None, said(BEGAN), said(MISSED)),
     ];
     assert_eq!(left, stated);
 
-    let dir = scratch("unreleased");
-    let ended = again(CASE, &["--default-signal=XFSZ"], "", &dir.0);
-    let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
-    assert_eq!(ended, (Some(3), None), "{}", left("stdout"));
+    // What each stream of a child recorded at its first write: the double stopped, and
+    // `SIGXFSZ` ignored.
     let first = "Some((true, true)) Some((true, true))";
-    assert_eq!(
-        [left("out"), left("err"), left("first")],
-        [BEGAN, MISSED, first]
-    );
+    for (row, status) in [("unwinding", 5), ("unreleased", 3)] {
+        let dir = scratch(row);
+        let ended = again(CASE, &["--default-signal=XFSZ"], row, &dir.0);
+        let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
+        assert_eq!(ended, (Some(status), None), "{row}: {}", left("stdout"));
+        let streams = [left("out"), left("err"), left("first")];
+        assert_eq!(streams, [BEGAN, MISSED, first], "{row}");
+    }
 }
 
 /// The ignored arm of the case below, in a process that was started with `SIGCHLD` ignored,

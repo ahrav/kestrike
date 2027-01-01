@@ -119,11 +119,12 @@
 //! the read of its words to the report behind the stop. A panic that unwinds to it, the
 //! polling thread's own among them, which the stop hands on, has dropped the runtime on its
 //! way where one was started, and the drop takes the stop's path. Where the stop itself hands
-//! such a panic on, the program writes the run's report in the stop's frame, and the unwind
-//! then goes on. The program then parks for good and gives no exit status: the process stays,
-//! with its memory, until it is ended from outside. The guard takes a panic of a build whose
-//! panics unwind, as the workspace's profiles build; a build whose panics abort unwinds no
-//! frame and runs no stop.
+//! such a panic on, the program sets the three signals of a refused write ignored in the
+//! stop's frame and writes the run's report there, no byte of it where that call is refused,
+//! and the unwind then goes on. The program then parks for good and gives no exit status: the
+//! process stays, with its memory, until it is ended from outside. The guard takes a panic of
+//! a build whose panics unwind, as the workspace's profiles build; a build whose panics abort
+//! unwinds no frame and runs no stop.
 //!
 //! Four limits of the program:
 //!
@@ -153,8 +154,9 @@
 //!   the launcher of a measured run ends what such an end leaves. A thread of the runtime
 //!   that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, over
 //!   the guard's handler too, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to
-//!   ignore for it ahead of the report of a run whose client's stop reported no release and
-//!   ahead of its sentence of a containment, and at no other place. The run's report is
+//!   ignore for it ahead of the report of a run whose client's stop reported no release,
+//!   ahead of the report of a run whose client's stop unwound and ahead of its sentence of a
+//!   containment, and at no other place. The run's report is
 //!   written behind the client's stop and under the guard: a stream that takes no byte holds
 //!   the program in that write, with its client stopped, and `SIGTERM` sets the record there
 //!   and ends nothing. The guard is given back as the program's body returns, ahead of the
@@ -212,9 +214,10 @@
 //!   no byte of the run's lines or of its sentence ahead of the return of that client's
 //!   stop. [`ran`] forms the lines and writes none, and [`run`] writes the report behind
 //!   the stop: behind a report of the stop that holds a release, behind the library's call
-//!   of the three signals of a refused write where it holds none, and in the stop's frame
-//!   where the stop unwinds, ahead of the unwind's way on. So a stream that takes no byte
-//!   holds a program whose client is stopped, and never one with its device and its port.
+//!   of the three signals of a refused write where it holds none, and behind that call, in
+//!   the stop's frame, where the stop unwinds, ahead of the unwind's way on. So a stream that
+//!   takes no byte holds a program whose client is stopped, and never one with its device and
+//!   its port.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
 //!   only behind a read of the handle's counters in which a peer row shows an active session
 //!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
@@ -703,7 +706,9 @@ impl Running for Runtime {
 /// the status is theirs. Behind a stop whose report holds none, A CONTAINED CLIENT KEEPS ITS
 /// PROCESS: the report is written only behind the library's call that sets the three signals
 /// of a refused write ignored, and not at all where that call is refused. Where the stop
-/// unwinds, the report is written and the unwind then goes on from this call.
+/// unwinds, the program parks behind the unwind with no exit status, so the report is written
+/// under the same rule, behind that call or not at all, and the unwind then goes on from
+/// this call.
 ///
 /// A STOP SIGNAL REACHES THE CLIENT'S STOP: the guard stands from ahead of the starts to
 /// this call's return, which is behind the client's stop wherever a client started. A guard
@@ -758,11 +763,16 @@ pub(super) fn run<R: Running, G>(
     };
     let (lines, ended) = ran(running.handle(), &order, children);
     // THE STOP STANDS AHEAD OF THE REPORT: a stop that unwinds leaves the report unwritten,
-    // so this frame writes it and hands the unwind on.
+    // so this frame writes it and hands the unwind on. The program parks behind that unwind,
+    // and a write that starts at or past the file size limit raises a signal whose action
+    // ends the process: the library's call sets the signals of a refused write ignored
+    // first, and where the kernel refuses that call, the report is not attempted.
     let report = match catch_unwind(AssertUnwindSafe(|| running.stop())) {
         Ok(report) => report,
         Err(unwinding) => {
-            closed(printed(&lines, ended, out), err);
+            if kestrike::native::ignore_write_signals().is_ok() {
+                closed(printed(&lines, ended, out), err);
+            }
             resume_unwind(unwinding)
         }
     };
