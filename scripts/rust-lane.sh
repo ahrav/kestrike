@@ -848,10 +848,11 @@ unmounted() {
 # walks no build cache beside them, and tells names apart by case, as the row command does. The two listings ahead of
 # it go by the repository's own ignore rules and take its own say of case. Git names a link, a file and a repository
 # of its own at a package's name or at `crates` by that name alone, so such an entry is asked for itself. Where that
-# is `crates`, no path below it is asked beside it, since Git then lists neither. The lines are held to the four
-# names, since Git lists every file below a tracked directory that holds a stale `.git`.
-# A `grep` that fails, which ends above 1, and an input that the shell cannot hand it read nothing, as a Git that
-# fails does.
+# is `crates`, no path below it is asked beside it, since Git then lists neither. A stale `.git` in a tracked
+# directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
+# The filter for them is built without a change of `IFS`, which a startup file can hold readonly, and has to take
+# each input. A filter that is not built, a `grep` that fails, which ends above 1, and an input that the shell cannot
+# hand it read nothing, as a Git that fails does.
 commit_changes() {
   local status marks hidden others named entry name input asked=(crates) package_inputs=(src tests Cargo.toml build.rs)
   local -x LC_ALL=C
@@ -870,14 +871,15 @@ commit_changes() {
       fi
     done
   fi
-  named=$(IFS="|"; printf %s "${package_inputs[*]//./[.]}")
+  for input in "${package_inputs[@]}"; do named+="${named:+|}${input//./[.]}"; done
+  named="^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$"
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
     && marks=$(deadline 60s "${own[@]}" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
     && hidden=$(deadline 60s "${own[@]}" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
     && others=$(deadline 60s "${own[@]}" -c core.ignoreCase=false ls-files -v --others -- "${asked[@]}" 2> /dev/null) \
     && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' || [ $? -eq 1 ]; } <<< "$marks" \
       && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' || [ $? -eq 1 ]; } <<< "$marks"$'\n'"$hidden" \
-      && { grep -E "^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$" || [ $? -eq 1 ]; } <<< "$others") \
+      && { grep -E "$named" || [ $? -eq 1 ]; } <<< "$others") \
     || return 1
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"

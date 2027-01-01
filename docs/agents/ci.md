@@ -6140,7 +6140,8 @@ directory's name or at `crates` stands for them.
 An ignored directory elsewhere is read by its own name and not for what it holds: a
 separately listed `.cargo`, `.gitattributes` or `.gitignore` counts, and a folded directory hides
 what stands in it. The
-lane asks Git for the inputs by their paths, so a build cache beside them is not walked, and
+lane asks Git for the inputs by their paths, so a build cache beside them is not walked, but for
+that of a package with a stale `.git`, or of each where `crates` holds one. It
 tells their names apart by case, as the row judge does. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace`, the `long-run`, the `search-nightly` and the `loom` lane, ahead of its judge

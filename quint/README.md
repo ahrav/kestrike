@@ -6231,8 +6231,8 @@ case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
 of Apalache's jar, and compares each of the six files with the working tree's copy
 byte for byte. Apalache's `Variants.tla` holds one line that links a code review, which
 [no tracked file holds](../docs/agents/comments.md#tracker-references): the command
-writes the line of the copy under `tla/` in its place, and fails where the module holds no
-such line or two.
+writes a fixed line of its own in its place, which the copy under `tla/` holds too, and fails
+where the module holds no such line or two.
 It prints one line for each file that differs as it finds it, with the
 first line that does and the file made, and ends 1: copy that file over the one under
 `tla/`. A failed compile ends it 1 too, behind the lines printed by then. It leaves `DIR`

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::Mode;
 use rustix::process::{geteuid, umask};
 
-use super::census::{CENSUS, judged};
+use super::census::{CENSUS, judged, staged};
 use super::starts::{AT_CLOSE, Starts};
 use super::starts_tests::stand_in;
 use crate::json;
@@ -162,14 +162,11 @@ fn the_census_removes_no_entry_that_it_did_not_stage() {
 #[test]
 fn the_census_takes_its_files_away_below_the_directory_it_holds_and_follows_no_link_at_its_name() {
     let scratch = Scratch::new("census-linked");
-    let [moved, other] = ["moved", "other"].map(|name| scratch.0.join(name));
+    let [moved, other] =
+        ["moved", "other"].map(|name| scratch.0.join(format!("supervisor.{name}")));
     fs::create_dir(&other).expect("the other directory is made");
-    let exchanged = format!(
-        "d=$(dirname \"${{9#--catalog=}}\")\necho \"$d\" > \"$0.place\"\n\
-         ln \"$d/catalog.json\" \"{other}/catalog.json\"\nmv \"$d\" \"{moved}\"\nln -s \"{other}\" \"$d\"\n",
-        other = other.display(),
-        moved = moved.display()
-    );
+    let exchanged = "d=$(dirname \"${9#--catalog=}\")\necho \"$d\" > \"$0.place\"\n\
+         ln \"$d/catalog.json\" \"$0.other/catalog.json\"\nmv \"$d\" \"$0.moved\"\nln -s \"$0.other\" \"$d\"\n";
     let starts = stand_in(&scratch, &format!("{exchanged}{EMPTY}"));
     assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));
     let place = fs::read_to_string(scratch.0.join("supervisor.place")).expect("the place");
@@ -178,6 +175,27 @@ fn the_census_takes_its_files_away_below_the_directory_it_holds_and_follows_no_l
     assert_eq!(
         (names_in(&moved), names_in(&other)),
         (vec![], vec!["catalog.json".into()])
+    );
+}
+
+/// The staging directory is moved away ahead of its first file, and another one stands at its name. Both files are
+/// made in the directory that the census holds open, where its removal looks for them, and the other one stays empty.
+#[test]
+fn the_census_makes_its_files_below_the_directory_it_holds() {
+    let scratch = Scratch::new("census-exchanged");
+    let [directory, moved] = ["staging", "moved"].map(|name| scratch.0.join(name));
+    fs::create_dir(&directory).expect("the staging directory is made");
+    let held = File::open(&directory).expect("the staging directory is held");
+    fs::rename(&directory, &moved).expect("the staging directory is moved");
+    fs::create_dir(&directory).expect("another directory takes the name");
+    let starts = stand_in(&scratch, EMPTY);
+    let empty = json::parse("{}").unwrap();
+    let mut made = Vec::new();
+    let ran = staged(&starts, &directory, &held, &empty, &empty, &mut made);
+    assert!(ran.is_ok(), "the stand-in starts");
+    assert_eq!(
+        (names_in(&moved), names_in(&directory)),
+        (vec!["catalog.json".into(), "inventory.json".into()], vec![])
     );
 }
 

@@ -308,6 +308,41 @@ fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
     }
 }
 
+/// A startup file can hold a name readonly. The separator is not changed for the names of the inputs, so an ignored
+/// fixture is refused beside a readonly one. Where the filter's own name is held, the filter cannot be built, and the
+/// read ends as where Git fails.
+#[test]
+fn a_start_up_file_s_readonly_name_leaves_the_names_of_the_inputs_whole_or_ends_the_read() {
+    let lane = Lane::new();
+    let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
+    for (name, held, why) in [
+        (
+            "separator",
+            "readonly IFS",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/tests/held",
+        ),
+        (
+            "matcher",
+            "readonly named=none",
+            "the checkout's status or index does not read",
+        ),
+    ] {
+        let root = packaged(&lane, name);
+        made(&root.join(".git/info"));
+        fs::write(root.join(".git/info/exclude"), "held\n").expect("the rule");
+        fs::create_dir_all(root.join("crates/part/tests")).expect("the tests' directory");
+        fs::write(root.join("crates/part/tests/held"), "").expect("the ignored fixture");
+        let program = format!("{functions}{held}\ncommit_record\n");
+        let step = started(&lane, &root, &program, &[]);
+        assert_eq!(step.code, Some(0), "{name}: {step:?}");
+        assert!(
+            step.stderr.ends_with(&format!(": {why}\n")),
+            "{name}: {step:?}"
+        );
+        assert_eq!(record(&root), None, "{name}");
+    }
+}
+
 /// Each package holds a cache of 64 directories, one of them a package that left the tree, and the lane writes its
 /// record. Git says for each listing how many directories it visited, and no count reaches the cache's.
 #[test]

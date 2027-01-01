@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::num::NonZeroU32;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -20,6 +21,7 @@ use super::placement::{LIBRARY_CRATE, Required};
 use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
 use super::records::records_of;
+use super::register::DESCRIPTORS;
 use super::report::Refusal;
 use super::shapes::check_shape;
 use super::starts::{Ended, Limit, Starts};
@@ -145,16 +147,19 @@ fn refusals_match(document: &Object, code: u8) -> bool {
 
 /// `staged` writes `catalog` and `inventory` as JSON into the new files `catalog.json` and
 /// `inventory.json` of `directory` and starts `classify-atomics check --catalog=FILE
-/// --inventory=FILE` through `starts` under [`CENSUS`]. Each path stands in its option's own
-/// word, so the classifier reads a path that begins with `-` as the option's value. Each file that
-/// it creates goes to `made`, also where the write behind it fails.
-fn staged(
+/// --inventory=FILE` through `starts` under [`CENSUS`]. The files are made below `held`, the open
+/// `directory`, where they are removed, and the classifier reads them by the directory's path. Each
+/// path stands in its option's own word, so the classifier reads a path that begins with `-` as the
+/// option's value. Each file that it creates goes to `made`, also where the write behind it fails.
+pub(super) fn staged(
     starts: &Starts,
     directory: &Path,
+    held: &File,
     catalog: &Value,
     inventory: &Value,
     made: &mut Made,
 ) -> Result<Ended, Fault> {
+    let below = Path::new(DESCRIPTORS).join(held.as_raw_fd().to_string());
     let mut words = vec![OsString::from("check")];
     for (name, value) in INPUTS.into_iter().zip([catalog, inventory]) {
         let file_name = format!("{name}.json");
@@ -162,7 +167,7 @@ fn staged(
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&path)
+            .open(below.join(&file_name))
             .map_err(|error| Fault::system(&path, &error))?;
         made.push((file_name, file));
         let (_, file) = made.last_mut().expect("the file was just pushed");
@@ -202,7 +207,7 @@ fn document(
                 Fault::system(&directory, &error)
             })?;
             let mut made = Made::new();
-            let ran = staged(starts, &directory, catalog, inventory, &mut made);
+            let ran = staged(starts, &directory, &held, catalog, inventory, &mut made);
             let _ = unmade(&directory, &held, &made);
             ran
         });

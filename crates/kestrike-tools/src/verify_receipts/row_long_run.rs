@@ -8,8 +8,8 @@
 //! summary, as [`Qualified::hosted_steps`] holds them. The workflow's pins and its counts of Cargo's jobs
 //! and of test threads are read of the judged commit's workflow, and the place of the native
 //! install stays the caller's.
-//! A mutant run reruns the record's cases, each built as the lane builds its one target, by the
-//! package alone, and reads no witness line of a case.
+//! A mutant run reruns the record's cases, each in the lane's one target, selected by the package
+//! alone as the lane selects it, and reads no witness line of a case.
 
 use std::path::Path;
 
@@ -65,7 +65,9 @@ pub(super) const LONG_RUN_LANE: Qualified = Qualified {
 const COUNTS: [&str; 2] = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"];
 
 /// The build of a rerun: the lane builds its target by its package alone, so the reproducer is
-/// given no selection over the workspace's packages. The watchdog of a case is the lane's own
+/// given no selection over the workspace's packages. The profile is the one that every arm's rerun
+/// takes, with one value more than this lane's script sets: the debug information of build scripts
+/// and procedural macros, which no line of the target's own build depends on. The watchdog of a case is the lane's own
 /// limit for its whole run, 30 minutes.
 const RERUN_BUILD: Build = Build {
     reproducer_words: &["--watchdog", "1800"],

@@ -31,8 +31,11 @@ way. Reason: records of this lane state claims on seeded histories that no
   inventory, and the lane's own judgment of its next run, are apart from that.
 - **A mutant run reruns the record's `tests` in order;** an entry of `controls`
   adds none. The target is the one that the
-  inventory's `qualified` entry names, built by its package alone, as the lane
-  builds it, and the run stops at the first test that fails with the row's
+  inventory's `qualified` entry names, selected by its package alone, as the lane
+  selects it. The rerun takes the three values of the dev profile that each arm's
+  rerun takes, and this lane's script sets two of them: the third is the debug
+  information of build scripts and procedural macros, and changes nothing else.
+  The run stops at the first test that fails with the row's
   expected text. The first line of the failed test's output that still holds the text
   with the scratch copy's path taken out has to be one that the report can carry, and it can be a line of a part
   that passed, so an expected text must be one that no passing part
