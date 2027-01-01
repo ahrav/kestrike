@@ -17,6 +17,7 @@ use super::*;
 use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
 use crate::native::hosted_tests::reaches;
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
 /// The seed of every case, the cycle of its puts, and the limit of its steps, far above a case's own run time.
 const SEED: u32 = 7;
@@ -349,6 +350,48 @@ fn an_owner_that_no_start_can_state_is_not_read() {
         .filter(|text| Publisher::read(text).is_some())
         .collect();
     assert!(read.is_empty(), "read as an owner: {read:#?}");
+}
+
+/// The reader refuses no owner that a start states: each owner [`Publisher::of`] can form reads back from its text as itself. `of` takes the endpoint from a completion, an index among a driver's clients and so 65,534 at the most, and the session from that endpoint's row: the owner boot nonce, which is not zero, a [`ShardGeneration`] and an [`ActivatedEpoch`] that an attempt activated. The owners here stand at both ends of each of those ranges and in each form of absence `of` has: neither an endpoint nor a session, and an endpoint with no session. Each text is written out beside its owner, so the case holds the writer to that text as well.
+///
+/// The case rejects a reader that is narrower than a start: one that takes the generation or the epoch into a shorter number, or holds the endpoint to the two of the program's own words, fails the check of every honest run behind a high generation or at a later endpoint.
+#[test]
+fn each_owner_a_start_can_state_reads_back_from_its_text() {
+    // Each tenure is one its types admit: a generation, and an epoch that an attempt activated.
+    let tenure = |generation: u64, epoch: u32| {
+        let generation = ShardGeneration::new(generation).expect("premise: a generation");
+        let epoch = ActivatedEpoch::new(epoch).expect("premise: an epoch");
+        assert!(epoch.is_activated(), "premise: an activated epoch");
+        (generation.get(), epoch.get())
+    };
+    let stated = |endpoint, session| Publisher { endpoint, session };
+    let (low, high) = (tenure(1, 2), tenure(4_294_967_295, 4_294_967_292));
+    let (narrow, wide) = (tenure(4_294_967_295, 2), tenure(1, 4_294_967_292));
+    let owners = [
+        ("-:-:-", stated(None, None)),
+        ("0:-:-", stated(Some(0), None)),
+        ("65534:-:-", stated(Some(65_534), None)),
+        (
+            "0:00000000000000000000000000000001:1.2",
+            stated(Some(0), Some((1, low))),
+        ),
+        (
+            "1:ffffffffffffffffffffffffffffffff:4294967295.4294967292",
+            stated(Some(1), Some((u128::MAX, high))),
+        ),
+        (
+            "65534:00000000000000000000000000000001:4294967295.2",
+            stated(Some(65_534), Some((1, narrow))),
+        ),
+        (
+            "65534:ffffffffffffffffffffffffffffffff:1.4294967292",
+            stated(Some(65_534), Some((u128::MAX, wide))),
+        ),
+    ];
+    for (text, owner) in owners {
+        assert_eq!(owner.text(), text);
+        assert_eq!(Publisher::read(text), Some(owner), "{text}");
+    }
 }
 
 /// A runtime over the simulated link whose session serves, with a table and an owner's store that hold the fill set's largest object.
