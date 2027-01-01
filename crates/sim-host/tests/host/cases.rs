@@ -8506,69 +8506,102 @@ fn a_slow_record_put_delays_the_next_one_until_it_ends() {
 
 /// After a stop signal during a sweep, one put of the record follows the
 /// sweep's exit and the final snapshot upload, and it stores `stopped`.
+///
+/// The case reads the order from the places of the fake's lines in one
+/// log. A put logs `call` as its first act and `done` once it has stored
+/// its object, so a `done` line ahead of a `call` line is a stored object
+/// ahead of a started put, whatever millisecond each line names.
 fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
     let case = Case::new("record-stopped");
     let build = case.build("one");
     case.assign(&build, &["a"], 600);
     case.script("sweep.suspects", "3");
+    // The fake holds the first put of the record, which the runner starts
+    // at its start, for ten minutes ahead of its store. The runner starts
+    // no put of the record while one is under way, so the held put is the
+    // only one ahead of the signal, whenever the signal lands, and each
+    // put the log holds behind it is one the runner started behind the
+    // signal.
+    case.script("aws.hang.prefix", "hosts/");
     let runner = case.start();
-    // The runner starts a put of the record at its start, ahead of any
-    // assignment, and a second one once that put has ended and the
-    // assignment's stint is in force. Behind the second it starts none
-    // until half the stint less one poll has passed since that put's
-    // start, five minutes here and far above this wait's bound, unless a
-    // put fails. The sweep runs for the stint as well, so it runs when the
-    // wait ends. The fake logs a put's call ahead of its store, so the
-    // count below holds both puts, and each put the fake logs behind it
-    // is one the runner starts behind the signal.
-    let ended = |case: &Case| {
-        case.events("aws", "done")
-            .iter()
-            .filter(|done| done["op"] == "put-object" && done["key"] == RECORD)
-            .count()
-    };
     case.wait_for(
-        "a running sweep and the second put of the record, which stores its stint",
-        |case| {
-            !case.events("sweep", "start").is_empty()
-                && ended(case) >= 2
-                && stored_record(case, RECORD).is_some_and(|record| record["stint_seconds"] == 600)
-        },
+        "a running sweep beside the held put of the record",
+        |case| !case.events("sweep", "start").is_empty() && !case.events("aws", "hang").is_empty(),
     );
-    let before = puts(&case, RECORD);
+    let root = arg(&case.events("sweep", "start")[0], "--campaign");
+    // The stop's own put of the record answers at once. The last object
+    // of the final upload is stored a second and a half behind its call,
+    // so a runner that starts the stopped record's put while that upload
+    // is under way logs the put's call ahead of the upload's `done`.
+    fs::remove_file(case.dir.join("aws.hang.prefix")).expect("the record's puts answer again");
+    case.script(
+        &format!(
+            "aws.delay.{}",
+            sim_host::snapshot::key(&root, sim_host::snapshot::STATUS).replace('/', "_")
+        ),
+        "1500",
+    );
     stop(runner);
-    let root = root_of(&case, &build).expect("a root");
-    let after = put_times(&case, RECORD).split_off(before);
-    assert_eq!(after.len(), 1, "one put of the record after the signal");
+    let puts = record_puts(&case);
+    assert_eq!(
+        puts.len(),
+        2,
+        "the held put and one put of the record after the signal: {puts:?}"
+    );
+    assert!(
+        puts[0].end.is_none(),
+        "the held put stored its object: its hold ran out ahead of the signal: {puts:?}"
+    );
+    let stopped = &puts[1];
+    assert!(
+        stopped.end.is_some(),
+        "the put of the record after the signal stored its object: {puts:?}"
+    );
+    // The held put stored nothing, so the object in the bucket is the body
+    // of the one put behind the signal.
+    assert_eq!(
+        stored_record(&case, RECORD).expect("the record")["phase"],
+        "stopped"
+    );
     let exits = case.events("sweep", "exit");
     assert_eq!(exits.len(), 1, "one sweep ran: {exits:?}");
     assert_eq!(
         exits[0]["terminated"], true,
         "the sweep ran until the signal: {exits:?}"
     );
-    let sweep_exit = time(&exits[0]);
-    let snapshot = calls(&case, "aws")
+    let log = case.log();
+    let exit = log
         .iter()
-        .filter(|call| {
-            call["op"] == "put-object"
-                && call["key"]
+        .position(|entry| entry["command"] == "sweep" && entry["event"] == "exit")
+        .expect("the sweep's exit");
+    let uploads: Vec<(usize, &Value)> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry["command"] == "aws"
+                && entry["op"] == "put-object"
+                && entry["key"]
                     .as_str()
                     .is_some_and(|key| key.starts_with(&format!("roots/{root}/")))
         })
-        .map(time)
-        .max()
-        .expect("the final snapshot upload");
+        .collect();
+    for name in sim_host::snapshot::OBJECTS {
+        let key = sim_host::snapshot::key(&root, name);
+        assert!(
+            uploads.iter().any(|(place, entry)| *place > exit
+                && entry["event"] == "done"
+                && entry["key"] == key.as_str()),
+            "the final snapshot upload stores {key} behind the sweep's exit: {uploads:?}"
+        );
+    }
+    let late: Vec<&(usize, &Value)> = uploads
+        .iter()
+        .filter(|(place, _)| *place > stopped.called)
+        .collect();
     assert!(
-        snapshot >= sweep_exit,
-        "the final snapshot upload follows the sweep's exit"
-    );
-    assert!(
-        after[0] >= sweep_exit && after[0] >= snapshot,
-        "the stopped record follows the sweep's exit and the snapshot upload"
-    );
-    assert_eq!(
-        stored_record(&case, RECORD).expect("the record")["phase"],
-        "stopped"
+        late.is_empty(),
+        "the stopped record's put is called once each object of the final snapshot upload is \
+         stored; these lines of the upload stand behind that call: {late:?}"
     );
     assert_eq!(
         case.object(RECORD),
