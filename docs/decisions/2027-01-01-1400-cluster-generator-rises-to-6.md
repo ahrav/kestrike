@@ -20,31 +20,29 @@ of minima under version 6.
 - The healthy drain holds each invalidate a driver accepted until its
   terminal is collected: `idle` of a partition reads the tracked
   invalidates beside the GETs, the upload and the owner's census. A phase
-  that ends with an accepted invalidate outstanding starts its probes in a
-  later turn than it did, so the turn in which the phase heals moves, and
-  every draw behind that turn with it.
+  that ends with an accepted invalidate outstanding can start its probes
+  later than it did, which can change the candidates of later turns.
 - A publication and an acknowledged invalidate move a key's floor and earn
   their count only under the endpoint that the key's routing contract
   names (`Checker::routed`). Another owner's decision, and a terminal that
   names no endpoint or a number no owner has, is the routing rule's
-  violation where the decision is collected. A run under the wrong-owner
-  key function ends there, ahead of the read that failed it under version
-  5, so its draws end sooner.
+  violation, recorded where the decision is collected, which can change
+  the candidates of later turns.
 
 The same change judges three more things at the draws a root already had,
 and by the entry of 2026-12-30 they leave the version: the outcome an
-engine gave a GET is judged as the engine gave it, a healed probe reads
+engine gave a GET whose terminal that outcome supplied is judged as the
+engine gave it, a healed probe reads
 the request census and the receive reservations of each engine at the
 probed owner, and a GET that did not complete with the mark of a take and
 no record of its bytes fails the rule on an incomplete GET that exposed
 none.
 
 **Reason.** The version tells a reader of a bundle which generator drew it.
-A bundle of version 5 at a root that one of the two judgments moved does
-not replay under them: the replay leaves the tape where the phase heals
-later or where the run ends sooner. Two bundles of one root and one
-version would then differ in their draws, which is the difference the
-version is there to name.
+The worker refuses a bundle of the other version by the executable its
+manifest pins, ahead of any replay. Without the rise, two bundles of one
+root and one version can differ in their draws, which is the difference
+the version is there to name.
 
 **What changes with the version.** The pin of the minima names version 6.
 The listing line of the catalog's case prints `generator=6`. The
@@ -58,15 +56,14 @@ profiles, seeds or controls changes.
 **What was compared, and the cost.** In process, under the counts of the
 crate's sample manifest, 374 runs were compared between version 5 and
 version 6, and 91 of them moved: 61 of the swarm family outside its
-wrong-owner control by the drain, each of the 12 of `cluster-wrong-owner`
-by the routing judgment, and 18 of the 24 of `cluster-swarm-wrong-owner`
-by both. No compared run of `cluster-broad`, `cluster-pressure`,
+wrong-owner control, each of the 12 of `cluster-wrong-owner`, and 18 of
+the 24 of `cluster-swarm-wrong-owner`. No compared run of `cluster-broad`,
+`cluster-pressure`,
 `cluster-long`, `cluster-extent`, `cluster-stale-read`, the late controls,
 `cluster-version-end` or the ordering controls moved. Every bundle's
-digest changes, since the configuration record names the version. A swarm
-run takes more turns where an invalidate is outstanding at a phase's end:
-of swarm roots 1 to 80, four more end at the turn limit than did under
-version 5.
+digest changes, since the configuration record names the version. The
+drain can delay a swarm run's probes: of swarm roots 1 to 80, four more
+end at the turn limit than did under version 5.
 
 **Limits.** The comparison is of one worker and of those roots, in process
 and not through the supervisor. No sweep was run under version 6 for this

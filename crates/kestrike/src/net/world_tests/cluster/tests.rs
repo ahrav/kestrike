@@ -4689,8 +4689,8 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
 
 /// The control of the broad profile's run: the profile's scenario at root
 /// 3, run under a key function that sends key 0 to the next owner, ends in
-/// the routing rule's violation, so the assertion of a pass fails and
-/// names the rule. Root 3 is none of the roots whose pass
+/// the routing rule's violation, so the assertion of no recorded failure
+/// fails and names the rule. Root 3 is none of the roots whose pass
 /// `a_broad_cluster_run_crosses_owners_and_heals_on_one_world` asserts:
 /// that case's scans select the lowest roots that meet their premises,
 /// and its second scan runs root 3 on its way to the root it selects,

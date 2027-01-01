@@ -129,7 +129,7 @@
 //! checker judges have these two sources: a complete GET's are its
 //! terminal's, and every other GET's are the record of the fragments its
 //! steps took. Where the driver's mark says a step took a fragment of a
-//! GET that did not end complete and the record holds no byte of it, the
+//! GET that did not end complete and the record holds no entry of it, the
 //! read fails as an incomplete GET that exposed none. A turn's
 //! observation has no variant for such a GET and keeps the layout
 //! [`laid_out`] states; the checker reads no outcome of the observation.
@@ -2582,7 +2582,7 @@ impl<'s, 'm> Part<'s, 'm> {
     /// not the record of the bytes was armed, lays out the turn's
     /// observation of a GET its driver ended alone and enters one
     /// judgment: a GET that did not end complete, whose mark says a step
-    /// took a fragment while the record holds no byte of it, fails as an
+    /// took a fragment while the record holds no entry of it, fails as an
     /// incomplete GET that exposed no bytes. The mark names no outcome
     /// and checks no prefix.
     /// The buffer the terminal returns says nothing of the bytes handed: a
@@ -2651,7 +2651,7 @@ impl<'s, 'm> Part<'s, 'm> {
         }
         // A get that did not end complete is judged on the bytes its steps
         // took. Where the driver's mark says a step took a fragment and the
-        // record holds no byte of it, the evidence is lost, and the read
+        // record holds no entry of it, the evidence is lost, and the read
         // fails as an incomplete GET that exposed none does, whatever ended
         // it: the mark alone names no outcome and checks no prefix.
         let lost = !complete && handed && exposed.is_none();
