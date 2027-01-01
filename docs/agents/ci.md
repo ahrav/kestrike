@@ -220,6 +220,25 @@ Pull requests and pushes to `main` run, in dependency order:
    four start `mount` and `umount` by name, for a bind mount and a tmpfs
    mount in that namespace; the seven of `kept-threads` make tmpfs
    mounts and bind mounts there, and one remounts `/proc` read-only.
+   The three of the tools crate make no probe. Their helper
+   `Lane::over_mount` of `crates/kestrike-tools/tests/rust_lane/mod.rs`
+   starts the lane under `unshare` with those words and
+   `--propagation unchanged`, behind a wrapper that binds a directory,
+   with `mount` by name, at or below the tree the lane removes, and
+   ends at 77 where that mount fails. Once the bind stands, the wrapper
+   writes a mark through a descriptor that it closes before it starts
+   the lane, so no process of the lane inherits a descriptor of the
+   mark. Where the wrapper has no number for that descriptor, or cannot
+   write the mark or close the descriptor, it ends at 97 and starts no
+   lane. `Lane::mount_kept` reads the finished run by that mark and
+   starts no second `unshare`. The mark shows that the bind stood and
+   that the wrapper wrote it, not that the lane started. Behind the
+   mark the case judges the run whole, also where the lane's command
+   did not start: an exit of 1, the lane's failure file and the entry
+   beyond the mount. A run without the mark takes the `not run` path
+   where it ended at 77 or at 1, the status of `unshare`'s own failure,
+   which is also the lane's own exit. Any other end without the mark
+   fails the case.
    Five of the listed cases, the four of `bind::fuse_base_tests` and
    `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
    of `bind::equated_names_tests`, mount a
