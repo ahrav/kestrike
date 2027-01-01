@@ -6,11 +6,13 @@
 //! judges under. The row stores the exit code and either the run record or the refusal message. Trimming
 //! removes `catalog_sha256` and each rule's `text` from the stored record: the checkout's catalog supplies
 //! both. A row with a `difference` member shows a stated difference of the library from the reference.
+//! [`GAPS`] states the other differences: the rows over a collection that starts late or ends early where
+//! the reference keeps a finding that a completion undoes, or withholds one that none does.
 
 use std::collections::BTreeMap;
 
 use crate::gameday::test_support::{
-    Fixture, Judged, Judging, RECORDED, encoded, field, object, text, watch_for,
+    Fixture, Judged, Judging, RECORDED, encoded, field, object, patched, text, watch_for,
 };
 use crate::json::{Integer, Object, Value, line_sorted, parse_strict};
 use crate::python::{hexdigest, str_of};
@@ -103,6 +105,145 @@ fn stated(judged: &Judged) -> String {
 /// writes it, each as `line_sorted` spells it.
 const ESCAPED: (&str, &str) = ("\\\\u0378", "\\u0378");
 
+type Patches = &'static [(&'static str, Option<&'static str>)];
+
+/// The entry of `one-owner-per-tenure` where s1's file starts at 50, and the result line beside it: a
+/// version that the file lacks can name h2 owner at attempts 2.
+const S1_FROM_50: Patches = &[
+    ("rules/one-owner-per-tenure/result", Some(r#""unobserved""#)),
+    (
+        "rules/one-owner-per-tenure/detail",
+        Some(r#"["the collection of records/s1.jsonl spans [50, 400], short of [0, 400)"]"#),
+    ),
+    (
+        "result",
+        Some(
+            r#""held on 7 rules; disproven: takeover, witness-first-hit; unobserved: one-owner-per-tenure, standby-again""#,
+        ),
+    ),
+];
+
+/// The entry of `standby-again` under an unmet reach over blockers from 140, and the result line: a
+/// blocker that the log lacks can close s1's drain, so its guardrail is not met.
+const BLOCKERS_FROM_140: Patches = &[
+    (
+        "rules/standby-again/detail",
+        Some(r#"["the reach oracle is unmet, so the phase grades none of its clauses"]"#),
+    ),
+    ("rules/standby-again/guardrail", Some("null")),
+    ("rules/standby-again/past_stop_condition", Some("false")),
+    (
+        "result",
+        Some(
+            r#""held on 5 rules; unobserved: takeover, others-keep-owner, standby-again, origin-load, witness-first-hit, no-origin-before-hit""#,
+        ),
+    ),
+];
+
+/// The rows, by index, whose record the library writes otherwise over a gap, each with the members it
+/// writes.
+const GAPS: [(usize, Patches); 9] = [
+    // A log of the activations from 100 can lack a third activation and another host.
+    (
+        85,
+        &[(
+            "rules/one-owner-per-tenure/detail",
+            Some(
+                r#"["s4 is activated at least 2 times at generation 3 epoch 2, by at least ['h2']"]"#,
+            ),
+        )],
+    ),
+    // The early end of s2's file leaves the last version of s1's whole file read.
+    (
+        142,
+        &[(
+            "rules/takeover/detail",
+            Some(
+                r#"["s1 ends the run window as {'time': 150, 'owner': 'h2', 'standby': 'h4', 'generation': 7, 'volume': 'vol-s1-replaced', 'attempts': 2}, not owned by h2 at generation 7 and volume vol-s1", "s1 names generation 7 and volume vol-s1-replaced at 150, from its takeover write on, not 7 and vol-s1"]"#,
+            ),
+        )],
+    ),
+    (194, S1_FROM_50),
+    // No commit can stand between the stop at 112 and the read at 120, so the version at 50 that the
+    // read names is the state at the stop.
+    (
+        203,
+        &[
+            ("rules/no-generation-change/result", Some(r#""held""#)),
+            (
+                "rules/no-generation-change/detail",
+                Some(r#"["no shard's generation changes after its reference version"]"#),
+            ),
+            ("rules/changes-hands-once/result", Some(r#""held""#)),
+            (
+                "rules/changes-hands-once/detail",
+                Some(r#"["no shard changes hands more than once in the versions the rules read"]"#),
+            ),
+            (
+                "rules/one-owner-per-tenure/detail",
+                Some(
+                    r#"["the collection of records/s5.jsonl spans [60, 400], short of [0, 400)"]"#,
+                ),
+            ),
+            (
+                "result",
+                Some(
+                    r#""held on 4 rules; unobserved: takeover, others-keep-owner, one-owner-per-tenure, standby-again, origin-load, witness-first-hit, no-origin-before-hit""#,
+                ),
+            ),
+        ],
+    ),
+    // s5's file holds nothing of s1's drain.
+    (
+        204,
+        &[
+            ("verdict", Some(r#""DISPROVEN""#)),
+            ("rules/standby-again/result", Some(r#""disproven""#)),
+            (
+                "rules/standby-again/detail",
+                Some(r#"["s1 names no enrolled standby and no blocker in [125, 245]"]"#),
+            ),
+            (
+                "rules/standby-again/guardrail",
+                Some(
+                    r#""a shard without a standby or a named blocker past the re-enrollment drain""#,
+                ),
+            ),
+            ("rules/standby-again/past_stop_condition", Some("true")),
+            (
+                "result",
+                Some(
+                    r#""held on 4 rules; disproven: standby-again (guardrail \"a shard without a standby or a named blocker past the re-enrollment drain\", past its stop condition); unobserved: takeover, others-keep-owner, no-generation-change, one-owner-per-tenure, witness-first-hit, changes-hands-once""#,
+                ),
+            ),
+        ],
+    ),
+    (221, S1_FROM_50),
+    (228, BLOCKERS_FROM_140),
+    (229, BLOCKERS_FROM_140),
+    // A version that s1's file from 140 lacks can name h2 owner at attempts 2.
+    (
+        230,
+        &[
+            ("run_status", Some(r#""FAILED_TO_INJECT""#)),
+            ("verdict", Some(r#""INCONCLUSIVE""#)),
+            ("rules/one-owner-per-tenure/result", Some(r#""unobserved""#)),
+            (
+                "rules/one-owner-per-tenure/detail",
+                Some(
+                    r#"["the collection of records/s1.jsonl spans [140, 400], short of [0, 400)"]"#,
+                ),
+            ),
+            (
+                "result",
+                Some(
+                    r#""held on 2 rules; unobserved: takeover, others-keep-owner, no-generation-change, one-owner-per-tenure, standby-again, origin-load, witness-first-hit, no-origin-before-hit, changes-hands-once""#,
+                ),
+            ),
+        ],
+    ),
+];
+
 #[test]
 fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
     let [blocked, set] = Judging::both();
@@ -148,8 +289,14 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         {
             named.insert("sha256", text(&hexdigest(seal)));
         }
-        let mut expected = line_sorted(&Value::Object(expected));
         let given = stated(&judging.judged_files(&files));
+        if let Some((_, patches)) = GAPS.iter().find(|(gap, _)| *gap == at) {
+            let reference = line_sorted(&Value::Object(expected.clone()));
+            assert_ne!(given, reference, "row {at} shows its difference over a gap");
+            let record = expected.get_mut("record").expect("the row holds a record");
+            *record = patched(record, patches);
+        }
+        let mut expected = line_sorted(&Value::Object(expected));
         if object(row).get("difference").is_some() {
             // The reference's own text differs, and equals the library's once its escape reads as the
             // code point.

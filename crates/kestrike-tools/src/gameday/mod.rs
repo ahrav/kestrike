@@ -11,8 +11,8 @@
 //! evidence and the facts of one reading, both drawn from the rows of one evidence by [`reading`], and
 //! give what [`found_or_held`] gives: the result, its detail and whether the condition meets the rule's
 //! guardrail. Each panics on the inputs its doc comment
-//! names. The caller reads the reach, the observations the package names outside its world and the
-//! coverage of each collection, and calls a rule only where the rule is graded.
+//! names. The caller reads the reach, the observations the package names outside its world and whether
+//! each collection covers the span its rule asks for, and calls a rule only where the rule is graded.
 
 mod catalog;
 mod constants;

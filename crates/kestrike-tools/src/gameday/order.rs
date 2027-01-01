@@ -156,6 +156,14 @@ pub(super) fn check_order(
     Ok(anchors)
 }
 
+/// `names` tells whether the roles mark's entry `pin` reads as `version` on every field of
+/// [`VERSION_FIELDS`].
+pub(super) fn names(pin: &Value, version: &Value) -> bool {
+    VERSION_FIELDS
+        .iter()
+        .all(|(key, _)| checked_field(version, key) == checked_field(pin, key))
+}
+
 /// `check_roles` anchors each shard at the first record in commit order that matches the role pin on
 /// `VERSION_FIELDS` and qualifies under the read-time rule: the last commit definitely before the read,
 /// or a commit whose order relative to the read is uncertain under nonzero `error`. A shard with such a
@@ -191,10 +199,7 @@ fn check_roles(
         let last = before.checked_sub(1);
         let anchor = rows.iter().enumerate().position(|(at, row)| {
             let near = later(checked_field(row, "time"), read_at, error).is_none();
-            (Some(at) == last || near)
-                && VERSION_FIELDS
-                    .iter()
-                    .all(|(key, _)| checked_field(row, key) == checked_field(pin, key))
+            (Some(at) == last || near) && names(pin, row)
         });
         let span = checked_object(coverage)
             .get_text(&rel)

@@ -8,11 +8,10 @@
 //! as UTF-8 JSON with unique keys in each object.
 //!
 //! [`judge`] grades a rule `outside` where the package names the observation the rule needs outside its
-//! world. Under a met reach, and for a safety rule under any reach, the rule's evaluator gives the result,
-//! and a gap in the collections it reads turns any result but `disproven` into `unobserved`; a
-//! `disproven` becomes `unobserved` when any collection a `Span::Drain` rule reads starts late, or when
-//! `witness.jsonl` starts late for a `Said::Witness` rule. If `rule.standing` returns any findings,
-//! the result stays `disproven` with those findings as its detail. Under an
+//! world. Under a met reach, and for a safety rule under any reach, the rule's evaluator gives the result.
+//! A `disproven` stands as the evaluator gives it, since each evaluator keeps only what no completion of
+//! the collections undoes ([`facts`](super::facts)), and a gap in the collections the rule reads turns any
+//! other result into `unobserved`. Under an
 //! unmet reach every other rule reads `unobserved`, and its evaluator runs only to show a guardrail its
 //! condition meets.
 //!
@@ -33,8 +32,8 @@ use super::version_rules::{
     changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,
 };
 use super::window::{
-    answered_behind_stop, no_origin_before_hit, no_replacement_receipt, no_volume_created,
-    origin_load, standby_again, witness_first_hit,
+    no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load, standby_again,
+    witness_first_hit,
 };
 use crate::decimal::Decimal;
 use crate::json::{
@@ -72,29 +71,26 @@ pub(crate) enum Span {
 
 /// `Policy` is what a [`Span`] asks of the collections a rule reads: a window that starts at the
 /// earlier start of the baseline and run windows (`two_windows`); the start of a shard's records for
-/// every file (`throughout`); for a file of the rule's own, the clock error before the stop where that
-/// precedes the window's start (`from_stop`); and the withdrawal of a contradiction over any
-/// collection that starts late (`late`).
+/// every file (`throughout`); and, for a file of the rule's own, the clock error before the stop where
+/// that precedes the window's start (`from_stop`).
 struct Policy {
     two_windows: bool,
     throughout: bool,
     from_stop: bool,
-    late: bool,
 }
 
 impl Span {
     const fn policy(self) -> Policy {
-        let (two_windows, throughout, from_stop, late) = match self {
-            Self::Run => (false, false, false, false),
-            Self::Drain => (false, false, true, true),
-            Self::Baseline => (true, false, true, false),
-            Self::Throughout => (true, true, false, false),
+        let (two_windows, throughout, from_stop) = match self {
+            Self::Run => (false, false, false),
+            Self::Drain => (false, false, true),
+            Self::Baseline => (true, false, true),
+            Self::Throughout => (true, true, false),
         };
         Policy {
             two_windows,
             throughout,
             from_stop,
-            late,
         }
     }
 }
@@ -130,8 +126,6 @@ pub(crate) struct Rule {
     unmet: Unmet,
     /// The rule's window can close before the run window's end.
     closes: bool,
-    /// The callback returns findings that still disprove the rule when a collection starts late.
-    standing: Option<fn(&Observed<'_>, &Facts) -> Vec<Text>>,
 }
 
 impl Rule {
@@ -163,7 +157,6 @@ const fn rule(
         safety: false,
         unmet: Unmet::Never,
         closes: false,
-        standing: None,
     }
 }
 
@@ -240,7 +233,6 @@ pub(crate) const RULES: [Rule; 11] = [
     },
     Rule {
         closes: true,
-        standing: Some(answered_behind_stop),
         ..rule(
             "witness-first-hit",
             Said::Witness,
@@ -353,12 +345,14 @@ fn earlier<'v>(first: &'v Value, second: &'v Value) -> &'v Value {
 /// [`Facts::stop`], so grading them requires a met reach. A read that falls short of the required
 /// coverage is a gap. A restoration at the
 /// observation end also counts as a gap when `rule.closes` is false, and so does each sentence of
-/// [`Facts::unread_reference`] for a rule that reads the records. Where a read's coverage ends early,
-/// the evaluator sees the evidence restored and ending at the earliest such end. Under a gap any result
-/// but `disproven` turns `unobserved`, with the gaps as its detail, and so does a `disproven` that
-/// comes from a `Span::Drain` rule when any collection it reads starts late, or from a `Said::Witness`
-/// rule when `witness.jsonl` starts late. If `rule.standing` returns any findings for such a
-/// `disproven`, the result stays `disproven` with those findings as its detail.
+/// [`Facts::unread_reference`] for a rule that reads the records. A `disproven` stands over every gap:
+/// the evaluator keeps a finding only where no completion undoes it. Under a gap any other result turns
+/// `unobserved`, with the gaps as its detail, and behind them the evaluator's own sentences for a
+/// [`Word::Withheld`]. A rule whose finding a completion undoes by moving the version that the roles read
+/// names has the sentence of [`Facts::hidden`] for a file that no other gap names.
+///
+/// Where no watch reads the target stopped to the end of observation, a rule that reads the run window to
+/// its end sees the evidence restored there.
 ///
 /// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`],
 /// or for [`Unmet::Shown`] under a shown stop, to add its detail where its condition meets its guardrail.
@@ -432,17 +426,14 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     }
     let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
     let (end, short) = (seen.end(), seen.short());
-    let (mut gaps, mut late) = (Vec::new(), false);
+    let (mut gaps, mut short_of) = (Vec::new(), BTreeSet::new());
     for (rel, low) in &rels {
         let covered = coverage
             .get_text(rel)
             .expect("the layout covers each collected file");
         let (from, to) = (checked_field(covered, "from"), checked_field(covered, "to"));
-        let starts_late = number(from) > low.exact();
-        // The absence of a row alone contradicts standby-again, and the witness rules take a key's
-        // first collected hit as its first: a collection that starts late can lack the row.
-        late |= starts_late && (policy.late || witness && *rel == "witness.jsonl");
-        if starts_late || short.get_text(rel).is_some() {
+        if number(from) > low.exact() || short.get_text(rel).is_some() {
+            short_of.insert(rel);
             gaps.push(said!(
                 "the collection of ",
                 rel,
@@ -468,31 +459,31 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     };
     let blind = unread_end.is_some();
     gaps.extend(unread_end);
-    if rule.reads.contains(&"records") {
+    let reads_records = rule.reads.contains(&"records");
+    if reads_records {
         gaps.extend(shards(p).filter_map(|shard| facts.unread_reference(seen, shard)));
     }
-    let earliest = rels
-        .iter()
-        .filter_map(|(rel, _)| short.get_text(rel))
-        .map(number)
-        .min();
-    let cut = earliest
-        .or_else(|| blind.then(|| seen.end().clone()))
-        .map(|end| seen.ending_at(end));
+    let cut = blind.then(|| seen.ending_at(seen.end().clone()));
     let seen = cut.as_ref().unwrap_or(seen);
     let (word, detail, met) = rule.grade(seen, facts);
-    if (word == Word::Disproven && !late) || gaps.is_empty() {
+    if word == Word::Disproven {
+        return (DISPROVEN, detail, met);
+    }
+    if reads_records
+        && let Some(seeming) = facts.seeming()
+        && rule.grade(seen, &seeming).0 == Word::Disproven
+    {
+        let hidden = facts.hidden().filter(|(rel, _)| !short_of.contains(rel));
+        gaps.extend(hidden.map(|(_, sentence)| sentence.clone()));
+    }
+    if word == Word::Withheld {
+        gaps.extend(detail);
+        return (UNOBSERVED, gaps, false);
+    }
+    if gaps.is_empty() {
         return (Outcome::Rule(word), detail, met);
     }
-    let standing = match rule.standing {
-        Some(standing) if word == Word::Disproven => standing(seen, facts),
-        _ => Vec::new(),
-    };
-    if standing.is_empty() {
-        (UNOBSERVED, gaps, false)
-    } else {
-        (DISPROVEN, standing, met)
-    }
+    (UNOBSERVED, gaps, false)
 }
 
 /// For a staging day with a recorded stop, the watch mark covers the end of observation when its

@@ -6,12 +6,22 @@
 //! using the package's clock error. The rules read the evidence cut at the end of observation
 //! ([`Observed`]); [`reach`] reads the evidence as loaded, so a version the cut drops still counts toward
 //! the reach.
+//!
+//! A collected file can start late or end early. This module owns the invariant that the rules keep a
+//! finding over such a file exactly where no completion of the evidence undoes it: a completion adds
+//! rows that a file's span leaves out ([`Observed::lacks`]) and changes no mark. [`history`] holds the
+//! version rules to it, and each rule over a window asks [`Observed::lacks`] for the stamps at which a row
+//! undoes its finding. The invariant is conditional on the reach: the judge reads the reach from the
+//! evidence as collected, and no rule weighs a completion that would turn it. `one_owner_per_tenure`
+//! compares the versions and activations from [`Observed::opening`] on, so a file collected from there is
+//! whole for it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Bound, RangeBounds};
 
 use super::evidence::{Evidence, layout_of};
 use super::exact::shown;
-use super::order::{ends_observation, later, time};
+use super::order::{ends_observation, later, names, time};
 use super::package::{number, shards};
 use super::reach::roles_reach;
 use super::refusal::{Refusal, need, said};
@@ -90,6 +100,100 @@ impl<'a> Observed<'a> {
             cut: self.cut,
             short: self.short.clone(),
         }
+    }
+
+    /// The start of the earlier of the baseline and run windows, from which the collections hold rows.
+    pub(super) fn opening(&self) -> Decimal {
+        let start = |window| {
+            number(checked_field(
+                checked_member(self.package(), window),
+                "start",
+            ))
+        };
+        start("baseline").min(start("run"))
+    }
+
+    /// The `from` and the `to` of the coverage span of `rel`.
+    pub(super) fn span(&self, rel: &Text) -> (Decimal, Decimal) {
+        let coverage = self
+            .evidence
+            .file("coverage.json")
+            .expect("the layout requires the coverage");
+        let span = checked_object(coverage)
+            .get_text(rel)
+            .expect("the layout covers each collected file");
+        (
+            number(checked_field(span, "from")),
+            number(checked_field(span, "to")),
+        )
+    }
+
+    /// `lacks` tells whether `rel` can lack a row stamped in `stamps`: whether a stamp that a file can
+    /// state, the decimal value of a double of at most 2^53 in magnitude, lies in `stamps` and before the
+    /// `from` of the file's span or at or after its `to`. It decides no finding by itself: a rule names the
+    /// stamps at which one added row undoes its finding, and joins the answers where that takes several.
+    pub(super) fn lacks(&self, rel: &Text, stamps: (Bound<Decimal>, Bound<Decimal>)) -> bool {
+        let (from, to) = self.span(rel);
+        let ends = [&stamps.0, &stamps.1]
+            .into_iter()
+            .filter_map(|end| match end {
+                Bound::Included(at) | Bound::Excluded(at) => Some(at),
+                Bound::Unbounded => None,
+            });
+        // The stamp of the gap nearest to the span, or the one nearest to an end of `stamps`, lies in
+        // `stamps` where any stamp of the gap does.
+        [&from, &to]
+            .into_iter()
+            .chain(ends)
+            .any(|end| stated_beside(end).any(|at| (at < from || at >= to) && stamps.contains(&at)))
+    }
+
+    /// The upper end `high` of stamps that a rule reads, no later than the end of observation: no rule
+    /// reads a row stamped there or after it.
+    pub(super) fn until(&self, high: Bound<Decimal>) -> Bound<Decimal> {
+        match &high {
+            Bound::Included(at) | Bound::Excluded(at) if *at < self.end => high,
+            _ => Bound::Excluded(self.end.clone()),
+        }
+    }
+}
+
+/// The stamps that a file can state at `at`, or nearest to it, and on either side.
+fn stated_beside(at: &Decimal) -> impl Iterator<Item = Decimal> + use<> {
+    let nearest = at.nearest();
+    [nearest.next_down(), nearest, nearest.next_up()]
+        .into_iter()
+        .filter(|stamp| stamp.abs() <= LARGEST_STAMP)
+        .filter_map(Decimal::from_float)
+}
+
+/// 2^53, the largest magnitude of a time the schema admits.
+const LARGEST_STAMP: f64 = 9_007_199_254_740_992.0;
+
+/// The lower end of the stamps that [`later`] puts at or after `mark`.
+fn surely_from(mark: &Decimal, error: &Decimal) -> Bound<Decimal> {
+    if error.is_zero() {
+        Bound::Included(mark.clone())
+    } else {
+        Bound::Excluded(mark + error)
+    }
+}
+
+/// The upper end of the stamps that [`later`] does not put at or after `mark`.
+fn not_surely_after(mark: &Decimal, error: &Decimal) -> Bound<Decimal> {
+    if error.is_zero() {
+        Bound::Excluded(mark.clone())
+    } else {
+        Bound::Included(mark + error)
+    }
+}
+
+/// The upper end of the stamps at or after which [`later`] puts `mark`.
+fn surely_to(mark: &Decimal, error: &Decimal) -> Bound<Decimal> {
+    if error.is_zero() {
+        Bound::Included(mark.clone())
+    } else {
+        Bound::Excluded(mark - error)
     }
 }
 
@@ -264,19 +368,93 @@ pub fn bounds(
     Ok(used)
 }
 
+/// `History` holds the reference versions of one shard and the versions surely after them, in commit
+/// order. [`history`] gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct History {
     refs: Vec<Value>,
     after: Vec<Value>,
+    /// Whether `refs` holds each version at which the stop can find the shard.
+    placed: bool,
+    open: Option<Open>,
+    hidden: Option<Hidden>,
+}
+
+/// `Open` marks a shard whose state at the stop is unknown. The one reference is then the first version
+/// surely after the stop.
+#[derive(Clone, Debug, PartialEq)]
+struct Open {
+    /// The roles mark's entry: the shard's state at the read, behind the stop.
+    pin: Value,
+    /// Where the version that the read names has to be added behind the stop, each count of the versions
+    /// behind the stop that can stand ahead of it; empty where it need not be added there.
+    places: Vec<usize>,
+    /// Whether the first version surely after the stop follows the reference in every completion.
+    follows: bool,
+    /// Whether a version of `pin`'s tenure follows the reference in every completion: the added one,
+    /// or the first version surely after the stop where that one holds the same tenure.
+    named: bool,
+}
+
+/// Whether two versions of a shard hold one tenure: one generation and one attempt counter.
+fn one_tenure(first: &Value, second: &Value) -> bool {
+    ["generation", "attempts"]
+        .iter()
+        .all(|key| checked_field(first, key) == checked_field(second, key))
+}
+
+/// `Hidden` holds the later versions as the collected rows alone give them, where a completion puts one
+/// ahead of the version that the read names, and the sentence that names the span.
+#[derive(Clone, Debug, PartialEq)]
+struct Hidden {
+    rel: Text,
+    sentence: Text,
+    after: Vec<Value>,
 }
 
 impl History {
+    fn new(refs: Vec<Value>, after: Vec<Value>, placed: bool) -> Self {
+        Self {
+            refs,
+            after,
+            placed,
+            open: None,
+            hidden: None,
+        }
+    }
+
     pub fn refs(&self) -> &[Value] {
         &self.refs
     }
 
     pub fn after(&self) -> &[Value] {
         &self.after
+    }
+
+    /// What follows the reference in every completion and stands in neither `refs` nor `after` as later,
+    /// for a shard whose state at the stop is unknown.
+    pub(super) fn also_after(&self) -> impl Iterator<Item = &Value> {
+        self.open.iter().flat_map(|open| {
+            let first = open.follows.then(|| &self.refs[0]);
+            first.into_iter().chain(open.named.then_some(&open.pin))
+        })
+    }
+
+    /// The orders in which a completion can show the reference `base`, the versions `later` and, behind a
+    /// stop whose state is not known, the version that the roles read names.
+    pub(super) fn orders<'v>(&'v self, base: &'v Value, later: &'v [Value]) -> Vec<Vec<&'v Value>> {
+        let known: Vec<&Value> = std::iter::once(base).chain(later).collect();
+        match &self.open {
+            Some(open) if !open.places.is_empty() => {
+                let with_pin = |at: &usize| {
+                    let mut order = known.clone();
+                    order.insert(*at, &open.pin);
+                    order
+                };
+                open.places.iter().map(with_pin).collect()
+            }
+            _ => vec![known],
+        }
     }
 }
 
@@ -384,24 +562,97 @@ impl Facts {
         later(t, &self.mark, &self.error)
     }
 
-    /// The shards whose file can lack a place of the stop: behind a roles read at or after the stop, a
-    /// shard whose reference [`unread_reference`](Self::unread_reference) leaves undecided, or one
-    /// whose file contains no version named by the read and either satisfies [`unnamed`] or starts
-    /// after the clock error before the stop.
+    /// The shards whose file can lack a place of the stop, behind a roles read at or after it: those whose
+    /// references a completion can change.
     pub fn unplaced(&self) -> &BTreeSet<Text> {
         &self.unplaced
+    }
+
+    /// The facts with each [`History`] as the collected rows alone give it, or `None` where a completion
+    /// puts no version ahead of the one the read names that they put behind it.
+    pub(super) fn seeming(&self) -> Option<Self> {
+        self.hidden().next()?;
+        let mut seeming = self.clone();
+        for (_, history) in &mut seeming.history {
+            if let Some(hidden) = history.hidden.take() {
+                history.after = hidden.after;
+            }
+        }
+        Some(seeming)
+    }
+
+    /// The files whose gap can put a version ahead of the one the read names, each with its sentence.
+    pub(super) fn hidden(&self) -> impl Iterator<Item = (&Text, &Text)> {
+        self.history
+            .iter()
+            .filter_map(|(_, history)| history.hidden.as_ref())
+            .map(|hidden| (&hidden.rel, &hidden.sentence))
     }
 
     /// `unread_reference` returns the reason the records for `shard` in `seen` leave the shard's
     /// reference undecided, or `None`. It answers, in this order: the file can lack the
     /// version the roles read names ([`unnamed`]); behind a roles read at or after the stop that names
-    /// a version of the file, the file holds no version at or after its span's start that is surely
-    /// before the stop; the version the read names stands behind a cut version that is not surely
-    /// before the read, or behind the cut's end,
+    /// a version of the file, a completion can change the shard's references; the version the read names
+    /// stands behind a cut version that is not surely before the read, or behind the cut's end,
     /// and the last version surely before the read is absent or stamped before the span's start.
     pub(super) fn unread_reference(&self, seen: &Observed<'_>, shard: &Text) -> Option<Text> {
-        unread_reference(seen, self.stop.as_ref(), &self.error, shard)
+        let read = checked_field(roles(seen.evidence), "time");
+        let rows = records(seen, shard);
+        let (from, to) = covered(seen, shard);
+        let rel = records_rel(shard);
+        if unnamed(seen, &self.error, shard) {
+            return Some(said!(
+                rel,
+                " may lack the version of ",
+                shard,
+                " the roles read names, which may be stamped up to ",
+                shown(&(&number(read) + &self.error))
+            ));
+        }
+        let anchor = anchor(seen, shard);
+        if let (Some(stop), Some(_)) = (reference_stop(read, self.stop.as_ref()), anchor) {
+            let covered = rows.iter().any(|v| {
+                later(checked_field(v, "time"), stop, &self.error) == Some(false) && time(v) >= from
+            });
+            return self.unplaced.contains(shard).then(|| {
+                if covered {
+                    said!(
+                        "the collection of ",
+                        rel,
+                        " ends at ",
+                        shown(&to),
+                        ", not surely after the stop, so the shard's state at the stop is not read"
+                    )
+                } else {
+                    said!(
+                        rel,
+                        " covers no version of ",
+                        shard,
+                        " surely before the stop, so the shard's state at the stop is not read"
+                    )
+                }
+            });
+        }
+        let before = rows
+            .iter()
+            .filter(|v| later(read, checked_field(v, "time"), &self.error) == Some(true))
+            .count();
+        let last = before.checked_sub(1).map(|last| &rows[last]);
+        let placed = anchor.is_none_or(|at| at <= before) || last.is_some_and(|v| time(v) >= from);
+        (!placed).then(|| {
+            said!(
+                rel,
+                " covers no version of ",
+                shard,
+                " surely before the roles read, so a version ahead of the one the read names may follow \
+                 the read"
+            )
+        })
     }
+}
+
+pub(super) fn records_rel(shard: &Text) -> Text {
+    said!("records/", shard, ".jsonl")
 }
 
 fn reference_stop<'v>(read: &Value, stop: Option<&'v Value>) -> Option<&'v Value> {
@@ -414,17 +665,7 @@ fn anchor(observed: &Observed<'_>, shard: &Text) -> Option<usize> {
 
 /// `covered` returns `(from, to)` for the coverage span of `shard`'s records file.
 pub(super) fn covered(observed: &Observed<'_>, shard: &Text) -> (Decimal, Decimal) {
-    let coverage = observed
-        .evidence
-        .file("coverage.json")
-        .expect("the layout requires the coverage");
-    let span = checked_object(coverage)
-        .get_text(&said!("records/", shard, ".jsonl"))
-        .expect("the layout covers each shard's records");
-    (
-        number(checked_field(span, "from")),
-        number(checked_field(span, "to")),
-    )
+    observed.span(&records_rel(shard))
 }
 
 /// `unnamed` tells whether the roles read names a version that the rows read of `shard`'s file can
@@ -437,63 +678,10 @@ fn unnamed(observed: &Observed<'_>, error: &Decimal, shard: &Text) -> bool {
     anchor(observed, shard).is_none() && (to < past || observed.end <= past)
 }
 
-fn unread_reference(
-    observed: &Observed<'_>,
-    stop: Option<&Value>,
-    error: &Decimal,
-    shard: &Text,
-) -> Option<Text> {
-    let read = checked_field(roles(observed.evidence), "time");
-    let rows = records(observed, shard);
-    let (from, _) = covered(observed, shard);
-    if unnamed(observed, error, shard) {
-        return Some(said!(
-            "records/",
-            shard,
-            ".jsonl may lack the version of ",
-            shard,
-            " the roles read names, which may be stamped up to ",
-            shown(&(&number(read) + error))
-        ));
-    }
-    let anchor = anchor(observed, shard);
-    if let (Some(stop), Some(_)) = (reference_stop(read, stop), anchor) {
-        let placed = rows.iter().any(|v| {
-            later(checked_field(v, "time"), stop, error) == Some(false) && time(v) >= from
-        });
-        return (!placed).then(|| {
-            said!(
-                "records/",
-                shard,
-                ".jsonl covers no version of ",
-                shard,
-                " surely before the stop, so the shard's state at the stop is not read"
-            )
-        });
-    }
-    let before = rows
-        .iter()
-        .filter(|v| later(read, checked_field(v, "time"), error) == Some(true))
-        .count();
-    let last = before.checked_sub(1).map(|last| &rows[last]);
-    let placed = anchor.is_none_or(|at| at <= before) || last.is_some_and(|v| time(v) >= from);
-    (!placed).then(|| {
-        said!(
-            "records/",
-            shard,
-            ".jsonl covers no version of ",
-            shard,
-            " surely before the roles read, so a version ahead of the one the read names may follow \
-             the read"
-        )
-    })
-}
-
 pub(super) fn records<'v>(observed: &'v Observed<'_>, shard: &Text) -> &'v [Value] {
-    let rel = said!("records/", shard, ".jsonl");
     let rows = observed
         .files
-        .get(&rel)
+        .get(&records_rel(shard))
         .expect("the layout requires each shard's records");
     checked_list(rows)
 }
@@ -529,19 +717,12 @@ fn pins(evidence: &Evidence) -> BTreeMap<&Text, &Value> {
     members(checked_field(roles(evidence), "shards"))
 }
 
-/// `history` gives the reference versions of `shard` in the cut evidence, in commit order, and the
-/// versions surely after them.
+/// `history` gives the references of `shard` and its later versions, each as every completion of the
+/// shard's file gives it.
 ///
-/// The reference is the roles mark's entry `pin` where the roles read `read` precedes `stop`, where
-/// there is no stop, and where the shard has no anchor. The later versions then follow the shard's
-/// anchor, or are every version with no anchor; of these a version stamped before the file's span
-/// counts only where its stamp surely follows the read, and none counts where [`unnamed`] holds.
-///
-/// For a read at or after `stop` with an anchor, a version stamped before the file's span takes part
-/// only where it is surely after `stop`. Of the versions that take part, the reference starts at the
-/// last one surely before `stop`, or at the first if none qualifies, and extends through those whose
-/// stamps [`later`] cannot order relative to `stop`. With no version taking part the reference is `pin`
-/// and no version is later.
+/// The reference is the roles mark's entry `pin` where the roles read `read` precedes `stop`, or there is
+/// no stop, and [`Named::following`] gives the later versions. [`Named::behind`] gives both for a read at
+/// or after `stop`.
 fn history(
     observed: &Observed<'_>,
     pin: &Value,
@@ -550,51 +731,252 @@ fn history(
     error: &Decimal,
     shard: &Text,
 ) -> History {
-    let rows = records(observed, shard);
-    let (from, _) = covered(observed, shard);
-    let anchor = anchor(observed, shard);
-    let Some(stop) = reference_stop(read, stop).filter(|_| anchor.is_some()) else {
-        // The cut must preserve a prefix of the commit sequence for the anchor index to identify the
-        // same record.
-        let behind = rows
-            .get(anchor.map_or(0, |at| at.saturating_add(1))..)
-            .unwrap_or_default();
-        let follows = |v: &&Value| {
-            time(v) >= from || later(read, checked_field(v, "time"), error) == Some(false)
+    let named = Named::new(observed, pin, read, error, shard);
+    match reference_stop(read, stop) {
+        Some(stop) => named.behind(stop),
+        None => named.following(),
+    }
+}
+
+/// `Named` places the version that the roles read names in one shard's file. It reads the file as loaded
+/// and takes the version that the evidence check takes: the first that `pin` [`names`] among the last
+/// one surely before the read and those within the clock error of it. An added version can take the place
+/// of that last one, and an added one can be the version named, also past the end of observation.
+struct Named<'v> {
+    observed: &'v Observed<'v>,
+    rel: Text,
+    pin: &'v Value,
+    error: &'v Decimal,
+    /// The latest stamp that the version the read names can have: the read's plus the clock error.
+    past: Decimal,
+    read: Decimal,
+    rows: &'v [Value],
+    /// How many of `rows` precede the end of observation.
+    kept: usize,
+    /// How many of `rows` are surely before the read, and how many are not surely after it.
+    before: usize,
+    near: usize,
+}
+
+impl<'v> Named<'v> {
+    fn new(
+        observed: &'v Observed<'v>,
+        pin: &'v Value,
+        read: &Value,
+        error: &'v Decimal,
+        shard: &Text,
+    ) -> Self {
+        let rel = records_rel(shard);
+        let name = rel.to_str().expect("a shard's name is ASCII");
+        let rows = checked_list(
+            observed
+                .evidence
+                .file(name)
+                .expect("the layout requires each shard's records"),
+        );
+        let side = |v: &Value| later(read, checked_field(v, "time"), error);
+        let read_at = number(read);
+        Self {
+            observed,
+            pin,
+            error,
+            past: &read_at + error,
+            read: read_at,
+            rows,
+            kept: records(observed, shard).len(),
+            before: rows.partition_point(|v| side(v) == Some(true)),
+            near: rows.partition_point(|v| side(v) != Some(false)),
+            rel,
+        }
+    }
+
+    fn lacks(&self, low: Bound<Decimal>, high: Bound<Decimal>) -> bool {
+        self.observed.lacks(&self.rel, (low, high))
+    }
+
+    /// The last collected version surely before the read.
+    fn last(&self) -> Option<&'v Value> {
+        self.before.checked_sub(1).map(|at| &self.rows[at])
+    }
+
+    fn named(&self, row: &Value) -> bool {
+        names(self.pin, row)
+    }
+
+    /// The index of the first matching version within the clock error of the read.
+    fn match_near(&self) -> Option<usize> {
+        (self.before..self.near).find(|at| self.named(&self.rows[*at]))
+    }
+
+    fn anchored(&self) -> bool {
+        self.match_near().is_some() || self.last().is_some_and(|row| self.named(row))
+    }
+
+    /// Whether the evidence check admits the file with no match, while observation ends too early to read
+    /// the version named.
+    fn unread(&self) -> bool {
+        !self.anchored() && self.last().is_none() && *self.observed.end() <= self.past
+    }
+
+    /// The later versions are those behind the named one in every completion. A version surely after the
+    /// read is one. A version within the clock error of the read is one where a match stands ahead of it.
+    /// It is none where the last version surely before the read is no match, or an added one can take its
+    /// place, and a match stands at or behind it, or can be added there.
+    fn following(&self) -> History {
+        let first = self.match_near();
+        let final_match = (self.before..self.near).rfind(|at| self.named(&self.rows[*at]));
+        let surely_before = surely_to(&self.read, self.error);
+        let replaced = self.last().is_none_or(|row| {
+            !self.named(row) || self.lacks(Bound::Included(time(row)), surely_before)
+        });
+        let follows = |at: usize| {
+            at >= self.near
+                || first.is_some_and(|ahead| ahead < at)
+                || !(self.unread()
+                    || replaced
+                        && (final_match.is_some_and(|behind| behind >= at)
+                            || self.lacks(
+                                Bound::Included(time(&self.rows[at])),
+                                Bound::Included(self.past.clone()),
+                            )))
         };
-        let after = if unnamed(observed, error, shard) {
+        // The check names the last version surely before the read ahead of a match near the read.
+        let seen = match first {
+            Some(at) if !self.last().is_some_and(|row| self.named(row)) => at + 1,
+            _ => self.before,
+        }
+        .min(self.kept);
+        let after: Vec<Value> = (seen..self.kept)
+            .filter(|at| follows(*at))
+            .map(|at| self.rows[at].clone())
+            .collect();
+        let hidden = (!self.unread() && after.len() < self.kept - seen).then(|| {
+            let (from, to) = self.observed.span(&self.rel);
+            let displaced = (seen..self.kept).find(|at| !follows(*at));
+            let row = &self.rows[displaced.expect("a version is left out")];
+            Hidden {
+                rel: self.rel.clone(),
+                sentence: said!(
+                    "the collection of ",
+                    self.rel,
+                    " spans [",
+                    shown(&from),
+                    ", ",
+                    shown(&to),
+                    "], so a version it lacks can put the one at ",
+                    str_of(checked_field(row, "time")),
+                    " ahead of the roles read"
+                ),
+                after: self.rows[seen..self.kept].to_vec(),
+            }
+        });
+        History {
+            hidden,
+            ..History::new(vec![self.pin.clone()], after, true)
+        }
+    }
+
+    /// The later versions are those surely after `stop`. The references are the versions at which the stop
+    /// can find the shard. They are, in this order:
+    ///
+    /// - the last collected version not surely after the stop, with the others within the clock error of
+    ///   it, where the file can lack none between that version and the stop;
+    /// - `pin`, where the file can lack no version between the stop and the named one;
+    /// - otherwise the first version surely after the stop. Any version can then stand at the stop, and a
+    ///   difference from the first one behind it is a change whatever the stop finds.
+    ///
+    /// A named version that the file does not hold and that can only precede the span leaves `pin` the
+    /// reference of each version of the span, one within the clock error of the stop included: that one
+    /// follows the read, and the read follows the stop on the controller's own clock.
+    fn behind(&self, stop: &Value) -> History {
+        let side = |v: &Value| later(checked_field(v, "time"), stop, self.error);
+        let rows = &self.rows[..self.kept];
+        let pin = || vec![self.pin.clone()];
+        let past = || Bound::Included(self.past.clone());
+        let anchored = self.anchored();
+        if self.unread() {
+            return History::new(pin(), Vec::new(), false);
+        }
+        let (head, after) = rows.split_at(rows.partition_point(|v| side(v) != Some(true)));
+        let stop_at = number(stop);
+        let (from, to) = self.observed.span(&self.rel);
+        let covered = head.iter().skip(self.before).filter(|v| time(v) >= from);
+        let beside: Vec<Value> = covered.cloned().collect();
+        if !anchored && to >= self.past && self.past < *self.observed.end() && !beside.is_empty() {
+            let after = beside.into_iter().chain(after.iter().cloned()).collect();
+            return History::new(pin(), after, from <= &stop_at - self.error);
+        }
+        // Whether the file holds each version that can stand near the stop or near the read.
+        let bridged = || {
+            let near_stop = Bound::Included(&stop_at - self.error);
+            !self.lacks(near_stop, past())
+        };
+        let to_stop = || self.observed.until(not_surely_after(&stop_at, self.error));
+        let joined = head.partition_point(|v| self.lacks(Bound::Included(time(v)), to_stop()));
+        if joined < head.len() {
+            let sure = head.partition_point(|v| side(v) == Some(false));
+            // The read names the last version surely before both it and the stop, so a version added
+            // behind that one, ahead of the span, is followed by another that the read names.
+            let named = sure == self.before
+                && self.match_near().is_none()
+                && self.last().is_some_and(|row| self.named(row));
+            let placed = sure > joined || named && bridged();
+            let first = if placed { sure - 1 } else { joined };
+            return History::new(head[first..].to_vec(), after.to_vec(), placed);
+        }
+        // The last version surely before the read, where it is surely after the stop: an added match
+        // stands behind it.
+        let ahead = self.last().filter(|row| side(row) == Some(true));
+        let low = match ahead {
+            Some(row) => Bound::Included(time(row)),
+            None => surely_from(&stop_at, self.error),
+        };
+        let collected = self.match_near().is_some() || ahead.is_some_and(|row| self.named(row));
+        // A stamp within the clock error of both the read and the stop takes an added match and, behind
+        // it, the version that the stop finds.
+        let near_read = &self.read - self.error;
+        let near_read = head
+            .last()
+            .map_or(near_read.clone(), |row| time(row).max(near_read));
+        // A match that is added at the end of observation or after it is named and not read.
+        let end = Bound::Included(self.observed.end().clone());
+        let past_end = self.lacks(end, past());
+        let needless = collected || past_end || self.lacks(Bound::Included(near_read), to_stop());
+        if !(needless || self.lacks(low.clone(), past())) {
+            return History::new(pin(), after.to_vec(), bridged());
+        }
+        let Some((first, rest)) = after.split_first() else {
+            return History::new(pin(), Vec::new(), false);
+        };
+        let least = ahead.map_or(0, |_| self.before - head.len());
+        let reach = after.partition_point(|v| time(v) <= self.past);
+        let can_stand = |at: &usize| {
+            let low = match at.checked_sub(1) {
+                Some(ahead) => Bound::Included(time(&after[ahead])),
+                None => low.clone(),
+            };
+            let high = after.get(*at).map(time);
+            let high = high.map_or(self.past.clone(), |next| next.min(self.past.clone()));
+            *at == 0 && !anchored && self.last().is_none() || self.lacks(low, Bound::Included(high))
+        };
+        let places = if needless {
             Vec::new()
         } else {
-            behind.iter().filter(follows).cloned().collect()
+            (least..=reach).filter(can_stand).collect()
         };
-        return History {
-            refs: vec![pin.clone()],
-            after,
-        };
-    };
-    let rows: Vec<&Value> = rows
-        .iter()
-        .filter(|v| time(v) >= from || later(checked_field(v, "time"), stop, error) == Some(true))
-        .collect();
-    if rows.is_empty() {
-        return History {
-            refs: vec![pin.clone()],
-            after: Vec::new(),
-        };
-    }
-    let sides: Vec<Option<bool>> = rows
-        .iter()
-        .map(|v| later(checked_field(v, "time"), stop, error))
-        .collect();
-    // Using counts as slice boundaries requires `sides` to group records in order: surely before,
-    // undecided, then surely after.
-    let count = |side| sides.iter().filter(|found| **found == Some(side)).count();
-    let first = count(false).saturating_sub(1);
-    let after = (rows.len() - count(true)).max(first + 1);
-    let versions = |rows: &[&Value]| rows.iter().map(|v| (*v).clone()).collect();
-    History {
-        refs: versions(&rows[first..after]),
-        after: versions(&rows[after..]),
+        let latest = self
+            .last()
+            .map_or_else(|| time(first), |row| time(row).max(time(first)));
+        let behind_first = self.lacks(Bound::Included(latest), past());
+        History {
+            open: Some(Open {
+                pin: self.pin.clone(),
+                places,
+                follows: !head.is_empty() || !anchored && !behind_first,
+                named: !anchored && !past_end && (ahead.is_some() || one_tenure(first, self.pin)),
+            }),
+            ..History::new(vec![first.clone()], rest.to_vec(), false)
+        }
     }
 }
 
@@ -650,6 +1032,9 @@ pub enum Word {
     Held,
     Disproven,
     Unobserved,
+    /// The collected rows contradict the rule and a completion undoes that. The record reads
+    /// `unobserved`, with the rule's sentences behind those of the gaps.
+    Withheld,
 }
 
 impl Word {
@@ -657,7 +1042,7 @@ impl Word {
         match self {
             Self::Held => "held",
             Self::Disproven => "disproven",
-            Self::Unobserved => "unobserved",
+            Self::Unobserved | Self::Withheld => "unobserved",
         }
     }
 }
@@ -928,18 +1313,10 @@ pub fn reading<'a>(evidence: &'a Evidence, budgets: &Object) -> Result<Reading<'
             (shard.clone(), found)
         })
         .collect();
-    let unplaced: BTreeSet<Text> = shards(p)
-        .filter(|shard| {
-            let Some(stop) = late else {
-                return false;
-            };
-            if anchor(&seen, shard).is_some() {
-                unread_reference(&seen, Some(stop), &error, shard).is_some()
-            } else {
-                unnamed(&seen, &error, shard) || covered(&seen, shard).0 > &number(stop) - &error
-            }
-        })
-        .cloned()
+    let unplaced: BTreeSet<Text> = histories
+        .iter()
+        .filter(|(_, history)| late.is_some() && !history.placed)
+        .map(|(shard, _)| shard.clone())
         .collect();
     let held: Vec<Value> = histories
         .iter()

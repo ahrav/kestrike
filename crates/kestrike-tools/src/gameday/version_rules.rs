@@ -6,10 +6,11 @@
 //! neither evidence supports.
 //!
 //! Each rule evaluates only the rows the cut retained and reads the cut's `end` and `restored` as it is
-//! handed them. Where a collection a rule reads ends before the end of observation, the caller hands the
-//! rule the same cut with the earliest such end and `restored` set: `takeover` then leaves the end state
-//! unread, and `one_owner_per_tenure` grades an activation with no owning version at or past that end as
-//! an unknown. A finding from the collected rows stands under either end.
+//! handed them. Where the caller sets `restored`, `takeover` leaves the end state unread. A rule keeps a
+//! finding over a file that starts late or ends early where no completion undoes it, as
+//! [`facts`](super::facts) states: the histories hold what every completion gives, and `takeover` and
+//! `one_owner_per_tenure` ask [`Observed::lacks`] for the versions on which their other findings rest. A
+//! finding that a completion undoes is an unknown.
 //!
 //! A finding outranks an unknown, as [`found_or_held`] decides. Each rule returns a [`RuleResult`] and
 //! refuses nothing; its word covers only the rows it is handed. The reach and the coverage of the files
@@ -26,9 +27,11 @@
 //! [`reading`]: super::reading
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use super::facts::{
-    Facts, Observed, RuleResult, covered, found_or_held, placed, records, role, roles, stop_request,
+    Facts, Observed, RuleResult, covered, found_or_held, placed, records, records_rel, role, roles,
+    stop_request,
 };
 use super::order::{later, time};
 use super::package::number;
@@ -36,6 +39,7 @@ use super::refusal::said;
 use super::schema::{
     checked_field, checked_list, checked_member, checked_object, checked_text, sorted,
 };
+use crate::decimal::Decimal;
 use crate::json::{Integer, Value};
 use crate::python::{repr, str_of};
 use crate::text::Text;
@@ -43,10 +47,6 @@ use crate::text::Text;
 type Tenure<'v> = (&'v Text, &'v Integer, &'v Integer);
 
 type Activation<'v> = (&'v Text, &'v Integer, &'v Integer);
-
-fn records_rel(shard: &Text) -> Text {
-    said!("records/", shard, ".jsonl")
-}
 
 fn count(value: &Value) -> &Integer {
     match value {
@@ -60,7 +60,8 @@ fn count(value: &Value) -> &Integer {
 /// volume; where `restored` is set, `takeover` skips that check. The end state is the last cut version
 /// stamped at or
 /// after the `from` of the file's coverage span, or the roles mark's entry with no such version: the
-/// collection can lack a version that follows one stamped before the span. Each version from the
+/// collection can lack a version that follows one stamped before the span. An end state that a version
+/// missing from the shard's own file can follow is an unknown. Each version from the
 /// shard's takeover write on must
 /// name the mark's generation and volume. The guardrail is never met. A `Held` covers the versions the
 /// cut retained; the caller grades the coverage of the records files.
@@ -77,6 +78,7 @@ fn count(value: &Value) -> &Integer {
 /// [`reading`]: super::reading
 pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let mut wrong = Vec::new();
+    let mut unsure = Vec::new();
     for s in facts.owned() {
         let before = role(observed.evidence(), s);
         let pinned = (
@@ -91,7 +93,7 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
                 && (checked_field(v, "generation"), checked_field(v, "volume")) == pinned
         };
         if !observed.restored() && !ends(last) {
-            wrong.push(said!(
+            let detail = said!(
                 s,
                 " ends the run window as ",
                 str_of(last),
@@ -101,7 +103,14 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
                 str_of(pinned.0),
                 " and volume ",
                 str_of(pinned.1)
-            ));
+            );
+            let low = in_span.map_or(from, time);
+            if lacks_version(observed, s, Bound::Included(low)) {
+                &mut unsure
+            } else {
+                &mut wrong
+            }
+            .push(detail);
         }
         let write = facts
             .write(s)
@@ -130,7 +139,15 @@ pub fn takeover(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         repr(&Value::Array(owned)),
         " is taken over and ends owned by its standby at its generation and volume"
     );
-    found_or_held(wrong, held, false, Vec::new())
+    found_or_held(wrong, held, false, unsure)
+}
+
+/// Whether the file of `shard` can lack a version stamped from `low` to the end of observation.
+fn lacks_version(observed: &Observed<'_>, shard: &Text, low: Bound<Decimal>) -> bool {
+    observed.lacks(
+        &records_rel(shard),
+        (low, Bound::Excluded(observed.end().clone())),
+    )
 }
 
 /// `others_keep_owner` checks each shard the target owns in none of its reference versions: each later
@@ -217,16 +234,38 @@ pub fn no_generation_change(_observed: &Observed<'_>, facts: &Facts) -> RuleResu
 /// `changes_hands_once` counts a shard's changes of owner over its reference version and the versions
 /// [`placed`] gives after it; more than one change is a finding, and any finding meets the guardrail.
 /// Its unknowns are those [`placed`] gives, where several reference versions lie within the clock error
-/// of the stop. The rule reads `facts` alone.
-pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult {
+/// of the stop. Where the state at the stop is unknown, the count is the least over the places of the
+/// version that the roles read names, a state of the shard behind the stop. Over a file that can lack a
+/// version the sentence gives the count as the least that holds.
+pub fn changes_hands_once(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (found, unsure) = placed(facts, |s, base, later| {
-        let owners: Vec<&Value> = std::iter::once(base)
-            .chain(later)
-            .map(|v| checked_field(v, "owner"))
-            .collect();
-        let changes = owners.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        let history = facts
+            .history_of(s)
+            .expect("the facts hold each shard's history");
+        let changes = |order: Vec<&Value>| {
+            let owners = order.into_iter().map(|v| checked_field(v, "owner"));
+            let owners: Vec<&Value> = owners.collect();
+            owners.windows(2).filter(|pair| pair[0] != pair[1]).count()
+        };
+        let changes = history
+            .orders(base, later)
+            .into_iter()
+            .map(changes)
+            .min()
+            .expect("a history has an order");
         if changes > 1 {
-            vec![said!(s, " changes hands ", changes.to_string(), " times")]
+            let least = if lacks_version(observed, s, Bound::Included(observed.opening())) {
+                "at least "
+            } else {
+                ""
+            };
+            vec![said!(
+                s,
+                " changes hands ",
+                least,
+                changes.to_string(),
+                " times"
+            )]
         } else {
             Vec::new()
         }
@@ -245,13 +284,14 @@ pub fn changes_hands_once(_observed: &Observed<'_>, facts: &Facts) -> RuleResult
 /// for nothing else and counts toward its key's repeats. Any other has an even epoch of at least 2 and
 /// is made by an owner of the tenure at half that epoch. A bad epoch is a finding where the activation is
 /// surely after the reference and an unknown where it lies within the clock error. An activation that no
-/// version names owner is a finding where it is surely after the reference, observation is uncut, the
-/// shard's records file is collected to the end and the activation precedes the end of observation, and
-/// an unknown in every other case.
+/// version names owner is a finding where it is surely after the reference, observation is uncut and the
+/// shard's records file can lack no version from the earlier window's start to the end of observation,
+/// and an unknown in every other case.
 ///
 /// Repeats count activations per shard, generation and epoch, an epoch no attempt counter doubles to
 /// included. A key activated more than once is a finding where one of its activations is surely after
-/// the reference, and an unknown where none is and one lies within the clock error. A package host with
+/// the reference, and an unknown where none is and one lies within the clock error; over a log that can
+/// lack an activation the sentence gives the count and the hosts as the least that hold. A package host with
 /// no line in `activations.jsonl` is an unknown. The guardrail is met where two hosts share a repeated key
 /// one of whose activations is surely after the reference. A `Held` covers the rows the cut retained; the
 /// caller grades the coverage of `activations.jsonl` and the records files.
@@ -291,7 +331,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         for v in history.refs().iter().skip(1) {
             scored.insert(tenure(v), false);
         }
-        for v in history.after() {
+        for v in history.also_after().chain(history.after()) {
             scored.insert(tenure(v), true);
         }
         let pinned = read_before_run_end.then_some(pinned);
@@ -393,8 +433,8 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             {
                 continue;
             }
-            let read = !observed.cut() && observed.short().get_text(&records_rel(shard)).is_none();
-            let before_observation_end = time(a) < *observed.end();
+            let read = !observed.cut()
+                && !lacks_version(observed, shard, Bound::Included(observed.opening()));
             let detail = said!(
                 host,
                 " activates ",
@@ -406,7 +446,7 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
                 ", but no version names it owner at attempts ",
                 attempts
             );
-            if surely && read && before_observation_end {
+            if surely && read {
                 &mut found
             } else {
                 &mut unsure
@@ -415,7 +455,17 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         }
     }
 
-    // The keys of shard, generation and epoch activated more than once.
+    // The keys of shard, generation and epoch activated more than once. A completion only adds
+    // activations, so over a gap the count and the hosts are the least that hold.
+    let span = (
+        Bound::Included(observed.opening()),
+        Bound::Excluded(observed.end().clone()),
+    );
+    let least = if observed.lacks(&Text::from("activations.jsonl"), span) {
+        "at least "
+    } else {
+        ""
+    };
     let counted: BTreeMap<&Activation<'_>, BTreeSet<&Text>> = made
         .iter()
         .filter(|(_, m)| m.iter().any(|(_, now)| *now == Some(true)))
@@ -429,12 +479,14 @@ pub fn one_owner_per_tenure(observed: &Observed<'_>, facts: &Facts) -> RuleResul
             found.push(said!(
                 s,
                 " is activated ",
+                least,
                 times.to_string(),
                 " times at generation ",
                 g,
                 " epoch ",
                 epoch,
                 ", by ",
+                least,
                 hosts
             ));
         }

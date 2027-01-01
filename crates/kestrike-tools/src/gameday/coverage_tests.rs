@@ -1683,6 +1683,616 @@ fn a_rule_that_reads_from_a_reference_needs_its_collections_from_the_clock_error
     judging.assert_pair(&fixture, "COMPLETED", "HELD");
 }
 
+/// What a run record writes of one rule: its result, its detail, its guardrail and whether the day ran
+/// past the guardrail's stop condition.
+type Written = (Value, Vec<String>, Value, Value);
+
+fn written(record: &Value, rule: &str) -> Written {
+    let named = entry(record, rule);
+    (
+        field(named, "result").clone(),
+        detail(record, rule),
+        field(named, "guardrail").clone(),
+        field(named, "past_stop_condition").clone(),
+    )
+}
+
+fn stated(word: &str, lines: &[&str], guard: Option<&str>, past: bool) -> Written {
+    (
+        text(word),
+        lines.iter().map(|line| (*line).to_owned()).collect(),
+        guard.map_or(Value::Null, text),
+        Value::Bool(past),
+    )
+}
+
+/// `declared` states the span of `rel` as `[from, to]` and drops no row, so a row stamped outside the
+/// span stays in the file.
+fn declared(rel: &'static str, from: Value, to: Value) -> impl Fn(&mut Fixture) {
+    stale_spans(move |spans: &mut Object| {
+        let span = spans
+            .get_mut(rel)
+            .unwrap_or_else(|| panic!("{rel} has a span"));
+        update(span, &[("from", from.clone()), ("to", to.clone())]);
+    })
+}
+
+fn read_at_120(fixture: &mut Fixture) {
+    update(fixture.roles(), &[("time", int(120))]);
+}
+
+/// `assert_comparison_withheld` holds `no-generation-change` to `unobserved` with the gap `gap` of s5's
+/// file in its detail, no generation compared beside it, and no guardrail.
+fn assert_comparison_withheld(record: &Value, gap: &str) {
+    let (word, lines, guard, past) = written(record, "no-generation-change");
+    assert_eq!(
+        (word, guard, past),
+        (text("unobserved"), Value::Null, Value::Bool(false)),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line == gap),
+        "{lines:?} holds {gap}"
+    );
+    let compared = lines.iter().any(|line| line.contains(" reads generation "));
+    assert!(!compared, "{lines:?} compares no generation");
+}
+
+const NO_CHANGE: &str = "no shard's generation changes after its reference version";
+
+const SIX_AT_130: &str = "s5 reads generation 6 at 130, not 5";
+
+/// The read at 105 names generation 5 under a clock error of 1. The span [104, 400] holds the versions
+/// at 104.5, of generation 6, and at 105.5, of generation 5, behind the one at 50 that the read names.
+/// A commit the span lacks, stamped before 104, is the last surely before the read in the place of the
+/// one at 50; where it names another generation, the read names the version at 105.5, which no version
+/// follows.
+#[test]
+fn a_generation_change_behind_a_version_a_missing_commit_can_displace_is_withheld() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let versions = s5_versions(vec![(int(50), 5), (float(104.5), 6), (float(105.5), 5)]);
+    let from_104 = collected("records/s5.jsonl", "from", int(104));
+    let (_, record) = judging.record(&planted(&[&error, &versions, &from_104]));
+    assert_comparison_withheld(
+        &record,
+        "the collection of records/s5.jsonl spans [104, 400], short of [100, 400)",
+    );
+}
+
+/// The whole history of the case above holds generation 4 at 103: the last commit surely before the
+/// read at 105, so the read names the version at 105.5 and no version follows it.
+#[test]
+fn the_commit_the_span_lacked_moves_the_named_version_past_the_change() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let versions = s5_versions(vec![
+        (int(50), 5),
+        (int(103), 4),
+        (float(104.5), 6),
+        (float(105.5), 5),
+    ]);
+    let (_, record) = judging.record(&planted(&[&error, &versions]));
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("held", &[NO_CHANGE], None, false)
+    );
+}
+
+/// The read at 120, behind the stop at 112, names generation 5. The span [116, 400] holds one version,
+/// of generation 6 at 130, and none before the stop: of the commits the span lacks, one stamped in
+/// (112, 116) can be the version the read names, behind a stop state of another generation.
+#[test]
+fn a_generation_change_against_a_pin_read_behind_the_stop_with_no_version_before_it_is_withheld() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(130), 6)]);
+    let from_116 = collected("records/s5.jsonl", "from", int(116));
+    let (_, record) = judging.record(&planted(&[&read_at_120, &versions, &from_116]));
+    assert_comparison_withheld(
+        &record,
+        "the collection of records/s5.jsonl spans [116, 400], short of [100, 400)",
+    );
+}
+
+/// The whole history of the case above holds generation 6 at 110 and generation 5 at 115, which the
+/// read at 120 names. The stop at 112 finds generation 6: the version at 130 agrees with it, and the
+/// change is the one at 115.
+#[test]
+fn the_versions_the_span_lacked_move_the_change_to_the_one_behind_the_stop() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(110), 6), (int(115), 5), (int(130), 6)]);
+    let (_, record) = judging.record(&planted(&[&read_at_120, &versions]));
+    let change = ["s5 reads generation 5 at 115, not 6"];
+    let guard = guardrail("no-generation-change");
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("disproven", &change, Some(guard), true)
+    );
+}
+
+/// The read at 120 names generation 6. The span [102, 108] ends before the stop at 112; the file holds
+/// generation 5 at 105 and generation 6 at 115, past the span's end. A commit the span lacks, stamped
+/// in (108, 112), can give the stop state generation 6, which the version at 115 keeps.
+#[test]
+fn a_generation_change_against_a_version_whose_span_ends_before_the_stop_is_withheld() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(105), 5), (int(115), 6)]);
+    let named_6_at_120 = read_names_generation_6_at(120);
+    let to_108 = declared("records/s5.jsonl", int(102), int(108));
+    let (_, record) = judging.record(&planted(&[&versions, &named_6_at_120, &to_108]));
+    assert_comparison_withheld(
+        &record,
+        "the collection of records/s5.jsonl spans [102, 108], short of [100, 400)",
+    );
+}
+
+/// The whole history of the case above holds generation 6 at 110, before the stop at 112: the stop
+/// state is generation 6 and the version at 115 changes nothing.
+#[test]
+fn the_version_the_span_lacked_before_the_stop_leaves_no_change_behind_it() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(105), 5), (int(110), 6), (int(115), 6)]);
+    let named_6_at_120 = read_names_generation_6_at(120);
+    let (_, record) = judging.record(&planted(&[&versions, &named_6_at_120]));
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("held", &[NO_CHANGE], None, false)
+    );
+}
+
+/// The read at 120, behind the stop at 112, names generation 5, and the span [105, 400] holds no
+/// commit from 105 to the read: the version the read names was committed before 105, so it is the stop
+/// state whatever precedes the span, and generation 6 at 130 is a change behind the stop. The second
+/// row's file also holds the version at 50, before the span.
+#[test]
+fn a_pin_that_fixes_the_stop_generation_keeps_a_later_change_whatever_precedes_the_span() {
+    let judging = Judging::blocked_alone();
+    let from_105 = collected("records/s5.jsonl", "from", int(105));
+    let rows: [(&str, Vec<(Value, i64)>); 2] = [
+        ("the span's version alone", vec![(int(130), 6)]),
+        (
+            "a version at 50, before the span",
+            vec![(int(50), 5), (int(130), 6)],
+        ),
+    ];
+    let guard = guardrail("no-generation-change");
+    for (name, versions) in rows {
+        eprintln!("row: {name:?}");
+        let versions = s5_versions(versions);
+        let (_, record) = judging.record(&planted(&[&read_at_120, &versions, &from_105]));
+        assert_eq!(
+            written(&record, "no-generation-change"),
+            stated("disproven", &[SIX_AT_130], Some(guard), true),
+            "{name}"
+        );
+    }
+}
+
+/// The read at 105 names generation 5 with no clock error. The span [103, 104] ends before the read;
+/// the file holds generation 6 at 130, which no commit the span lacks can put before the read.
+#[test]
+fn a_version_surely_after_the_read_keeps_its_change_where_the_span_ends_before_the_read() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(130), 6)]);
+    let to_104 = declared("records/s5.jsonl", int(103), int(104));
+    let (_, record) = judging.record(&planted(&[&versions, &to_104]));
+    let guard = guardrail("no-generation-change");
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("disproven", &[SIX_AT_130], Some(guard), true)
+    );
+}
+
+fn assert_change(record: &Value, line: &str) {
+    let guard = guardrail("no-generation-change");
+    assert_eq!(
+        written(record, "no-generation-change"),
+        stated("disproven", &[line], Some(guard), true)
+    );
+}
+
+/// The read at 105 names generation 5 under a clock error of 1, over versions at 50, of generation 5,
+/// and at 104.5, of generation 6. A commit ahead of 104 can take the place of the one at 50, and a
+/// commit from 105.2 on can be the one that the read then names: both together put the version at 104.5
+/// ahead of the read, and neither does alone. A version of generation 5 at 104.25 is the first that the
+/// read can name whatever the file lacks.
+#[test]
+fn a_change_near_the_read_is_withheld_only_where_a_commit_can_displace_and_one_can_follow() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let s5 = "records/s5.jsonl";
+    let line = "s5 reads generation 6 at 104.5, not 5";
+    let two = s5_versions(vec![(int(50), 5), (float(104.5), 6)]);
+    let both = declared(s5, int(104), float(105.2));
+    let (_, record) = judging.record(&planted(&[&error, &two, &both]));
+    assert_comparison_withheld(
+        &record,
+        "the collection of records/s5.jsonl spans [104, 105.2], short of [100, 400)",
+    );
+    for (from, to) in [(int(104), int(400)), (int(0), float(105.2))] {
+        eprintln!("row: {:?}", (&from, &to));
+        let one = declared(s5, from, to);
+        let (_, record) = judging.record(&planted(&[&error, &two, &one]));
+        assert_change(&record, line);
+    }
+    let matched_ahead = s5_versions(vec![
+        (int(50), 5),
+        (float(104.25), 5),
+        (float(104.5), 6),
+        (float(105.5), 5),
+    ]);
+    let from_104 = declared(s5, int(104), int(400));
+    let (_, record) = judging.record(&planted(&[&error, &matched_ahead, &from_104]));
+    assert_change(&record, line);
+}
+
+/// A span from 100 covers all that the rule asks of the file, so no gap of the file is reported, and a
+/// commit ahead of 100 can still take the place of the version at 50. The rule's detail then names the
+/// span itself.
+#[test]
+fn a_change_that_a_commit_ahead_of_every_span_asked_for_undoes_is_withheld_with_the_span() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let versions = s5_versions(vec![(int(50), 5), (float(104.5), 6), (float(105.5), 5)]);
+    let from_100 = declared("records/s5.jsonl", int(100), int(400));
+    let (_, record) = judging.record(&planted(&[&error, &versions, &from_100]));
+    let gap = "the collection of records/s5.jsonl spans [100, 400], so a version it lacks can put the \
+               one at 104.5 ahead of the roles read";
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("unobserved", &[gap], None, false)
+    );
+    // The gap of another file stands beside it.
+    let s2_from_101 = declared("records/s2.jsonl", int(101), int(400));
+    let (_, record) = judging.record(&planted(&[&error, &versions, &from_100, &s2_from_101]));
+    let other = "the collection of records/s2.jsonl spans [101, 400], short of [100, 400)";
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("unobserved", &[other, gap], None, false)
+    );
+    let (_, record) = judging.record(&planted(&[&error, &versions]));
+    assert_change(&record, "s5 reads generation 6 at 104.5, not 5");
+}
+
+/// Under a clock error of 8 a restoration at 113 ends observation at 105, the time of the roles read.
+/// The read can name a version stamped up to 113, which the span to 106 can lack though no rule reads
+/// it: with one ahead of 97 in the place of the version at 50, it puts the version at 104 ahead of the
+/// read.
+#[test]
+fn a_version_past_the_end_of_observation_can_be_the_one_the_read_names() {
+    let judging = Judging::blocked_alone();
+    let (error, back) = (clock_error(int(8)), restored(int(113)));
+    let versions = s5_versions(vec![(int(50), 5), (int(104), 6)]);
+    let to_106 = declared("records/s5.jsonl", int(97), int(106));
+    let (_, record) = judging.record(&planted(&[&error, &back, &versions, &to_106]));
+    let lines = [
+        "observation ends on the restoration at 105",
+        "the collection of records/s5.jsonl spans [97, 106], so a version it lacks can put the one at \
+         104 ahead of the roles read",
+    ];
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("unobserved", &lines, None, false)
+    );
+    let (_, record) = judging.record(&planted(&[&error, &back, &versions]));
+    assert_change(&record, "s5 reads generation 6 at 104, not 5");
+}
+
+/// The read at 120 names generation 5 and the file lacks each commit before 116, so any generation can
+/// stand at the stop. Two versions behind it that differ contradict the rule whichever it is, and the
+/// line names the two: the version at 130 against the read's generation is no part of it.
+#[test]
+fn two_versions_behind_an_unread_stop_that_differ_are_a_change_whatever_the_stop_finds() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(130), 6), (int(140), 7)]);
+    let from_116 = collected("records/s5.jsonl", "from", int(116));
+    let (_, record) = judging.record(&planted(&[&read_at_120, &versions, &from_116]));
+    assert_change(&record, "s5 reads generation 7 at 140, not 6");
+    // Under a clock error of 1 the read names the version at 120, and a commit at 110 can name
+    // generation 6 as the one at 130 does. The two collected versions still differ.
+    let error = error();
+    let read_named = s5_versions(vec![(int(50), 5), (int(120), 5), (int(130), 6)]);
+    let from_113 = collected("records/s5.jsonl", "from", int(113));
+    let (_, record) = judging.record(&planted(&[&error, &read_at_120, &read_named, &from_113]));
+    assert_change(&record, SIX_AT_130);
+}
+
+/// The read at 112.5 follows the stop at 112 on the controller's own clock and names generation 5. The
+/// file from 104.5 does not hold the version named, so the version at 113 follows the read and with it
+/// the stop, though its own stamp lies within the clock error of the stop. Over the whole file, with the
+/// named version at 40, the judge compares stamps alone and leaves the rule unobserved.
+#[test]
+fn a_version_behind_a_read_behind_the_stop_is_a_change_where_the_named_one_precedes_the_span() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let read_at_112 = |fixture: &mut Fixture| update(fixture.roles(), &[("time", float(112.5))]);
+    let alone = s5_versions(vec![(int(113), 7)]);
+    let from_the_read = collected("records/s5.jsonl", "from", float(104.5));
+    let (_, record) = judging.record(&planted(&[&error, &read_at_112, &alone, &from_the_read]));
+    assert_change(&record, "s5 reads generation 7 at 113, not 5");
+    let whole = s5_versions(vec![(int(40), 5), (int(113), 7)]);
+    let (_, record) = judging.record(&planted(&[&error, &read_at_112, &whole]));
+    let undecided = "s5 reads generation 7 at 113, not 5, if the stop precedes each version of s5 within \
+                     the clock error of it";
+    assert_eq!(
+        written(&record, "no-generation-change"),
+        stated("unobserved", &[undecided], None, false)
+    );
+}
+
+/// A span that ends at the stop joins the version at 105 to it, since with no clock error a version
+/// stamped at the stop follows the stop. One that ends under the clock error behind the stop does not.
+#[test]
+fn a_span_that_reaches_the_stop_keeps_the_version_before_it_as_the_state_at_the_stop() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(105), 5), (int(115), 6)]);
+    let named_6_at_120 = read_names_generation_6_at(120);
+    let to_112 = declared("records/s5.jsonl", int(102), int(112));
+    let (_, record) = judging.record(&planted(&[&versions, &named_6_at_120, &to_112]));
+    assert_change(&record, "s5 reads generation 6 at 115, not 5");
+    let error = error();
+    let (_, record) = judging.record(&planted(&[&error, &versions, &named_6_at_120, &to_112]));
+    assert_comparison_withheld(
+        &record,
+        "the collection of records/s5.jsonl spans [102, 112], short of [100, 400)",
+    );
+}
+
+/// Under a clock error of 1 the read at 120 names generation 5, and a restoration at 121 ends
+/// observation at 120. The version at 50 is the state at the stop where no commit can stand between the
+/// stop and the named one, stamped up to 121. A span to 120.25 can lack a named one at 120.5, and then
+/// the commit ahead of 113 that the stop found.
+#[test]
+fn a_pin_fixes_the_stop_only_where_the_span_covers_each_stamp_it_can_have() {
+    let judging = Judging::blocked_alone();
+    let (error, back) = (error(), restored(int(121)));
+    let versions = s5_versions(vec![(int(50), 5), (float(119.5), 6)]);
+    let record_over = |to: Value| {
+        let span = declared("records/s5.jsonl", int(113), to);
+        let fixture = planted(&[&error, &back, &read_at_120, &versions, &span]);
+        judging.record(&fixture).1
+    };
+    assert_change(
+        &record_over(int(400)),
+        "s5 reads generation 6 at 119.5, not 5",
+    );
+    assert_comparison_withheld(
+        &record_over(float(120.25)),
+        "the collection of records/s5.jsonl spans [113, 120.25], short of [100, 120)",
+    );
+}
+
+/// s5's file with one version for each row: its stamp, then the members that differ from the first one.
+fn s5_rows(rows: Vec<(i64, Vec<(&'static str, Value)>)>) -> impl Fn(&mut Fixture) {
+    move |fixture: &mut Fixture| {
+        let first = fixture.records("s5")[0].clone();
+        let made = rows
+            .iter()
+            .map(|(stamp, changes)| {
+                let mut version = with(&first, changes);
+                update(&mut version, &[("time", int(*stamp))]);
+                version
+            })
+            .collect();
+        fixture.put("records/s5.jsonl", Value::Array(made));
+    }
+}
+
+fn on_h4() -> Vec<(&'static str, Value)> {
+    vec![
+        ("owner", text("h4")),
+        ("standby", text("h3")),
+        ("attempts", int(2)),
+    ]
+}
+
+/// The state that the read at 120 shows stands behind the stop, whatever the stop found, so two changes
+/// behind it are two changes behind the stop. A version that the span does not join to the stop is no
+/// such state: a commit at 110 can name h4 already.
+#[test]
+fn a_second_change_of_hands_counts_from_the_read_or_from_a_version_joined_to_the_stop() {
+    let judging = Judging::blocked_alone();
+    let back_on_h3 = vec![("attempts", int(3))];
+    let from_116 = collected("records/s5.jsonl", "from", int(116));
+    let behind_the_read = s5_rows(vec![(130, on_h4()), (140, back_on_h3.clone())]);
+    let (_, record) = judging.record(&planted(&[&read_at_120, &behind_the_read, &from_116]));
+    let guard = guardrail("changes-hands-once");
+    assert_eq!(
+        written(&record, "changes-hands-once"),
+        stated(
+            "disproven",
+            &["s5 changes hands at least 2 times"],
+            Some(guard),
+            true
+        )
+    );
+    let across_the_stop = s5_rows(vec![(105, vec![]), (115, on_h4()), (130, back_on_h3)]);
+    let names_h4 = |fixture: &mut Fixture| {
+        read_at_120(fixture);
+        update(
+            field_mut(field_mut(fixture.roles(), "shards"), "s5"),
+            &on_h4(),
+        );
+    };
+    let whole: Plants<'_> = vec![&across_the_stop, &names_h4];
+    let (_, record) = judging.record(&planted(&whole));
+    assert_eq!(
+        written(&record, "changes-hands-once"),
+        stated(
+            "disproven",
+            &["s5 changes hands 2 times"],
+            Some(guard),
+            true
+        )
+    );
+    let others = text(guardrail("others-keep-owner"));
+    assert_eq!(written(&record, "others-keep-owner").2, others);
+    let to_108 = declared("records/s5.jsonl", int(102), int(108));
+    let (_, record) = judging.record(&planted(&[&across_the_stop, &names_h4, &to_108]));
+    let gaps = [
+        "the collection of records/s5.jsonl spans [102, 108], short of [100, 400)",
+        "the collection of records/s5.jsonl ends at 108, not surely after the stop, so the shard's \
+         state at the stop is not read",
+    ];
+    assert_eq!(
+        written(&record, "changes-hands-once"),
+        stated("unobserved", &gaps, None, false)
+    );
+    assert_eq!(written(&record, "others-keep-owner").2, Value::Null);
+    // No commit can stand between the stop and the read over a span from 105, with the version at 50 in
+    // the file or without it.
+    let from_105 = collected("records/s5.jsonl", "from", int(105));
+    for rows in [vec![(130, on_h4())], vec![(50, vec![]), (130, on_h4())]] {
+        let taken = s5_rows(rows);
+        let (_, record) = judging.record(&planted(&[&read_at_120, &taken, &from_105]));
+        assert_eq!(written(&record, "others-keep-owner").2, others);
+    }
+    // Under a clock error of 1 the read at 113 names the version at 100, so a commit ahead of 105 is
+    // followed by one that names h3 too. The stop finds h3, or h4 at 113, and h3 holds the shard again
+    // at 115.
+    let error = error();
+    let read_at_113 = |fixture: &mut Fixture| update(fixture.roles(), &[("time", int(113))]);
+    let taken = s5_rows(vec![
+        (100, vec![]),
+        (113, on_h4()),
+        (115, vec![("attempts", int(3))]),
+    ]);
+    let (_, record) = judging.record(&planted(&[&error, &read_at_113, &taken, &from_105]));
+    assert_eq!(written(&record, "others-keep-owner").2, others);
+}
+
+/// One tenure of s5 activated by two hosts is a finding of its own over the gap that withholds the
+/// generation change, and its guardrail supplies none to that rule. A log of the activations that starts
+/// late can lack a third one, so the count and the hosts are the least that hold.
+#[test]
+fn a_repeated_activation_stands_over_the_gap_that_withholds_a_generation_change() {
+    let judging = Judging::blocked_alone();
+    let versions = s5_versions(vec![(int(130), 6)]);
+    let from_116 = collected("records/s5.jsonl", "from", int(116));
+    let (first, second) = (
+        activation("h3", "s5", 6, 2, int(131)),
+        activation("h4", "s5", 6, 2, int(132)),
+    );
+    let over: Plants<'_> = vec![&read_at_120, &versions, &first, &second, &from_116];
+    let activations = activations_from(106);
+    let mut late = over.clone();
+    late.push(&activations);
+    let lines = [
+        "s5 is activated 2 times at generation 6 epoch 2, by ['h3', 'h4']",
+        "s5 is activated at least 2 times at generation 6 epoch 2, by at least ['h3', 'h4']",
+    ];
+    for (plants, line) in [&over, &late].into_iter().zip(lines) {
+        let (_, record) = judging.record(&planted(plants));
+        assert_eq!(
+            written(&record, "one-owner-per-tenure"),
+            stated(
+                "disproven",
+                &[line],
+                Some(guardrail("one-owner-per-tenure")),
+                true
+            )
+        );
+        assert_comparison_withheld(
+            &record,
+            "the collection of records/s5.jsonl spans [116, 400], short of [100, 400)",
+        );
+    }
+}
+
+/// The read at 120 names h3 at attempts 1, a version that the file does not hold. Where a completion can
+/// only add it behind the stop and before the end of observation, its tenure and its owner count as a
+/// collected version's do. A restoration at 114 leaves it unread where the span can lack it from 114 on.
+#[test]
+fn the_version_that_a_read_behind_the_stop_names_counts_where_every_completion_reads_it() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let s5 = "records/s5.jsonl";
+    let h4_at = |attempts: i64| {
+        vec![
+            ("owner", text("h4")),
+            ("standby", text("h3")),
+            ("attempts", int(attempts)),
+        ]
+    };
+    let owners = "s5 names owners ['h3', 'h4'] at generation 5 attempts 1";
+    let kept = stated("disproven", &[owners], None, false);
+    // The version at 119 and the named one hold one tenure, and one of the two follows the other.
+    let beside_the_read = s5_rows(vec![(119, h4_at(1))]);
+    let to_121 = declared(s5, int(105), int(121));
+    let fixture = planted(&[&error, &read_at_120, &beside_the_read, &to_121]);
+    let (_, record) = judging.record(&fixture);
+    assert_eq!(written(&record, "one-owner-per-tenure"), kept);
+    // The named version follows the one at 115, the last before the read.
+    let behind_the_stop = s5_rows(vec![(105, h4_at(1)), (115, h4_at(2))]);
+    let from_116 = declared(s5, int(116), int(400));
+    let (_, record) = judging.record(&planted(&[&read_at_120, &behind_the_stop, &from_116]));
+    assert_eq!(written(&record, "one-owner-per-tenure"), kept);
+
+    let back = restored(int(114));
+    let from_119 = declared(s5, int(119), int(400));
+    let alone = s5_rows(vec![(113, h4_at(1))]);
+    let (_, record) = judging.record(&planted(&[&back, &read_at_120, &alone, &from_119]));
+    let (word, lines, guard, _) = written(&record, "one-owner-per-tenure");
+    assert_eq!((word, guard), (text("unobserved"), Value::Null));
+    assert!(!lines.iter().any(|line| line == owners), "{lines:?}");
+
+    let names_h4 = |fixture: &mut Fixture| {
+        read_at_120(fixture);
+        update(
+            field_mut(field_mut(fixture.roles(), "shards"), "s5"),
+            &on_h4(),
+        );
+    };
+    let there_and_back = s5_rows(vec![(112, h4_at(4)), (113, vec![("attempts", int(3))])]);
+    let twice: Plants<'_> = vec![&names_h4, &there_and_back, &from_119];
+    let (_, record) = judging.record(&planted(&twice));
+    assert_eq!(
+        written(&record, "changes-hands-once").1,
+        ["s5 changes hands at least 2 times"]
+    );
+    let mut unread = twice.clone();
+    unread.push(&back);
+    let (_, record) = judging.record(&planted(&unread));
+    assert_eq!(result(&record, "changes-hands-once"), text("unobserved"));
+}
+
+/// h4 holds s5's tenure of generation 6 at 45 and h3 at 104.5, near the read at 105 that names
+/// generation 5. The two owners contradict the rule where the version at 104.5 follows the read in every
+/// completion, and not where a commit can put it ahead of the read.
+#[test]
+fn two_owners_of_a_tenure_count_where_a_version_of_it_follows_the_read_in_every_completion() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let record_of = |near: Vec<(f64, i64)>| {
+        let near = near
+            .into_iter()
+            .map(|(at, generation)| (float(at), generation));
+        let versions = s5_versions(
+            [(int(45), 6), (int(50), 5)]
+                .into_iter()
+                .chain(near)
+                .collect(),
+        );
+        let on_h4 = |fixture: &mut Fixture| {
+            let owner = [("owner", text("h4")), ("standby", text("h3"))];
+            update(&mut fixture.records("s5")[0], &owner);
+        };
+        let from_104 = declared("records/s5.jsonl", int(104), int(400));
+        let fixture = planted(&[&error, &versions, &on_h4, &from_104]);
+        written(&judging.record(&fixture).1, "one-owner-per-tenure")
+    };
+    let gap = "the collection of records/s5.jsonl spans [104, 400], short of [0, 400)";
+    assert_eq!(
+        record_of(vec![(104.5, 6), (105.5, 5)]),
+        stated("unobserved", &[gap], None, false)
+    );
+    let owners = "s5 names owners ['h3', 'h4'] at generation 6 attempts 1";
+    assert_eq!(
+        record_of(vec![(104.25, 5), (104.5, 6), (105.5, 5)]),
+        stated("disproven", &[owners], None, false)
+    );
+}
+
 #[test]
 fn a_record_history_collected_from_after_the_roles_read_or_to_before_the_stop_shows_no_stop() {
     let judging = Judging::blocked_alone();
@@ -1878,19 +2488,53 @@ fn a_row_a_short_collection_lacks_contradicts_no_rule() {
     judging.assert_disproven(&fixture, &["no-origin-before-hit"], "COMPLETED");
 }
 
+/// s1's takeover write at 125 opens a drain of 120 s, in which s1 names no enrolled standby and no
+/// blocker. Under a clock error of 1.000000000000001 a blocker possibly inside the drain is stamped at
+/// or after 123.999999999999999, and the last stamp below 124 that a file can state,
+/// 123.99999999999999, is before that. A blocker log from 124 holds each possible blocker of the drain;
+/// one from the next stamp above 124 can lack a blocker at 124.
+#[test]
+fn a_blocker_log_that_covers_each_possible_blocker_of_the_drain_keeps_the_missed_drain() {
+    let judging = Judging::blocked_alone();
+    assert_eq!(drain(&judging), 120);
+    let error = clock_error(float(1.000000000000001));
+    let past_124 = collected("blockers.jsonl", "from", float(124.00000000000001));
+    let (_, record) = judging.record(&planted(&[&error, &unenrolled, &past_124]));
+    let gap =
+        "the collection of blockers.jsonl spans [124.00000000000001, 400], short of [100, 400)";
+    assert_eq!(
+        written(&record, "standby-again"),
+        stated("unobserved", &[gap], None, false)
+    );
+    let from_124 = collected("blockers.jsonl", "from", int(124));
+    let (_, record) = judging.record(&planted(&[&error, &unenrolled, &from_124]));
+    let missed = "s1 names no enrolled standby and no blocker in [125, 245]";
+    let guard = guardrail("standby-again");
+    assert_eq!(
+        written(&record, "standby-again"),
+        stated("disproven", &[missed], Some(guard), true)
+    );
+}
+
 #[test]
 fn what_leaves_the_first_hit_rule_undecided_leaves_the_origin_rule_judged() {
     let judging = Judging::blocked_alone();
     let never_hit = witness_rows("img/k3", &[("h2", int(142), "miss")]);
-    let short = collected("records/s5.jsonl", "to", int(399));
+    let s5_short = collected("records/s5.jsonl", "to", int(399));
+    // s5's file can lack no GET of img/k3: the whole witness log shows that the key is never hit.
+    let (_, record) = judging.record(&planted(&[&never_hit, &s5_short]));
+    assert_eq!(result(&record, "witness-first-hit"), text("disproven"));
+    assert_eq!(result(&record, "no-origin-before-hit"), text("held"));
+    let short = collected("witness.jsonl", "to", int(399));
     let (_, record) = judging.record(&planted(&[&never_hit, &short]));
     assert_eq!(result(&record, "witness-first-hit"), text("unobserved"));
-    assert_eq!(result(&record, "no-origin-before-hit"), text("held"));
     let requested = origin_request(int(300), "img/k3");
     judging.assert_disproven(&planted(&[&never_hit, &requested]), &WITNESS, "COMPLETED");
     let (_, record) = judging.record(&planted(&[&never_hit, &short, &requested]));
     assert_eq!(result(&record, "witness-first-hit"), text("unobserved"));
     assert_eq!(result(&record, "no-origin-before-hit"), text("disproven"));
+    let (_, record) = judging.record(&planted(&[&never_hit, &s5_short, &requested]));
+    assert_eq!(results(&record, "disproven"), names(&WITNESS));
     let error = error();
     let beside = witness_rows("img/k1", &[("h2", int(124), "hit")]);
     let (_, record) = judging.record(&planted(&[&error, &beside]));
@@ -2004,7 +2648,8 @@ fn the_stopped_host_is_silent_from_its_stop_to_the_end_of_the_observation() {
 }
 
 #[test]
-fn a_witness_log_that_starts_late_keeps_the_stopped_hosts_answer_and_no_first_hit_finding() {
+fn a_witness_log_that_starts_late_keeps_the_stopped_hosts_answer_and_each_first_hit_it_cannot_hide()
+{
     let judging = Judging::blocked_alone();
     let from_101 = collected("witness.jsonl", "from", int(101));
     let served = witness_rows(
@@ -2012,30 +2657,271 @@ fn a_witness_log_that_starts_late_keeps_the_stopped_hosts_answer_and_no_first_hi
         &[("h2", int(140), "hit"), ("h1", int(210), "hit")],
     );
     let on_another_host = witness_rows("img/k3", &[("h3", int(142), "hit")]);
-    let rows: [Plants<'_>; 2] = [
-        vec![&served, &from_101],
-        vec![&served, &on_another_host, &from_101],
+    let digest = "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4";
+    let first = format!("img/k3 is first hit at 142 on h3 with {digest}, not on h2 with {digest}");
+    let answer = "img/k1 is answered with a hit at 210 by h1, the stopped host, behind its stop";
+    // No GET below 101 is behind the stop at 112. A log from 130 can lack an earlier hit of img/k3.
+    let from_130 = collected("witness.jsonl", "from", int(130));
+    let rows: [(Plants<'_>, Vec<&str>); 3] = [
+        (vec![&served, &from_101], vec![answer]),
+        (
+            vec![&served, &on_another_host, &from_101],
+            vec![&first, answer],
+        ),
+        (vec![&served, &on_another_host, &from_130], vec![answer]),
     ];
-    for plants in &rows {
+    for (plants, lines) in &rows {
         let record =
             judging.assert_disproven(&planted(plants), &["witness-first-hit"], "COMPLETED");
-        assert_eq!(
-            detail(&record, "witness-first-hit"),
-            ["img/k1 is answered with a hit at 210 by h1, the stopped host, behind its stop"]
-        );
+        assert_eq!(detail(&record, "witness-first-hit"), *lines);
     }
-    let record = judging.assert_disproven(
-        &planted(&[&on_another_host]),
-        &["witness-first-hit"],
-        "COMPLETED",
-    );
+    let kept = planted(&[&on_another_host, &from_101]);
+    let record = judging.assert_disproven(&kept, &["witness-first-hit"], "COMPLETED");
+    assert_eq!(detail(&record, "witness-first-hit"), [first]);
     assert_eq!(
-        first_words(&detail(&record, "witness-first-hit")),
-        ["img/k3"]
+        results(&record, "unobserved"),
+        names(&["no-origin-before-hit"])
     );
-    let withdrawn = planted(&[&on_another_host, &from_101]);
+    let withdrawn = planted(&[&on_another_host, &from_130]);
     let record = judging.assert_pair(&withdrawn, "COMPLETED", "INCONCLUSIVE");
     assert_eq!(results(&record, "unobserved"), names(&WITNESS));
+}
+
+/// The witness log starts at 101. The evidence admits no GET before the stop request at 110, so a log
+/// from 101 holds each GET, and no hit before the stopped report at 112 is a hit behind the stop.
+/// img/k3 is first hit at 142 on h3, which is neither h2, the successor the roles name, nor the stopped
+/// h1, and the origin is asked for the key at 135, before that hit.
+#[test]
+fn a_witness_log_that_starts_before_each_eligible_get_keeps_both_witness_findings() {
+    let judging = Judging::blocked_alone();
+    let on_another_host = witness_rows("img/k3", &[("h3", int(142), "hit")]);
+    let requested = origin_request(int(135), "img/k3");
+    let from_101 = collected("witness.jsonl", "from", int(101));
+    let (_, record) = judging.record(&planted(&[&on_another_host, &requested, &from_101]));
+    let digest = "539e522350c27f5d10e7f079d70f03c08b0846f1259773e2396435716b3841f4";
+    let first = format!("img/k3 is first hit at 142 on h3 with {digest}, not on h2 with {digest}");
+    let early = "img/k3 is requested from the origin at 135, before its first hit";
+    let both = (
+        written(&record, "witness-first-hit"),
+        written(&record, "no-origin-before-hit"),
+    );
+    let kept = (
+        stated("disproven", &[&first], None, false),
+        stated("disproven", &[early], None, false),
+    );
+    assert_eq!(both, kept);
+}
+
+/// Under a clock error of 1 a GET at 111.2 may follow the stop at 112, and a hit there leaves img/k3
+/// undecided. A log from 111 holds each GET that may follow the stop.
+#[test]
+fn a_witness_log_from_inside_the_clock_error_of_the_stop_withholds_both_witness_findings() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let on_another_host = witness_rows("img/k3", &[("h3", int(142), "hit")]);
+    let requested = origin_request(int(135), "img/k3");
+    for (from, word) in [(int(111), "disproven"), (float(111.5), "unobserved")] {
+        eprintln!("row: {from:?}");
+        let log = collected("witness.jsonl", "from", from);
+        let fixture = planted(&[&error, &on_another_host, &requested, &log]);
+        let (_, record) = judging.record(&fixture);
+        for rule in WITNESS {
+            assert_eq!(result(&record, rule), text(word), "{rule}");
+        }
+    }
+}
+
+/// img/k3 is first hit at 142 on h3 and its shard is taken over at 128. A hit that a log from 120 lacks,
+/// at 119 on the successor, precedes the takeover write and contradicts the rule as well, but then the
+/// hit at 142 is no first hit: no collected row shows a breach that every completion keeps.
+#[test]
+fn a_first_hit_that_an_uncollected_early_hit_replaces_is_withheld() {
+    let judging = Judging::blocked_alone();
+    let on_another_host = witness_rows("img/k3", &[("h3", int(142), "hit")]);
+    let from_120 = collected("witness.jsonl", "from", int(120));
+    let (_, record) = judging.record(&planted(&[&on_another_host, &from_120]));
+    let gap = "the collection of witness.jsonl spans [120, 400], short of [100, 400)";
+    assert_eq!(
+        written(&record, "witness-first-hit"),
+        stated("unobserved", &[gap], None, false)
+    );
+    let whole = witness_rows(
+        "img/k3",
+        &[("h2", int(119), "hit"), ("h3", int(142), "hit")],
+    );
+    let (_, record) = judging.record(&planted(&[&whole]));
+    let early = "img/k3 is first hit at 119, before its shard's takeover write";
+    assert_eq!(
+        written(&record, "witness-first-hit"),
+        stated("disproven", &[early], None, false)
+    );
+}
+
+/// s1's takeover write at 279 opens a drain that ends at 399, a second before the run window's end. A
+/// blocker at 400 would be possibly inside it under a clock error of 1, and no rule reads a row stamped
+/// at the end of observation, so a log to 400 lacks none. The same holds for a takeover write and for a
+/// hit at 400 beside a row at 399.
+#[test]
+fn a_stamp_at_the_end_of_observation_undoes_no_finding() {
+    let judging = Judging::blocked_alone();
+    let error = error();
+    let taken_late = |fixture: &mut Fixture| {
+        fixture.records("s1").pop();
+        fixture.version("s1", 125, &[("time", int(279))]);
+    };
+    let missed = "s1 names no enrolled standby and no blocker in [279, 399]";
+    let guard = guardrail("standby-again");
+    let from_278 = collected("blockers.jsonl", "from", int(278));
+    let (_, record) = judging.record(&planted(&[&error, &taken_late, &from_278]));
+    assert_eq!(
+        written(&record, "standby-again"),
+        stated("disproven", &[missed], Some(guard), true)
+    );
+    let to_399 = collected("blockers.jsonl", "to", int(399));
+    let (_, record) = judging.record(&planted(&[&error, &taken_late, &to_399]));
+    let gap = "the collection of blockers.jsonl spans [0, 399], short of [100, 400)";
+    assert_eq!(
+        written(&record, "standby-again"),
+        stated("unobserved", &[gap], None, false)
+    );
+    let never_taken_over = |fixture: &mut Fixture| fixture.records("s3").truncate(1);
+    let hit_at_399 = witness_rows("img/k3", &[("h2", int(399), "hit")]);
+    let s3_from_101 = declared("records/s3.jsonl", int(101), int(400));
+    let fixture = planted(&[&error, &never_taken_over, &hit_at_399, &s3_from_101]);
+    let (_, record) = judging.record(&fixture);
+    let early = "img/k3 is first hit at 399, before its shard's takeover write";
+    assert_eq!(
+        written(&record, "witness-first-hit"),
+        stated("disproven", &[early], None, false)
+    );
+    let never_hit = witness_rows("img/k3", &[("h2", int(142), "miss")]);
+    let requested = origin_request(int(399), "img/k3");
+    let log_from_111 = collected("witness.jsonl", "from", int(111));
+    let fixture = planted(&[&error, &never_hit, &requested, &log_from_111]);
+    let (_, record) = judging.record(&fixture);
+    let before = "img/k3 is requested from the origin at 399, before its first hit";
+    assert_eq!(
+        written(&record, "no-origin-before-hit"),
+        stated("disproven", &[before], None, false)
+    );
+}
+
+/// s5 has no role on the stopped host, so its file holds nothing of s1's drain, of a key's hits or of an
+/// owner of s1, and the gap of its file withholds no finding on them.
+#[test]
+fn the_gap_of_a_file_that_a_finding_does_not_rest_on_withholds_nothing() {
+    let judging = Judging::blocked_alone();
+    let never_hit = witness_rows("img/k3", &[("h2", int(142), "miss")]);
+    let unowned = activation("h4", "s1", 7, 6, int(350));
+    for span in [(int(101), int(400)), (int(0), int(300))] {
+        eprintln!("row: {span:?}");
+        let s5 = declared("records/s5.jsonl", span.0, span.1);
+        let fixture = planted(&[&unenrolled, &never_hit, &unowned, &s5]);
+        let (_, record) = judging.record(&fixture);
+        let activated =
+            "h4 activates s1 at generation 7 epoch 6, but no version names it owner at attempts 3";
+        assert_eq!(
+            written(&record, "one-owner-per-tenure"),
+            stated("disproven", &[activated], None, false)
+        );
+        let drain = "s1 names no enrolled standby and no blocker in [125, 245]";
+        assert_eq!(
+            written(&record, "standby-again"),
+            stated(
+                "disproven",
+                &[drain],
+                Some(guardrail("standby-again")),
+                true
+            )
+        );
+        let never = "img/k3 is requested and never hit before the end of observation";
+        assert_eq!(
+            written(&record, "witness-first-hit"),
+            stated("disproven", &[never], None, false)
+        );
+    }
+}
+
+/// The baseline window holds two origin requests, at 10 and 11, and [190, 220) two more, under a bound
+/// of 0.05 requests/s: the excess is 2/30 - 2/100 over the whole baseline, within the bound, and 2/30
+/// over a baseline that lacks the two, above it.
+#[test]
+fn an_excess_over_a_baseline_is_a_breach_only_where_the_baseline_is_collected_whole() {
+    let judging = Judging::blocked_alone();
+    let bound = |fixture: &mut Fixture| {
+        let budgets = field_mut(fixture.package(), "working_budgets");
+        update(budgets, &[("origin-load", float(0.05))]);
+    };
+    let requests = |stamps: Vec<i64>| {
+        move |fixture: &mut Fixture| {
+            let rows = stamps
+                .iter()
+                .map(|at| row(&[("time", int(*at)), ("key", text("img/other"))]));
+            let rows = rows.collect();
+            fixture.put("origin.jsonl", Value::Array(rows));
+        }
+    };
+    let (all, excess, base) = (
+        requests(vec![10, 11, 200, 201]),
+        requests(vec![200, 201]),
+        requests(vec![10, 11]),
+    );
+    let from_50 = collected_from("origin.jsonl", int(50));
+    let guard = Some(guardrail("origin-load"));
+    let gap = "the collection of origin.jsonl spans [50, 400], short of [0, 400)";
+    let unverified = "the collection of origin.jsonl covers [50, 100) of the baseline window [0, 100), \
+                      so an excess above the baseline's rate is unverified";
+    let within = "each interval from 112 stays within 0.05 requests/s above the baseline's 2 requests \
+                  in 100 s";
+    let breach = "[190, 220) holds 2 origin requests in 30 s against the baseline's 0 in 100 s";
+    let withheld = stated("unobserved", &[gap, unverified], None, false);
+    let arms: [(&str, Plants<'_>, Written); 4] = [
+        (
+            "collected whole",
+            vec![&all],
+            stated("held", &[within], None, false),
+        ),
+        ("collected from 50", vec![&all, &from_50], withheld),
+        (
+            "collected whole, with no request in the baseline",
+            vec![&excess],
+            stated("disproven", &[breach], guard, true),
+        ),
+        (
+            "collected from 50, with no excess",
+            vec![&base, &from_50],
+            stated("unobserved", &[gap], None, false),
+        ),
+    ];
+    for (name, plants, expected) in arms {
+        let mut plants = plants;
+        plants.push(&bound);
+        let (_, record) = judging.record(&planted(&plants));
+        assert_eq!(written(&record, "origin-load"), expected, "{name}");
+    }
+    let stands_by_for_none = |fixture: &mut Fixture| fixture.role("s4", &[("standby", text("h3"))]);
+    let fixture = planted(&[&all, &from_50, &bound, &stands_by_for_none]);
+    let record = judging.assert_pair(&fixture, "FAILED_TO_INJECT", "INCONCLUSIVE");
+    let unmet = "the reach oracle is unmet, so the phase grades none of its clauses";
+    assert_eq!(
+        written(&record, "origin-load"),
+        stated("unobserved", &[unmet], None, false)
+    );
+    // The run window starts at 40, ahead of a baseline window from 70 that a log from 70 covers whole.
+    let flooded = flood(190.0, 100, "flood");
+    let from_70 = collected_from("origin.jsonl", int(70));
+    let fixture = planted(&[
+        &run_from_before_the_baseline,
+        &first_activated_at_50,
+        &flooded,
+        &from_70,
+    ]);
+    let (_, record) = judging.record(&fixture);
+    let breach = "[190, 220) holds 101 origin requests in 30 s against the baseline's 3 in 30 s";
+    assert_eq!(
+        written(&record, "origin-load"),
+        stated("disproven", &[breach], guard, true)
+    );
 }
 
 fn assert_cut(record: &Value, end: &str, kept: &[&str]) {
@@ -2537,11 +3423,13 @@ fn an_activation_whose_owning_version_may_follow_the_versions_read_is_undecided(
     for (name, plant, word) in &rows {
         assert_eq!(result_of(&[&stray, plant.as_ref()]), text(word), "{name}");
     }
+    // No completion of the activations takes the collected one at 350 away, and s1's whole file names no
+    // owner for it.
     let activations_short = stale_span("activations.jsonl", "to", int(300));
     let stamped_late = s1("h4", 6, 350);
     assert_eq!(
         result_of(&[&stamped_late, &activations_short]),
-        text("unobserved")
+        text("disproven")
     );
     let early = restored(int(300));
     for (name, plant) in [

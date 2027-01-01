@@ -6,15 +6,22 @@
 //! guardrail. A rule reads the end of observation and `restored` as [`Observed`] holds them and cuts no
 //! row itself.
 //!
+//! Four of the rules read a file for a row that is not there, and keep a finding over a file that starts
+//! late or ends early only where no row that the file can lack undoes it: each asks [`Observed::lacks`]
+//! for the stamps of such a row. [`no_volume_created`] and [`no_replacement_receipt`] find a collected
+//! row, which no completion takes away.
+//!
 //! Every time compares as the exact decimal value its digits state, and every rate compares exactly. A
 //! detail writes a row's own time and a budget as Python's `str` writes the decoded JSON number, a
 //! computed time or span through [`shown`], and a count of requests as a whole number in decimal digits.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 use super::exact::shown;
 use super::facts::{
-    Facts, Observed, RuleResult, Word, found_or_held, in_run, inside, records, role,
+    Facts, Observed, RuleResult, Word, found_or_held, in_run, inside, records, records_rel, role,
+    roles,
 };
 use super::order::{later, later_exact, time};
 use super::package::number;
@@ -150,8 +157,9 @@ fn in_drain(
 /// is an unknown. A shard is satisfied by a version naming a standby other than null, the target and the
 /// version's own owner, or by a blocker of the shard, surely inside its drain; a mark
 /// possibly inside, or a drain whose end, plus the clock error under `restored`, reaches the end of
-/// observation, makes the shard an unknown, and any other shard is a finding. A
-/// finding meets the guardrail.
+/// observation, makes the shard an unknown, and so does a blocker possibly inside the drain that
+/// `blockers.jsonl` can lack, or a version that the shard's own file can lack and that closes the drain.
+/// Any other shard is a finding. A finding meets the guardrail.
 ///
 /// # Panics
 ///
@@ -220,7 +228,16 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         } else {
             drain_end >= *observed.end()
         };
-        if marked(false) || open {
+        // A version that the shard's file lacks closes the drain as an enrollment, or as an earlier
+        // takeover write that names one.
+        let lacks = |rel: &Text, low: &Decimal, high: Decimal| {
+            let low = Bound::Included(low - error);
+            observed.lacks(rel, (low, observed.until(Bound::Included(high))))
+        };
+        let last_version = (&(&stop + &limit) + error).max(drain_end.clone());
+        let undone = lacks(&Text::from("blockers.jsonl"), &start, &drain_end + error)
+            || lacks(&records_rel(shard), &stop, last_version);
+        if marked(false) || open || undone {
             unknown.push(said!(
                 shard,
                 " names no enrolled standby and no blocker surely inside [",
@@ -261,6 +278,8 @@ pub fn standby_again(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// an unknown. A request stamped inside the baseline window and within the clock error of the stop
 /// counts in the baseline only for the first comparison, so a
 /// span with no undecided request of its own can be an unknown.
+/// A finding is withheld, and meets no guardrail, where `origin.jsonl` can lack a request of the baseline
+/// window: the detail then names the part of the window that the collection covers.
 /// With no origin-load budget the rule reads `unobserved` and reads no row.
 ///
 /// # Panics
@@ -273,15 +292,43 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
         return (Word::Unobserved, vec![Text::from(detail)], false);
     };
     let p = observed.package();
-    origin_rates(
-        checked_member(p, "baseline"),
-        checked_member(p, "run"),
+    let (base, run) = (checked_member(p, "baseline"), checked_member(p, "run"));
+    let (word, detail, met) = origin_rates(
+        base,
+        run,
         checked_member(p, "interval"),
         rows(observed, "origin.jsonl"),
         bound,
         facts.stop(),
         facts.error(),
-    )
+    );
+    // A request that the baseline window lacks raises the rate that each interval is compared with.
+    let origin = Text::from("origin.jsonl");
+    let (start, end) = (time_at(base, "start"), time_at(base, "end"));
+    let window = (
+        Bound::Included(start.clone()),
+        observed.until(Bound::Excluded(end.clone())),
+    );
+    if word != Word::Disproven || !observed.lacks(&origin, window) {
+        return (word, detail, met);
+    }
+    let (from, to) = observed.span(&origin);
+    let (low, high) = (from.max(start.clone()), to.min(end.clone()));
+    let part = if low < high {
+        said!("[", shown(&low), ", ", shown(&high), ")")
+    } else {
+        said!("no part")
+    };
+    let unverified = said!(
+        "the collection of origin.jsonl covers ",
+        part,
+        " of the baseline window [",
+        shown(&start),
+        ", ",
+        shown(&end),
+        "), so an excess above the baseline's rate is unverified"
+    );
+    (Word::Withheld, vec![unverified], false)
 }
 
 /// `origin_rates` compares each interval's origin request rate, less the baseline window's, with
@@ -410,10 +457,11 @@ fn time_at(span: &Value, key: &str) -> Decimal {
     number(checked_field(span, key))
 }
 
-/// The requested witness keys with no first hit, as unknowns, when observation ends before the run
-/// window's end; none otherwise.
+/// The requested witness keys with no first hit, as unknowns, where observation ends before the run
+/// window's end or the witness log can lack a hit of them; none otherwise.
 fn unhit(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
-    if !observed.restored() {
+    let end = Bound::Excluded(observed.end().clone());
+    if !observed.restored() && !lacks_hit(observed, facts, end) {
         return Vec::new();
     }
     witness_keys(observed)
@@ -422,6 +470,15 @@ fn unhit(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
         })
         .map(|(key, _)| never_hit(key))
         .collect()
+}
+
+/// Whether the witness log can lack a hit that comes first for a key among the GETs up to `high`: one
+/// behind the stop, or one within the clock error of it, which leaves the key undecided.
+fn lacks_hit(observed: &Observed<'_>, facts: &Facts, high: Bound<Decimal>) -> bool {
+    let low = facts.stop().map_or(Bound::Unbounded, |stop| {
+        Bound::Included(&number(stop) - facts.error())
+    });
+    observed.lacks(&Text::from("witness.jsonl"), (low, observed.until(high)))
 }
 
 fn never_hit(key: &Text) -> Text {
@@ -445,7 +502,10 @@ fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Tex
 /// write, as [`later_exact`] compares, or when the shard has no takeover write; at a zero clock error a
 /// first hit at the write passes. Under `restored` a shard with no takeover write takes the end of
 /// observation as its write. Such a first hit within a nonzero clock error of the write, that bound
-/// included, is an unknown. A key never hit is a finding, and under `restored` an unknown. The facts' `never` sentences lead the
+/// included, is an unknown. A key never hit is a finding, and under `restored` an unknown. Each of these
+/// findings is an unknown where `witness.jsonl` can lack a hit that comes first for the key, and a hit
+/// before the takeover write where the shard's file can lack an earlier write as well. An answer of the
+/// stopped host behind its stop is a finding of its own over every gap. The facts' `never` sentences lead the
 /// unknowns. The rule meets no guardrail.
 ///
 /// The rule reads the takeover write of each requested key's shard, which the facts hold for each shard
@@ -453,6 +513,7 @@ fn witness_keys<'v>(observed: &'v Observed<'_>) -> impl Iterator<Item = (&'v Tex
 /// key of another shard that the facts hold requested panics here.
 pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (mut wrong, mut unsure) = (Vec::new(), Vec::new());
+    let unhit = unhit(observed, facts);
     for (key, w) in witness_keys(observed) {
         if !facts.requested().contains(key) {
             continue;
@@ -467,7 +528,7 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             None => observed.restored().then(|| observed.end().clone()),
         };
         let Some(hit) = facts.first_hit().get_text(key) else {
-            if !observed.restored() {
+            if unhit.is_empty() {
                 wrong.push(never_hit(key));
             }
             continue;
@@ -478,8 +539,10 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
             checked_field(hit, "sha256"),
         );
         let pinned = checked_field(w, "sha256");
+        let hit_at = number(at);
+        let lacks_earlier = lacks_hit(observed, facts, Bound::Included(hit_at.clone()));
         if !(equal(by, host) && equal(digest, pinned)) {
-            wrong.push(said!(
+            let detail = said!(
                 key,
                 " is first hit at ",
                 str_of(at),
@@ -491,20 +554,41 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
                 str_of(host),
                 " with ",
                 str_of(pinned)
-            ));
+            );
+            if lacks_earlier {
+                &mut unsure
+            } else {
+                &mut wrong
+            }
+            .push(detail);
             continue;
         }
         let side = match &write {
             None => Some(false),
-            Some(write) => later_exact(&number(at), write, facts.error()),
+            Some(write) => later_exact(&hit_at, write, facts.error()),
+        };
+        // A takeover write that the shard's file lacks, at most the clock error after the hit, leaves
+        // the hit at or after the write or within the clock error of it.
+        let lacks_write = || {
+            let low = Bound::Excluded(time(roles(observed.evidence())));
+            let high = observed.until(Bound::Included(&hit_at + facts.error()));
+            observed.lacks(&records_rel(shard), (low, high))
         };
         match side {
-            Some(false) => wrong.push(said!(
-                key,
-                " is first hit at ",
-                str_of(at),
-                ", before its shard's takeover write"
-            )),
+            Some(false) => {
+                let detail = said!(
+                    key,
+                    " is first hit at ",
+                    str_of(at),
+                    ", before its shard's takeover write"
+                );
+                if lacks_earlier || lacks_write() {
+                    &mut unsure
+                } else {
+                    &mut wrong
+                }
+                .push(detail);
+            }
             None => unsure.push(said!(
                 key,
                 " is first hit within the clock error of its shard's takeover write"
@@ -515,7 +599,7 @@ pub fn witness_first_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
     let (served, returned) = stopped_answers(observed, facts);
     wrong.extend(served);
     let mut unknown = facts.never().to_vec();
-    unknown.extend(unhit(observed, facts));
+    unknown.extend(unhit);
     unknown.extend(unsure);
     unknown.extend(returned);
     let held = said!("each witness key is first hit on its successor with its pinned digest");
@@ -557,16 +641,14 @@ fn stopped_answers(observed: &Observed<'_>, facts: &Facts) -> (Vec<Text>, Vec<Te
     (served, returned)
 }
 
-pub fn answered_behind_stop(observed: &Observed<'_>, facts: &Facts) -> Vec<Text> {
-    stopped_answers(observed, facts).0
-}
-
 /// `no_origin_before_hit` reads each row of `origin.jsonl` for a key the facts hold requested against the
 /// stop and the key's first hit, or the end of observation under `restored` when the key has none, as
 /// [`later_exact`] compares. A row at or after the stop and before that mark is a finding: at a zero
 /// clock error a row at the stop is a finding and a row at the mark is not. A row within a nonzero clock
 /// error of either, that bound included, and on neither wrong side, is an unknown. A requested key with
-/// neither mark reads every row at or after the stop as before it. Under `restored` each requested key never hit is an unknown, whether or
+/// neither mark reads every row at or after the stop as before it. A finding is an unknown where
+/// `witness.jsonl` can lack a hit of the key up to the clock error after the row; a gap of `origin.jsonl`
+/// takes no row away. Under `restored` each requested key never hit is an unknown, whether or
 /// not an origin row names it. The facts' `never` sentences lead the unknowns, then the keys never hit,
 /// then the rows within the clock error. The rule meets no guardrail.
 ///
@@ -596,12 +678,18 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
         });
         let stamp = str_of(checked_field(row, "time"));
         if after == Some(true) && before == Some(true) {
-            early.push(said!(
+            let detail = said!(
                 key,
                 " is requested from the origin at ",
                 stamp,
                 ", before its first hit"
-            ));
+            );
+            if lacks_hit(observed, facts, Bound::Included(&at + error)) {
+                &mut unsure
+            } else {
+                &mut early
+            }
+            .push(detail);
         } else if after != Some(false) && before != Some(false) {
             unsure.push(said!(
                 key,
