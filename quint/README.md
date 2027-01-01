@@ -14843,8 +14843,9 @@ Abstractions:
 
 - A crash image holds each slot whole, previous or new, and a replaced file
   whole, previous or new. That is the module documentation's assumption of a
-  device that writes a sector atomically and of an atomic rename; the model
-  takes it as given and checks nothing about it.
+  device that writes a sector atomically, of a writeback that reads no block
+  while a raise changes it and of an atomic rename; the model takes it as
+  given and checks nothing about it.
 - A page's value is its version, so the mark's value rule, the value
   comparison of `Watermark::check`, is outside the model, as are the slot's
   digest and the file's header.
