@@ -82,6 +82,7 @@ fn manual() -> String {
 
 const USAGE_LINES: &str = "\
 usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]
+       measure-judge samples --workload FILE --samples FILE --roles ROLES --shift N [--gets]
        measure-judge fio --workload FILE --output FILE [--receipt FILE] [--targets FILE]
        measure-judge fio-run --workload FILE --device PATH --fio PATH --job FILE --output FILE
                              --receipt FILE
@@ -292,6 +293,187 @@ fn the_gets_flag_adds_the_five_gets_lines_wherever_it_stands_once_in_a_flags_pla
     }
 }
 
+/// The golden samples file with the rows of the phases `emptied` taken out, each by its word, and
+/// with `shift` added to each key at or above the population, which is 8: one file of a run that
+/// writes a file a span.
+fn golden_of_roles(emptied: &[&str], shift: u64) -> String {
+    let text = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let mut inside: Option<&str> = None;
+    let mut kept = String::new();
+    for line in text.lines() {
+        if !line.starts_with('[') {
+            let opened = emptied
+                .iter()
+                .find(|phase| line.starts_with(&format!("{{\"phase\":\"{phase}\",\"begin_us\":")));
+            inside = opened.copied();
+            kept.push_str(&format!("{line}\n"));
+            continue;
+        }
+        if inside.is_some() {
+            continue;
+        }
+        let mut fields: Vec<String> = line.split(',').map(str::to_owned).collect();
+        let key: u64 = fields[4].parse().expect("a row's key");
+        if key >= 8 {
+            fields[4] = (key + shift).to_string();
+        }
+        kept.push_str(&format!("{}\n", fields.join(",")));
+    }
+    kept
+}
+
+/// With `--roles` and `--shift` the judge takes one file of a run that writes a file a span, and
+/// prints the lines of the named phases alone. The golden file with its saturation, restart and
+/// refill emptied is judged as `load,steady` with no shift and gives the golden fill-throughput
+/// line and no other; with its load emptied as well and its two miss keys raised by two it is
+/// judged as `steady` under a shift of 2 and gives no line, since four hits give no percentile.
+/// The form without `--roles` refuses both files with exit 1, as it did. Under the roles the
+/// judge exits 1 with no line for the second file under another shift, for a file read with a
+/// role that it does not hold, and for the whole golden file, whose saturation holds rows. A
+/// usage fault exits 2: either flag without the other, `--roles` beside `--targets`, a value of
+/// `--roles` that is no list of its two words in their order, a shift that is no whole number in
+/// digits alone, and a shift above 0 with no role `steady`. A judge that read the flags and held
+/// the file to no tape would exit 0 for each refused file.
+#[test]
+fn the_roles_form_takes_one_file_of_a_span_and_the_plain_form_refuses_it_as_before() {
+    let scratch = Bench::new();
+    let workload = path("workload.json");
+    let first = scratch.file(
+        "first",
+        golden_of_roles(&["saturation", "restart", "refill"], 0).as_bytes(),
+    );
+    let emptied = ["load", "saturation", "restart", "refill"];
+    let second = scratch.file("second", golden_of_roles(&emptied, 2).as_bytes());
+    let whole = path("samples.jsonl");
+    let over = |samples: &str, extra: &[&str]| {
+        let mut args = vec!["samples", "--workload", &workload, "--samples", samples];
+        args.extend(extra);
+        let run = judge(&args);
+        let printed = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+        (run.status.code(), printed, stderr(&run))
+    };
+    let measures = String::from_utf8(read(&golden("measures.txt"))).expect("UTF-8");
+    let rate = measures
+        .lines()
+        .find(|line| line.contains("fill-throughput"));
+    let rate = format!("{}\n", rate.expect("the golden rate line"));
+    let (code, printed, said) = over(&first, &["--roles", "load,steady", "--shift", "0"]);
+    assert_eq!((code, printed), (Some(0), rate), "{said}");
+    for unheld in [
+        "restart",
+        "refill",
+        "saturation",
+        "first-recovered-hit",
+        "hit-throughput",
+    ] {
+        assert!(!said.contains(unheld), "{unheld}: {said}");
+    }
+    assert!(
+        said.contains("phase steady: 1 refused and 0 error rows"),
+        "{said}"
+    );
+    let (code, printed, said) = over(&second, &["--roles", "steady", "--shift", "2"]);
+    assert_eq!((code, printed), (Some(0), String::new()), "{said}");
+    let (code, printed, _) = over(&second, &["--gets", "--roles", "steady", "--shift", "2"]);
+    assert_eq!(code, Some(0));
+    assert!(printed.contains(r#"GETS {"phase": "steady", "gets": 6, "refused": 0, "error": 0}"#));
+
+    let refused: [(&str, &[&str], &str); 7] = [
+        (
+            &first,
+            &[],
+            "phase restart: row 0 of the tape's open section, of key 4, is missing",
+        ),
+        (
+            &second,
+            &[],
+            "phase load: row 0 of the tape's load section, of key 0, is missing",
+        ),
+        (
+            &second,
+            &["--roles", "steady", "--shift", "0"],
+            "line 6: is no row that its phase takes of the tape",
+        ),
+        (
+            &second,
+            &["--roles", "steady", "--shift", "3"],
+            "line 6: is no row that its phase takes of the tape",
+        ),
+        (
+            &second,
+            &["--roles", "load,steady", "--shift", "2"],
+            "phase load: row 0 of the tape's load section, of key 0, is missing",
+        ),
+        (
+            &first,
+            &["--roles", "steady", "--shift", "0"],
+            "line 3: is a row of a phase that the file's roles do not name",
+        ),
+        (
+            &whole,
+            &["--roles", "load,steady", "--shift", "0"],
+            "is a row of a phase that the file's roles do not name",
+        ),
+    ];
+    for (samples, extra, reason) in refused {
+        let (code, printed, said) = over(samples, extra);
+        assert_eq!(
+            (code, printed),
+            (Some(1), String::new()),
+            "{extra:?}: {said}"
+        );
+        assert!(said.contains(reason), "{extra:?}: {said}");
+    }
+    let targets = whole.clone();
+    let faults: [(&[&str], &str); 8] = [
+        (&["--shift", "0"], "--shift stands beside --roles alone"),
+        (&["--roles", "load,steady"], "--shift is missing"),
+        (
+            &[
+                "--roles",
+                "load,steady",
+                "--shift",
+                "0",
+                "--targets",
+                &targets,
+            ],
+            "--roles stands with no --targets",
+        ),
+        (
+            &["--roles", "steady,load", "--shift", "0"],
+            "--roles takes load, steady or load,steady, and reads \"steady,load\"",
+        ),
+        (
+            &["--roles", "restart", "--shift", "0"],
+            "--roles takes load, steady or load,steady, and reads \"restart\"",
+        ),
+        (
+            &["--roles", "steady", "--shift", "02"],
+            "--shift takes a whole number",
+        ),
+        (
+            &["--roles", "steady", "--shift", "+2"],
+            "--shift takes a whole number",
+        ),
+        (
+            &["--roles", "load", "--shift", "1"],
+            "--shift above 0 stands beside the role steady alone",
+        ),
+    ];
+    for (extra, reason) in faults {
+        let (code, printed, said) = over(&first, extra);
+        assert_eq!(
+            (code, printed),
+            (Some(2), String::new()),
+            "{extra:?}: {said}"
+        );
+        assert!(said.contains(reason), "{extra:?}: {said}");
+        let usage =
+            "measure-judge samples --workload FILE --samples FILE --roles ROLES --shift N [--gets]";
+        assert!(said.contains(usage), "{extra:?}: {said}");
+    }
+}
+
 /// One get of the golden file's steady that ended `mismatched` refuses the file: exit 1, no line
 /// on standard output, and a refusal that names the phase and the count. The same get written
 /// `error` is judged and counted.
@@ -453,6 +635,10 @@ fn the_usage_text_states_the_gets_line_and_the_refusal_of_a_mismatched_get() {
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for stated in [
         "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]",
+        "measure-judge samples --workload FILE --samples FILE --roles ROLES --shift N [--gets]",
+        "With --roles and --shift it takes one file of a run that writes a file a span",
+        "Each phase that ROLES names is held to the tape by the rule of the form without --roles, with N added to the key of each steady miss, and each other phase to no row",
+        "--roles stands with --shift and with no --targets; the form without it refuses every file that it refused before.",
         "With --gets, measure-judge samples prints, behind its MEASURE lines, one line for each of the five phases",
         r#"GETS {"phase": "PHASE", "gets": N, "refused": N, "error": N}"#,
         "The five lines are printed with or without --targets",
@@ -1151,15 +1337,16 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         assert_eq!(run.status.code(), Some(2), "{args:?}");
         assert!(run.stdout.is_empty(), "{args:?}");
         let said = stderr(&run);
-        let own = |at: usize| {
-            USAGE_LINES
-                .lines()
-                .nth(at)
-                .map(|line| format!("usage: {}\n", &line[7..]))
+        let own = |at: &[usize]| {
+            let stated: Vec<&str> = (at.iter())
+                .filter_map(|at| USAGE_LINES.lines().nth(*at))
+                .map(|line| &line[7..])
+                .collect();
+            Some(format!("usage: {}\n", stated.join("\n       ")))
         };
         let lines = match args.first() {
-            Some(&"samples") => own(0),
-            Some(&"fio") => own(1),
+            Some(&"samples") => own(&[0, 1]),
+            Some(&"fio") => own(&[2]),
             _ => Some(USAGE_LINES.to_owned()),
         };
         let (cause, usage) = said.split_once('\n').unwrap_or_default();

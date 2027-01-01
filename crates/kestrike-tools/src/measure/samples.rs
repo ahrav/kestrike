@@ -579,6 +579,9 @@ pub enum Departure {
     Unfilled {
         line: usize,
     },
+    Unheld {
+        line: usize,
+    },
 }
 
 impl fmt::Display for Departure {
@@ -617,6 +620,11 @@ impl fmt::Display for Departure {
                 "line {line}: is a miss of steady with no fill, and a whole run fills each miss \
                  of steady"
             ),
+            Departure::Unheld { line } => write!(
+                f,
+                "line {line}: is a row of a phase that the file's roles do not name, and such a \
+                 phase holds no row"
+            ),
         }
     }
 }
@@ -634,6 +642,27 @@ pub struct Taped {
     pub word: &'static str,
 }
 
+/// `Roles` names the rows of the tape that one samples file holds, where a run writes a file a
+/// span: the tape's load rows under `load`, its steady rows under `steady`, or both. `shift` is
+/// the count that the key of each steady miss stands above the tape's key, which is 0 for a span
+/// that plays the tape's own keys. Every other phase of such a file holds no row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Roles {
+    pub load: bool,
+    pub steady: bool,
+    pub shift: u64,
+}
+
+impl Roles {
+    pub fn holds(&self, phase: PhaseName) -> bool {
+        match phase {
+            PhaseName::Load => self.load,
+            PhaseName::Steady => self.steady,
+            _ => false,
+        }
+    }
+}
+
 impl Samples {
     pub fn taped(&self, workload: &Workload) -> Result<(), Departure> {
         self.taped_beside(workload, &|_| Vec::new(), &|_, _| "get")
@@ -646,11 +675,41 @@ impl Samples {
         beside: &dyn Fn(PhaseName) -> Vec<Taped>,
         word: &dyn Fn(u64, u64) -> &'static str,
     ) -> Result<(), Departure> {
+        self.taped_held(workload, beside, word, None)
+    }
+
+    /// `taped_as` holds a file of `roles` to the tape: each phase that `roles` names by the rule
+    /// [`taped`](Self::taped) holds it to, with the key of each steady miss read `roles.shift`
+    /// above the tape's, and each other phase to no row ([`Departure::Unheld`]).
+    pub fn taped_as(&self, workload: &Workload, roles: Roles) -> Result<(), Departure> {
+        self.taped_held(workload, &|_| Vec::new(), &|_, _| "get", Some(roles))
+    }
+
+    fn taped_held(
+        &self,
+        workload: &Workload,
+        beside: &dyn Fn(PhaseName) -> Vec<Taped>,
+        word: &dyn Fn(u64, u64) -> &'static str,
+        roles: Option<Roles>,
+    ) -> Result<(), Departure> {
         let tape = Tape::of(workload, self.header.seed).ok_or(Departure::Seed)?;
         let rate = workload.requests_per_second();
+        let population = workload.population_objects();
+        let shift = roles.map_or(0, |roles| roles.shift);
+        let raised = |key: u64| match key >= population {
+            true => key.saturating_add(shift),
+            false => key,
+        };
         let mut opening = 2;
         for phase in &self.phases {
             let name = phase.name;
+            if roles.is_some_and(|roles| !roles.holds(name)) {
+                if !phase.rows.is_empty() {
+                    return Err(Departure::Unheld { line: opening + 1 });
+                }
+                opening += 2;
+                continue;
+            }
             let rows = |op: Op| -> Vec<Taped> {
                 let of_op = |(_, row): &(usize, &Row)| row.op == op;
                 let taped = |(at, row): (usize, &Row)| Taped {
@@ -672,6 +731,7 @@ impl Samples {
                 PhaseName::Steady => {
                     let count = rate.saturating_mul(workload.steady_s());
                     let taken = open.take_while(|(row, _)| *row < count);
+                    let taken = taken.map(|(row, (offset, key))| (row, (offset, raised(key))));
                     replayed(name, rows(Op::Get), taken, phase.begin_us, None, word)?;
                     answered(phase, opening)?;
                 }

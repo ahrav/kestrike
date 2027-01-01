@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use super::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
-use super::samples::{Op, Outcome, PHASES, Phase, PhaseName, Row, Samples};
+use super::samples::{Op, Outcome, PHASES, Phase, PhaseName, Roles, Row, Samples};
 use super::tape::quoted;
 use super::targets::{SAMPLES, Targets};
 use super::workload::Workload;
@@ -159,6 +159,34 @@ impl Verdict {
             self.notes.push(note);
         }
         Ok(self)
+    }
+
+    /// `held` keeps the lines of the measures that the phases of `roles` give, and the notes of
+    /// those measures and phases: a file of `roles` holds no row of another phase, so a line or a
+    /// note of another phase's measure would state a phase that the run did not make.
+    pub fn held(mut self, roles: Roles) -> Verdict {
+        self.lines.retain(|line| roles.holds(phase_of(line.name)));
+        let measures = self.measures;
+        self.notes.retain(|note| {
+            let of_phase = |phase: &PhaseName| {
+                roles.holds(*phase) && note.starts_with(&format!("phase {}:", phase.word()))
+            };
+            let of_measure =
+                |name: &&str| roles.holds(phase_of(name)) && note.starts_with(&format!("{name}:"));
+            PHASES.iter().any(of_phase) || measures.iter().any(of_measure)
+        });
+        self
+    }
+}
+
+/// The phase whose rows give the measure `name` of a samples file its line.
+fn phase_of(name: &str) -> PhaseName {
+    match name {
+        "fill-throughput" => PhaseName::Load,
+        "hit-throughput" => PhaseName::Saturation,
+        "first-recovered-hit" | "origin-load" => PhaseName::Restart,
+        "refill-time" => PhaseName::Refill,
+        _ => PhaseName::Steady,
     }
 }
 

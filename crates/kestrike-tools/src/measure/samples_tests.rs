@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{
-    Departure, Op, Outcome, PHASES, Phase, PhaseName, Problem, Row, Samples, unanswered_fill,
+    Departure, Op, Outcome, PHASES, Phase, PhaseName, Problem, Roles, Row, Samples, unanswered_fill,
 };
 use crate::heap::asked;
 use crate::measure::reader::{self, FaultKind, Value};
@@ -1804,4 +1804,95 @@ fn gets_that_start_at_one_reading_pass_the_saturation_cycle_in_either_order() {
         taped: 5,
     };
     assert_eq!(samples.taped(&workload), Err(cycle));
+}
+
+/// The golden file with the rows of `emptied` taken out, each a phase's place in the file's
+/// order, and with `shift` added to each key at or above the population, which is 8.
+fn of_roles(emptied: &[usize], shift: u64) -> String {
+    let (opens, closes) = (opens(), closes());
+    let kept = |number: usize| {
+        let inside = |phase: &usize| opens[*phase] < number && number < closes[*phase];
+        !emptied.iter().any(inside)
+    };
+    let raised = |line: &String| {
+        let mut fields: Vec<String> = line.split(',').map(str::to_owned).collect();
+        if line.starts_with('[')
+            && let Ok(key) = fields[4].parse::<u64>()
+            && key >= 8
+        {
+            fields[4] = (key + shift).to_string();
+        }
+        fields.join(",")
+    };
+    let all = lines();
+    let numbered = all.iter().zip(1..);
+    let held: Vec<String> = numbered
+        .filter(|(_, number)| kept(*number))
+        .map(|(line, _)| raised(line))
+        .collect();
+    joined(&held)
+}
+
+/// A run that writes a file a span leaves the phases it did not make with no row, and the second
+/// span's misses take keys above the first's. `taped` refuses such a file: the restart and the
+/// refill of the first hold no row, and the second lacks the load and holds other miss keys than
+/// the tape's. `taped_as` holds each file to the rows of its roles: the first as the load and the
+/// steady rows with the tape's own keys, the second as the steady rows with each miss key two
+/// above the tape's. It refuses the second file under another shift at its first miss, a file
+/// read with a role it does not hold at the tape's first row of that role, and a row in a phase
+/// that the roles do not name at its line. A check that read the roles and held no phase to the
+/// tape would pass each of those.
+#[test]
+fn a_file_of_one_span_is_held_to_the_rows_of_its_roles_and_to_no_row_elsewhere() {
+    let workload = Workload::read(WORKLOAD).expect("the golden workload reads");
+    let read = |text: &str| Samples::read(text.as_bytes()).expect("the file reads");
+    let roles = |load: bool, steady: bool, shift: u64| Roles {
+        load,
+        steady,
+        shift,
+    };
+    let first = read(&of_roles(&[2, 3, 4], 0));
+    let second = read(&of_roles(&[0, 2, 3, 4], 2));
+    let unrestarted = Departure::Missing {
+        phase: PhaseName::Restart,
+        section: "open",
+        row: 0,
+        key: 4,
+    };
+    assert_eq!(first.taped(&workload), Err(unrestarted));
+    let unloaded = Departure::Missing {
+        phase: PhaseName::Load,
+        section: "load",
+        row: 0,
+        key: 0,
+    };
+    assert_eq!(second.taped(&workload), Err(unloaded.clone()));
+    assert_eq!(first.taped_as(&workload, roles(true, true, 0)), Ok(()));
+    assert_eq!(second.taped_as(&workload, roles(false, true, 2)), Ok(()));
+
+    // The second file's first miss stands on line 6: the header, the load's two lines, the
+    // steady's opening line and the span's first get, a hit, stand ahead of it.
+    let miss = Departure::Untaped { line: 6 };
+    for shift in [0, 1, 3] {
+        let shifted = second.taped_as(&workload, roles(false, true, shift));
+        assert_eq!(shifted, Err(miss.clone()), "a shift of {shift}");
+    }
+    assert_eq!(
+        second.taped_as(&workload, roles(true, true, 2)),
+        Err(unloaded)
+    );
+    let unheld = |line: usize| Err(Departure::Unheld { line });
+    assert_eq!(first.taped_as(&workload, roles(false, true, 0)), unheld(3));
+    assert_eq!(first.taped_as(&workload, roles(true, false, 0)), unheld(13));
+    let golden = read(GOLDEN);
+    let saturation = opens()[2] + 1;
+    assert_eq!(
+        golden.taped_as(&workload, roles(true, true, 0)),
+        unheld(saturation)
+    );
+    let text = Departure::Unheld { line: 3 }.to_string();
+    assert_eq!(
+        text,
+        "line 3: is a row of a phase that the file's roles do not name, and such a phase holds no row"
+    );
 }
