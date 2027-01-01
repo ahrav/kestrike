@@ -1046,16 +1046,24 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
 
 /// The records' step reads the local record once ahead of its connection, and that one reading serves its
 /// three holds: whether a record stands, the entry its key carries, and the assignment's ownership of it.
-/// The case counts the step's reads through the step's own read (`recorded_by`), over the fixture's records,
-/// which are entry 1's: one read stands at the connection, and one more behind the records helper, which
-/// reads anew. A step that read again for a later hold would count more at the connection, and a read that
-/// failed there would pass a record that the first reading refuses. A read that refuses for another reason
-/// than an absent record turns the start down in the refusal's words with no connection, where a step that
-/// took each refusal for an absent record would connect. A read that gives the record once and refuses from
-/// then on turns the start down behind the connection: the hold behind the write takes no earlier reading.
+/// The case counts the reads the step makes through its reader, the `local` that `recorded_by` is handed, over
+/// the fixture's records, which are entry 1's: one read stands at the connection, and one more behind the
+/// records helper, which reads anew. The counts observe reads through that reader alone: a step that asked
+/// its reader again for a later hold would count more at the connection, and a step that read the lock itself
+/// for that hold would count the same. The case therefore holds the ownership hold to the first reading by
+/// what that reading gave: the reader gives a record of entry 1's key and of another instance, the directory
+/// keeps its own record and its assignment, and the start is turned down as not owned, with no connection and
+/// one read. A step whose ownership hold read the lock itself would judge the directory's record in place of
+/// the one its first reading gave, find it owned and connect; where such a step skipped the hold over a second
+/// reading that failed, a record would pass with its ownership unjudged. A read that refuses for another
+/// reason than an absent record turns the start down in the refusal's words with no connection, where a step
+/// that took each refusal for an absent record would connect. A read that gives the record once and refuses
+/// from then on turns the start down behind the connection: the hold behind the write takes no earlier
+/// reading.
 #[test]
 fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
-    use crate::failover::record::RecordError;
+    use crate::failover::record::{LocalRecord, RecordError};
+    use crate::failover::records::attachment_key;
     use crate::failover::restart::Local;
     let mut setup = Setup::new();
     let host = setup.host().clone();
@@ -1073,6 +1081,28 @@ fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
         (ended, asked.get(), reads.get()),
         (Ok(()), Some(1), 2),
         "the step's end, its reads at the connection and its reads in all"
+    );
+    let mut elsewhere = setup.lock.local().unwrap().binding().clone();
+    elsewhere.instance = "i-0fffffffffffffff0".into();
+    let foreign =
+        LocalRecord::fresh(elsewhere, attachment_key(1).unwrap(), || Some([6; 16])).unwrap();
+    reads.set(0);
+    asked.set(None);
+    let other = |_: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        Ok(foreign.clone())
+    };
+    let connect = || {
+        asked.set(Some(reads.get()));
+        Placement
+    };
+    let ended = recorded_by(&mut setup.lock, &host, 1, connect, other);
+    let unowned = "the state directory's assignment does not own its local record: Binding";
+    assert_eq!(
+        (ended, asked.get(), reads.get()),
+        (Err(unowned.to_owned()), None, 1),
+        "over a first reading of another instance: the step's end, its reads at the connection and its \
+         reads in all"
     );
     let unread =
         |refusal: Local| format!("the state directory's local record does not read: {refusal:?}");
