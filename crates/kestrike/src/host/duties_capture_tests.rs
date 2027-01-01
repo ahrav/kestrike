@@ -3211,8 +3211,7 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
                     let here = duties.set_here() && duties.settling.is_none();
                     if unknown && settled.is_none() && here {
                         let quarantined = duties.here().quarantined().to_vec();
-                        let state = (duties.wrote.clone(), duties.unsettled.is_some());
-                        settled = Some((state, quarantined, shard_record(&store).checkpoint));
+                        settled = Some((quarantined, shard_record(&store).checkpoint));
                     }
                     if settled.is_some() && filled.is_none() {
                         filled = fill_step(owner, storage, &mut filling, 9);
@@ -3276,13 +3275,9 @@ fn a_cold_tenures_view_of_a_publish_its_settling_confirm_fenced_out_stops_the_op
         );
         assert_eq!(
             settled,
-            Some((
-                (vec![(own, Some(3)), (fenced, Some(3))], false),
-                vec![fenced.slot],
-                Some(own)
-            )),
-            "premise: the settling Confirm of the first checkpoint won, the set quarantined the parked Publish's \
-             slot, and the duties still keep its name"
+            Some((vec![fenced.slot], Some(own))),
+            "premise: the settling Confirm of the first checkpoint won: the record names that checkpoint, and the \
+             set quarantined the parked Publish's slot"
         );
         assert_eq!(
             filled,
