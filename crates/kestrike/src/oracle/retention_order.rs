@@ -117,6 +117,12 @@ struct Order {
     /// that the tenure held by no row.
     resident: [bool; LABELS],
     assumed: u8,
+    /// The labels that an invalidation covered when the tenure's omissions were decided,
+    /// once they are ([`Orders::decide`]).
+    decided: Option<[bool; LABELS]>,
+    /// The labels that an invalidation covered behind that though it was invoked ahead of
+    /// it, so it stands ahead of it in another order.
+    beside: [bool; LABELS],
     /// For each activation entered so far, the captures whose entry its retained
     /// set holds.
     members: Vec<u128>,
@@ -209,6 +215,11 @@ struct Bounds<'r> {
     /// key's entry from its cut, and those that stand ahead of each such restore.
     opened: u128,
     unopened: u128,
+    /// What decides an omission of the tenure, where it left an entry of its cut out: each
+    /// answered lookup of the key there, the first in an order, and the time by which an
+    /// invalidation has to be invoked to stand ahead of it, which is the first answer.
+    deciding: u128,
+    decided_by: Option<u32>,
 }
 
 /// One key's operations and captures with what each activation reads of them.
@@ -227,7 +238,8 @@ pub(super) struct Orders<'r, 'l> {
     /// them where it is one.
     passed: Vec<u128>,
     bounds: Vec<Bounds<'r>>,
-    /// The misses that no bound reads.
+    /// The misses that no bound reads. One that decides an omission changes what the order
+    /// keeps, so the search asks its place all the same.
     idle: u128,
 }
 
@@ -286,6 +298,9 @@ impl<'r, 'l> Orders<'r, 'l> {
     ) -> Result<Transition<Order>, Option<Violation>> {
         let mut from = self.entered(state, step.at, all).ok_or(None)?;
         from.passed |= self.passed[step.i];
+        if self.bounds[self.index(step.at)].deciding & (1 << step.i) != 0 {
+            self.decide(&mut from);
+        }
         let later = self.constraints[step.i].published_later;
         let key = from.key.step(self.ops[step.i], step.at, later);
         let key = key.map_err(|failure| {
@@ -307,7 +322,15 @@ impl<'r, 'l> Orders<'r, 'l> {
         let row = self.ops[i];
         let mut next = from.clone();
         let Some(label) = self.reads(row) else {
-            return Some(key.map(&from.key, |key| next.clone().with_key(key)));
+            let decided_by = self.bounds[self.index(at)].decided_by;
+            let beside = from.decided.is_some() && decided_by > Some(row.interval().0);
+            return Some(key.map(&from.key, |key| {
+                let mut next = next.clone();
+                for (at, &label) in self.labels.iter().enumerate().take(LABELS) {
+                    next.beside[at] |= beside && key.covers(label) && !from.key.covers(label);
+                }
+                next.with_key(key)
+            }));
         };
         let index = self.index(at);
         let here = Some(self.labels[label]);
@@ -467,6 +490,8 @@ impl<'r, 'l> Orders<'r, 'l> {
         state.refused = [None; LABELS];
         state.supplied = [false; LABELS];
         state.resident = [false; LABELS];
+        state.decided = None;
+        state.beside = [false; LABELS];
         let ended = std::mem::take(&mut state.ended[index]);
         state.passed = 0;
         let both = state.landed.iter().all(Option::is_some);
@@ -521,10 +546,22 @@ impl<'r, 'l> Orders<'r, 'l> {
             || (!out.is_empty() && excused(self.rows, self.log, activation, of.claim.entry, &held))
     }
 
-    /// Whether an invalidation covers the entry of a claim whose tenure restored it
-    /// nowhere.
+    /// Decides which entries an invalidation accounts for among those that the tenure left
+    /// out: the ones that it covers here, at the tenure's first answered lookup of the key.
+    /// One that takes hold behind that lookup explains nothing that the lookup found.
+    fn decide(&self, state: &mut Order) {
+        let covers = |&label: &Label| state.key.covers(label);
+        let covered = |at| self.labels.get(at).is_some_and(covers);
+        state.decided = state.decided.or(Some(std::array::from_fn(covered)));
+    }
+
+    /// Whether an invalidation accounts for the omission of a claim whose tenure restored
+    /// it nowhere ([`decide`](Self::decide)), up to the tenure's end where nothing decided
+    /// the omission.
     fn taken(&self, state: &Order, of: &Placed<'_>) -> bool {
-        !self.hollow(state, of) && state.key.covers(self.labels[of.label])
+        let covered = state.decided.map(|covered| covered[of.label]);
+        let covered = covered.unwrap_or_else(|| state.key.covers(self.labels[of.label]));
+        covered && !self.hollow(state, of)
     }
 
     fn leave(&self, state: &mut Order, index: usize, all: bool) -> Option<()> {
@@ -538,8 +575,11 @@ impl<'r, 'l> Orders<'r, 'l> {
             let lost = (fault.0, fault.1, refused.unwrap_or(fault.2));
             state.lost[of.label] = state.lost[of.label].or(Some(lost));
         }
+        // An invalidation that was invoked ahead of what decided the omission stands ahead of
+        // it in some order, so the entry is no member in any.
         for of in &self.bounds[index].claims {
-            if !of.claim.restored && self.taken(state, of) {
+            let beside = state.beside[of.label] && !self.hollow(state, of);
+            if !of.claim.restored && (beside || self.taken(state, of)) {
                 state.members[index] &= !(1 << of.capture);
             }
         }
@@ -604,20 +644,22 @@ impl<'r, 'l> Orders<'r, 'l> {
     }
 
     /// The first failure of an order that the key model refuses with `failure`
-    /// behind `from`. A loss counts where no invalidation is left that could cover
-    /// its entry.
+    /// behind `from`. A loss counts where no invalidation is left that could account for
+    /// it.
     fn refusal(&self, from: &Order, step: Step, failure: Violation) -> Refusal {
         let owed = |state: &Order, index: usize| {
             let tenure = self.log.activations()[index].tenure;
             let covers = |of: &Placed<'_>| {
                 let landed = state.landed[of.label].filter(|_| !self.hollow(state, of));
                 let landed = landed.map(|op| self.ops[usize::from(op)].version);
-                self.ops.iter().enumerate().any(|(op, row)| {
-                    row.kind == ActionKind::Invalidate
-                        && step.done & (1 << op) == 0
-                        && self.log.tag(row) == tenure
-                        && landed.is_some_and(|of| row.covers.unwrap_or(Cover::All).contains(of))
-                })
+                state.decided.is_none()
+                    && self.ops.iter().enumerate().any(|(op, row)| {
+                        row.kind == ActionKind::Invalidate
+                            && step.done & (1 << op) == 0
+                            && self.log.tag(row) == tenure
+                            && landed
+                                .is_some_and(|of| row.covers.unwrap_or(Cover::All).contains(of))
+                    })
             };
             let mut losses = self.losses(state, index).filter(|(of, _)| !covers(of));
             losses.next().map(|of| of.1)
@@ -974,10 +1016,19 @@ pub(super) fn orders<'r, 'l>(
         if !others.is_empty() {
             idle &= !(opened | unopened);
         }
+        let claims: Vec<Placed<'_>> = claims.collect();
+        let left_out = claims.iter().any(|of| !of.claim.restored);
+        let decides = |row: &Row| {
+            let answers = row.outcome.is_some_and(Outcome::is_answer);
+            left_out && here(row) && row.kind == ActionKind::Lookup && answers
+        };
+        let answers = ops.iter().filter(|row| decides(row));
         Bounds {
-            claims: claims.collect(),
+            claims,
             opened,
             unopened,
+            decided_by: answers.map(|row| row.interval().1).min(),
+            deciding: mask(&decides),
         }
     });
     let bounds = bounds.collect();

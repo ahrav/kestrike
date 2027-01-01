@@ -2138,7 +2138,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 30] = [
+    let cases: [(&[Step], Expected); 32] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2253,6 +2253,16 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         ),
         (
             &[InvalidatedKnown, Invalidated, Bound, Activated, Missed],
+            Ok((0, 0, 0)),
+        ),
+        // The binding rules out the one removal that could stand ahead of the miss, and
+        // the one behind the miss explains nothing of it.
+        (
+            &[Invalidated, Bound, Activated, Missed, InvalidatedKnown],
+            Err(Some(unserved)),
+        ),
+        (
+            &[Invalidated, Bound, Activated, InvalidatedKnown, Missed],
             Ok((0, 0, 0)),
         ),
         (
@@ -2443,15 +2453,17 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
 /// recorded eviction or a publication of another label that ends the member
 /// before a lookup of its key leaves it unserved, and the judgment fails it,
 /// though `check` passes the miss and the hit of the new label. The same
-/// invalidation after a hit of the member leaves it served. In a tenure that
-/// never restores the entry, an acknowledged invalidation after a miss of
-/// its key removes it, and the account holds no member.
+/// invalidation after a hit of the member leaves it served, also where it overlaps
+/// the next lookup. In a tenure that
+/// never restores the entry, an acknowledged invalidation behind a miss of its
+/// key explains nothing of that miss, so the entry is lost. Ahead of the miss it
+/// takes the entry out, and the account holds no member.
 #[test]
 fn an_effect_after_the_restore_leaves_an_unserved_member_failing() {
     use super::preservation::preserved;
     let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
     let unserved = "a retained entry outside every damage set was never served after host loss";
-    let judged = |restored: bool, after: fn(&mut Script)| {
+    let recorded = |restored: bool, after: fn(&mut Script)| {
         let mut s = Script::new();
         s.publish(K, A, BODY);
         s.captured(RECOVERED, (K, A), cut, (0, 1));
@@ -2461,7 +2473,10 @@ fn an_effect_after_the_restore_leaves_an_unserved_member_failing() {
             s.restore(K, A, cut);
         }
         after(&mut s);
-        let history = s.finish();
+        s.finish()
+    };
+    let judged = |restored: bool, after: fn(&mut Script)| {
+        let history = recorded(restored, after);
         let verdict = check(&history);
         assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
         preserved(&history)
@@ -2489,19 +2504,36 @@ fn an_effect_after_the_restore_leaves_an_unserved_member_failing() {
         );
     }
 
-    let served = judged(true, |s| {
-        hit(s, K, A);
-        s.invalidate(K, ACK);
-        s.lookup(K, MISSING, None);
-    });
-    let served = served.unwrap();
-    assert_eq!((served[0].members, served[0].served), (1, 1));
+    for after in [
+        |s: &mut Script| {
+            hit(s, K, A);
+            s.invalidate(K, ACK);
+            s.lookup(K, MISSING, None);
+        },
+        |s: &mut Script| {
+            hit(s, K, A);
+            let open = s.begin_invalidate(K);
+            s.lookup(K, MISSING, None);
+            s.close(open, Some(ACK));
+        },
+    ] {
+        let served = judged(true, after).unwrap();
+        assert_eq!((served[0].members, served[0].served), (1, 1));
+    }
 
-    let unrestored = judged(false, |s| {
+    let missed_first = recorded(false, |s| {
         s.lookup(K, MISSING, None);
         s.invalidate(K, ACK);
     });
-    assert_eq!(unrestored.unwrap()[0].members, 0);
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    for verdict in [check(&missed_first), preserved(&missed_first).unwrap_err()] {
+        assert_eq!(verdict.violated(), Some((Obligation::Restart, lost)));
+    }
+    let covered_first = judged(false, |s| {
+        s.invalidate(K, ACK);
+        s.lookup(K, MISSING, None);
+    });
+    assert_eq!(covered_first.unwrap()[0].members, 0);
 }
 
 /// The client high-water rule spans every key of the shard. A client that

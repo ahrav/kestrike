@@ -10,6 +10,10 @@
 //! the same legal orders of the entry's key: an entry is a member where it is one
 //! in every order that the key's rows admit and that breaks no other rule than by
 //! losing an entry. A live-only entry, which that module defines, is no member.
+//! An entry that the activated tenure left out is no member where an invalidation
+//! can stand ahead of the first answered lookup of its key there, one that
+//! overlaps that lookup among them, or ahead of the tenure's end where there is no
+//! such lookup.
 //! No effect of the activated tenure behind the entry's restore removes it: a
 //! member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an

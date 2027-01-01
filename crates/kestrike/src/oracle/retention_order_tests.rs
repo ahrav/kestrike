@@ -10,7 +10,7 @@ use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
 use super::coverage::Cover;
 use super::golden::{A, BODY, HIT, J, K, RECOVERED};
-use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::ids::{CutId, OpId, Ordinal, Subject, Tenure};
 use super::obligation::Obligation;
 use super::outcome::LoadCause;
 use super::preservation::{NEVER_SERVED, preserved};
@@ -142,6 +142,72 @@ fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it
     assert!(!Cover::Range { lo: 7, hi: 7 }.contains(None));
 }
 
+/// An entry that the tenure left out is judged by what covered it ahead of the tenure's
+/// first answered lookup of the key. An invalidation invoked behind that answer explains
+/// nothing that the lookup found.
+#[test]
+fn an_invalidation_behind_the_first_answered_lookup_excuses_no_entry_that_was_left_out() {
+    for (history, due) in [
+        ("A1 0<A T<0 m x1", Some((LOST, 2))),
+        ("A1 0<A T<0 x1 m", None),
+        // The two overlap, whichever was invoked first, so the removal can stand ahead.
+        ("A1 0<A T<0 (1x1 m )1", None),
+        ("A1 0<A T<0 (1m x1 )1", None),
+        // The removal was open across the activation and the miss.
+        ("A1 0<A (1x1 T<0 m )1", None),
+        // The restore answers what the cut owes.
+        ("A1 0<A T<0 rA hA x1 m", None),
+        ("A1 0<A T<0 rA hA (1x1 m )1", None),
+        // An earlier attempt of the removal that nobody answered keeps its own excuse, and
+        // one that was invoked behind the miss has none.
+        ("A1 0<A T<0 x1? m x1", None),
+        ("A1 0<A x1? T<0 m x1", None),
+        ("A1 0<A T<0 m x1? x1", Some((LOST, 2))),
+        // The covered hit fails as well, and the loss stands ahead of it. No removal that is
+        // still to come accounts for that loss.
+        ("A1? 0<A T<0 m x1 A2? hA x1", Some((LOST, 2))),
+        // A lookup with no reply found nothing out, and a refusal is a reply.
+        ("A1 0<A T<0 m? x1", None),
+        ("A1 0<A T<0 m! x1", Some((LOST, 2))),
+        // A lookup of the other key that finds A decides as well.
+        ("A1 0<A T<0 jA x1", Some((LOST, 2))),
+        // The removal overlaps the hit of B and covers B too, so each order has the hit
+        // first. One that spares B can stand ahead.
+        ("B2 A1 0<A T<0 (1x1-2 hB )1", Some((LOST, 3))),
+        ("B2 A1 0<A T<0 (1x1 hB )1", None),
+        // The clock has the miss ahead of B, which ended ahead of the removal.
+        ("A1 0<A T<0 (1m@5 B2@7 x1 )1", Some((LOST, 2))),
+        ("A1 0<A T<0 (1m@7 B2@7 x1 )1", None),
+        // A later activation finds the entry covered, and its own first lookup decides.
+        ("A1 0<A T<0 rA m x1 T<0 m", None),
+        ("A1 0<A T<0 rA m T<0 m x1", Some((LOST, 2))),
+        ("A1 0<A T<0 rA m T<0 x1 m", None),
+    ] {
+        assert_eq!(said(history), due, "{history}");
+    }
+    // A lookup of the key that finds the other key's entry found nothing of A.
+    for (history, due) in [
+        ("A1 C2 0<A T<0 hC x1", Some(LOST)),
+        ("A1 C2 0<A T<0 x1 hC", None),
+    ] {
+        let mut collided = rows(&steps(history)).expect(history);
+        let hit = collided.iter().find(|row| row.kind == ActionKind::Lookup);
+        let op = hit.expect("the hit of C").op;
+        for row in collided.iter_mut().filter(|row| row.op == op) {
+            row.subject = Some(Subject::Key(K));
+            row.candidate_key = (row.kind == ActionKind::Lookup).then_some(J);
+        }
+        let defined = definition(&collided, K).map(|fault| fault.text);
+        assert_eq!(defined, due, "{history}");
+        let verdict = check(&stored(&collided));
+        assert_eq!(verdict.violated().map(|failed| failed.1), due, "{history}");
+        assert!(
+            due.is_some() || matches!(verdict, Verdict::Pass(_)),
+            "{verdict:?}"
+        );
+    }
+}
+
 /// A tenure that no cut started recovered nothing, so its hit restores no live-only
 /// entry. Damage of the whole volume lets it start so. The control starts it from
 /// the cut.
@@ -233,6 +299,17 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1w? A2? 0<A T<0 (1x2 rA )1", unserved(3)),
         ("A1w? A2? 0<A T<0 rA x2", unserved(3)),
         ("A1w? A2? 0<A T<0 x2", members(0)),
+        // The removal can stand ahead of the miss that it overlaps, so it takes A out.
+        ("A1 0<A T<0 (1x1 m )1", members(0)),
+        ("A1 0<A T<0 (1m x1 )1", members(0)),
+        ("A1 0<A (1x1 T<0 m )1", members(0)),
+        // So it does beside an outcome that nobody knows and that leaves A alone.
+        ("A1 0<A x9? T<0 (1x1 m )1", members(0)),
+        ("A1 0<A x9? T<0 (1m x1 )1", members(0)),
+        // Nobody knows whether the first attempt took hold ahead of the miss.
+        ("A1 0<A T<0 x1? m x1", unknown(2)),
+        ("A1 0<A x1? T<0 m x1", unknown(2)),
+        ("A1 0<A x1? T<0 x1 m", members(0)),
         // A was superseded where B at version 9 landed, and is owed where B at 8 did.
         ("B8? A1? B9? 0<A 0<B T<0 rB hB", unknown(4)),
         ("B8? A1? B9? 0<A T<0", unknown(4)),

@@ -30,7 +30,10 @@
 //!   effect took it out: a landing of the key's other label behind it, below that
 //!   tenure; an expiry, an eviction or a visibility end of any cause behind the
 //!   capture and ahead of the activation that no later restore undid; or a cover of
-//!   it, below that tenure or in it where the tenure does not restore the entry. A
+//!   it, below that tenure, or in it ahead of the tenure's first answered lookup of
+//!   the key where the tenure does not restore the entry. With no such lookup there,
+//!   a cover counts up to the tenure's end. One behind the lookup explains nothing
+//!   that the lookup found, so it excuses no earlier loss. A
 //!   visibility end of an entry that an earlier row took out reports that removal
 //!   and makes none.
 //! - Each capture row of the cut is a member of its own. An end behind one takes
