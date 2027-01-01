@@ -1159,7 +1159,8 @@ impl FileLog {
     /// the file must then hold as many bytes as the sweep wrote back, before the sweep unlinks the stage. Where
     /// either differs, as after another writer lengthened the log behind the sweep's read, the sweep retains the
     /// stage.
-    /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
+    /// For a stage with marks, `beside` refuses a log file that has more than one hard link or none left, ahead of any
+    /// write to it, and the sweep retains the stage.
     /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
     /// includes the staging entries the sweep retains.
     #[must_use]
@@ -1264,10 +1265,14 @@ impl FileLog {
             return Err(refused(replaced(&held, &self.name)));
         }
         let own = crate::bind::Opened::Descriptor(&file).read("fstat", || file.metadata());
-        if own.map_err(refused)?.nlink() > 1 {
-            return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
+        match own.map_err(refused)?.nlink() {
+            1 => Ok((file, bytes, mark, slots)),
+            0 => {
+                let lost = io::ErrorKind::NotFound.into();
+                Err(self.keeping(lost, "lost its last name while it was read"))
+            }
+            _ => Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked))),
         }
-        Ok((file, bytes, mark, slots))
     }
 
     fn names(&self, directory: std::os::fd::BorrowedFd<'_>, live: &File) -> io::Result<()> {
