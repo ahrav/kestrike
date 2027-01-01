@@ -99,27 +99,7 @@ impl Tree {
         Ok(page)
     }
 
-    fn leaf<P: Pages>(
-        self,
-        pages: &mut P,
-        root: Option<PageId>,
-        address: u64,
-    ) -> Result<Option<Page>, Error<P::Fault>> {
-        let mut id = root;
-        for level in (1..=self.level).rev() {
-            let Some(parent) = id else { return Ok(None) };
-            let base = address / span(level) * span(level);
-            let page = self.page(pages, parent, level, base)?;
-            id = PageId::new(get64(
-                &page,
-                BODY + 8 * ((address - base) / span(level - 1)) as usize,
-            ));
-        }
-        id.map(|leaf| self.page(pages, leaf, 0, address / span(0) * span(0)))
-            .transpose()
-    }
-
-    /// Reads up to one leaf's count of entries from a root in this store and booking. A hole is `None`. On error, `out` can hold a prefix, not a completed read.
+    /// Reads up to one leaf's count of entries from a root in this store and booking. Two leaves share one read of each common directory. A hole is `None`. On error, `out` can hold a prefix, not a completed read.
     pub fn read<P: Pages>(
         self,
         pages: &mut P,
@@ -128,21 +108,43 @@ impl Tree {
         out: &mut [Option<Mapping>],
     ) -> Result<(), Error<P::Fault>> {
         self.check_run(first, out.len())?;
-        let mut done = 0;
-        while done < out.len() {
-            let address = first + done as u64;
-            let slot = (address % span(0)) as usize;
-            let n = (LEAF - slot).min(out.len() - done);
-            let part = &mut out[done..done + n];
-            if let Some(leaf) = self.leaf(pages, root, address)? {
-                for (index, entry) in part.iter_mut().enumerate() {
-                    let at = BODY + ENTRY * (slot + index);
-                    *entry = decode(&leaf[at..at + ENTRY]).map_err(|()| Error::Corrupt)?;
-                }
-            } else {
-                part.fill(None);
+        self.read_range(pages, root, self.level, first, out)
+    }
+
+    fn read_range<P: Pages>(
+        self,
+        pages: &mut P,
+        mut id: Option<PageId>,
+        level: u8,
+        first: u64,
+        out: &mut [Option<Mapping>],
+    ) -> Result<(), Error<P::Fault>> {
+        for level in (1..=level).rev() {
+            let Some(parent) = id else { break };
+            let base = first / span(level) * span(level);
+            let page = self.page(pages, parent, level, base)?;
+            let child_span = span(level - 1);
+            let offset = first - base;
+            let field = BODY + 8 * (offset / child_span) as usize;
+            id = PageId::new(get64(&page, field));
+            let remaining = child_span - offset % child_span;
+            if remaining < out.len() as u64 {
+                // The range touches at most two leaves, so neither half splits again.
+                let next = PageId::new(get64(&page, field + 8));
+                let (left, right) = out.split_at_mut(remaining as usize);
+                self.read_range(pages, id, level - 1, first, left)?;
+                return self.read_range(pages, next, level - 1, first + remaining, right);
             }
-            done += n;
+        }
+        if let Some(id) = id {
+            let slot = first % span(0);
+            let leaf = self.codec.read(pages, id, MAP_KIND, first - slot)?;
+            for (i, entry) in out.iter_mut().enumerate() {
+                let at = BODY + ENTRY * (slot as usize + i);
+                *entry = decode(&leaf[at..at + ENTRY]).map_err(|()| Error::Corrupt)?;
+            }
+        } else {
+            out.fill(None);
         }
         Ok(())
     }
