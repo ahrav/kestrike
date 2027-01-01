@@ -2487,6 +2487,8 @@ Bring the zone back in this order:
    then takes the drained file as its first directory and prints each edit as a change of it. A start that exits
    4 because the state directory is gone or holds no watermark goes to
    [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
+   The start of this item is one that a responder issues: it takes the word that gives its responder the zone's
+   start, and the read of each other unit of the zone under that word, as step 3 rules ahead of each start.
 3. Set the hosts from `draining` to `active` by one edit.
 4. Where hosts of the zone stopped, return them and clear the zone's hold by [RB-zone-return](RB-zone-return.md),
    from its step 1, with the two readings of the way out as its baselines. Where none stopped, that runbook has no
