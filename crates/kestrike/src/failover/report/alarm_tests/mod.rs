@@ -1229,15 +1229,6 @@ fn rise(
     rise
 }
 
-/// What [`Rule::guarded`] finds of a record that no guard on a hold flag holds.
-#[derive(Default)]
-struct Guarded {
-    /// A filter on a source-completeness flag holds.
-    partial: bool,
-    /// A filter that states `known` holds: the record is the other row's to raise.
-    aside: bool,
-}
-
 /// What one row reads: its source, signal, condition, window and missing policy.
 struct Rule<'r> {
     row: &'r Value,
@@ -1328,22 +1319,27 @@ impl<'r> Rule<'r> {
         }
     }
 
-    /// What the row's guard makes of one record for one series: `None` where a filter on a hold flag holds, which
-    /// holds the record, and otherwise whether a filter on a source-completeness flag holds (`partial`) and whether
-    /// one that states `known` does (`aside`).
-    fn guarded(&self, record: &Value, scope: &Value) -> Option<Guarded> {
-        let mut guarded = Guarded::default();
-        let matched = filters(&self.row["guard"]).iter();
-        for filter in matched.filter(|filter| filter_holds(record, scope, filter)) {
-            if filter.get("known").is_some() {
-                guarded.aside = true;
-            } else if COMPLETENESS.contains(&filter["field"].as_str().unwrap()) {
-                guarded.partial = true;
-            } else {
+    /// What the row's guard filters on a flag make of one record for one series: `None` where one on a hold flag
+    /// holds, which holds the record, and otherwise whether one on a source-completeness flag holds. A filter that
+    /// states `known` holds no record: [`Rule::set_aside`] reads it.
+    fn guarded(&self, record: &Value, scope: &Value) -> Option<bool> {
+        let mut partial = false;
+        let flags =
+            (filters(&self.row["guard"]).iter()).filter(|filter| filter.get("known").is_none());
+        for filter in flags.filter(|filter| filter_holds(record, scope, filter)) {
+            if !COMPLETENESS.contains(&filter["field"].as_str().unwrap()) {
                 return None;
             }
+            partial = true;
         }
-        Some(guarded)
+        Some(partial)
+    }
+
+    /// Whether a guard filter that states `known` holds for the series: the record is the other row's to raise.
+    fn set_aside(&self, record: &Value, scope: &Value) -> bool {
+        (filters(&self.row["guard"]).iter())
+            .filter(|filter| filter.get("known").is_some())
+            .any(|filter| filter_holds(record, scope, filter))
     }
 
     fn wanted(&self, record: &Value, scope: &Value, reads: impl Fn(&str) -> bool) -> bool {
@@ -1686,9 +1682,10 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
         let present = series_of(rule.signal, record);
         let keys: BTreeSet<String> = present.iter().map(|(key, _)| key.clone()).collect();
         for (key, scope) in present {
-            let Some(Guarded { partial, aside }) = rule.guarded(record, scope) else {
+            let Some(partial) = rule.guarded(record, scope) else {
                 continue;
             };
+            let aside = rule.set_aside(record, scope);
             if aside && rule.op != "delta" {
                 continue;
             }
