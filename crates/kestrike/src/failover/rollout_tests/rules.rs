@@ -955,6 +955,7 @@ fn the_rebuild_refuses_malformed_or_conflicting_rows_and_reads_a_later_stamp_as_
         kind: ActionKind::Transfer {
             target: action.host,
         },
+        saved: true,
         ..action
     };
     let changed = Action { retry: 1, ..action };
