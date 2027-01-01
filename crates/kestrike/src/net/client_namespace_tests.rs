@@ -734,7 +734,7 @@ fn a_final_ack_outlives_a_later_request_released_ahead_of_its_first_hand_over() 
     }
 }
 
-/// A final ACK whose wire slot a later request holds becomes due at its own time while that request still holds the slot: the tick reads the time of a slot outside `kept` as it reads every other, so the old ACK is due ahead of the later request's first GET, whose hand-over would drop its receipt. The tick ends the wait, and the release of the later request brings back neither a second ACK nor a wait. Each row gives the time the ACK is left with, the time the table keeps for it, a tick ahead of that time and the tick that makes the ACK due; the row of `u64::MAX`, which the table keeps at its last time, ticks at `u64::MAX - 2` and then at `u64::MAX`, past that time.
+/// A final ACK whose wire slot a later request holds becomes due at its own time while that request still holds the slot: the tick reads the time of a slot outside `kept` as it reads every other, so the old ACK is due ahead of the later request's first GET, whose hand-out would drop its receipt. The tick ends the wait and clears the slot's word, and the release of the later request brings back neither a second ACK nor a wait: with a receipt of another peer still waiting, the next request of the peer takes the free slot below the released one, and the closing tick makes that other receipt's ACK due alone. Each row gives the time the ACK is left with, the time the table keeps for it, a tick ahead of that time and the tick that makes the ACK due; the row of `u64::MAX`, which the table keeps at its last time, ticks at `u64::MAX - 2` and then at `u64::MAX`, past that time.
 #[test]
 fn a_final_ack_becomes_due_at_its_time_while_a_later_request_holds_its_wire_slot() {
     let peer = PeerId(0);
@@ -786,22 +786,27 @@ fn a_final_ack_becomes_due_at_its_time_while_a_later_request_holds_its_wire_slot
             None,
             "{row}: the wait was counted once"
         );
-        // The later request ends with its first GET never handed over. Its release brings back neither the ACK nor a wait, and its slot ranks as a free slot where no receipt waits.
+        // A receipt of the other peer waits from here on, so the table still counts a wait: the next admission ranks the slots by the receipts that wait, and the closing tick reads every word.
+        let (other_id, other_wire) = admit(&mut requests, Operation::Get, PeerId(1), 4).unwrap();
+        let other = left(1, other_wire, Operation::Get);
+        requests.leave_received(other, EARLIER, u64::MAX);
+        assert!(requests.release(other_id));
+        // The later request ends with its first GET never handed over. Its release leaves the slot out of `kept`, with no time in its word: the next request of the peer takes the free slot below it.
         requests.leave(left(0, later_wire, Operation::Get));
         assert!(requests.release(later));
-        requests.ripen(u64::MAX);
-        assert_eq!(requests.take_left(), None, "{row}: no second final ACK");
-        assert_eq!(
-            requests.ack_deadline(),
-            None,
-            "{row}: no wait behind the release"
-        );
         let (_, next_wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
         assert_eq!(
             RequestId::from_wire(next_wire).slot(),
             0,
             "{row}: the released slot ranks behind the free slot below it"
         );
+        requests.ripen(u64::MAX);
+        assert_eq!(
+            (requests.take_left(), requests.take_left()),
+            (Some(other), None),
+            "{row}: the other peer's final ACK alone is due, and no second one for the old receipt"
+        );
+        assert_eq!(requests.ack_deadline(), None, "{row}: no wait is left");
     }
 }
 
