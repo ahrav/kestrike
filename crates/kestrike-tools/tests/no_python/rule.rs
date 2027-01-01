@@ -3075,26 +3075,28 @@ fn the_end_of_a_word_asks_for_no_byte_behind_the_white_space_that_ends_it() {
 /// a quote that one mark follows and ends at the next; a body that ends one mark short never
 /// closes; and a quote behind a quote is passed. The fifth body is 100 quotes behind 100
 /// marks, which never closes: `quoted` asks for each byte once and once more behind the
-/// quote ahead of it, 200 calls at the most. A reader that counts the literal's marks behind
-/// every quote asks for the 99 bytes behind the first, the 98 behind the second and so on,
-/// 5,050 calls with the quotes themselves.
+/// quote ahead of it. The case counts the calls for each offset, and no offset of a body is
+/// asked for three times. A reader that counts the literal's marks behind every quote asks for
+/// the 99 bytes behind the first, the 98 behind the second and so on, 5,050 calls with the
+/// quotes themselves. One that looks at the first mark behind a quote and then counts the marks
+/// from that same byte asks three times for the mark at offset 2 of the second body.
 #[test]
 fn the_end_of_a_raw_literal_asks_for_each_byte_twice_at_the_most() {
     let ending = |body: &[u8], marks: usize| {
-        let mut calls = 0;
+        let mut asked = vec![0; body.len()];
         let byte = |at: usize| {
-            calls += 1;
+            asked[at] += 1;
             body[at]
         };
-        (quoted(body.len(), marks, byte), calls)
+        let end = quoted(body.len(), marks, byte);
+        assert!(asked.iter().all(|&times| times <= 2), "{asked:?}");
+        end
     };
-    assert_eq!(ending(b"ab\"cd", 0).0, 2);
-    assert_eq!(ending(b"a\"#b\"##c", 2).0, 4);
-    assert_eq!(ending(b"a\"#", 2).0, 3);
-    assert_eq!(ending(b"\"\"#", 1).0, 1);
-    let (end, calls) = ending(&[b'"'; 100], 100);
-    assert_eq!(end, 100);
-    assert!(calls <= 2 * 100, "{calls} calls for 100 bytes");
+    assert_eq!(ending(b"ab\"cd", 0), 2);
+    assert_eq!(ending(b"a\"#b\"##c", 2), 4);
+    assert_eq!(ending(b"a\"#", 2), 3);
+    assert_eq!(ending(b"\"\"#", 1), 1);
+    assert_eq!(ending(&[b'"'; 100], 100), 100);
 }
 
 /// A source whose raw literal opens with many marks and holds many quotes has its verdict.
