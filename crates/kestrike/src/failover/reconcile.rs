@@ -1421,6 +1421,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// an ancestry, `E > 0`, a label or a binding, so every spare enters through [`Reconciler::add_spare`];
     /// if the shard has at least two pages and each holds fewer than [`SPREAD_ENTRIES`] entries, the reconciler
     /// returns [`CodecError::SmallPages`] before issuing any store request;
+    /// if the shard has one page and its `C_page` is smaller than an encoded empty page, the reconciler returns
+    /// [`CodecError::Field`] before issuing any store request, since no tenure could open the shard
+    /// ([`Fencing::page_bytes`]);
     /// the store client's errors; [`ReconcileError::Conflict`] for a shard record of another shard, generation,
     /// active volume, owner, `B`, `C_page`, namespace or reach, or a coverage page that is not empty at its first
     /// version while the shard record is absent.
@@ -4995,9 +4998,13 @@ fn clean(record: &ShardRecord) -> Result<(), ReconcileError> {
 }
 
 fn spread(record: &ShardRecord) -> Result<(), ReconcileError> {
+    if record.pages.get() == 1 {
+        let empty = Fencing::page_bytes(record).map(drop);
+        return empty.map_err(|_| StoreError::Codec(CodecError::Field).into());
+    }
     let entries = capacity(record) / u64::from(record.pages.get());
     let entries = u16::try_from(entries).unwrap_or(u16::MAX);
-    if record.pages.get() == 1 || entries >= SPREAD_ENTRIES {
+    if entries >= SPREAD_ENTRIES {
         return Ok(());
     }
     let small = SmallPages {

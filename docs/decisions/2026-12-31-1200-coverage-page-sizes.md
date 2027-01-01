@@ -48,8 +48,8 @@ keys of one entry no page overflowed in the drawn counts that step 8 names,
 from 16 to 2,400 pages, and fewer pages need fewer entries. One number was chosen over a figure for each count, since step 8
 already asks it. A shard of one page needs no least number of entries,
 because it holds every key and no page can overflow ahead of another. Its
-page still has to hold the 19 bytes of an empty page, or the shard does not
-open.
+page still has to hold the 19 bytes of an empty page, or no owner could open
+the shard, so the reconciler refuses to create one with a smaller page.
 
 The refusal comes ahead of every request of the call that makes the shard's
 record. A caller that provisions the volume first and creates the shard in a
