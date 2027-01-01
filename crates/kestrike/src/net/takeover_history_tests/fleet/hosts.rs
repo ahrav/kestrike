@@ -1958,6 +1958,7 @@ pub(crate) const FULL_CENSUS: &str = "witness census-lists-every-shard missing";
 pub(crate) const REENROLLED: &str = "witness reenrolled missing";
 pub(crate) const UNHELD_REFUSED: &str = "witness takeovers-refused-with-no-holder missing";
 pub(crate) const UNHELD_PARKED: &str = "witness restarts-parked-with-no-holder missing";
+pub(crate) const UNHELD_UNNAMED: &str = "witness shards-unserved-with-no-blocker missing";
 pub(crate) const REPLACED: &str = "witness standby-replaced missing";
 pub(crate) const FRESH_HOSTS: &str = "witness fresh-hosts missing";
 pub(crate) const QUORUM_UNREACHABLE: &str = "witness quorum-unreachable missing";
@@ -3413,16 +3414,37 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         }
         Scenario::Reenroll => vec![(taken.len() >= 3, TAKEOVERS), (needed >= 4, REENROLLED)],
         Scenario::UnheldLoss => {
-            let owned = BTreeSet::from([1, 2, 3]);
-            let refused = (log.takeovers.iter())
+            // H0's three shards, each with the host its record names standby when H0 is lost. Each has one takeover
+            // that refused for want of a holder, by that host and behind its committed write, and one park of that
+            // host's next incarnation, which stands at the run's end. The run's end reads those three shards, and no
+            // other, unserved with no blocker.
+            let named = [(1, 1004), (2, 1004), (3, 1006)];
+            let mut refused: Vec<&Attempt> = (log.takeovers.iter())
                 .filter(|attempt| attempt.refused.as_deref() == Some("Holder"))
-                .map(|attempt| attempt.shard);
-            let parked = (log.parks.iter())
-                .filter(|park| park.exit == unheld && park.left.is_none())
-                .map(|park| park.shard);
+                .collect();
+            refused.sort_by_key(|attempt| attempt.shard);
+            let committed = |attempt: &&Attempt| {
+                let wrote = attempt.consumed.and_then(|consumed| consumed.wrote);
+                wrote.is_some_and(|(record, landed)| landed && record.owner.get() == attempt.host)
+            };
+            let took = refused.iter().map(|attempt| (attempt.shard, attempt.host));
+            let took = took.eq(named) && refused.iter().all(committed);
+            let mut parks: Vec<_> = log
+                .parks
+                .iter()
+                .filter(|park| park.exit == unheld)
+                .collect();
+            parks.sort_by_key(|park| park.shard);
+            let parked = parks.iter().map(|park| (park.shard, park.host)).eq(named)
+                && (refused.iter().zip(&parks))
+                    .all(|(attempt, park)| park.round >= attempt.round && park.left.is_none());
+            let unnamed = (report.evidence.settled.iter())
+                .filter(|end| !end.served && end.blocker.is_none())
+                .map(|end| end.shard.get());
             vec![
-                (refused.collect::<BTreeSet<_>>() == owned, UNHELD_REFUSED),
-                (parked.collect::<BTreeSet<_>>() == owned, UNHELD_PARKED),
+                (took, UNHELD_REFUSED),
+                (parked, UNHELD_PARKED),
+                (unnamed.eq([1, 2, 3]), UNHELD_UNNAMED),
             ]
         }
         Scenario::SlotMoved => vec![(recon.slot_moved.is_some(), SLOT_MOVED)],
