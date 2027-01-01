@@ -23,9 +23,10 @@
 - An owner whose attach entry on its shard's active volume is live serves without the reconciler, and its restart
   on its own host reads the store and its own device. A takeover needs the zone loop. The named standby refuses
   `unfenced`, ahead of its first write, until the volume's record holds the loop's mark of the lost owner and each
-  other host of the record but the standby reads marked or gone (TAKEOVER-FENCE in `failover/takeover.rs`). The
-  loop alone writes a mark, behind its own detach of that host. While the unit is stopped, a standby takes over
-  only where those marks already stand. Every other shard of a lost host stays unserved, and its clients read the
+  other host of the record but the standby is fenced: its latest entry reads marked or gone, or nothing is left of it
+  there but detach and gone events (TAKEOVER-FENCE in `failover/takeover.rs`). The loop alone writes a mark, behind
+  its own detach of that host. While the unit is stopped, a standby takes over only where those marks already stand.
+  Every other shard of a lost host stays unserved, and its clients read the
   origin, until its owner serves again on its own host or a later run of the loop has fenced that owner, which
   takes that run at least the time that the item on a restart of the loop below states. The shard of an owner
   whose attach entry the loop ended ahead of the stop waits for the same mark, also while that owner's host is up.
@@ -1459,9 +1460,10 @@
       - For a refusal naming `start_decision` or `rollback_decision`, use the same repair rules. Repeat if the
         candidate check names the other field. The change
         is a removal alone: take out the field that the line names, each time it stands, and leave `format` as it is.
-        A line on a file below format 4 names one field: take the other out as well where the file holds it. No rule
-        reads either digest ([the zone's two decisions](../../agents/reconciler.md#the-zones-two-decisions)), so the
-        removal changes no shard and no wave. Record decision-field names, not values, since a malformed value can
+        A line on a file below format 4 names one field: take the other out as well where the file holds it. No
+        deployment rule consumes either digest
+        ([the zone's two decisions](../../agents/reconciler.md#the-zones-two-decisions)), so the removal changes no
+        shard and no wave. Record decision-field names, not values, since a malformed value can
         be a key that was put into the wrong field. If format 2 contains `disks` and either field, whichever is
         reported, apply both removal branches to the same candidate. A later edit can name the
         decision again, under format 4 once every loop of the zone runs a build that reads it.

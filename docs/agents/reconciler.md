@@ -6470,12 +6470,19 @@ where it stands.
 
 Where the unit is stopped or ends at each start, no document shows that the
 former executable reads the directory file as it stands. So hold the
-directory file's lock ahead of each start of the former executable on such a
-unit, and have that executable load the file under the lock first. This
-holds for the kept file's return above, by the staged install and by the
-status reader entry's put-back alike; for the former pair that a cut upgrade
-leaves at the unit's path; and for the way back below. Take this lock ahead
-of the unit's lock, by part 1 of
+directory file's lock ahead of each start of the former executable that you
+make on such a unit, and have that executable load the file under the lock
+first. This holds for the kept file's return above, by the staged install and
+by the status reader entry's put-back alike; for the former pair that a cut
+upgrade leaves at the unit's path; and for the way back below. An automatic
+restart, as one between a put-back and the stop behind it, takes no lock, runs
+no `verdict` and needs neither: the former executable loads the directory file
+at its start, ahead of the state directory and the store, and on a format
+that it does not read it ends at exit 2, behind which the unit starts no more
+(`RestartPreventExitStatus` in
+`crates/kestrike-reconciler/kestrike-reconciler.service`); on a file that it
+reads, it runs as it should. Take the directory file's lock ahead of the unit's
+lock, by part 1 of
 [the edit rules](../runbooks/failover/README.md#editing-the-directory-file)
 in a shell of its own, unless this return holds it already. Under it run the
 former executable's `verdict` as the service's user: the kept copy's, or that
@@ -6484,11 +6491,16 @@ as behind a put-back or a cut upgrade that renamed nothing. The first block
 of the way back runs it on `config.json.kept`. In every other case run:
 
 ```sh
-{ sudo -u kestrike-reconciler <the former executable> verdict --config /etc/kestrike-reconciler/config.json; echo "verdict $?"; }
+{ sudo -u kestrike-reconciler <the former executable> verdict --config /etc/kestrike-reconciler/config.json 2> <capture>; echo "verdict $?"; }
 ```
 
-Go on only behind `verdict 0` or `verdict 5`. Behind any other end start
-nothing, release the lock and escalate as
+`<capture>` is the fresh file that only the operator can read and that
+[Commands](#commands) asks for at each `verdict` started by hand, since an
+earlier build's line can quote a value of the configuration file. Where that
+file cannot be made, run no `verdict`.
+
+Go on only behind `verdict 0` or `verdict 5`. Behind any other end, and where
+no `verdict` ran, start nothing, release the lock and escalate as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 states. Keep the lock through the start, and release it by part 6 behind the
 first status line of the run that the start began, under its own
@@ -6696,7 +6708,8 @@ block opens with. The first of the three loads the directory file that stands
 as well, so it is the `verdict` that the paragraph above on a stopped unit
 asks for, run on `config.json.kept`, which the second block puts at the
 unit's path. Where the first block ran ahead of the directory file's lock,
-take the lock and enter the block's last line again. The escalation owner of
+take the lock and enter the block's last line again, with its standard error
+in a capture as that paragraph states. The escalation owner of
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
 who rules whether the kept file goes back, approves the second block on
 those three, also where the table's read fails: while the store does not
@@ -6726,15 +6739,20 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
 ```
 
 A cut of the way back leads back. Where `jq -r .format -- "$config"`
-prints 2, nothing was renamed and the new pair stands: behind this block's
-lines up to the answer, start a unit that the block stopped. Where it prints 1,
-go on from the first `install` line of this block, as stated above for
-the upgrade, with the directory file's lock still held. Where it was lost,
-take both locks again as the paragraph above on a stopped unit states, read
-the format of `$config` again, and run the kept copy's `verdict` on `$config`
-ahead of that line. Take neither the upgrade's blocks nor a kept copy of the new
-build's file there: each puts the zone back on the build that is being
-taken back.
+prints 2, nothing was renamed. Where
+`sha256sum -- /usr/local/bin/kestrike-reconciler` then prints the digest of
+the kept copy's running-file record, the executable there is still the former
+one, as a cut upgrade leaves it, and the pair is not whole: start nothing and
+enter the way back again from its first block. Otherwise the new pair stands:
+behind this block's lines up to the answer, start a unit that the block
+stopped. Where the format prints as 1, go on from the first `install` line of
+this block, as stated above for the upgrade, with the directory file's lock
+still held. Where it was lost, take both locks again as the paragraph above on
+a stopped unit states, read the format of `$config` again, and run the kept
+copy's `verdict` on `$config` ahead of that line, with its standard error in a
+capture as that paragraph states. Take neither the upgrade's blocks nor a kept
+copy of the new build's file there: each puts the zone back on the build that
+is being taken back.
 
 The directory file takes another order, since a running loop rereads it
 at each tick: the build that reads a new format of it runs on every loop

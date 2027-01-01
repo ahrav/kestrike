@@ -332,7 +332,7 @@
    "region": [{"section": "## What the code does"}],
    "starts": "## What the code does - An owner whose attach entry on its shard's active volume is live serves without the reconciler, and its restart on its own host reads the store and its own device. A takeover needs the zone loop.",
    "in": [
-    "The named standby refuses `unfenced`, ahead of its first write, until the volume's record holds the loop's mark of the lost owner and each other host of the record but the standby reads marked or gone (TAKEOVER-FENCE in `failover/takeover.rs`).",
+    "The named standby refuses `unfenced`, ahead of its first write, until the volume's record holds the loop's mark of the lost owner and each other host of the record but the standby is fenced: its latest entry reads marked or gone, or nothing is left of it there but detach and gone events (TAKEOVER-FENCE in `failover/takeover.rs`).",
     "The loop alone writes a mark, behind its own detach of that host. While the unit is stopped, a standby takes over only where those marks already stand.",
     "Every other shard of a lost host stays unserved, and its clients read the origin, until its owner serves again on its own host or a later run of the loop has fenced that owner, which takes that run at least the time that the item on a restart of the loop below states.",
     "The shard of an owner whose attach entry the loop ended ahead of the stop waits for the same mark, also while that owner's host is up.",
