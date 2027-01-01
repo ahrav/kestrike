@@ -724,9 +724,17 @@ impl Watch {
         self.placement.clear();
         self.placement.extend_from_slice(placement);
         self.scratch.clear();
+        // A record's earlier target is looked for at the place behind the last match and then at every place from the
+        // start. Both find the same target, since `check` refuses a repeated shard and so no two targets hold one.
+        let mut next = 0;
         for r in records.iter().filter(|r| r.standby == Some(own)) {
             let target = Target::of(r);
-            let prior = self.targets.iter().find(|t| t.shard == r.shard);
+            let at = match self.targets.get(next) {
+                Some(t) if t.shard == r.shard => Some(next),
+                _ => self.targets.iter().position(|t| t.shard == r.shard),
+            };
+            next = at.map_or(0, |at| at + 1);
+            let prior = at.map(|at| &self.targets[at]);
             let kept = prior
                 .filter(|t| t.target == target)
                 .filter(|_| !beats.contains(&r.owner));
