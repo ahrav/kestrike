@@ -1626,9 +1626,10 @@ fn admits_a_standby(store: &Shared) -> bool {
 /// A first start that ends behind its fresh Report and requests no flip leaves the volume to the restart
 /// sequence, wherever it ends: at its read-back, its Confirm or the fence of any page with the step's effect
 /// absent, or by the refusal of its activation write, its Confirm or a page. Each leaves `E = 1` with no
-/// retention, and a standby is admitted from page 0's fence on. The fresh path then requests nothing, and the
-/// restart takes the tenure at `E = 2` and fences every page of the record under its own session, those the
-/// first start fenced and those it did not.
+/// retention, and the enrollment of a standby passes page 0's tenure check from that page's fence on. A second call
+/// of the fresh path then requests no flip and sends no device command. The case calls the restart behind it, which
+/// takes the tenure at `E = 2` and fences every page of the record under its own session, those the first start
+/// fenced and those it did not.
 #[test]
 fn a_first_start_that_ends_behind_its_report_with_no_flip_leaves_no_retention_and_the_restart_fences_every_page()
  {
