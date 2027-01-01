@@ -2482,6 +2482,112 @@ fn a_reread_at_the_known_version_behind_a_malformed_one_shows_its_regression() {
     assert!(!client.withdrawn(), "the answers are the fencing's");
 }
 
+/// A re-read at exactly the version the tenure knows that returns the known page, byte for byte, is no regression on
+/// either road: the reply shows none to [`Fencing::shown`] and its step takes it. A tenure that refused every page at
+/// its known version would withdraw over a store that kept its contract.
+///
+/// Behind a failed condition the page is one that a held write of the tenure committed. A first coverage write is
+/// held with its reply unknown, its repeat is acknowledged and lost, and a third write fails its condition. The held
+/// write then commits, at the version of the lost one and with its bytes, and the third write's re-read returns that
+/// page: the step answers a rebase with the known read as it was, no request follows, and the next write commits on
+/// that basis. The client that fenced the pages carries every request.
+///
+/// Behind a size rejection the store rejects the write ahead of its condition, so the re-read returns the page the
+/// tenure's acknowledged write committed: the step answers the saturated write, exact on the known version, which
+/// alone follows and commits.
+#[test]
+fn a_reread_at_the_known_version_that_equals_the_known_page_is_taken() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    let held = entry(0, 12, 13);
+    store.schedule(Arm::Hold);
+    assert_eq!(
+        fencing.cover_page(&mut client, &[held]),
+        Ok(Progress::Unresolved)
+    );
+    store.schedule(Arm::LostWrite);
+    assert_eq!(fencing.cover_page(&mut client, &[held]), Ok(Progress::Done));
+    let known = fencing.known(0).cloned().unwrap();
+    assert_eq!(Some(known.version()), stored_version(&store).next());
+    let covered = entry(0, 5, 9);
+    let row = "behind a failed condition";
+    let reply = refused_then_reread(row, &mut fencing, &mut client, covered, || {
+        assert_eq!(store.release(), [Outcome::Committed(known.version())]);
+    });
+    assert!(
+        matches!(&reply.answer, Answer::Reread { saturate: false, read: Ok(read) } if *read == known),
+        "{row}: the re-read returns the held write's page, which is the known read: {:?}",
+        reply.answer
+    );
+    assert_eq!(fencing.shown(&reply), None, "{row}: as evidence");
+    let (committed, asked) = (commits(&store, 0), store.0.borrow().asked());
+    let applied = fencing.cover_end(reply);
+    assert!(matches!(applied, Ok(Cover::Rebased)), "{row}: {applied:?}");
+    assert_eq!(fencing.known(0), Some(&known), "{row}");
+    assert!(fencing.coverage().is_some(), "{row}: the tenure serves on");
+    assert_eq!(
+        (commits(&store, 0), store.0.borrow().asked()),
+        (committed, asked),
+        "{row}: no request follows the re-read"
+    );
+    assert_eq!(
+        fencing.cover_page(&mut client, &[covered]),
+        Ok(Progress::Done),
+        "{row}"
+    );
+    assert_eq!(
+        (
+            fencing.known(0).map(|read| read.version()),
+            commits(&store, 0)
+        ),
+        (known.version().next(), committed + 1),
+        "{row}: the next write commits on the known version"
+    );
+
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    assert_eq!(fencing.cover_page(&mut client, &[held]), Ok(Progress::Done));
+    let known = fencing.known(0).cloned().unwrap();
+    assert_eq!(known.version(), stored_version(&store));
+    store.0.borrow_mut().limit = page_len(0);
+    let trace = Recorder::new(&store);
+    let mut lane = Client::open(trace.clone(), MemLog::default()).unwrap();
+    let row = "behind a size rejection";
+    let reply = refused_then_reread(row, &mut fencing, &mut lane, covered, || {});
+    assert!(
+        matches!(&reply.answer, Answer::Reread { saturate: true, read: Ok(read) } if *read == known),
+        "{row}: the re-read returns the known read: {:?}",
+        reply.answer
+    );
+    assert_eq!(fencing.shown(&reply), None, "{row}: as evidence");
+    let Ok(Cover::Next(saturating)) = fencing.cover_end(reply) else {
+        panic!("{row}: the step answers the saturated write");
+    };
+    assert_eq!(fencing.known(0), Some(&known), "{row}");
+    let key = Key::Page(shard(), 0);
+    assert!(
+        matches!(
+            trace.take()[..],
+            [Request::Write(written, Write::Exact { expect, .. }), Request::Read(read)]
+                if [written, read] == [key; 2] && expect == known.version()
+        ),
+        "{row}: the store received the rejected write and then its re-read"
+    );
+    let applied = fencing.cover_end(saturating.run(&mut lane));
+    assert!(matches!(applied, Ok(Cover::Done)), "{row}: {applied:?}");
+    assert!(
+        matches!(
+            trace.take()[..],
+            [Request::Write(written, Write::Exact { expect, .. })]
+                if written == key && expect == known.version()
+        ),
+        "{row}: the saturated write alone follows, exact on the known version"
+    );
+    assert!(page(&store, 0).saturated, "{row}");
+}
+
 /// A re-read under the tenure's own fence and valid in form, below a version that an earlier re-read returned, is a
 /// store regression, though no write of the tenure was acknowledged at that version. The tenure's fence write is
 /// acknowledged, two commits of the same page raise the version by two, and the re-read behind the tenure's failed
