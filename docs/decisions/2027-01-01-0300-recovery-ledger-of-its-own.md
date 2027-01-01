@@ -44,11 +44,12 @@ the row's tests, which
 Eight files that belong to no one row came later. Four are the roots of the
 targets that hold the rows' tests, `lib.rs`, `net_unit.rs`, `failover_unit.rs`
 and `storage_unit.rs` of `crates/kestrike/src/`: their macros choose the tests
-that a target keeps. Two hand each test on to its target, `mod.rs` of that
-directory and `crates/unit-test-attribute/src/lib.rs`. A change of one of the
-six can take a row's test away. The last two, `rows.rs` and `lane.rs` of
-`crates/kestrike-tools/src/selector/`, judge the lines that a run of the lane
-`long-run` prints.
+that a target keeps. Two route the attributed unit tests among these four
+targets, `mod.rs` of that directory and `crates/unit-test-attribute/src/lib.rs`.
+A change of one of the six can take a row's test away. The cases of the long-run
+worker are routed by `worker.rs` itself, which its rows name. The last two,
+`rows.rs` and `lane.rs` of `crates/kestrike-tools/src/selector/`, judge the
+lines that a run of the lane `long-run` prints.
 
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set

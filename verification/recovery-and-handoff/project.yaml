@@ -34,7 +34,7 @@ trusted_base:
   - the committed traces under the fixture directories of frozen_paths, and the models of frozen_paths that they were drawn from, which are written by hand
   - the row judge and the tool launcher
   - the Quint lane with its runner and its judge under crates/kestrike-tools/src/quint_check/ and crates/kestrike-tools/src/judge_quint/ and the declared outcomes of verification/quint/expected.json, all of which stay editable; the Loom lane; the tools that the two lanes pin, and loom's model of threads and atomics over the substitutions that the kernel's module states
-  - the long-run lane: its manifest pins the inputs of the gate's runs, the sources of its other cases set their seeds and roots, and its entry in the test inventory names the lines that a run has to print
+  - the long-run lane, whose gate manifest pins the inputs of the gate's runs, with the sources of its other cases, which set their seeds and roots, and its entry in the test inventory, which names the lines that a run has to print
   - the grader that runs the row judge, writes the receipts and sets status
   - each standing check that an excluded entry cites, with the tools its lane pins
   - the external assumptions that a row or an entry names
