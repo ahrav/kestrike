@@ -816,10 +816,19 @@ fn summary_records() -> Vec<(String, String)> {
 /// directory that holds [`CREDITABLE`] at `held` and the commit `ran` of its run where one is given.
 /// The host supplies stand-ins for `git`, the inventory, and `cargo`.
 fn summarized(lane: &str, held: &str, ran: Option<&str>) -> Result<String, Stop> {
+    summarized_over(lane, (held, CREDITABLE), ran)
+}
+
+/// `summarized_over` is [`summarized`] with the text of the one file given.
+fn summarized_over(
+    lane: &str,
+    (held, text): (&str, &str),
+    ran: Option<&str>,
+) -> Result<String, Stop> {
     let scratch = Scratch::new("summary-record");
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
-    fs::write(evidence.join(held), CREDITABLE).expect("the record is written");
+    fs::write(evidence.join(held), text).expect("the record is written");
     if let Some(commit) = ran {
         ran_at(&evidence, OsStr::new(lane), commit);
     }
@@ -851,6 +860,60 @@ fn heading(lane: &str, held: &str) -> String {
         Err(stop) => stop.stdout,
     };
     printed.lines().next().unwrap_or_default().to_owned()
+}
+
+/// A saved report is credited under the name of the lane that it is of, and under no other: both
+/// searches, both architecture lanes and every other lane that the selection judges keep it in
+/// `report.json`. A `pr` stands in the place of a Loom module.
+#[test]
+fn a_saved_report_is_credited_under_the_name_of_its_own_lane_alone() {
+    let lanes = [
+        ("workspace", "ordinary", "null"),
+        ("asan", "asan", "null"),
+        ("qemu", "qemu", "null"),
+        ("miri", "miri", "null"),
+        ("sweep", "miri-sweep", "null"),
+        ("loom", "loom", r#""pr""#),
+        ("search", "qualified", r#""search""#),
+        ("search-nightly", "qualified", r#""search-nightly""#),
+        ("campaigns", "qualified", r#""campaigns""#),
+        ("long-run", "qualified", r#""long-run""#),
+        ("isa-x86-64", "qualified", r#""isa-x86-64""#),
+        ("isa-aarch64", "qualified", r#""isa-aarch64""#),
+    ];
+    let shown = |cfg: &str, module: &str| {
+        let module = module.trim_matches('"');
+        match module {
+            "null" => cfg.to_owned(),
+            module => format!("{cfg} {module}"),
+        }
+    };
+    for (of, cfg, module) in lanes {
+        let stated = format!(r#"{{"cfg": "{cfg}", "module": {module}, "#);
+        let report = CREDITABLE.replacen('{', &stated, 1);
+        for (asked, asked_cfg, asked_module) in lanes {
+            let ended = summarized_over(asked, ("report.json", &report), Some(REVISION));
+            let (code, printed) = match ended {
+                Ok(printed) => (0, printed),
+                Err(stop) => (stop.code, stop.stdout),
+            };
+            let credited = printed
+                .lines()
+                .next()
+                .is_some_and(|heading| heading.ends_with(": selection credited"));
+            assert_eq!(credited, of == asked, "{of} as {asked}: {printed}");
+            if of != asked {
+                let reason = format!(
+                    ": red\n- revision {REVISION}\n- reason: the report is of the selection {}, and the \
+                     summary of {} was asked for\n",
+                    shown(cfg, module),
+                    shown(asked_cfg, asked_module)
+                );
+                assert!(printed.ends_with(&reason), "{of} as {asked}: {printed}");
+                assert_eq!(code, 1, "{of} as {asked}");
+            }
+        }
+    }
 }
 
 /// The evidence that reads as credited in a checkout at the run's own commit gives no word of its

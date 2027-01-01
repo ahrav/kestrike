@@ -153,7 +153,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the fifty-two cases that mount, `MOUNT_CASE`
+   own user namespace, so the fifty-four cases that mount, `MOUNT_CASE`
    in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies: twenty-eight of the
    kernel crate's suite, ten of the reconciler's library, four of the
@@ -10589,7 +10589,8 @@ step and the lane `kani` have directories of their own.
 
 The first lane in a new checkout so builds from nothing, the third-party packages as well. The deadlines
 of the build steps were measured on empty directories. What it leaves stays on the disk when the
-checkout goes: no lane removes another checkout's directory. All of `$HOME/.cache/kestrike-target` is a
+checkout goes: no lane removes another checkout's directory. One run of the `workspace` lane leaves about
+12 GiB. All of `$HOME/.cache/kestrike-target` is a
 cache. Where no lane runs on the host it can be removed, and the next lane of each checkout builds from
 nothing. Two lanes of one checkout that share a suffix, or that have none, wait for each other at Cargo's
 lock, inside the deadline of the step that waits.

@@ -212,8 +212,16 @@ case ${1:-} in
 esac
 # `plants-due` reads Git, the plant store and, through the launcher, Cargo's answer for the crate's test targets.
 # It asks the Cargo of the toolchain STABLE names and starts with STABLE unset, where it asks none; every other
-# lane and the usage line read STABLE.
-[ "${1:-}" = plants-due ] || STABLE_CARGO=(cargo "+$STABLE")
+# lane reads STABLE. A call for the usage needs no pin and writes nothing.
+readonly USAGE="usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE"
+case ${1:-} in
+  '' | -h | --help) printf '%s\n' "$USAGE" >&2; exit 2 ;;
+  plants-due) ;;
+  *)
+    : "${STABLE:?not set: export the values of the env block of .github/workflows/agent-checks.yml, which holds the pins of the lanes}"
+    STABLE_CARGO=(cargo "+$STABLE")
+    ;;
+esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
@@ -4021,7 +4029,7 @@ case "${1:-}" in
       *) report "$2" ;;
     esac ;;
   *)
-    echo "usage: rust-lane.sh toolchains|preflight|workspace|long-run|campaigns|search|search-nightly|isa-x86-64|isa-aarch64|loom MODULE|miri|asan|tsan|litmus|qemu|sweep|herdtools|rc11|verus|genmc PROFILE [CASE...]|kani PROFILE|tlctools|tlc PROFILE|quinttools|quint [0|1|join]|fuzz|fuzz-smoke|quarantine|hardware|fis|barriers|plants [ID...]|plants-due [BASE]|tag-compare-x86-64|tag-compare-aarch64|summary LANE" >&2
+    printf '%s\n' "$USAGE" >&2
     exit 2 ;;
 esac
 

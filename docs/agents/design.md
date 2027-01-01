@@ -75,8 +75,10 @@ parallel version. When unsure, pick the most reasonable option and record it
 and the reason as `docs/DECISIONS.md` directs.
 
 A duplicate is a second function doing the same thing under another name, a
-method reimplementing trait or utility logic, a struct identical in shape to an
-existing one, or a copied block with small variations. Review rejects a
+method reimplementing trait or utility logic, a struct with the same fields as
+an existing one that serves the same role, or a copied block with small
+variations. Two types with the same fields that stand for different modes or
+carry different behavior are no duplicates. Review rejects a
 duplicate that a search would have found.
 
 ## Module organization

@@ -52,3 +52,8 @@ Reason: the summary printed the checkout's commit over a stored run of
 another one, which then read as credited at that checkout's commit. The
 run's commit in that line would not do: the descriptions in a lane's
 lines come from the checkout's own inventory.
+
+A report of the test selection is held to the lane that is asked for in
+the same way, by the selection that the report names. The pull-request
+search and the nightly one keep their reports under one name, and a saved
+report of the first read as credited within the bounds of the second.

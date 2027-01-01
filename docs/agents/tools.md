@@ -3980,7 +3980,7 @@ flags, the rule the Kani judge holds the tracked names to, it prints one line th
 its escapes and exits 1; it exits 3 where a directory cannot be listed. The Kani lane starts it ahead
 of its listing.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
-`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists fifty-two
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists fifty-four
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
 every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
 It holds a listed name to the form of a test's path, two or more words of ASCII
@@ -4076,7 +4076,7 @@ status and leaves `EVIDENCE` as it stands.
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
-| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not fifty-two`, or `MOUNT_CASE lists 1 case that mounts, not fifty-two` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not fifty-four`, or `MOUNT_CASE lists 1 case that mounts, not fifty-four` for one name; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
 | 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 1 | `lane-read evidence`: a refusal that keeps `PATH` as it stands | One sentence on standard output, and on standard error what the word's Git children and its search wrote; a kind other than `lane`, `run` and `join`, a relative `PATH`, a `NAME` that is no single entry's name, or a system other than Linux, is one line on standard error behind `lane-read: ` and nothing on standard output |
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
@@ -4161,6 +4161,10 @@ descriptions in a lane's lines are the checkout's. Print such a run from a check
 Where the run recorded none, as a run of a changed tree, the line `- revision` says that the commit is
 this checkout's.
 
+A `report.json` of the test selection names its selection in `cfg` and `module`. Where that is another
+one than `LANE` has, as a `search` report under `search-nightly`, the tool prints the red heading of
+`LANE` with both names and exits 1.
+
 The checker lanes `rc11`, `genmc`, `kani`, `verus`, `tlc` and `quint`
 read `report.json`; a failure in `failure.txt`, a report that is absent, unreadable or no JSON, and a
 report whose `credited` is false each print a red heading with the reason. Every other lane first
@@ -4198,6 +4202,7 @@ failed inventory read print the lines of no `pins.txt`.
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
 | 1 | The run recorded another commit than the checkout's | The red heading with both commits on standard output |
+| 1 | The selection's report is of another lane than `LANE` | The red heading with both selections on standard output |
 | 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one. A socket at a text file of the evidence or at a file of the checkout, a FIFO or a device there whose open fails, and a link loop at a file of the checkout end as the program's own read failures do, behind the lines printed, and so do a pattern outside the grammar, a search past its step bound and a refused Loom module name. Where another process holds a write lease on a file, the nonblocking open fails: a text file of the evidence or a file of the checkout then ends the summary here, and a JSON document reads as no document | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
 | 1 | A file the tool refuses by a rule the program did not have, as the differences below state: a symbolic link at an evidence file, a FIFO or a device whose open passes, a socket or another special entry at one of the five JSON documents whose open fails, a file of more than 1,073,741,824 bytes, or a read buffer that finds no room | An empty standard output, the lines printed ahead of the read included, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |

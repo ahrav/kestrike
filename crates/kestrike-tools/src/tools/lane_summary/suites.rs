@@ -34,6 +34,50 @@ fn title(lane: &str, module: &Text) -> Text {
     })
 }
 
+/// `selection` is what the report of a run of `lane` names as its selection: the build condition and,
+/// for a lane that has one, the module.
+fn selection(lane: &str, module: &Text) -> (Text, Option<Text>) {
+    match lane {
+        "asan" | "miri" | "qemu" => (Text::from(lane), None),
+        "sweep" => (Text::from("miri-sweep"), None),
+        "workspace" => (Text::from("ordinary"), None),
+        "loom" => (Text::from(lane), Some(module.clone())),
+        _ => (Text::from("qualified"), Some(Text::from(lane))),
+    }
+}
+
+/// `another_selection` returns the sentence that names the selection of `report` and the one of
+/// `lane`, where they differ. Two lanes that keep their reports under one name are told apart by this
+/// alone. A name that the report does not state is not compared.
+fn another_selection(report: &Value, lane: &str, module: &Text) -> Option<Text> {
+    let Value::Object(report) = report else {
+        return None;
+    };
+    let stated = |key: &str| match report.get(key) {
+        Some(Value::String(name)) => Some(name.clone()),
+        _ => None,
+    };
+    let (cfg, module) = selection(lane, module);
+    let (stated_cfg, stated_module) = (stated("cfg"), stated("module"));
+    let same = stated_cfg.as_ref().is_none_or(|stated| *stated == cfg)
+        && (stated_module.is_none() || stated_module == module);
+    let named = |names: [Option<Text>; 2]| {
+        let names: Vec<Text> = names.into_iter().flatten().collect();
+        Text::join(" ", &names)
+    };
+    (!same).then(|| {
+        let held = named([stated_cfg, stated_module]);
+        let asked = named([Some(cfg), module]);
+        text!(
+            "the report is of the selection ",
+            held,
+            ", and the summary of ",
+            asked,
+            " was asked for"
+        )
+    })
+}
+
 /// `value.get(key)` where it is true, as `value.get(key) or {}` leaves an object to read.
 pub(super) fn true_member<'v>(value: &'v Value, key: &str) -> Result<Option<&'v Value>, Stop> {
     Ok(get(value, key)?.filter(|found| truthy(found)))
@@ -71,7 +115,8 @@ pub(super) fn quoted(value: &Value, what: &str) -> Result<Text, Stop> {
 /// # Errors
 ///
 /// `summarized` ends with exit 1 behind a red heading where the tool `select-tests` gives no
-/// inventory, and refuses, behind the lines it printed, an inventory or a report of another
+/// inventory and where the report is of another lane's selection, and refuses, behind the lines it
+/// printed, an inventory or a report of another
 /// form than the lane's lines read.
 pub(super) fn summarized(summary: &Summary<'_>, out: &mut String) -> Result<(), Stop> {
     let words = ["bash", "scripts/tool.sh", "select-tests", "inventory"].map(OsStr::new);
@@ -104,6 +149,10 @@ pub(super) fn summarized(summary: &Summary<'_>, out: &mut String) -> Result<(), 
         let rest = text!("listing ", verdict, "; run not judged; reason: ", reason);
         return line(out, &red(summary, &title, &rest));
     };
+    if let Some(reason) = another_selection(&report, lane, &summary.module) {
+        line(out, &red(summary, &title, &text!("reason: ", reason)))?;
+        return Err(Stop::exit(1, ""));
+    }
     // A failure behind a credited report makes the lane red; a refused report keeps its verdict.
     let failed_after_credit = summary.failure.is_some()
         && matches!(members(&report, &["verdict"])?, Value::String(verdict) if *verdict == "credited");

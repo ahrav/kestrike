@@ -43,6 +43,31 @@ fn unguarded_command_failure_writes_evidence() {
     assert!(summary.contains("- red: "), "{summary}");
 }
 
+/// A call with no word, and one that asks for help, ends at the usage with no pin set and no evidence
+/// made. A lane with no pin names the place where the pins stand.
+#[test]
+fn a_call_that_asks_for_the_usage_needs_no_pin_and_makes_no_evidence() {
+    let lane = Lane::new();
+    let called = |words: &[&str]| {
+        let mut command = lane.lane(top(), Path::new(SCRIPT), words);
+        command.env_remove("STABLE");
+        let step = lane.run(command);
+        assert!(!lane.path("evidence").exists(), "{words:?}: {step:?}");
+        step
+    };
+    for words in [&[][..], &["-h"], &["--help"]] {
+        let step = called(words);
+        assert_eq!(step.code, Some(2), "{words:?}: {step:?}");
+        let usage = "usage: rust-lane.sh toolchains|preflight|workspace|";
+        assert!(step.stderr.starts_with(usage), "{words:?}: {step:?}");
+    }
+    let step = called(&["workspace"]);
+    assert_ne!(step.code, Some(0), "{step:?}");
+    let place =
+        "STABLE: not set: export the values of the env block of .github/workflows/agent-checks.yml";
+    assert!(step.stderr.contains(place), "{step:?}");
+}
+
 /// `preflight` under a `bin/pkg-config` that prints a diagnostic, or an empty line, and exits 1:
 /// each row checks for exit 1, `DPDK metadata unavailable in <pkgconfig path>` and the line of
 /// the tool's word `answer` in `evidence/failure.txt`, which names the lane's first query and its
@@ -110,12 +135,14 @@ const SHADOWS: &str = "unset() { echo unset >> \"$STARTUP_RECORD\"; return 0; }\
 const OFF: &str = ": SHELLOPTS[1]: POSIXLY_CORRECT does not turn posix mode on, so a function can \
                    stand in for a builtin the lane runs\n";
 
+/// `started` starts the script for a word that is no lane, which ends at the usage behind the evidence
+/// that it makes, under a startup file that records its run and sets `state`.
 fn started(lane: &Lane, state: &str) -> Run {
     let text = format!("echo ran >> \"$STARTUP_RECORD\"\n{state}");
     lane.tree()
         .create(Path::new("startup"), text.as_bytes())
         .expect("the startup file is created");
-    let mut command = lane.lane(top(), Path::new(SCRIPT), &[]);
+    let mut command = lane.lane(top(), Path::new(SCRIPT), &["no-lane"]);
     command
         .env("BASH_ENV", lane.path("startup"))
         .env("STARTUP_RECORD", lane.path("startup-record.txt"));
