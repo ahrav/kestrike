@@ -5928,6 +5928,17 @@ fn registrants(registry: &Control) -> Vec<(crate::failover::evidence::Pair, bool
         .collect()
 }
 
+/// A recovery part with every field absent, each written out here, so that it rests on no constant of the report's.
+const NO_PART: Recovery = Recovery {
+    kind: None,
+    outcome: None,
+    check: None,
+    next: None,
+    store: None,
+    attempts: None,
+    age_us: None,
+};
+
 /// The former owner of a shard it handed off, designated standby again with the handoff's target marked as fenced
 /// behind the designation, takes the shard back through its wait. The arms differ in where the target stopped. In
 /// `short` it stopped ahead of its bump, and in `registered` behind its registration, so the former owner's own pair
@@ -6043,6 +6054,13 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
             [standing],
             "{arm}: the statuses the link's cell held"
         );
+        assert_eq!(
+            published[0]
+                .entry
+                .map(|entry| (entry.tenure, entry.recovery)),
+            Some((None, NO_PART)),
+            "{arm}: that status's entry holds no tenure and no field of a recovery part"
+        );
         if !refused {
             continue;
         }
@@ -6073,6 +6091,8 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
 
 /// A former owner whose takeover write ends with an unknown outcome leaves in its link's cell the standby's own status
 /// with no recovery part, so the alarm row for an unknown recovery write fires on nothing over that status's entry.
+/// The expected status takes its part from the report's own constant, so the entry taken from the cell is also read by
+/// itself: no tenure, and each field of its recovery part absent, the count of attempts among them.
 /// Where the write did not commit, the record still names the handoff's target, which raises its `E` here before the
 /// next wait. That wait's status carries the unknown write at the target the takeover aimed at, and not at the raised
 /// one, and the row fires once over its entry; the wait takes the shard over in the record at the fence's mark, with no
@@ -6157,6 +6177,13 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
             published,
             [standing],
             "{arm}: the statuses the link's cell held"
+        );
+        assert_eq!(
+            published[0]
+                .entry
+                .map(|entry| (entry.tenure, entry.recovery)),
+            Some((None, NO_PART)),
+            "{arm}: that status's entry holds no tenure and no field of a recovery part"
         );
         assert_eq!(
             fires(stamped(published[0])),
