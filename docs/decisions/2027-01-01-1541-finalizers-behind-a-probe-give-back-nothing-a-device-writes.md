@@ -1,4 +1,4 @@
-# 2027-01-01. The environment's finalizers stay behind a probe where its timers or its core fail: they give back nothing that a device writes
+# 2027-01-01. The environment's finalizers stay behind a probe where its timers or its core fail: they free no buffer that the probe gave a device
 
 The environment's initialization keeps its two ways out behind a native
 initialization that returned 0 (`Environment::initialize_files` in
@@ -15,13 +15,13 @@ ways out does not change. This entry
 records why it may stay, and the tree now says so where the rule
 stands: at `Finalizer` and at the two calls in `env.rs`.
 
-The invariant: no memory that a device can still write is given back.
-What the reading shows of it, and what the title means by "writes": no
-buffer whose address the probe programmed into a function is freed or
-loses its mapping, in the process or for the device. It does not show
-that a function can reach nothing else, as "Not shown" states.
-
-The invariant: no memory that a device can still write is given back.
+Neither finalizer frees a live buffer whose address the probe gave a
+function, or removes a mapping that such a buffer has. This takes as
+given that a function uses the addresses that its driver gave it and no
+other. It is no statement on other memory: on the road of the other
+core the timer library's zone goes back to the EAL's heap, where
+another allocation of this process can take its bytes, while its page
+stays mapped.
 
 ## What was read
 
@@ -132,11 +132,9 @@ installs pins only on a host that gives a device frames; where it
 installed them, they still hold those buffers' frames. The ring's end
 is the one finalizer that gives up a hold on such a page, and it runs
 in a finish alone. It asks for a proven stop of every user of those
-frames. For a device that leased a registration, the registration's
-undo proves it. For a function that the probe enabled and that leased
-none, it is the duty of the caller of `Environment::finish`, as that
-function's document states, and no type of the crate holds the caller
-to it.
+frames. That proof is the duty of the caller of `Environment::finish`,
+as that function's document states, and no type of the crate holds the
+caller to it.
 
 ## What the driver gives the card
 
@@ -170,7 +168,7 @@ initialization that returned 0 shows no function enabled.
 
 The tables below are a summary of what each finalizer frees, clears or
 leaves, in the order of the calls. They are no whole list of the calls
-that a finalizer makes. Four kinds of call are left out: the lookups of
+that a finalizer makes. Left out are, for example, the lookups of
 a page's segment (`rte_mem_virt2memseg`, `virt2memseg`,
 `rte_fbarray_get`), the fetch of a second-level table
 (`mem_map_get_map_1gb`), the bookkeeping of the free element
@@ -241,7 +239,7 @@ before. A path below that opens with `native/` stands under
 arena's release and
 runs no other release stage: a refused unmap leaves that release held
 at `ArenaRelease` (`release_arena` in `native/bringup.rs`). It keeps a
-ring it made, with the pins where it installed any. Four things are
+ring it made. Four things are
 kept apart, since each has its own holder:
 
 - **The ordinary bring-up's mark of the boot.** A start that gave the
@@ -322,10 +320,11 @@ No place was found where a probe gives a function the timer zone's
 address.
 
 No type of the crate holds a direct caller of `Environment::finish` to
-the stop of a function that leased no registration. Where such a
-function stands enabled and the environment made its ring, a finish
-inside its deadline ends the ring's pins: the stop is that caller's
-duty, as the function's document states.
+the stop of a function or a controller that could use a frame held by
+the ring's pins. Where one stands enabled and the environment made its
+ring, a finish that sees no registration live and stays inside its
+deadline ends the ring's pins: the stop is that caller's duty, as the
+function's document states.
 
 ## Rejected
 

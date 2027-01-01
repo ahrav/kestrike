@@ -251,7 +251,8 @@ const _: () = assert!(!std::mem::needs_drop::<Contained>());
 /// lists each with the place where its address is given. Each is a zone
 /// of the EAL's heap (`ena_mem_alloc_coherent`,
 /// `dpdk/drivers/net/ena/ena_ethdev.c` 4134 to 4173), which the driver
-/// alone frees. So the two may run behind a probe with no stop of a
+/// alone frees. So, as far as a function uses no address but those that
+/// its driver gave it, the two may run behind a probe with no stop of a
 /// function shown, as the initialization runs them where its timers or
 /// its core fail. The ring's end has no such leave. Where the
 /// initialization installed pins, it is the one of the three that gives
@@ -431,7 +432,8 @@ trait EnvSteps {
     /// translation of the environment behind [`Finalizer::Environment`],
     /// which frees the tables both are read from. A function that the
     /// init's probe enabled is no such user, and across two of the three
-    /// alone it may stand enabled: [`Finalizer::Timers`] and
+    /// alone it may stand enabled, as far as it uses no address but those
+    /// that its driver gave it: [`Finalizer::Timers`] and
     /// [`Finalizer::Environment`], behind which no buffer whose address
     /// the probe programmed is freed or loses its mapping, as
     /// [`Finalizer`] states. [`Finalizer::Ring`] has no such leave: it
@@ -1268,7 +1270,7 @@ impl Environment {
                 _owner_thread: PhantomData,
             });
         }
-        // NO BUFFER WHOSE ADDRESS THE PROBE PROGRAMMED IS FREED OR LOSES ITS MAPPING ON THE TWO WAYS OUT BELOW. The init returned 0, so its probe ran where it was allowed a device. Where that probe enabled a function, its driver gave the card the addresses of buffers of the library's hugepage memory, three of which the card writes, and no stop of it is shown here. Read in the pinned native sources, the environment's finalizer (`spdk_env_fini`, `lib/env_dpdk/init.c` 783 to 787) frees SPDK's own tables of the process heap, and the timers' (`rte_timer_subsystem_finalize`, `dpdk/lib/timer/rte_timer.c` 187 to 203), which the way out of the other core alone runs, frees the timer library's own zone into the EAL's heap. Neither detaches, resets or stops a function, and neither frees or unmaps such a buffer; [`Finalizer`] gives each place. Neither way out ends the ring, so where the initialization installed pins, they still hold those buffers' frames. Such a function stands as the probe left it, and the refusal counts as probed, which tells its holder so.
+        // NO BUFFER WHOSE ADDRESS THE PROBE PROGRAMMED IS FREED OR LOSES ITS MAPPING ON THE TWO WAYS OUT BELOW. The init returned 0, so its probe ran where it was allowed a device. Where that probe enabled a function, its driver gave the card the addresses of some or all of the buffers that [`Finalizer`] names, in the library's hugepage memory, and no stop of it is shown here. Read in the pinned native sources, the environment's finalizer (`spdk_env_fini`, `lib/env_dpdk/init.c` 783 to 787) frees SPDK's own tables of the process heap, and the timers' (`rte_timer_subsystem_finalize`, `dpdk/lib/timer/rte_timer.c` 187 to 203), which the way out of the other core alone runs, frees the timer library's own zone into the EAL's heap. Neither detaches, resets or stops a function, and neither frees or unmaps such a buffer; [`Finalizer`] gives each place. Neither way out ends the ring, so where the initialization installed pins, they still hold those buffers' frames. Such a function stands as the probe left it, and the refusal counts as probed, which tells its holder so.
         // SAFETY: `init` returned 0 on this thread; nothing has used the
         // environment yet, so no timer is live and nothing uses a
         // registration or a translation of it when a timer failure
@@ -1362,21 +1364,26 @@ impl Environment {
     /// [`initialize`](Self::initialize) with a valid configuration returns
     /// `AlreadyInitialized`.
     ///
-    /// THE STOP OF A FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
-    /// PROVE: this call reads the count of live registrations and nothing of
-    /// a device. A registration's undo proves the stop of each device that
-    /// leased it. A function the environment was allowed that leased none,
+    /// THE STOP OF EVERY USER OF THE RING'S FRAMES IS THE CALLER'S TO PROVE:
+    /// this call reads the count of live registrations and nothing of a
+    /// device. Where this environment made its ring, the caller proves,
+    /// ahead of this call, that every function and every controller that
+    /// could use a frame held by the ring's pins is stopped now, by a stop
+    /// that came behind the last enable of each. The end of a lease does
+    /// not show it: a range lease ends by the proof of a drained tenure,
+    /// and a port's function can be enabled again behind an earlier proof.
+    /// A function the environment was allowed that leased none,
     /// as each allowed function of a caller that registered nothing, can
     /// stand enabled by the initialization's probe. The timers' finalizer
     /// and the environment's stop no such function, and behind them no
     /// buffer whose address the probe programmed is freed or loses its
     /// mapping, as this module's `Finalizer` states from the pinned
     /// native sources. The end of a ring this environment made ends the
-    /// pins that hold the frames of the libraries' pages. So the
-    /// caller shows each such function stopped
-    /// ahead of this call. The bring-up does at
-    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop),
-    /// by its stop of the functions the environment was allowed. The
+    /// pins that hold the frames of the libraries' pages. For its network
+    /// port the bring-up's own stop serves, at
+    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop):
+    /// where a port of the environment holds the function, it resets the
+    /// function and reads the reset back. The
     /// acceptance mode of `kestrike-soak` states at its step
     /// (`soak::acceptance::opened`) why its one allowed function stands
     /// unopened wherever it finishes with nothing registered.
@@ -1405,13 +1412,10 @@ impl Environment {
             // before `Environment`, and `initialize` returns an
             // environment only after both inits returned ready.
             // `Ring` asks for a proven stop of every user of the frames
-            // that its pins hold, and the count of registrations does
-            // not show one. For a device that leased a registration, the
-            // undo's proof shows it. For a function that the probe
-            // enabled and that leased none, it is the caller's duty, as
-            // this function's document states under THE STOP OF A
-            // FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
-            // PROVE; no type of this crate holds the caller to it.
+            // that its pins hold. That proof is the caller's duty, as
+            // this function's document states under THE STOP OF EVERY
+            // USER OF THE RING'S FRAMES IS THE CALLER'S TO PROVE; no
+            // type of this crate holds the caller to it.
             // `finish_with` asks for `Ring` behind `Environment`, for a
             // ring that this environment's initialization made.
             |finalizer| unsafe { Native.finalize(finalizer) },
