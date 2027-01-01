@@ -831,8 +831,9 @@ impl Trusted {
 
     /// Makes the directory `name` with mode `0o700` as an entry of `above`, a directory this rule judged and
     /// the caller holds, and syncs `above`, so that a power cut keeps the name ahead of the first record in
-    /// the directory. Where the sync fails, `made` removes the empty directory, and the next call makes and
-    /// syncs it again.
+    /// the directory. Where the sync fails, `made` asks for the removal of the empty directory and returns
+    /// the sync's error. A directory whose removal fails as well stands with no sync of its name, and the
+    /// next call takes it as standing and syncs nothing.
     ///
     /// `made` returns the entry, opened below `above` with no link followed, once the rule admits it on
     /// that descriptor. `level` is the path a refusal names the entry by.
@@ -840,7 +841,8 @@ impl Trusted {
     /// An entry can stand under `name` by then, as behind a `..` detour that leads the path back to a
     /// standing level. `made` makes nothing there: the rule's walk judges `level` by its path, as it judges
     /// the nearest existing ancestor, and `made` returns the directory that walk ended at. An entry that is
-    /// no directory fails as its creation does.
+    /// no directory fails as its creation does, and so does one whose walk cannot be completed, as a link
+    /// with no target.
     fn made(self, above: &File, name: &OsStr, level: &Path) -> io::Result<File> {
         let unmade = |error| {
             let fault = StateDirFault::Create(error);
@@ -854,9 +856,13 @@ impl Trusted {
                 unmade(error)
             })?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                let (_, stands) = self.judged(level).map_err(level_refused)?;
-                return match stands.metadata() {
-                    Ok(entry) if entry.is_dir() => Ok(stands),
+                return match self.judged(level) {
+                    Ok((_, stands)) if stands.metadata().is_ok_and(|entry| entry.is_dir()) => {
+                        Ok(stands)
+                    }
+                    // A refusal by rule names its entry. A walk that a failed step ended reached no
+                    // directory.
+                    Err(refused) if refused.cause.is_none() => Err(level_refused(refused)),
                     _ => Err(unmade(error)),
                 };
             }
@@ -883,6 +889,17 @@ impl Trusted {
 /// its group nor others hold a write bit of it.
 pub(crate) fn owned(entry: &fs::Metadata, trusted: Trusted) -> bool {
     trusted.admits(entry.uid()) && entry.mode() & 0o022 == 0
+}
+
+/// The name a missing `level` is made under: its last component, where the spelling holds no `.` behind it.
+/// The kernel makes no directory under a spelling that ends in `.`: it answers for the entry behind the `.`,
+/// which a missing level lacks. `None` for such a spelling, and for one that ends in `..` or names the root:
+/// the rule's walk judges that level by its path and makes nothing.
+fn made_name(level: &Path) -> Option<&OsStr> {
+    let name = level.file_name()?;
+    let spelled = level.as_os_str().as_bytes();
+    let end = spelled.iter().rposition(|byte| *byte != b'/')?;
+    spelled[..=end].ends_with(name.as_bytes()).then_some(name)
 }
 
 impl Trusted {
@@ -1426,7 +1443,8 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// [`private_state_dir`], the kernel resolves it, and it ends at a directory for both ([`stands`]). A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor and back to a level that stands, so a
 /// level that ends in `..`, and one that stands once the levels above it do, is walked and judged by its
-/// path, and the next level is made in the directory that walk ended at.
+/// path, and the next level is made in the directory that walk ended at. A level spelled with a `.` behind
+/// its name is walked by its path as well and made by nobody ([`made_name`]).
 ///
 /// # Errors
 ///
@@ -1479,9 +1497,9 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         .map_err(|error| shared(Untrusted::unexamined(existing, PathFault::Unread, error)))?;
     for depth in (0..missing).rev() {
         let level = levels[depth];
-        above = match level.file_name() {
+        above = match made_name(level) {
             Some(name) => trusted.made(&above, name, level)?,
-            // A level that ends in `..` stands once the level ahead of it does.
+            // A level that ends in `.` or `..` stands once the level ahead of it does.
             None => judged(level)?.1,
         };
     }
