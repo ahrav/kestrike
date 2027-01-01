@@ -45,7 +45,8 @@ use super::owner::{TIME_CEILING_NS, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, shape, shard_read, tenured_by};
 use super::status;
 use crate::failover::records::{
-    Ancestry, Layout, Record as _, ShardRecord, Suffix, VolumeId, VolumeRecord, delta_blocks,
+    ATTEMPTS_MAX, Ancestry, Layout, Record as _, ShardRecord, Suffix, VolumeId, VolumeRecord,
+    delta_blocks,
 };
 use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
 use crate::host::link::Status;
@@ -1544,7 +1545,8 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
 /// P-DM-4, the step's part, with the refusals of the other two targets. The step takes a block above the certified
 /// end only where a block of a later command stands behind it, and refuses with the device as it stood. A later block of
 /// the target's own command is none, and a target needs no record of the pattern at or behind it. The step refuses a
-/// root pair of two formats too, over which no cold open can follow a drop.
+/// root pair of two formats too, over which no cold open can follow a drop, and ahead of its driver a shard record whose
+/// counters leave the starts behind it no attempt.
 ///
 /// Under every word it refuses a journal that the next load does not install whole ahead of the step: a hole below the
 /// certified end with no block behind it, and a block that passes its checks and holds an invalid record ahead of a
@@ -1660,6 +1662,24 @@ fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     );
 
     cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    let Stored { shard, layout } = cell.stored();
+    let attempt = |_, _| panic!("an attempt");
+    for (word, left) in [(Word::None, 0), (Word::JournalCertified, 1)] {
+        let attempts = ATTEMPTS_MAX - left;
+        let spent = Stored {
+            shard: ShardRecord { attempts, ..shard },
+            layout,
+        };
+        let stops = cell.rig.stops;
+        let found = damage::struck(&mut cell.rig, &spent, &cell.cycle.acts, word, &attempt);
+        let Err(Unstruck::Refused(why)) = &found else {
+            panic!("{word:?} with {left} attempts left: {found:?}");
+        };
+        assert!(why.contains("further starts"), "{word:?}: {why}");
+        assert_eq!(cell.rig.stops, stops, "{word:?}: no driver started");
+    }
+    assert!(cell.device() == pristine);
+
     cell.reformatted();
     for word in Word::ALL {
         refused(&mut cell, word, "Refused(FormatMismatch)");

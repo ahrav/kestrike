@@ -72,8 +72,8 @@ use super::instants::{self, Given, line, recorded};
 use super::reading::launched;
 use super::status;
 use crate::failover::records::{
-    FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeId,
-    VolumeRecord, delta_blocks,
+    ATTEMPTS_MAX, FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES,
+    UNIT_OVERHEAD, VolumeId, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Metadata, Phase, VolumeEntry};
 use crate::host::agent::Agent;
@@ -92,7 +92,7 @@ use crate::storage::recovery::checkpoint::{
 use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole};
 use crate::storage::recovery::delta_replay::{Fold, SuffixReport, replayed};
 use crate::storage::recovery::{
-    Decision, LoadCause, LoadLimits, LoadRefusal, Probed, decide_under, session_at,
+    Decision, LoadCause, LoadLimits, LoadRefusal, Probed, Session, decide_under, session_at,
 };
 use crate::storage::store::Key;
 use crate::storage::{IO_UNIT, OpenReason};
@@ -490,6 +490,24 @@ impl Stored {
             .ok_or_else(|| format!("the layout holds no slot of {checkpoint:?}"))
     }
 
+    /// The session of the start behind the step.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for a shard record that leaves the starts of `word` too few attempts or no generation: they then open
+    /// nothing, whatever the step damages.
+    fn next(&self, word: Word) -> Result<Session, String> {
+        let (generation, attempts) = (self.shard.generation.get(), self.shard.attempts);
+        let left = u64::from(ATTEMPTS_MAX.saturating_sub(attempts));
+        match left >= word.starts() && generation < u64::from(u32::MAX) {
+            true => Ok(session_at(generation, attempts)),
+            false => Err(format!(
+                "the shard record at generation {generation} and attempt {attempts} leaves no {} further starts",
+                word.starts()
+            )),
+        }
+    }
+
     /// Whether the next start's cold open may write over the root slots `a` and `b`, by the product's own decision
     /// under the record's label and by the format that the label asks for. Over another pair the cold fallback holds
     /// the checkpoint, and a damaged journal then shows no drop, whatever the recovery does.
@@ -497,9 +515,8 @@ impl Stored {
     /// # Errors
     ///
     /// The decision, for another pair.
-    fn resettable(&self, a: &Probed, b: &Probed) -> Result<(), String> {
-        let next = session_at(self.shard.generation.get(), self.shard.attempts);
-        let decided = decide_under(a, b, &next, labeled(&self.shard));
+    fn resettable(&self, a: &Probed, b: &Probed, next: &Session) -> Result<(), String> {
+        let decided = decide_under(a, b, next, labeled(&self.shard));
         match decided {
             Decision::Reset { format, .. } if identity(&self.shard, Some(format)) => Ok(()),
             _ => Err(format!(
@@ -987,7 +1004,8 @@ impl Reading<'_> {
 ///
 /// # Errors
 ///
-/// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a layout whose slots or journal
+/// [`Unstruck::Refused`] with nothing written: for a shard record whose counters leave the starts behind the step no room
+/// ([`Stored::next`]), ahead of the driver, for one with no checkpoint, a layout whose slots or journal
 /// end past the metadata prefix ([`Stored::slot`]), a root pair that no cold open writes over
 /// ([`Stored::resettable`]), a slot or a journal that the next load does not install whole ahead of the step, a journal
 /// that states no whole history ([`Walk`]) and a device that holds no target of the word. [`Unstruck::Failed`] for a
@@ -1001,9 +1019,10 @@ pub(super) fn struck<'a, R: CellRig<'a>>(
     word: Word,
     attempt: &Attempting<'_>,
 ) -> Result<Found, Unstruck> {
+    let next = stored.next(word).map_err(Unstruck::Refused)?;
     let mut medium = Medium::over(rig)
         .map_err(|cut| Unstruck::Failed(format!("the step's driver: {}", cut.what)))?;
-    let found = strike(&mut medium, stored, pattern, word, attempt);
+    let found = strike(&mut medium, (stored, &next), pattern, word, attempt);
     let Err(cut) = medium.ended() else {
         return found;
     };
@@ -1016,7 +1035,7 @@ pub(super) fn struck<'a, R: CellRig<'a>>(
 
 fn strike<'a, R: CellRig<'a>>(
     medium: &mut Medium<'_, 'a, R>,
-    stored: &Stored,
+    (stored, next): (&Stored, &Session),
     pattern: &Pattern,
     word: Word,
     attempt: &Attempting<'_>,
@@ -1028,7 +1047,7 @@ fn strike<'a, R: CellRig<'a>>(
     let slot = stored.slot(checkpoint).map_err(Unstruck::Refused)?;
     let area = medium.area(stored.layout.units).map_err(failed)?;
     let [a, b] = medium.roots(&area).map_err(failed)?;
-    stored.resettable(&a, &b).map_err(Unstruck::Refused)?;
+    stored.resettable(&a, &b, next).map_err(Unstruck::Refused)?;
     let mut image = Image::read(medium, stored, (checkpoint, slot)).map_err(failed)?;
     let reading = Reading {
         stored,

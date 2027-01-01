@@ -3718,7 +3718,8 @@ load replays, with the cache's own decoders. It refuses a volume record whose sl
 prefix, so every unit that it reads or writes is one of that prefix and no payload unit. It refuses a root pair that
 the next start's cold open would not write over, by the cache's own decision under the record's label: over such a
 pair the cold fallback holds the checkpoint, and the cycle would show no drop. It reads the two root slots and no
-other block of the root area.
+other block of the root area. Ahead of its driver it refuses a shard record whose attempts or generation leave the
+starts behind it none.
 
 - `checkpoint-unit`: the lowest data unit, never unit 0, that holds a row of a fill of the pattern while another
   fill of the pattern stands on other units alone. The step places the rows by the intact slot: the cache's encode
