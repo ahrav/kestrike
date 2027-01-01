@@ -113,6 +113,12 @@ fn leased(scene: &Scene<'_, '_>) -> u32 {
     scene.owner.receive_pool().report().data
 }
 
+/// The write commands that listed an upload's packets, and the runs of packets that a fill copied into a buffer of its own in their place.
+fn lists(scene: &Scene<'_, '_>) -> (u64, u64) {
+    let volume = scene.owner.volume_report();
+    (volume.write_lists, volume.write_lists_copied)
+}
+
 fn results(replies: &[Header]) -> usize {
     let published = replies.iter().filter(|reply| reply.kind == Kind::PutResult);
     published.count()
@@ -129,6 +135,8 @@ fn results(replies: &[Header]) -> usize {
 /// 8,192 would drop every frame of this cut.
 #[test]
 fn an_owner_with_room_names_the_fill_s_first_fragment_and_keeps_each_packet_it_lends() {
+    /// The record of 136 and 45,000 bytes takes twelve units, and a command of this volume holds four.
+    const LISTED: u64 = 3;
     scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
         let object = payload(45_000, 4107);
         let (at, serial, ready) = ready(&mut scene, &object);
@@ -149,6 +157,11 @@ fn an_owner_with_room_names_the_fill_s_first_fragment_and_keeps_each_packet_it_l
         scene.turns(10);
         published += results(&scene.replies(PEER));
         assert_eq!(published, 1);
+        assert_eq!(
+            lists(&scene),
+            (LISTED, 0),
+            "each write command of the record lists its packets, and the fill copies no run of them"
+        );
         assert_eq!(leased(&scene), 0, "the release returns every packet");
         assert_eq!(scene.fetch(NAME), object);
     });
@@ -343,6 +356,11 @@ fn an_invalidation_during_the_writes_ends_the_upload_unpublished_and_returns_its
         }
         scene.polls(2);
         assert_eq!(leased(&scene), 2, "premise: the fill took both fragments");
+        assert_eq!(
+            lists(&scene),
+            (1, 0),
+            "premise: the write that is out lists the two packets"
+        );
         let mut budget = WorkBudget::new(1 << 12);
         scene.owner.invalidate(&key(NAME), 4, &mut budget).unwrap();
         scene.turns(20);
@@ -368,6 +386,11 @@ fn a_cancel_with_the_writes_out_keeps_the_packets_until_the_writes_end() {
             scene.inject_edited(PEER, &header, &body, |_| {});
         }
         scene.polls(2);
+        assert_eq!(
+            lists(&scene),
+            (1, 0),
+            "premise: the write that is out lists the two packets"
+        );
         let stop = scene.frame(PEER, Kind::PutCancel, at, NAME, cancel(serial));
         scene.inject(PEER, &stop);
         scene.polls(2);

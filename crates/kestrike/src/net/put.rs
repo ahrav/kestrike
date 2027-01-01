@@ -812,7 +812,8 @@ impl ResendKey {
 thread_local! {
     pub(super) static RESEND_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static RESEND_DIGESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(super) static OFFERED_PIECES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The pieces that each offer to a fill took, in call order.
+    pub(super) static OFFERED_PIECES: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static OFFERS: std::cell::RefCell<Option<Offers>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -4497,7 +4498,7 @@ impl<'m> PutCore<'m> {
                 Ok(count) => {
                     *taken = count;
                     #[cfg(test)]
-                    OFFERED_PIECES.with(|pieces| pieces.set(pieces.get() + count));
+                    OFFERED_PIECES.with_borrow_mut(|offers| offers.push(count));
                     Ok(0)
                 }
                 Err((count, _, refusal)) => {
@@ -5289,6 +5290,12 @@ thread_local! {
     static GRANTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// The grants a case gives each turn of this thread; `None` leaves a turn its [`GRANTS`].
     pub(super) static GRANTS_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The pieces that the offers of [`OFFERED_PIECES`] took together.
+#[cfg(test)]
+pub(super) fn offered_pieces() -> usize {
+    OFFERED_PIECES.with_borrow(|offers| offers.iter().sum())
 }
 
 #[cfg(test)]

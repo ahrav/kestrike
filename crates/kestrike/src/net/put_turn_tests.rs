@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::body_check::Held as HeldPacket;
-use super::datagram::HEADER_LEN;
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN};
 use super::frame::{FLAGS_AT, Header, Kind, PUT_AHEAD, Status};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{
@@ -16,7 +16,8 @@ use super::owner_hit_checks_tests::wrongly_tagged;
 use super::owner_tests::{CAPS, OWNER, PRINCIPALS, RECLAIM_UNWINDS, TestOwner, key, payload};
 use super::packet::PacketUse;
 use super::put::{
-    GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, take_fill_reads, take_granted,
+    GRANTS_AT, OFFERED_PIECES, OFFERS, Offers, PutConfig, offered_pieces, take_fill_reads,
+    take_granted,
 };
 use super::put_ahead_tests::set_of;
 use super::put_ebs_checks_tests::{JOINING, check_on, checked};
@@ -30,7 +31,7 @@ use super::serve::ServeConfig;
 use super::session::Caps;
 use super::window_tests::inject_packed;
 use crate::storage::Operation;
-use crate::storage::device::sim::Event;
+use crate::storage::device::sim::{Captured, Event};
 use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
     Shape, TestPlatform, ask_sweep, sequence_storage_changed, sequence_storage_for_puts,
@@ -994,7 +995,10 @@ enum End {
 #[test]
 fn an_upload_that_ends_with_pieces_at_the_drive_and_at_the_checker_gets_its_packets_back_behind_both()
  {
-    for end in [End::Cancel, End::Expiry, End::Close] {
+    let ends = [End::Cancel, End::Expiry, End::Close];
+    let orders = [true, false];
+    for (end, terminal_first) in (ends.into_iter()).flat_map(|end| orders.map(|first| (end, first)))
+    {
         scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
             scene.owner.lend_ahead(true);
             let idle = free(&scene);
@@ -1027,6 +1031,12 @@ fn an_upload_that_ends_with_pieces_at_the_drive_and_at_the_checker_gets_its_pack
             send(&mut scene, upload, &object, 0..4);
             assert_eq!(written(&scene) - before, 1, "{end:?}: a command left ahead");
             assert_eq!(writes_out(&scene), 1, "{end:?}");
+            let volume = scene.owner.volume_report();
+            assert_eq!(
+                (volume.write_lists, volume.write_lists_copied),
+                (1, 0),
+                "{end:?}: the command that is out lists the four packets"
+            );
             match end {
                 End::Cancel => {
                     let stop = scene.frame(PEER, Kind::PutCancel, at, 5, cancel(serial));
@@ -1045,14 +1055,26 @@ fn an_upload_that_ends_with_pieces_at_the_drive_and_at_the_checker_gets_its_pack
                 }
             }
             assert_eq!(writes_out(&scene), 1, "{end:?}: the write is still out");
-            assert!(free(&scene) < idle, "{end:?}: the packets stay out");
-            scene.turns(3);
-            assert_eq!(writes_out(&scene), 0, "{end:?}: the terminal came");
-            assert!(
-                free(&scene) < idle,
-                "{end:?}: the checker still holds the packets behind the terminal"
-            );
-            drop(held);
+            assert_eq!(free(&scene), idle - 4, "{end:?}: the packets stay out");
+            if terminal_first {
+                scene.turns(3);
+                assert_eq!(writes_out(&scene), 0, "{end:?}: the terminal came");
+                assert_eq!(
+                    free(&scene),
+                    idle - 4,
+                    "{end:?}: the checker still holds the packets behind the terminal"
+                );
+                drop(held);
+            } else {
+                drop(held);
+                scene.polls(3);
+                assert_eq!(writes_out(&scene), 1, "{end:?}: the verdicts came");
+                assert_eq!(
+                    free(&scene),
+                    idle - 4,
+                    "{end:?}: the drive still reads the packets behind the verdicts"
+                );
+            }
             scene.turns(3);
             assert_eq!(free(&scene), idle, "{end:?}: every packet is back");
             assert_eq!(scene.owner.put_report().published, 0, "{end:?}");
@@ -1190,15 +1212,15 @@ fn the_fragments_of_one_burst_behind_the_first_are_lent_in_one_offer() {
         scene.owner.lend_ahead(true);
         let object = payload(45_000, 4214);
         let (upload, _) = ready(&mut scene, PEER, request(1, 1), 5, &object);
-        OFFERED_PIECES.set(0);
+        OFFERED_PIECES.take();
         for index in 0..4 {
             let (header, body) = piece(&mut scene, upload, &object, index);
             scene.inject_edited(PEER, &header, &body, |_| {});
         }
         scene.turns(2);
         assert_eq!(
-            OFFERED_PIECES.get(),
-            3,
+            OFFERED_PIECES.take(),
+            [3],
             "the first fragment is lent alone and the three behind it in one offer"
         );
         assert_eq!(acks(&scene.replies(PEER)).last(), Some(&4));
@@ -2171,8 +2193,29 @@ fn write_lens(scene: &Scene<'_, '_>, mark: u64) -> Vec<u32> {
         .collect()
 }
 
-/// Asserts that the checks hold one packet for each frame of `sent`, whole and as sent.
-fn holds_as_sent(scene: &Scene<'_, '_>, sent: &[Vec<u8>], case: &str) {
+/// The device offsets at which the writes submitted behind event `mark` begin.
+fn write_starts(scene: &Scene<'_, '_>, mark: u64) -> Vec<u64> {
+    let events = scene.control.events();
+    let evicted = scene.control.logged() - events.len() as u64;
+    let behind: Vec<_> = (events.into_iter().skip((mark - evicted) as usize))
+        .filter_map(|event| match event {
+            Event::Submitted(token, Operation::Write) => Some(token),
+            _ => None,
+        })
+        .collect();
+    let captured = scene.control.capture().events;
+    (captured.iter())
+        .filter_map(|event| match event {
+            Captured::Submitted { token, device, .. } if behind.contains(token) => {
+                Some(device.start())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Asserts that the checks hold one packet for each frame of `sent`, whole and as sent. Where the volume `fronted` the first body with its record's header, the pad of that frame, which no check reads, holds the bytes that the record begins with on the media.
+fn holds_as_sent(scene: &Scene<'_, '_>, sent: &[Vec<u8>], fronted: Option<u64>, case: &str) {
     let mut held = scene.owner.held_by_checks();
     assert_eq!(held.len(), sent.len(), "{case}");
     for (index, frame) in sent.iter().enumerate() {
@@ -2182,7 +2225,16 @@ fn holds_as_sent(scene: &Scene<'_, '_>, sent: &[Vec<u8>], case: &str) {
         let packet = HeldPacket::ahead(hold, lead as u32).expect("the frame's header");
         // SAFETY: the hold keeps the packet, whose frame starts `lead` bytes ahead of the body, and the owner's one thread runs this case.
         let ahead = unsafe { std::slice::from_raw_parts(packet.as_ptr(), lead) };
-        assert_eq!(ahead, &frame[..lead], "{case}: fragment {index}");
+        let tagged = HEADER_LEN + HEADER_TAG_LEN;
+        let pad = match fronted.filter(|_| index == 0) {
+            Some(record) => scene.control.device(record as usize, lead - tagged),
+            None => frame[tagged..lead].to_vec(),
+        };
+        assert_eq!(
+            (&ahead[..tagged], &ahead[tagged..]),
+            (&frame[..tagged], &pad[..]),
+            "{case}: fragment {index}"
+        );
     }
 }
 
@@ -2210,7 +2262,8 @@ fn a_fragment_sent_again_leaves_the_packet_that_the_checks_hold_as_it_came() {
             };
             let sent: Vec<_> = (0..count).map(|index| send(&mut scene, index)).collect();
             scene.turns(4);
-            holds_as_sent(&scene, &sent, &case);
+            let fronted = write_starts(&scene, mark).into_iter().min();
+            holds_as_sent(&scene, &sent, fronted, &case);
             let written: u32 = write_lens(&scene, mark).iter().sum();
             assert_eq!(
                 written as usize >= len,
@@ -2222,7 +2275,7 @@ fn a_fragment_sent_again_leaves_the_packet_that_the_checks_hold_as_it_came() {
                 scene.turns(3);
                 assert_ne!(again[..HEADER_LEN], sent[index as usize][..HEADER_LEN]);
             }
-            holds_as_sent(&scene, &sent, &case);
+            holds_as_sent(&scene, &sent, fronted, &case);
             drop(verdicts);
             scene.turns(20);
             assert_eq!(scene.owner.put_report().published, 1, "{case}");
@@ -2239,13 +2292,13 @@ fn a_body_s_fragments_of_one_batch_are_lent_in_one_offer() {
         let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
         assert_eq!(count, 32, "premise: the body is two windows of sixteen");
         for (batch, pieces) in [(0..10, 9), (10..20, 10), (20..32, 12)] {
-            OFFERED_PIECES.set(0);
+            OFFERED_PIECES.take();
             inject(&mut scene, upload, &object, batch);
             record();
             scene.turns(1);
             let steps = recorded();
             let offers = steps.iter().filter(|step| **step == Step::Offered).count();
-            assert_eq!((offers, OFFERED_PIECES.get()), (1, pieces), "{steps:?}");
+            assert_eq!((offers, offered_pieces()), (1, pieces), "{steps:?}");
             scene.turns(2);
         }
         scene.turns(10);
@@ -2331,7 +2384,7 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
                 .map(|((body, name), slot)| ready(&mut scene, OTHER, request(slot, 1), *name, body))
                 .collect();
             let handled = scene.owner.report().handled;
-            OFFERED_PIECES.set(0);
+            OFFERED_PIECES.take();
             ask_too(&mut scene, beside_a_get);
             for (of, index, other) in &row.sent {
                 let (upload, object) = (uploads[*of].0, &bodies[*of].0);
@@ -2340,7 +2393,7 @@ fn a_batch_lends_the_fragments_that_follow_one_another_and_leaves_the_others_to_
                 scene.inject_edited(OTHER, &header, &body, |_| {});
             }
             scene.turns(1);
-            assert_eq!(OFFERED_PIECES.get(), row.lent, "{what}");
+            assert_eq!(offered_pieces(), row.lent, "{what}");
             let handled = scene.owner.report().handled - handled;
             let taken = row.sent.len() as u64 - row.declined + u64::from(beside_a_get);
             assert_eq!(handled, taken, "{what}: each datagram counts once");
@@ -3011,18 +3064,18 @@ fn the_turn_that_checks_a_segment_takes_the_fragment_that_waited_behind_it() {
         let object = payload(45_000, 4322);
         let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
         let before = written(&scene);
-        OFFERED_PIECES.set(0);
+        OFFERED_PIECES.take();
         let held = Held::hold();
         send(&mut scene, upload, &object, 0..5);
         assert_eq!(
-            OFFERED_PIECES.get(),
+            offered_pieces(),
             3,
             "premise: the fragments behind the first are lent up to the segment's end, and the fifth waits"
         );
         drop(held);
         scene.polls(1);
         assert_eq!(
-            (OFFERED_PIECES.get(), written(&scene) - before),
+            (offered_pieces(), written(&scene) - before),
             (4, 1),
             "one turn behind the verdicts"
         );
