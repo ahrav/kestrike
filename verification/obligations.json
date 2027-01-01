@@ -13427,7 +13427,7 @@
       "id": "extent-plan-decisions-and-owner-map-verified",
       "property": "P-N-142",
       "transition": "each claim, return and search the extent allocator applies, over the ghost owner map",
-      "invariant": "over the ghost unit map and record table, a free slot's claim installs its record and owner on free units only and leaves a free maximal remainder, a return through a slot's record frees exactly that record's units, all its owner's, into one maximal run, a record never names another slot's unit, an index key packs and unpacks its start and saturated length, a search fits exactly within its funded limit, and a reservation debits at most that limit",
+      "invariant": "over the ghost unit map and record table, a free slot's claim installs its record and owner on free units only and leaves a free maximal remainder or none, a return through a slot's record frees exactly that record's units, all its owner's, into one maximal run, a record never names another slot's unit, an index key packs and unpacks its start and saturated length, a search fits exactly within its funded limit, and a reservation debits at most that limit",
       "job": "verus",
       "tests": [
         "plan::remainder",
