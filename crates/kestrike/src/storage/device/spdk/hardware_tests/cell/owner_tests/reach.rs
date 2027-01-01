@@ -1449,6 +1449,60 @@ fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_wri
     }
 }
 
+impl super::super::device_tests::BuildScratch {
+    /// `ruled` is the crate's rule of a scratch base over `build`, for the running user.
+    pub(crate) fn ruled(build: &std::path::Path) -> Result<std::path::PathBuf, std::path::PathBuf> {
+        crate::scratch::checked(build, super::super::commands_tests::euid())
+    }
+
+    /// `based` returns the base of a root that belongs in `build`, the test executable's directory, by the rule's
+    /// `verdict` on it: an admitted directory itself, and for a refused one, such as a directory that its group can
+    /// write, the crate's checked base on a disk, with a panic where there is none. In a user namespace where
+    /// nobody owns `/` by the mapping, the rule refuses `/` and with it each base, as it does for a user ID that it
+    /// cannot tell from the overflow user's. The base is then `build`, unchecked.
+    pub(crate) fn based(
+        build: &std::path::Path,
+        verdict: Result<std::path::PathBuf, std::path::PathBuf>,
+    ) -> std::path::PathBuf {
+        let of_each = ["/", crate::scratch::OVERFLOW_UID].map(std::path::Path::new);
+        match verdict {
+            Ok(checked) => checked,
+            Err(entry) if of_each.contains(&entry.as_path()) => build.to_owned(),
+            Err(_) => crate::bind::fixture::disk_temp_base(),
+        }
+    }
+}
+
+/// A build scratch stands in the executable's directory where the rule admits it. Where the directory's group can
+/// write it, the scratch stands under the checked base on a disk and makes no entry in the directory. Where the
+/// walk refuses `/`, here by a reader that fails at the first level, no base is better and the directory is kept.
+/// So the case rejects a fixture that takes the directory unread and one that stops at any refusal.
+#[test]
+fn a_build_scratch_leaves_a_directory_that_its_group_can_write_for_the_checked_base_on_a_disk() {
+    use super::super::device_tests::BuildScratch;
+    use std::os::unix::fs::PermissionsExt;
+    let own = Scratch::new();
+    let build = own.path().join("build");
+    private(&build);
+    let (owner, mounts) = (super::super::commands_tests::euid(), &crate::scratch::mount_of);
+    BuildScratch::ruled(&build).expect("premise: the rule admits the directory closed to its group");
+    let stands = |mode| {
+        std::fs::set_permissions(&build, PermissionsExt::from_mode(mode)).unwrap();
+        let scratch = BuildScratch::beside(&build);
+        let under = scratch.path().parent().unwrap().to_owned();
+        (under, std::fs::read_dir(&build).unwrap().count())
+    };
+    let other = crate::bind::fixture::disk_temp_base();
+    assert_eq!(stands(0o770), (other, 0), "a directory that its group can write");
+    let closed = std::fs::canonicalize(&build).unwrap();
+    assert_eq!(stands(0o700), (closed, 1), "the directory closed to its group");
+
+    let unread = |_: std::os::fd::BorrowedFd<'_>| Err(std::io::Error::other("scripted"));
+    let verdict = crate::scratch::checked_on(&build, owner, &unread, mounts);
+    assert_eq!(verdict, Err("/".into()), "premise: the walk refuses the root directory");
+    assert_eq!(BuildScratch::based(&build, verdict), build, "a refusal of every base");
+}
+
 impl Scratch {
     /// `selected` makes the directory under the base that the crate's selection returns for `temp`, `home` and
     /// the calling thread's effective user.

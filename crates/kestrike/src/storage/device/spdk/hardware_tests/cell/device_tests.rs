@@ -174,7 +174,16 @@ impl Chain<'_> {
 impl BuildScratch {
     pub(crate) fn new() -> Self {
         let executable = std::env::current_exe().unwrap();
-        Self::made(executable.parent().unwrap(), "cell-store")
+        Self::beside(executable.parent().unwrap())
+    }
+
+    /// `beside` makes its root under `build`, the test executable's directory, or in a head tree under the base that `based` returns for it. It panics as the two do.
+    pub(crate) fn beside(build: &Path) -> Self {
+        let base = Cell::new(build.to_owned());
+        super::binding::head_form! {
+            base.set(Self::based(build, Self::ruled(build)));
+        }
+        Self::made(&base.into_inner(), "cell-store")
     }
 
     /// `made` requests mode 0700 under `base` and holds the directory it opens at that name until drop. If an empty directory with the same UID and permission bits 0700 replaces the new directory before the open, the fixture adopts the replacement.
@@ -1680,17 +1689,16 @@ fn a_build_scratch_refuses_the_directory_it_made_where_it_reads_as_a_mount_point
         (&mount, "a file system boundary, a mount point"),
         (&unread, "the mount state is unread: scripted"),
     ];
-    let executable = std::env::current_exe().unwrap();
-    let beside = executable.parent().unwrap();
+    let aside = BuildScratch::new();
     for (mounted, why) in rows {
-        let refused = BuildScratch::under(beside, "cell-store", mounted)
+        let refused = BuildScratch::under(aside.path(), "cell-store", mounted)
             .err()
             .unwrap();
         let made = refused.strip_suffix(&format!(": {why}"));
         let removed = |made: &str| made.contains("cell-store-") && absent(Path::new(made));
         assert!(made.is_some_and(removed), "{refused}");
     }
-    let admitted = BuildScratch::under(beside, "cell-store", &|_| Ok(false));
+    let admitted = BuildScratch::under(aside.path(), "cell-store", &|_| Ok(false));
     assert_eq!(admitted.map(|scratch| scratch.path().is_dir()), Ok(true));
 }
 

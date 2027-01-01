@@ -17707,8 +17707,7 @@ struct LongRows {
     executable: std::path::PathBuf,
     beside: ByWidth,
     home: Result<std::path::PathBuf, String>,
-    staged: Scratch,
-    staging: std::path::PathBuf,
+    staged: Result<Scratch, String>,
     linked: Result<std::path::PathBuf, String>,
     eligible: Result<bool, String>,
     runs: std::cell::Cell<u32>,
@@ -17764,7 +17763,13 @@ impl LongRows {
         super::owner_tests::private(&scratch.held_at(&away));
         let executable = std::env::current_exe().unwrap();
         let beside = executable.parent().unwrap();
-        let beside_read = probed(beside);
+        let refused = std::cell::Cell::new(None::<std::path::PathBuf>);
+        super::binding::head_form! {
+            refused.set(super::device_tests::BuildScratch::ruled(beside).err());
+        }
+        let refused = refused.into_inner();
+        let refused = refused.map(|entry| format!("the rule refuses {}", entry.display()));
+        let beside_read = (refused.clone()).map_or_else(|| probed(beside), ByWidth::Refused);
         let home = match beside_read {
             ByWidth::Every => standing_home_base(),
             _ => home_base(std::env::var_os("HOME").map(std::path::PathBuf::from)),
@@ -17773,20 +17778,23 @@ impl LongRows {
             ByWidth::Every => Ok(base),
             read => Err(read.to_string()),
         });
-        let staged = Scratch::under(beside);
-        let staging = deep(staged.path());
-        made_private(&staged.anchored(), &staged.held_at(&staging));
-        assert!(roomless(&staging), "premise: {}", staging.display());
-        let linked = staging.join("kestrike");
-        let link = std::fs::hard_link(&executable, staged.held_at(&linked));
+        let staged = refused.map_or_else(|| Ok(Scratch::under(beside)), Err);
+        let stage = |staged: &Scratch| {
+            let staging = deep(staged.path());
+            made_private(&staged.anchored(), &staged.held_at(&staging));
+            assert!(roomless(&staging), "premise: {}", staging.display());
+            let linked = staging.join("kestrike");
+            let link = std::fs::hard_link(&executable, staged.held_at(&linked));
+            link.map(|()| linked).map_err(|why| why.to_string())
+        };
+        let linked = staged.as_ref().map_err(Clone::clone).and_then(stage);
         let pid = super::binding::Host::system().in_initial_pid_namespace();
         Self {
             long,
             away,
             beside: beside_read,
             home,
-            staging,
-            linked: link.map(|()| linked).map_err(|why| why.to_string()),
+            linked,
             eligible: pid.map_err(|why| why.to_string()),
             runs: std::cell::Cell::new(0),
             executable,
@@ -17799,8 +17807,10 @@ impl LongRows {
         let rooted = |name: &std::ffi::OsString| name.as_encoded_bytes().starts_with(b"cell-");
         let mut left = listed(&self.scratch.held_at(row.temporary));
         left.retain(rooted);
-        if row.program.parent() == Some(self.staging.as_path()) {
-            let mut beside = listed(&self.staged.held_at(&self.staging));
+        if let (Ok(staged), Ok(linked)) = (&self.staged, &self.linked)
+            && row.program == linked
+        {
+            let mut beside = listed(&staged.held_at(linked.parent().unwrap()));
             beside.retain(|name| name != "kestrike");
             left.extend(beside);
         }
@@ -18052,7 +18062,8 @@ impl LongRows {
             "no usable scratch directory: temporary {}/",
             self.long.display()
         );
-        let executable = format!("; beside executable {}/", self.staging.display());
+        let staging = program.parent().unwrap();
+        let executable = format!("; beside executable {}/", staging.display());
         let refusals = [
             (
                 Home::Set(&self.away),
