@@ -504,8 +504,8 @@ fn a_route_step_entry_that_is_a_second_name_of_a_held_device_lock_is_refused_and
 /// acquisition under a short bound answers `TimedOut`, and the first guard
 /// still holds the lock. Once the first guard is let go, a plain
 /// acquisition takes the lock: the thread that the timed-out wait left in
-/// its request holds the lock only until it closes its file, so the plain
-/// acquisition, which waits, takes it behind that.
+/// its request holds the lock only until its untaken grant unlocks it, so
+/// the plain acquisition, which waits, takes it behind that.
 #[test]
 fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_holder() {
     let fixture = Fixture::new(4096);
@@ -531,7 +531,7 @@ fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_h
 }
 
 /// A request that outlasted its wait holds the lock no longer than its
-/// own thread does, also where a copy of its open file stands in another
+/// untaken grant does, also where a copy of its open file stands in another
 /// process. The lock belongs to the open file, so a child forked while
 /// the request waits holds a descriptor of the file the request later
 /// takes the lock on, and a close of the request's own descriptor leaves
