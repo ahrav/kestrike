@@ -739,8 +739,10 @@ fn a_command_s_mark_shows_a_rise_above_its_highest_reading_and_none_over_a_floor
 /// A byte row looks at the wide count of its own command alone: an entry that states one wide count and not the
 /// other raises the wide row for the one and the byte row for the other. The rise from 3 tells a row that hears a
 /// rise from one that hears the largest byte value alone. Each accepted report is held to the schema that the
-/// step names and to the wide counts that its entry states, ahead of the firings: a matrix that sealed this
-/// build's schema four times would show nothing of the three others.
+/// step names and to what its entry holds at each wide count's member, the count or a null that stands there,
+/// ahead of the firings: a matrix that sealed this build's schema four times would show nothing of the three
+/// others, and a view that left a member out where the entry states no count would pass for one that states it
+/// as null.
 #[test]
 fn a_byte_row_is_set_aside_by_its_own_wide_count_alone_at_each_schema_that_can_state_one() {
     for schema in [13, 14, 15, 16] {
@@ -764,13 +766,18 @@ fn a_byte_row_is_set_aside_by_its_own_wide_count_alone_at_each_schema_that_can_s
                     let Input::Record { view, .. } = input else {
                         panic!("a tick among the reports: {who}");
                     };
-                    let wide = |stated: bool| stated.then_some(u64::from(count));
+                    let wide = |stated: bool| match stated {
+                        true => serde_json::json!(count),
+                        false => serde_json::Value::Null,
+                    };
+                    let entry = &view["entries"][0];
                     let told = (
                         view["schema"].as_u64(),
-                        view["entries"][0]["read_failed"].as_u64(),
-                        view["entries"][0]["write_failed"].as_u64(),
+                        entry.get("read_failed"),
+                        entry.get("write_failed"),
                     );
-                    let sealed = (Some(u64::from(schema)), wide(reads), wide(writes));
+                    let (read, write) = (wide(reads), wide(writes));
+                    let sealed = (Some(u64::from(schema)), Some(&read), Some(&write));
                     assert_eq!(told, sealed, "{who}");
                 }
                 for (stated, byte, wide) in [
