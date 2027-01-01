@@ -211,7 +211,7 @@ impl Worktree {
         match present(&to, fs::metadata(&to))? {
             Some(found) if kept.is(&found) => {}
             None if !whole => {}
-            _ => return Err(Stray::Parted(link)),
+            _ => return Err(Stray::Parted(link, to)),
         }
         if !whole {
             return Ok(Some(kept));
@@ -225,7 +225,7 @@ impl Worktree {
         match to.file_name() == link.file_name() && above.is_some_and(|above| self.tree.is(&above))
         {
             true => Ok(Some(kept)),
-            false => Err(Stray::Parted(back)),
+            false => Err(Stray::Parted(back, to)),
         }
     }
 }
@@ -238,8 +238,11 @@ pub(crate) enum Stray {
     Moved(PathBuf),
     /// Nothing stands at the name of a directory that the caller still needs.
     Gone(PathBuf),
-    /// The file no longer joins the worktree to the directory that Git keeps for it.
-    Parted(PathBuf),
+    /// The file no longer joins the worktree to the directory that Git keeps for it: it names the
+    /// second path, taken from the file's own directory where the file holds a relative one.
+    /// Git's removal goes by the two files, so it would take what this one leads to, and a
+    /// caller names no removal for such a worktree.
+    Parted(PathBuf, PathBuf),
     /// The entry's status, or the directory's listing, cannot be read, so the question has no
     /// answer.
     Unread(PathError),

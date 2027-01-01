@@ -12,7 +12,7 @@ Where each is asked:
 
 | Place | Identity | Commit |
 | --- | --- | --- |
-| the row judge, behind the add, ahead of the copy's first use | yes | no |
+| the row judge, behind the add, ahead of the copy's first use | yes | yes, by `Scratch::differs` and not by `departure` |
 | the plan of a row of exact tests or of a mutant run, behind Cargo's listing of the packages | yes | yes |
 | the Loom lane, behind the last reading of Cargo's configuration, ahead of the lane's receipt | ahead of the comparison and behind it | yes |
 | the pre-push checks, ahead of each check in a tip's worktree | ahead of the comparison and behind it | yes |
@@ -59,8 +59,25 @@ takes nothing.
 
 The markers of a base and of a tip, by which the pre-push checks tell whether a
 base can be compared, are read of the two commits. A file that a checkout left
-at a marker's name is none of the commit's. The listings write into files that
-are made ahead of the first child in the base's worktree.
+at a marker's name is none of the commit's. The listings run ahead of the
+base's add. They write into files that are made and unlinked in the new
+directory ahead of the first of them, and both files are closed by the add. Reason: a
+network file system keeps an unlinked file that is still open as an entry of
+its directory, and Git adds a worktree to an empty directory alone.
+
+Each tool adds its worktree with `core.sparseCheckout` off. Reason: Git gives
+a new worktree the sparse patterns of the one that it is added from (read on
+Git 2.50.1), and the comparison asks for each file that the commit lists, so a
+worktree of a sparse checkout would be refused by the first file outside its
+patterns.
+
+Where the line on a worktree that stays names Git's removal, the command
+stands behind every condition under which it takes the worktree alone, and
+that the worktree's `.git` and the `gitdir` of Git's directory lead to each
+other is one of them. A worktree that stays because one of those two files
+leads elsewhere is named with that file and the path that it holds, and with
+no command: Git's removal goes by the two files and would take what that one
+leads to.
 
 The recursive removal of the pre-push checks runs only where Git's failed, and
 only while the directory that was made stands at the name: a worktree that Git
@@ -78,7 +95,8 @@ a name and is never the file's own.
 
 What a caller sees: a sound tree is judged as before, but for one whose
 checkout converts a file and one with a tracked file of more than 1 GiB, which
-the comparison does not read. A check of the hook whose worktree an earlier check
+the comparison does not read. A push or a row from a sparse checkout is judged
+over the whole commit. A check of the hook whose worktree an earlier check
 changed does not run and fails the push, and so does a base's. A row whose
 plan's copy or whose Loom copy left the commit ends at exit 2 with no receipt.
 The reason why a worktree stays is one line, whatever the entry's name holds.
@@ -98,7 +116,9 @@ of `row_loom_tests.rs`, the two rows of
 the targets changes a file of the plan's copy,
 `a_comparison_starts_no_filter_and_names_a_file_that_a_checkout_converted`
 of `pointer_sides_tests.rs`,
-`a_copy_that_was_moved_during_its_add_is_handed_to_no_work` of
+`a_copy_that_was_moved_during_its_add_is_handed_to_no_work`,
+`a_copy_added_from_a_sparse_checkout_holds_each_file_of_the_commit` and
+`a_copy_whose_file_leads_elsewhere_is_refused_with_no_command_that_removes_it` of
 `row_copy_tests.rs`,
 `a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question`,
 `a_worktree_whose_registration_is_gone_is_named_by_a_file_that_leads_to_another`,
@@ -110,13 +130,16 @@ of `pointer_sides_tests.rs`,
 `an_output_that_was_not_read_to_its_end_shows_no_end_of_its_writers` and
 `a_signal_in_the_wait_behind_the_kill_ends_the_read_as_that_signal` of
 `merged_tests.rs`,
-`an_entry_s_name_leaves_the_reason_one_line` of `worktree_tests.rs`,
+`an_entry_s_name_leaves_the_reason_one_line` and
+`a_worktree_whose_file_leads_elsewhere_stays_with_no_command_that_removes_it` of
+`worktree_tests.rs`,
 `a_name_of_the_most_bytes_is_written_through_a_sibling_of_no_more`,
 `a_drawn_name_that_is_the_target_s_own_is_drawn_again` and
 `a_stated_mode_stands_on_the_sibling_ahead_of_the_rename` of `write_tests.rs`,
 and
 `no_check_starts_in_a_worktree_that_an_earlier_check_left_at_other_files_or_another_commit`,
 `no_check_starts_in_a_worktree_that_was_moved_during_its_comparison`,
+`a_push_from_a_sparse_checkout_runs_its_checks_over_the_whole_commit`,
 `a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison`,
 `a_marker_that_stands_in_the_base_s_worktree_alone_is_not_the_base_s`,
 `a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build` and

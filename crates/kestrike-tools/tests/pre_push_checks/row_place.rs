@@ -354,7 +354,8 @@ fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
         (VALIDATOR, &format!("# env\n{STUB}")),
     ]);
     fx.wrap_git_around(&format!(
-        "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
+        "{HOLDS_LOCK}if [ \"$1\" = worktree ]; then printf '%s %s\\n' \"$2\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi\n\
+         if [ \"$3\" = worktree ]; then printf '%s %s\\n' \"$4\" \"$(holds_lock)\" >> \"$STUB_LOG.git\"; fi"
     ));
     let run = fx.push(&[(&head, &held)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -466,8 +467,8 @@ fn a_worktree_whose_directory_of_git_was_replaced_stays_and_the_checks_decide_th
 /// registered with one line, and the directory that the link leads to holds no build directory.
 #[test]
 fn no_check_starts_in_a_worktree_that_is_not_the_one_the_tool_added() {
-    let moved = "mv \"$5\" \"$5-aside\" && ln -s \"$5-aside\" \"$5\"";
-    let nameless = "mv \"$5/.git\" \"$5/.git-aside\"";
+    let moved = "mv \"$7\" \"$7-aside\" && ln -s \"$7-aside\" \"$7\"";
+    let nameless = "mv \"$7/.git\" \"$7/.git-aside\"";
     for (leaves, stays) in [
         (moved, " stays, since another entry stands at "),
         (nameless, "/.git cannot be read: No such file or directory"),
@@ -475,7 +476,7 @@ fn no_check_starts_in_a_worktree_that_is_not_the_one_the_tool_added() {
         let fx = Fixture::checking();
         let head = fx.commit(&[("chaos/notes.md", "n\n")]);
         fx.wrap_git_around(&format!(
-            "if [ \"$1 $2\" = 'worktree add' ]; then\n\
+            "if [ \"$3 $4\" = 'worktree add' ]; then\n\
              \"${{0%/*}}/../delegate/git\" \"$@\" && {leaves}\nexit\nfi"
         ));
         let run = fx.push(&[(&head, &fx.base)]);
@@ -566,6 +567,25 @@ fn no_check_starts_in_a_worktree_that_was_moved_during_its_comparison() {
     assert!(!moved[0].join("target").exists(), "nothing is built there");
 }
 
+/// A worktree holds each file of its commit also where the checkout that is pushed from is sparse.
+/// Git gives a new worktree the sparse patterns of the one that it is added from, and the tool's add
+/// turns them off. The checkout leaves out `crates/`, the contract check finds a file of that
+/// directory in the tip's worktree and in the base's, and the push passes. The case refuses an add
+/// without the option: its worktree lacks the file, so the comparison with the commit stops each
+/// check on Linux, and the check's own look fails it elsewhere.
+#[test]
+fn a_push_from_a_sparse_checkout_runs_its_checks_over_the_whole_commit() {
+    let fx = Fixture::checking();
+    let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+    fx.git(&["sparse-checkout", "set", "--no-cone", "/*", "!/crates/"]);
+    let left_out = fx.repo.join("crates/plain.rs");
+    assert!(!left_out.exists(), "the checkout is sparse");
+    ahead_of_checks(&fx, "[ -f crates/plain.rs ] || exit 9\n");
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
+}
+
 /// What a base's tree lacks is read of its commit, and its worktree is held to the base ahead of the
 /// base's check. The stand-in Git leaves another state behind the add of the base's worktree: one
 /// without the ledger, or a link at its name to a directory that holds none. The push fails by the
@@ -580,12 +600,12 @@ fn a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison() {
     ];
     for (leaves, said) in [
         (
-            "rm \"$5/chaos/ledger.json\"",
+            "rm \"$7/chaos/ledger.json\"",
             "its worktree holds \"chaos/ledger.json\" otherwise than ",
         ),
         (
-            "mv \"$5\" \"$5-aside\" && mkdir \"$5-other\" && cp \"$5-aside/.git\" \"$5-other\" \
-             && ln -s \"$5-other\" \"$5\"",
+            "mv \"$7\" \"$7-aside\" && mkdir \"$7-other\" && cp \"$7-aside/.git\" \"$7-other\" \
+             && ln -s \"$7-other\" \"$7\"",
             "another entry stands at ",
         ),
     ] {
@@ -593,7 +613,7 @@ fn a_base_s_worktree_that_does_not_hold_the_base_decides_no_comparison() {
         let base = fx.commit(&[&ledger[..], &[(VALIDATOR_ROOT, "v\n")]].concat());
         let head = fx.commit(&[("chaos/notes.md", "n\n")]);
         fx.wrap_git_around(&format!(
-            "if [ \"$1 $2 $6\" = 'worktree add {base}' ]; then\n\
+            "if [ \"$3 $4 $8\" = 'worktree add {base}' ]; then\n\
              \"${{0%/*}}/../delegate/git\" \"$@\" && {leaves}\nexit\nfi"
         ));
         let run = fx.push(&[(&head, &base)]);
@@ -627,8 +647,8 @@ fn a_marker_that_stands_in_the_base_s_worktree_alone_is_not_the_base_s() {
         ("chaos/project.yaml", PROJECT),
     ]);
     fx.wrap_git_around(&format!(
-        "if [ \"$1 $2 $6\" = 'worktree add {base}' ]; then\n\
-         \"${{0%/*}}/../delegate/git\" \"$@\" && mkdir -p \"$5/chaos\" && echo '{{}}' > \"$5/chaos/ledger.json\"\n\
+        "if [ \"$3 $4 $8\" = 'worktree add {base}' ]; then\n\
+         \"${{0%/*}}/../delegate/git\" \"$@\" && mkdir -p \"$7/chaos\" && echo '{{}}' > \"$7/chaos/ledger.json\"\n\
          exit\nfi"
     ));
     let run = fx.push(&[(&head, base)]);
@@ -642,10 +662,11 @@ fn a_marker_that_stands_in_the_base_s_worktree_alone_is_not_the_base_s() {
     assert!(run.stderr.contains(adds), "{}", run.stderr);
 }
 
-/// The base's worktree is asked for behind each Git child ahead of its build. The stand-in
-/// Git puts an empty directory at the worktree's name while it lists the base's entry of the
-/// validator: the push fails by that directory, the base's check does not start, and nothing is
-/// written into the directory.
+/// The base's worktree is asked for behind its add, directly ahead of its build, and the markers are
+/// listed ahead of that add, while the directory that the tool made for the worktree stands empty.
+/// The stand-in Git puts another empty directory at that name while it lists the base's entry of the
+/// validator, and the add goes into that one: the push fails by that directory, the base's check
+/// does not start, and nothing is built there.
 #[test]
 fn a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build() {
     let fx = Fixture::checking();
@@ -656,11 +677,14 @@ fn a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build() {
     ]);
     let head = fx.commit(&[("chaos/notes.md", "n\n")]);
     let named = fx.temp.join("base-worktree");
-    let at = named.display();
+    let (at, made) = (named.display(), own(&fx).display().to_string());
     fx.wrap_git_around(&format!(
-        "if [ \"$1 $2 $6\" = 'worktree add {base}' ]; then printf '%s' \"$5\" > '{at}'; fi\n\
-         if [ \"$1 $4\" = 'ls-tree {base}' ] && [ -s '{at}' ]; then\n\
-         tree=$(cat '{at}') && mv \"$tree\" \"$tree-aside\" && mkdir \"$tree\" || exit 9\nfi"
+        "if [ \"$1 $4\" = 'ls-tree {base}' ]; then\n\
+         for tree in '{made}'/kestrike-pre-push-*; do\n\
+         case \"$tree\" in *-aside) continue;; esac\n\
+         [ ! -d \"$tree\" ] || [ -e \"$tree/.git\" ] || {{ mv \"$tree\" \"$tree-aside\" && mkdir \"$tree\" \
+         && printf '%s' \"$tree\" > '{at}' || exit 9; }}\n\
+         done\nfi"
     ));
     let run = fx.push(&[(&head, &base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -673,8 +697,9 @@ fn a_base_s_worktree_that_is_replaced_while_its_marker_is_read_gets_no_build() {
         failures[0]
     );
     let replaced = fs::read_to_string(&named).expect("the worktree's path is read");
-    let written = fs::read_dir(replaced).expect("the directory stays");
-    assert_eq!(written.count(), 0, "nothing is written into it");
+    let replaced = Path::new(&replaced);
+    assert!(replaced.join(".git").is_file(), "the add went elsewhere");
+    assert!(!replaced.join("target").exists(), "nothing is built there");
 }
 
 /// The name of a worktree that Git has removed is free for the next one, so the tool removes nothing

@@ -490,7 +490,9 @@ impl<'a> Scratch<'a> {
     /// by [`Worktree::registered`], asks whether the copy stands as it was made, by
     /// [`Scratch::stands`], and holds its `HEAD` and its files to the commit. The question comes ahead
     /// of the copy's first use: a program that Git starts for the checkout, as a filter of the
-    /// caller's configuration, runs during the add.
+    /// caller's configuration, runs during the add. The add turns `core.sparseCheckout` off: Git
+    /// gives a new worktree the sparse patterns of the one that it is added from, and a copy
+    /// holds each file that the commit lists.
     fn added(&self, commit: &str) -> Result<(), Fault> {
         let tree = self.tree();
         let place = tree
@@ -499,6 +501,8 @@ impl<'a> Scratch<'a> {
         let add = [
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "core.sparseCheckout=false",
             "worktree",
             "add",
             "--quiet",
@@ -738,12 +742,13 @@ impl<'a> Scratch<'a> {
 /// How a copy that a run left behind is cleared, as the words of its refusal: every condition
 /// under which the two removals take the copy alone, since a refusal names the first entry that
 /// it met and there can be more, and Git's command with the worktree's path as one word of a
-/// POSIX shell.
+/// POSIX shell. A copy whose worktree's files lead elsewhere gets no such words, by
+/// [`unstrayed`].
 fn clearing(scratch: &Path) -> String {
     let tree = Text::from_os(scratch.join("tree").as_os_str());
     let tree = crate::shell::join([&tree]);
     format!(
-        "once no process of the run is left, nothing is mounted in the copy or in the directory that Git keeps for its worktree, and the three are the directories that were made, clear it with `git worktree remove --force --force {tree}` and the directory's removal"
+        "once no process of the run is left, nothing is mounted in the copy or in the directory that Git keeps for its worktree, the three are the directories that were made, and the worktree's `.git` and that directory's `gitdir` lead to each other, clear it with `git worktree remove --force --force {tree}` and the directory's removal"
     )
 }
 
@@ -775,21 +780,27 @@ pub(super) fn directories(scratch: PathBuf) -> Result<[Made; 2], Fault> {
 /// [`strayed`] names an entry: a directory of another device in the copy or in the directory that
 /// Git keeps for the worktree, another entry or, where they are needed, none at the name of one
 /// of the three directories, or one that cannot be read. The refusal names the entry, the copy,
-/// which is to stay, and how it is cleared.
+/// which is to stay, and how it is cleared. For one of the two files that join the worktree to
+/// Git's directory and that leads elsewhere, it names the path that the file holds, with a
+/// character that is not printable as its escape, and no removal: Git's goes by those files,
+/// and would take what this one leads to.
 fn unstrayed(scratch: &Made, worktree: &Worktree, needs: bool) -> Result<(), Fault> {
     let Some(stray) = strayed(Some(scratch), worktree, needs) else {
         return Ok(());
     };
+    let shown = scratch.path.display();
     let (entry, stands) = match &stray {
         Stray::Unread(unread) => (unread.path(), format!("cannot be read: {}", unread.error())),
         Stray::Gone(entry) => (
             entry.as_path(),
             "is gone, and the run still needs the directory that it made there".to_owned(),
         ),
-        Stray::Parted(entry) => (
-            entry.as_path(),
-            "no longer joins the worktree to the directory that Git keeps for it".to_owned(),
-        ),
+        Stray::Parted(entry, named) => {
+            let entry = entry.display();
+            return Err(refusal(format!(
+                "{entry} no longer joins the worktree to the directory that Git keeps for it and names {named:?}: the copy {shown} is kept with nothing removed; find out who wrote that file ahead of any removal, since Git's removal of the worktree would take what the file leads to"
+            )));
+        }
         Stray::Crossed(entry) => (
             entry.as_path(),
             "stands on another file system, whose files the scratch copy's removal would take".to_owned(),
@@ -799,8 +810,7 @@ fn unstrayed(scratch: &Made, worktree: &Worktree, needs: bool) -> Result<(), Fau
             "is not the directory that the run made there, and the scratch copy's removal would take what that name leads to".to_owned(),
         ),
     };
-    let scratch = &scratch.path;
-    let (entry, shown, cleared) = (entry.display(), scratch.display(), clearing(scratch));
+    let (entry, cleared) = (entry.display(), clearing(&scratch.path));
     Err(refusal(format!(
         "{entry} {stands}: the copy {shown} is kept with nothing removed: {cleared}"
     )))

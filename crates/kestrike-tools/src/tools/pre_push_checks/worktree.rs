@@ -469,19 +469,34 @@ pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
 /// command that removes it, with the path as one word of a POSIX shell. Ahead of the command stands
 /// every condition under which it takes the worktree alone, since `since` names the first entry
 /// that was met and there can be more. For a path that is no UTF-8 the line names the command
-/// without the path, which no text of the line can carry as it stands.
+/// without the path, which no text of the line can carry as it stands. A worktree whose files lead
+/// elsewhere gets [`parted_line`] in the place of this one.
 fn stays_line(tree: &Path, tip: &Text, since: &str) -> String {
     let path = shown(tree);
     let stays = format!(
         "pre-push: {}: the worktree {path} stays, since {since}; once no process of a check runs in \
-         it, nothing is mounted in it or in the directory that Git keeps for it, and both are the \
-         directories that were made, remove it with git worktree remove --force --force",
+         it, nothing is mounted in it or in the directory that Git keeps for it, both are the \
+         directories that were made, and the worktree's .git and that directory's gitdir lead to \
+         each other, remove it with git worktree remove --force --force",
         short(tip)
     );
     match tree.to_str() {
         Some(_) => format!("{stays} -- {}", crate::shell::join([&path])),
         None => format!("{stays} and the worktree's path as one argument"),
     }
+}
+
+/// `parted_line` names the worktree `tree` of `tip` that stays since one of the two files that join
+/// it to the directory that Git keeps for it leads elsewhere, as `since` says with the file and the
+/// path that it names. The line names no command that removes the worktree: Git's removal goes by
+/// those two files, and would take what this one leads to.
+fn parted_line(tree: &Path, tip: &Text, since: &str) -> String {
+    format!(
+        "pre-push: {}: the worktree {} stays, since {since}; find out who wrote that file ahead of \
+         any removal, since Git's removal of the worktree would take what the file leads to",
+        short(tip),
+        shown(tree)
+    )
 }
 
 /// `unadded_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place behind a
@@ -1084,18 +1099,6 @@ fn base_results(
     let made = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let tree = &made.tree.path;
     let run = || {
-        // The listings write into two files that are made in the new directory ahead of its first
-        // child, and unlinked there: Git runs between the two, and can leave another directory at
-        // the name by the second.
-        let output =
-            || comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")));
-        let (of_base, of_tip) = (output()?, output()?);
-        match add(environ, &made, base) {
-            Err(Ended::Git(error)) => {
-                return Ok(vec![format!("checkout failed: {error}")]);
-            }
-            added => added?,
-        }
         // The markers are read of the two commits: what stands in a worktree can be a file that the
         // checkout left there and that the commit does not hold.
         let marker = check
@@ -1105,25 +1108,41 @@ fn base_results(
         let held = |listing: &str| Ok(lists(listing, marker));
         let (paths, contract) = ([marker, VALIDATOR], check == Check::Contract);
         let paths = if contract { &paths[..] } else { &paths[..1] };
-        let of_base = listed(environ, of_base, base, paths, |listing| {
-            let predates = contract && predates_validator(listing, marker)?;
-            Ok((held(listing)?, predates))
-        })?;
-        match of_base {
-            Err(reason) => return Ok(vec![reason]),
-            Ok((_, true)) => {
-                return skipped(&format!(
+        // The listings write into two files that are made in the new directory ahead of its first
+        // child, and unlinked there: Git runs between the two, and can leave another directory at
+        // the name by the second. Both listings end, and both files are closed, ahead of the add:
+        // a network file system keeps an unlinked file that is still open as an entry of its
+        // directory, and Git adds a worktree to an empty directory alone.
+        let read = {
+            let output = || {
+                comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))
+            };
+            let (of_base, of_tip) = (output()?, output()?);
+            let of_base = listed(environ, of_base, base, paths, |listing| {
+                let predates = contract && predates_validator(listing, marker)?;
+                Ok((held(listing)?, predates))
+            })?;
+            match of_base {
+                Err(reason) => Err(reason),
+                Ok((_, true)) => Ok(Some(format!(
                     "this commit's tree holds {marker} and no entry at {VALIDATOR}"
-                ));
+                ))),
+                Ok((true, _)) => Ok(None),
+                Ok((false, _)) => listed(environ, of_tip, head, &[marker], held)?.map(|adds| {
+                    adds.then(|| format!("the tip adds {marker} to this commit's tree"))
+                }),
             }
-            Ok((true, _)) => (),
-            Ok((false, _)) => match listed(environ, of_tip, head, &[marker], held)? {
-                Ok(false) => (),
-                Ok(true) => {
-                    return skipped(&format!("the tip adds {marker} to this commit's tree"));
-                }
-                Err(reason) => return Ok(vec![reason]),
-            },
+        };
+        match add(environ, &made, base) {
+            Err(Ended::Git(error)) => {
+                return Ok(vec![format!("checkout failed: {error}")]);
+            }
+            added => added?,
+        }
+        match read {
+            Err(reason) => return Ok(vec![reason]),
+            Ok(Some(why)) => return skipped(&why),
+            Ok(None) => (),
         }
         // The question stands behind each Git child of the base's worktree, directly ahead of what
         // is built and written there.
@@ -1455,8 +1474,11 @@ pub(super) fn ended(program: &str, unwaited: Unwaited) -> Ended {
 /// A reader of one of Git's output streams: the stream's bytes to its end, or the read's error.
 type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 
-/// `add` runs `git worktree add --quiet --detach <tree> <tip>`, reading its two output streams to their
-/// ends on threads of their own. The leader stays unreaped until it has ended and both streams have
+/// `add` runs `git -c core.sparseCheckout=false worktree add --quiet --detach <tree> <tip>`, reading
+/// its two output streams to their ends on threads of their own. The option has Git check out each
+/// file of the commit also where the caller's checkout is sparse: Git gives a new worktree the
+/// sparse patterns of the one that it is added from, and the comparison of [`departed`] asks for
+/// each file that the commit lists. The leader stays unreaped until it has ended and both streams have
 /// reached their ends, so a signal recorded while a process of the add's group holds a stream still stops
 /// that group. A successful add whose standard output is not UTF-8 is a refusal. Behind a successful
 /// add the directory that Git keeps for the worktree is read, by [`Worktree::registered`], ahead of the
@@ -1464,7 +1486,9 @@ type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 fn add(environ: &Environ, added: &Worktree, tip: &Text) -> Result<(), Ended> {
     let tip = argument(tip);
     let args = [
-        OsStr::new("worktree"),
+        OsStr::new("-c"),
+        "core.sparseCheckout=false".as_ref(),
+        "worktree".as_ref(),
         "add".as_ref(),
         "--quiet".as_ref(),
         "--detach".as_ref(),
@@ -1606,9 +1630,10 @@ fn reason(stray: &Stray) -> String {
             shown(entry)
         ),
         Stray::Gone(entry) => format!("nothing stands at {} by now", shown(entry)),
-        Stray::Parted(entry) => format!(
-            "{} no longer joins the worktree to the directory that Git keeps for it",
-            shown(entry)
+        Stray::Parted(entry, named) => format!(
+            "{} no longer joins the worktree to the directory that Git keeps for it and names {}",
+            shown(entry),
+            shown(named)
         ),
         Stray::Unread(unread) => {
             let (path, error) = (shown(unread.path()), unread.error());
@@ -1629,7 +1654,8 @@ fn reason(stray: &Stray) -> String {
 /// was made there, as where a check moved it and left a link through which Git's removal would go, and
 /// where one of the two cannot be read to tell, neither removes a file. The worktree stays whole
 /// and registered, and the first returns [`stays_line`] with that entry as the line that
-/// `cleared` writes. A worktree that stays leaves the exit of the hook as it is: the results of
+/// `cleared` writes, or [`parted_line`] where one of the two files that join the worktree to Git's
+/// directory leads elsewhere. A worktree that stays leaves the exit of the hook as it is: the results of
 /// the checks decide it.
 pub(super) fn removals<'a>(
     environ: &'a Environ,
@@ -1648,7 +1674,11 @@ pub(super) fn removals<'a>(
             left.set(unremoved.is_some());
             return (started, unremoved);
         };
-        (true, Some(stays_line(tree, tip, &reason(&stray))))
+        let line = match &stray {
+            Stray::Parted(..) => parted_line(tree, tip, &reason(&stray)),
+            _ => stays_line(tree, tip, &reason(&stray)),
+        };
+        (true, Some(line))
     };
     let second = move || {
         let look = || added.tree.found().map_err(|unread| unread.into_error());

@@ -156,7 +156,7 @@ fn added(scratch: &Scratch, config: &str) -> Worktree {
 /// directory of Git leads elsewhere.
 fn parted(stray: Option<Stray>) -> Option<PathBuf> {
     match stray {
-        Some(Stray::Parted(file)) => Some(file),
+        Some(Stray::Parted(file, _)) => Some(file),
         _ => None,
     }
 }
