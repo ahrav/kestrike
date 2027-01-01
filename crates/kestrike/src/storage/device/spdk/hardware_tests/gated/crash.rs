@@ -45,7 +45,8 @@
 //!   act of the pattern and the ledger lacks an act of the pattern: no refill is sent in the tenure of a fill
 //!   that did not end whole. A refill that the owner answers with no acknowledgment
 //!   takes no row, also where a `reuse` behind `late` goes on past it.
-//! - ONE-ATTEMPT: `reuse` runs once behind one start, and only a pass that sends spends the attempt. At its
+//! - ONE-ATTEMPT: `reuse` runs once behind one start, and a `reuse` that ends ahead of its reservation spends
+//!   no attempt. At its
 //!   head, ahead of the ledger's opening, `reuse` exits 2 and changes no entry where a reservation
 //!   (`cell-reuse-attempt.<ordinal>`) or a reuse record of the last start stands ([`spent`]): a record that
 //!   stands ends the attempt in the reservation's words, whatever it names. It reserves its attempt on disk
@@ -82,7 +83,10 @@
 //!   those keys at the record's admission and at the charge of its misses, behind an interrupted start and
 //!   behind none: a key that a later row first filled admits no record, a miss of a key that a later round
 //!   invalidated is admitted, and a hit of a key whose last row ahead of the pass is an invalidation is no
-//!   read. The keys are read from the bytes of the ledger that the standing check holds, so a ledger that
+//!   read. A first count that takes in a row of a later session than that of the record's own start is
+//!   refused, since the pass ran ahead of each such row. A refused record that names a hit or a miss is unread
+//!   evidence, and its cycle is no result unless a failure stands without it. The keys are read from the bytes
+//!   of the ledger that the standing check holds, so a ledger that
 //!   has left its name changes nothing of them; a record that carries a miss to judge is a refusal there,
 //!   since its judgment reads the rows under that name. A miss that a record at a start behind no interrupted start
 //!   names is judged where no start below that start was interrupted, the pattern's own tenure among them,
@@ -1647,8 +1651,9 @@ fn once(name: &str, last: u64) -> String {
 /// as a second `fill` lodges its claim under [`SECOND`], with that record's line and by the same writer, which
 /// leaves an entry that stands at the name as it is. [`reusing_with`] calls it under the ledger's lock, which
 /// its [`Book`] holds from its read of the ledger and under which the pass appends its first row, behind its
-/// dial and its second look at the last start and right ahead of its first request: only a pass that sends
-/// spends the attempt. A `reuse` that finds the reservation or a reuse record at its head is refused there
+/// dial and its second look at the last start and right ahead of its first request: a `reuse` that ends ahead
+/// of it spends nothing. An error of the directory's sync behind the reservation's link spends the attempt
+/// though no request was sent. A `reuse` that finds the reservation or a reuse record at its head is refused there
 /// ([`spent`]), and a pass that ended ahead of its record has left its reservation, which `check` reads
 /// ([`cut_short`]).
 ///
@@ -1874,7 +1879,8 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// lock, and that count behind the last refill that the owner acknowledged. The pass holds that lock to its
 /// end, so the rows between the two are its own, and `check` counts a refill's row between them alone.
 ///
-/// `reuse` runs once behind one start, and only a pass that sends spends the attempt (ONE-ATTEMPT). At its
+/// `reuse` runs once behind one start, and one that ends ahead of its reservation spends no attempt
+/// (ONE-ATTEMPT). At its
 /// head, behind the read that names the last start and ahead of the ledger's opening, it exits 2 and changes
 /// no entry where a reservation or a reuse record of that start stands ([`spent`]), whatever the record
 /// names, a hit with other bytes among them, and whether it reads: no pass runs over a standing record. It
@@ -2092,7 +2098,7 @@ pub(super) fn reusing_with<C: Call>(
         false => Ok(None),
     };
     // The attempt is reserved under the ledger's lock, behind the dial and the second look at the last start
-    // and right ahead of the first request: only a pass that sends spends it. `twice` holds the refusal of
+    // and right ahead of the first request: a `reuse` that ends ahead of it spends nothing. `twice` holds the refusal of
     // an entry that took the reservation's name behind the command's first look. `unsent` is whether the
     // pass ended in an error with no request of it written whole, as its connection says.
     let (mut reserved, mut twice, mut unsent) = (false, None, false);

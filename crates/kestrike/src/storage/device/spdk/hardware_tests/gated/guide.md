@@ -2120,16 +2120,23 @@ What a verdict of `check` rests on, beside the rules above:
   at the record's admission and at the charge of its misses, behind an interrupted start and behind none.
   So a record that names a key over a first count of 0 is refused, a miss of a key that a later round
   invalidated is admitted and charged as the pass read it, and a hit of a key whose last row ahead of the
-  pass is an invalidation is no read. A record that those rows refuse names evidence that is not read. The
+  pass is an invalidation is no read. A key that the `reuse` and the check's first read both missed is judged
+  by each read's own rows, fails where one of the two fails, and counts once. Where those rows refuse a record
+  that the whole ledger admits, a row behind the count is what admits it, and what the record names is not
+  read. A first count that takes in a row of a later session than that of the record's own start is refused
+  ahead of the hit and of the miss that the record names: the pass ran ahead of each such row. The
   keys are read from the bytes of the ledger that the standing check holds, so a ledger that has left its
   name changes nothing of them.
+- **A refused reuse record.** A record that the check refuses proves neither a hit nor a miss and does not
+  show that there was none. Where it names one of the two, the cycle is no result, at the judged start as at a
+  start below it, unless a failure stands without the record.
 - **One `reuse` for each start.** At its head, ahead of the ledger's opening, `reuse` exits 2 and changes
   no entry where `cell-reuse-attempt.<ordinal>` or `cell-reuse.<ordinal>` of the last start stands. A
   reuse record that stands ends the attempt in the reservation's words, whatever it names, a hit with other
   bytes among them, and whether it reads: no pass runs over a standing record. `reuse` reserves its attempt
   as `cell-reuse-attempt.<ordinal>` under the ledger's lock, behind its dial and its second look at the
-  last start and right ahead of its first request, so only a pass that sends spends the attempt. A `reuse`
-  that ends ahead of its reservation, at a refusal, at a dial that fails or at a later start that stands,
+  last start and right ahead of its first request, so a `reuse` that ends ahead of its reservation, at a
+  refusal, at a dial that fails or at a later start that stands, spends nothing: it
   publishes no reuse record, exits 1 or 2 as its end has it, and can be started again behind the same
   start. A `reuse` over a ledger with no filled key sends nothing either: it dials no owner, reserves
   nothing, publishes no record and exits as a pass that read no key did. A pass whose
@@ -2173,6 +2180,17 @@ What a verdict of `check` rests on, beside the rules above:
 - **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
   wrote the record, and its cycle is no result, unless a failure stands without it.
+- **What these rules do not give.** The rules read the state directory as it stands while the command runs. No
+  command of the cell removes or renames a record of an earlier start while a `check` runs, and a hand that
+  does so between two reads of one `check` can give it two histories; no rule here is held against that.
+  Behind a scan that did not finish, a listing of the reuse records or a start's record that does not read
+  ends the check with no result, also where one record that does read names a miss or a hit with other bytes.
+  The printed words name the error, and the records stay, so whoever runs the cell reads each reuse record of
+  such a cycle by hand ahead of any next run. An error of the directory's sync behind the reservation's link
+  spends the start's attempt though no request was sent. A name whose lookup fails with an error other than
+  absence reads as refused, and the words may say more of it than the lookup showed. The judgment of a
+  record's misses walks the ledger once or twice for each missed key; a cycle of the cell holds at most
+  16,777,216 keys, the most that `KESTRIKE_CELL_KEYS` takes, and 2,048 where the word is unset.
 
 `check` is started behind `reuse`. Two cases are named `check`.
 `storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a

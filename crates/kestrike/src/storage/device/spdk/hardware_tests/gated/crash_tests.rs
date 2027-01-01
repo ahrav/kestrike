@@ -6924,7 +6924,9 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
         (open["generation"], open["session"]) = (Value::Null, Value::Null);
         state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
         // A reuse record at the refused start, where no `reuse` publishes one: it names the interrupted start
-        // and a hit with other bytes at a filled key, and the check passes it over ahead of its read.
+        // and a hit with other bytes at a filled key, and the check passes it over ahead of its read. Its first
+        // count is the largest one, behind each row, so no row count keeps the key from being one that its pass
+        // read: the place alone decides.
         let key = first_filled(exercise);
         let hit = json!({
             "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 3,
@@ -7147,7 +7149,8 @@ fn returned(planted: impl FnOnce(&Exercise, u64) -> String) -> Returned {
 /// A reuse record at a judged start whose open was refused counts for no rule of its `check`, also where the
 /// standing verdict holds: `reuse` publishes behind an accepted open alone. The record is well formed, names
 /// the interrupted start and a hit with other bytes at a filled key, and the `check` of the return that was
-/// refused as superseded prints the lines it prints with no record there.
+/// refused as superseded prints the lines it prints with no record there. The record's first count is the
+/// largest one, behind each row of the ledger, so no row count keeps the key from being one that its pass read.
 #[test]
 fn a_hit_in_a_reuse_record_at_a_return_that_was_refused_as_superseded_leaves_a_verdict_that_holds()
 {
@@ -7670,7 +7673,8 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
 /// warm behind it. The open of start 1, ahead of the first accepted start, and of start 3, between the two
 /// accepted starts, was refused, and ordinal 4 holds no open record. A well-formed reuse record at each of the
 /// three that names a key with other bytes, with the earlier start and the counts that a `reuse` at that place
-/// would write, leaves the check of start 5 with the verdict it has without the record.
+/// would write, leaves the check of start 5 with the verdict it has without the record. The first count of each
+/// is the largest one, behind each row of the ledger, so the place of the record alone decides.
 #[test]
 fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_changes_no_verdict() {
     let given = Given::default();
@@ -10769,7 +10773,8 @@ fn reuse_record(ranges: u64, covered: u64) -> Reused {
 /// A reuse record of a reuse that ended at the hit of `key` with other bytes, the first key it read: the key is
 /// read and counts as neither an exact hit nor a miss. A pass writes it over a ledger whose first filled key
 /// is `key`; the admission holds a record to the set of the filled keys that its pass could read and to no
-/// order of them. Such a pass appends no row, and the record states its first count behind every row, so a
+/// order of them. Such a pass appends no row, and the record states the largest first count, behind every row
+/// of any ledger, so a
 /// case hands it beside any ledger that holds `key` as a filled key.
 fn met_record(ranges: u64, covered: u64, key: u64) -> Reused {
     let mut record = reuse_record(ranges, covered);
