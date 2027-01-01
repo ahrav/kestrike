@@ -78,7 +78,9 @@ fn help() -> String {
          rate or miss rate is one too, where it counts nothing. Code spans, link targets, dates,\n\
          ordinals and versions hold no number; a unit alone in a code span is read as a unit.\n\n\
          A mark frees a figure that no run read. It stands on a line of its own directly ahead of a\n\
-         paragraph or a table and holds to the next blank line or fenced block. It is one of\n  \
+         paragraph, a table, a heading or a fenced block. It holds for that one heading or fenced\n\
+         block, and ahead of a paragraph or a table to the next blank line, heading or fenced block.\n\
+         It is one of\n  \
          {}\n\
          and says that the figure is\n  \
          bound          a number that the code or a stated configuration fixes\n  \
@@ -175,8 +177,8 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
         cures.push(format!(
             "take each figure that a run read out of the page and say what holds without it; for a \
              figure that no run read, set one of {} on a line of its own directly ahead of the \
-             paragraph or the table; simulated names the committed case that gives the figure again, \
-             digit for digit, at each start",
+             paragraph, the table, the heading or the fenced block; simulated names the committed case \
+             that gives the figure again, digit for digit, at each start",
             kinds.join(", ")
         ));
     }
@@ -188,7 +190,8 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
     }
     if refused(Verdict::Untaken) {
         cures.push(format!(
-            "write a mark as one of {}, on a line of its own directly ahead of a paragraph or a table",
+            "write a mark as one of {}, on a line of its own directly ahead of a paragraph, a table, a \
+             heading or a fenced block",
             kinds.join(", ")
         ));
     }

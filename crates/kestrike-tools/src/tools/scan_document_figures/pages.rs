@@ -238,20 +238,21 @@ pub fn page(text: &str) -> Page {
     let mut at = 0;
     while at < lines.len() {
         let (number, line) = (at + 1, lines[at]);
+        let marked = at > 0 && DIRECTIVE.is_match(lines[at - 1]);
         at += 1;
         let next = lines.get(at).copied().unwrap_or("");
-        if line.is_empty() {
-            reader.sentences();
-            reader.mark = None;
-        } else if let Some((sign, length)) = open {
-            if line.trim_start_matches(sign).is_empty() && line.len() >= length {
-                open = None;
-            } else {
+        if let Some((sign, length)) = open {
+            if !line.is_empty() && line.trim_start_matches(sign).is_empty() && line.len() >= length
+            {
+                (open, reader.mark) = (None, None);
+            } else if !line.is_empty() {
                 reader.push(number, words(line), reports(line));
             }
+        } else if line.is_empty() {
+            reader.sentences();
+            reader.mark = None;
         } else if DIRECTIVE.is_match(line) {
-            let block = !next.is_empty() && !HEADING.is_match(next) && fence(next).is_none();
-            let ahead = reader.prose.is_empty() && reader.mark.is_none() && block;
+            let ahead = reader.prose.is_empty() && reader.mark.is_none() && !next.is_empty();
             reader.sentences();
             match Kind::read(line) {
                 Some(kind) if ahead => reader.mark = Some(kind),
@@ -260,7 +261,7 @@ pub fn page(text: &str) -> Page {
         } else if let Some(opened) = fence(line) {
             reader.sentences();
             reader.lead.clear();
-            reader.mark = None;
+            reader.mark = reader.mark.filter(|_| marked);
             open = Some(opened);
         } else if line.contains('|') && next.contains('|') && DELIMITER.is_match(next) {
             reader.sentences();
@@ -279,11 +280,12 @@ pub fn page(text: &str) -> Page {
                 reader.sentences();
             }
             if heading {
-                reader.mark = None;
+                reader.mark = reader.mark.filter(|_| marked);
             }
             reader.prose.push((number, words(&line[item..])));
             if heading {
                 reader.sentences();
+                reader.mark = None;
             }
         }
     }

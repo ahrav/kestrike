@@ -44,9 +44,9 @@ add "measured" with the SHA-256 of the record's file, as
 bracket in the place of a number tells a reader nothing, so write none.
 
 Five kinds of figure are free. Where the tool `scan-document-figures` refuses
-one of them, set its mark on a line of its own directly ahead of the paragraph
-or the table. The mark holds to the next blank line. A fenced block takes no
-mark, so write such a figure into a paragraph or a table.
+one of them, set its mark on a line of its own directly ahead of the paragraph,
+the table, the heading or the fenced block. The mark holds to the next blank
+line, and for a heading or a fenced block to its end.
 
 | Mark | The figure is |
 | --- | --- |

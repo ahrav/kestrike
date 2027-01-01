@@ -199,29 +199,43 @@ fn a_mark_holds_to_the_next_blank_line() {
 }
 
 #[test]
-fn a_mark_frees_no_fenced_block_and_no_heading() {
-    let fenced = "```\nit took 11 ms\n```\n";
-    for (text, untaken) in [
-        (format!("<!-- figures: bound -->\n{fenced}"), 1),
-        (format!("<!-- figures: bound -->\nIt was so.\n{fenced}"), 0),
+fn a_mark_directly_ahead_of_a_fenced_block_or_a_heading_holds_to_its_end_alone() {
+    let bound = Some(Kind::Bound);
+    for (text, held) in [
         (
-            format!("<!-- figures: bound -->\n| A | B |\n| --- | --- |\n| a | b |\n{fenced}"),
-            0,
-        ),
-        ("<!-- figures: bound -->\n## It took 11 ms\n".to_owned(), 1),
-        (
-            "<!-- figures: bound -->\nIt was so.\n## It took 11 ms\n".to_owned(),
-            0,
+            "```\nit took 11 ms\n\nit took 22 ms\n```\nIt took 33 ms.\n",
+            vec![(3, bound), (5, bound), (7, None)],
         ),
         (
-            "<!-- figures: bound -->\n| A | B |\n| --- | --- |\n## It took 11 ms\n".to_owned(),
-            0,
+            "~~~text\nit took 11 ms\n~~~\n```\nit took 22 ms\n```\n",
+            vec![(3, bound), (6, None)],
+        ),
+        (
+            "## It took 11 ms\nIt took 22 ms.\n",
+            vec![(2, bound), (3, None)],
+        ),
+        (
+            "## It took 11 ms\n## It took 22 ms\n",
+            vec![(2, bound), (3, None)],
         ),
     ] {
-        let read = page(&text);
-        assert_eq!(read.untaken.len(), untaken, "{text}");
-        let reading = read.parts.iter().find(|part| part.reading);
-        assert_eq!(reading.map(|part| part.mark), Some(None), "{text}");
+        let read = page(&format!("<!-- figures: bound -->\n{text}"));
+        assert_eq!(marks(&read), held, "{text}");
+        assert!(read.untaken.is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_mark_ahead_of_a_paragraph_or_a_table_frees_no_fenced_block_or_heading_behind_it() {
+    let table = "| A | B |\n| --- | --- |\n| a | b |\n";
+    for block in ["It was so.\n", table] {
+        for behind in ["```\nit took 11 ms\n```\n", "## It took 11 ms\n"] {
+            let text = format!("<!-- figures: bound -->\n{block}{behind}");
+            let read = page(&text);
+            assert!(read.untaken.is_empty(), "{text}");
+            let reading = read.parts.iter().find(|part| part.reading);
+            assert_eq!(reading.map(|part| part.mark), Some(None), "{text}");
+        }
     }
 }
 
