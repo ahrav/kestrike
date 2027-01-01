@@ -492,19 +492,22 @@ fn a_shard_whose_owner_exits_behind_every_start_moves_once_and_keeps_its_second_
 
 const LOAD: u64 = 120 * S;
 
-#[test]
-fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside_its_named_standby()
-{
+/// Runs `walk`, whose successor's first load lasts `LOAD`, through one move and the hour behind it. The shard
+/// moves once, the loop names the successor a standby inside that load and holds one counted move from the
+/// successor's first short start on, and the successor's host reads healthy throughout. Returns the walk, the
+/// successor and the move.
+fn kept_through_a_first_load(walk: Walk) -> (Walk, Host, Move) {
     let Moved1 {
         mut walk,
         first,
         second,
         one,
         last_us,
-    } = one_move(LOAD);
+    } = one_move_of(walk);
     while walk.now < last_us + MOVE_WINDOW_US {
         walk.tick();
     }
+    assert_eq!(walk.moves, [one]);
     let third = walk
         .cell
         .shard(1)
@@ -524,9 +527,15 @@ fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside
         assert_eq!((read.row, read.moved), (withheld, moved), "at {at}");
         assert_eq!((read.owner, read.standby), (second, Some(third)), "at {at}");
     }
-    assert_eq!(walk.moves, [one]);
     assert_eq!(walk.fell[index(second)], None);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
+    (walk, second, one)
+}
+
+#[test]
+fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside_its_named_standby()
+{
+    kept_through_a_first_load(Walk::new(LOAD));
 }
 
 /// One takeover beside a loop and agents that `Walk` builds once and never starts again. The record is raised
@@ -541,16 +550,7 @@ fn a_successor_whose_agent_first_reads_its_takeover_behind_a_bump_keeps_the_shar
         ..Walk::new(LOAD)
     };
     let (start, aimed) = (bumped.now, Target::of(&bumped.cell.shard(1)));
-    let Moved1 {
-        mut walk,
-        first,
-        second,
-        one,
-        last_us,
-    } = one_move_of(bumped);
-    while walk.now < last_us + MOVE_WINDOW_US {
-        walk.tick();
-    }
+    let (walk, second, one) = kept_through_a_first_load(bumped);
     let gained = Target {
         owner: second,
         attempts: aimed.attempts + 2,
@@ -561,24 +561,6 @@ fn a_successor_whose_agent_first_reads_its_takeover_behind_a_bump_keeps_the_shar
         [(start, aimed), (one.at + TURN, gained)],
         "the agents read the takeover behind the bump alone"
     );
-    let third = walk
-        .cell
-        .shard(1)
-        .standby
-        .expect("the first load's standby");
-    assert_eq!(walk.named, [third]);
-    assert!(third != first && third != second);
-    let began = one.at + TURN + LOAD;
-    let named = (walk.reads.iter()).find(|read| read.standby == Some(third));
-    let named = named.expect("a read behind the designation").at;
-    assert!(named < began, "named at {named}, the load ends at {began}");
-    let moved = Some(Moved { count: 1, last_us });
-    for read in walk.reads.iter().filter(|read| read.at >= last_us) {
-        let at = read.at;
-        assert_eq!((read.owner, read.moved), (second, moved), "at {at}");
-    }
-    assert_eq!(walk.moves, [one]);
-    assert_eq!(walk.fell[index(second)], None);
 }
 
 const LONG_LOAD: u64 = 600 * S;
