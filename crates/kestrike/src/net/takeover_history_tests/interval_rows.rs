@@ -33,8 +33,18 @@ fn invalidated(version: u64, (low, high): (u64, u64), durable: bool) -> Event {
 }
 
 /// The world of the module's history with `row` as C's INVALIDATE, in which D restores and serves the object where
-/// `restored` holds and misses it otherwise.
+/// `restored` holds and misses it otherwise. The object is published at the version that `row` states.
 fn recovered(row: Event, restored: bool) -> World {
+    let published = match &row {
+        Event::InvalidateInterval { version, .. } => *version,
+        _ => 0,
+    };
+    recovered_at(published, &[row], restored)
+}
+
+/// [`recovered`] with the object published at `published`, whatever the rows state, and with `rows` as C's
+/// INVALIDATEs in their order.
+fn recovered_at(published: u64, rows: &[Event], restored: bool) -> World {
     let label = first(MEMBER);
     let activated = |tenure| Event::Activate {
         tenure,
@@ -52,31 +62,71 @@ fn recovered(row: Event, restored: bool) -> World {
         label,
         tenure: Some(C),
     });
+    world.note_version(MEMBER, label, published);
     world.join_unit(MEMBER, UNIT, CUT);
-    world.events.extend([row, activated(D)]);
+    world.events.extend(rows.iter().map(copy_of));
+    world.events.push(activated(D));
     if !restored {
         world.events.push(missed(MEMBER, D));
         return world;
     }
-    world.events.push(Event::Restore {
+    world.events.extend(served(label, D));
+    world
+}
+
+/// A copy of `row`, an INVALIDATE's event.
+fn copy_of(row: &Event) -> Event {
+    match *row {
+        Event::Invalidate { n, tenure } => Event::Invalidate { n, tenure },
+        Event::InvalidateInterval {
+            n,
+            label,
+            tenure,
+            interval,
+            version,
+            durable,
+        } => Event::InvalidateInterval {
+            n,
+            label,
+            tenure,
+            interval,
+            version,
+            durable,
+        },
+        _ => panic!("premise: the row of an INVALIDATE"),
+    }
+}
+
+/// `tenure`'s restore of the object under `label` from the cut, and its read of the label's whole bytes.
+fn served(label: Label, tenure: Tenure) -> [Event; 2] {
+    let restore = Event::Restore {
         n: MEMBER,
         label,
-        tenure: D,
+        tenure,
         cut: CUT,
-    });
-    world.events.push(Event::Read {
+    };
+    [restore, hit(label, tenure)]
+}
+
+/// `tenure`'s read of the object that returned the whole bytes of `label`.
+fn hit(label: Label, tenure: Tenure) -> Event {
+    Event::Read {
         n: MEMBER,
-        tenure: D,
-        high_water: Some(D),
+        tenure,
+        high_water: Some(tenure),
         answer: Answer::Hit(label, content(MEMBER, label)),
-    });
-    world
+    }
 }
 
 /// The members and the served members of D's account where the history of the object passes, and the violated rule
 /// where it fails.
 fn judged(row: Event, restored: bool) -> Result<(u32, u32), (Obligation, &'static str)> {
-    let judged = recovered(row, restored).judged_group(&[MEMBER]);
+    successor(&recovered(row, restored))
+}
+
+/// The members and the served members of D's account in `world`'s history of the object, or the violated rule.
+fn successor(world: &World) -> Result<(u32, u32), (Obligation, &'static str)> {
+    let judged = world.judged_group(&[MEMBER]);
     let Ok(accounts) = &judged else {
         return Err(violated(judged));
     };
@@ -139,4 +189,67 @@ fn an_interval_that_leaves_the_version_out_leaves_the_entry_to_its_removal() {
             "{interval:?}, durable {durable}, restored {restored}"
         );
     }
+}
+
+/// The index of D's activation among `world`'s events.
+fn activation_of_d(world: &World) -> usize {
+    let activates = |event: &Event| matches!(event, Event::Activate { tenure, .. } if *tenure == D);
+    let at = world.events.iter().position(activates);
+    at.expect("premise: D activates")
+}
+
+/// The version of a publication is the one that its fill wrote, whichever row names the label. The label stands at
+/// version 20. C's first INVALIDATE, of [3, 3], states version 21 of it, and its second, of [20, 20], states 20 and
+/// covers the label. A recorder that takes the publication's version from the first row that names the label writes
+/// the publication at 21, and the oracle then passes D's restore of the covered label. The world refuses the history.
+#[test]
+#[should_panic(expected = "states a version of")]
+fn a_row_that_states_another_version_than_the_labels_publication_recorded_is_refused() {
+    let rows = [
+        invalidated(21, (3, 3), false),
+        invalidated(20, (20, 20), false),
+    ];
+    let _ = successor(&recovered_at(20, &rows, true));
+}
+
+/// A label that C publishes behind the INVALIDATE is judged by the version of its own fill. The object's first label
+/// stands at 20, and [20, 20] covers it. C then publishes a later label at 22, which the interval leaves out, and the
+/// cut captures it. D owes the later label alone: the history passes where D restores and serves it, and fails as a
+/// loss where D misses the object. A recorder that gives a version only to the label that a row names hands the
+/// oracle the later publication without one, and the oracle refuses the history as malformed.
+#[test]
+fn a_label_published_behind_the_interval_is_judged_by_the_version_of_its_own_fill() {
+    let later = Label(109);
+    let unit = UNIT + 1;
+    let judged = |restored: bool| {
+        let mut world = recovered_at(20, &[invalidated(20, (20, 20), false)], false);
+        world.events.truncate(activation_of_d(&world));
+        let member = world.objects.last_mut().expect("premise: the member");
+        member.later = Some((later, unit));
+        world.events.push(Event::Publish {
+            n: MEMBER,
+            label: later,
+            tenure: Some(C),
+        });
+        world.note_version(MEMBER, later, 22);
+        world.events.push(Event::Captured {
+            n: MEMBER,
+            label: later,
+            units: (unit, unit),
+            cut: CUT,
+            version: 22,
+        });
+        world.events.push(Event::Activate {
+            tenure: D,
+            cut: Some(CUT),
+        });
+        match restored {
+            true => world.events.extend(served(later, D)),
+            false => world.events.push(missed(MEMBER, D)),
+        }
+        successor(&world)
+    };
+    assert_eq!(judged(true), Ok((1, 1)));
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(judged(false), Err((Obligation::Restart, lost)));
 }

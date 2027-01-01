@@ -721,6 +721,11 @@ struct World {
     /// of the block that holds the last byte of the fill's record (`SuffixLog::last_block` read behind the
     /// publication), in publication order.
     journaled: Vec<(Tenure, u8, u64)>,
+    /// The version of each label's publication, from outside the rows that name it: a seeded object's from its
+    /// checkpoint entry ([`World::assemble`]) and a tenure's from the fill that it published (`Serving::stream`).
+    /// `None` stands for a label that two publications gave two versions. A label that a scripted history publishes
+    /// has the version that the script sets here.
+    versions: BTreeMap<(u8, u64), Option<u64>>,
     fresh: Option<LocalRecord>,
     /// `World::host` uses the first matching `generated` record in preference to the host's fixture record.
     generated: Vec<(Host, LocalRecord)>,
@@ -1045,6 +1050,9 @@ impl World {
             .chain(captured)
             .collect();
         let cuts = vec![(a.named, CUT)];
+        let seeded = objects.iter().zip(&a.entries);
+        let versions = seeded.map(|(o, entry)| ((o.n, first(o.n).0), Some(entry.version)));
+        let versions = versions.collect();
         let named = RefCell::new(cuts.clone());
         let landed = Rc::new(RefCell::new(Landed::over(&a.media)));
         let image = a.media.borrow().clone();
@@ -1060,6 +1068,7 @@ impl World {
             stale_reads: Vec::new(),
             objects,
             journaled: Vec::new(),
+            versions,
             fresh: None,
             generated: Vec::new(),
             served: 0,
@@ -1902,29 +1911,55 @@ impl World {
         script.finish()
     }
 
-    /// Writes the rows of `event`, one of the world's, as [`Event::record_by`] does. The publication of a label that
-    /// an [`Event::InvalidateInterval`] of the history names at another version than 0 carries that version: the
-    /// oracle admits no publication without one on a key that an interval row names.
+    /// Writes the rows of `event`, one of the world's, as [`Event::record_by`] does. Where an
+    /// [`Event::InvalidateInterval`] of the history names a key at another version than 0, the publication of each label
+    /// of that key carries the version that the publication itself recorded ([`World::versions`]), whichever row names
+    /// the label: the oracle admits no publication without one on a key that an interval row names.
+    ///
+    /// # Panics
+    ///
+    /// When an [`Event::InvalidateInterval`] states another version of its label than the label's publication
+    /// recorded, or names a label whose publication recorded no one version, and when a publication on a key under an
+    /// interval row recorded none. The row and the publication would contradict each other, or the row would stand
+    /// alone, and the history is refused.
     fn record_event(&self, event: &Event, client: ClientId, script: &mut Script) {
+        let recorded = |n: u8, label: Label| self.versions.get(&(n, label.0)).copied().flatten();
+        if let Event::InvalidateInterval {
+            n, label, version, ..
+        } = event
+        {
+            assert_eq!(
+                recorded(*n, *label),
+                Some(*version),
+                "object {n}: an INVALIDATE's row states a version of {label:?} that its publication did not record"
+            );
+        }
         let Event::Publish { n, label, tenure } = event else {
             return event.record_by(client, script);
         };
-        let version = self.events.iter().find_map(|event| match event {
-            Event::InvalidateInterval {
-                n: of,
-                label: under,
-                version,
-                ..
-            } if (of, under) == (n, label) => Some(*version),
-            _ => None,
+        let ranged = |event: &Event| matches!(event, Event::InvalidateInterval { n: of, version, .. } if of == n && *version != 0);
+        if !self.events.iter().any(ranged) {
+            return event.record_by(client, script);
+        }
+        let version = recorded(*n, *label).unwrap_or_else(|| {
+            panic!("object {n}: an interval row names the key, and the publication of {label:?} recorded no one version")
         });
         script.in_tenure(*tenure);
         script.publish_sized_at(
             (KeyId(*n), *label),
             (METADATA, BODY),
-            version.filter(|&version| version != 0),
+            Some(version).filter(|&version| version != 0),
         );
         script.in_tenure(None);
+    }
+
+    /// Records `version` as the version that a publication of object `n` under `label` wrote. A label that two
+    /// publications gave two versions keeps none ([`World::versions`]).
+    fn note_version(&mut self, n: u8, label: Label, version: u64) {
+        let known = self.versions.entry((n, label.0)).or_insert(Some(version));
+        if *known != Some(version) {
+            *known = None;
+        }
     }
 
     /// A qualifying event counts as use across key groups when its tenure matches the row's tenure. An untagged
@@ -3636,12 +3671,14 @@ impl<'w> Serving<'w> {
             return false;
         }
         let mut budget = crate::storage::WorkBudget::new(1024);
+        let version = fill.version().0;
         let published = self
             .owner
             .publish_fill(fill, expires_at_ticks, 2, &mut budget);
         if published.is_err() {
             return false;
         }
+        world.note_version(n, label, version);
         let tenure = Some(self.tenure);
         let journal = (self.storage).with_suffix(|log| log.is_open().then(|| log.last_block()));
         if let Ok(Some(lsn)) = journal {
