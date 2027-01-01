@@ -925,8 +925,15 @@ fn a_flip_s_record_over_a_mark_adopted_above_its_generation_is_refused_at_each_s
     let read = reconciler.read::<ShardRecord>(Key::Shard(held)).unwrap();
     reconciler.flip(&read).unwrap();
     let flipped = stored(&store).1;
-    let [marked, unadopted] = ["marked", "unadopted"].map(|name| directory.join(name));
-    for (path, adopted) in [(&marked, Some((4, named))), (&unadopted, None)] {
+    let [marked, unadopted, later, log, displaced] =
+        ["marked", "unadopted", "later", "log", "log.displaced"].map(|name| directory.join(name));
+    for (path, adopted) in [
+        (&marked, Some((4, named))),
+        (&unadopted, None),
+        (&later, Some((5, named))),
+        (&log, Some((5, named))),
+        (&displaced, Some((4, named))),
+    ] {
         let marks = [(Entry::Shard(held), mark(1, (3, 0), adopted), Observed::No)];
         put(path, &watermark(&marks).encode().unwrap());
     }
@@ -936,7 +943,16 @@ fn a_flip_s_record_over_a_mark_adopted_above_its_generation_is_refused_at_each_s
         let read = client.read::<ShardRecord>(Key::Shard(held));
         read.map(|read| *read.value())
     };
-    let starts = [start(&marked), start(&marked), start(&unadopted)];
+    let starts = [
+        start(&marked),
+        start(&marked),
+        start(&unadopted),
+        start(&later),
+    ];
+    let read = || [&log, &displaced].map(|name| std::fs::read(name).ok());
+    let laid = read();
+    let pair = Client::open(store.clone(), FileLog::new(log.clone()).unwrap()).map(drop);
+    let (pair, left) = (pair.map_err(|error| error.kind()), read());
     std::fs::remove_dir_all(&directory).unwrap();
     assert_eq!(
         (
@@ -950,8 +966,14 @@ fn a_flip_s_record_over_a_mark_adopted_above_its_generation_is_refused_at_each_s
     let refused = || Err(StoreError::Regression(Regression::Checkpoint(held)));
     assert_eq!(
         starts,
-        [refused(), refused(), Ok(flipped)],
-        "two starts over the mark that adopted at generation 4, and one over the mark with no adoption"
+        [refused(), refused(), Ok(flipped), Ok(flipped)],
+        "two starts over the mark that adopted at generation 4, one over the mark with no adoption, and one over the \
+         mark that adopted at generation 5"
+    );
+    assert_eq!(
+        (pair, left),
+        (Err(std::io::ErrorKind::AlreadyExists), laid),
+        "the log that adopted at generation 5 beside a file of the same mark that adopted at generation 4"
     );
 }
 
@@ -4162,12 +4184,90 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
     );
 }
 
+/// The file that a reload read is synced ahead of every step that gives up what it holds: the removal of the displaced
+/// file, and the link of the copy or of the conversion's stage. A raise cut ahead of its own sync leaves a slot that
+/// the page cache alone holds, and a copy that is synced by itself would then stand beside an older slot on the device.
+/// No other file is open at the first step, so its sync is that file's. Where it fails the open ends there, with both
+/// files as they were laid.
+#[test]
+fn the_file_a_reload_read_is_synced_ahead_of_the_displaced_file_s_removal_and_of_its_own_copy() {
+    use crate::bind::record_step::{
+        RecordStep::{
+            self, Create, DirectoryOpen, DirectorySync, Exchange, FileSync, Link, Probe, Rename,
+            Unlink, Write,
+        },
+        Scripted, scripted_run,
+    };
+
+    let rows: [(&str, &[u8], &[RecordStep]); 2] = [
+        (
+            "format 3",
+            V3,
+            &[
+                FileSync,
+                Unlink,
+                Create,
+                Write,
+                FileSync,
+                Link,
+                Exchange,
+                Probe,
+                Unlink,
+                DirectoryOpen,
+                DirectorySync,
+            ],
+        ),
+        (
+            "format 2",
+            V2,
+            &[
+                FileSync,
+                Unlink,
+                DirectoryOpen,
+                DirectorySync,
+                Create,
+                Write,
+                FileSync,
+                Link,
+                Rename,
+                Exchange,
+                Probe,
+                Unlink,
+                DirectoryOpen,
+                DirectorySync,
+            ],
+        ),
+    ];
+    for (format, log, steps) in rows {
+        let directory = crate::scratch::own_dir(&temp_base(), "watermark-source", 0o700);
+        let [path, displaced] = ["mark", "mark.displaced"].map(|name| directory.join(name));
+        put(&path, log);
+        put(&displaced, log);
+        let reload = || FileLog::new(path.clone()).unwrap().reload().ok();
+        let failed = [(FileSync, Scripted::Errno(libc::EIO))];
+        let (refused, reached) = scripted_run(&failed, |_| (), reload);
+        let reached = reached.into_iter().map(|(step, _)| step);
+        let left = [&path, &displaced].map(|name| std::fs::read(name).unwrap() == log);
+        assert_eq!(
+            (refused, reached.collect::<Vec<_>>(), left),
+            (None, vec![FileSync], [true; 2]),
+            "{format}: a sync that fails"
+        );
+        let (reloaded, reached) = scripted_run(&[], |_| (), reload);
+        let reached: Vec<_> = reached.into_iter().map(|(step, _)| step).collect();
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(reloaded.is_some(), "{format}: the reload");
+        assert_eq!(reached, steps, "{format}: the reload's steps");
+    }
+}
+
 /// PRESENCE-KEPT over the stops of an open, its sweep and its reload, from a log of each format. The open is stopped
 /// ahead of each of its steps, where the three names hold what a crash there leaves, and it is run with each of its
-/// steps failing. Each set of files found that way is opened in turn, until no open gives a new one; a power cut ahead
-/// of the directory's sync leaves an earlier one of these sets. In every set the file at the displaced name holds the
-/// log's marks, and the log's observations or none. An open left to run removes it, returns the log's marks and leaves
-/// the log alone in the directory, so no raise of a client meets a displaced file.
+/// steps failing, those among them that it takes behind an earlier failure alone. Each set of files found that way is
+/// opened in turn, until no open gives a new one; a power cut ahead of the directory's sync leaves an earlier one of
+/// these sets. In every set the file at the displaced name holds the log's marks, and the log's observations or none.
+/// Each open that returns a log, a step failed or not, returns the log's marks and leaves the log alone in the
+/// directory, so no raise of a client meets a displaced file.
 #[test]
 fn each_stop_of_an_open_leaves_a_displaced_file_with_the_log_s_observations_or_none() {
     use std::cell::RefCell;
@@ -4232,18 +4332,31 @@ fn each_stop_of_an_open_leaves_a_displaced_file_with_the_log_s_observations_or_n
                 let (seen, look) = (Rc::clone(&seen), look.clone());
                 scripted_run(outcomes, move |_| seen.borrow_mut().push(look()), open)
             };
-            let (opened, steps) = run(&[]);
             let held = Watermark::decode(files[0].as_ref().unwrap()).unwrap();
-            assert_eq!(opened, Some(held), "{:?}: the open", told(&files));
-            let left = look();
-            assert_eq!(told(&left)[1..], ["-", "-"], "{:?}", told(&files));
-            seen.borrow_mut().push(left);
-            for (at, (step, _)) in steps.iter().enumerate() {
-                let passed = steps[..at].iter().filter(|(earlier, _)| earlier == step);
-                let mut outcomes: Vec<_> = passed.map(|_| (*step, Scripted::Pass)).collect();
-                outcomes.push((*step, Scripted::Errno(libc::EIO)));
-                drop(run(&outcomes));
-                seen.borrow_mut().push(look());
+            // Each play scripts the steps up to its last failure, and the next ones fail a later step of its trace.
+            let mut plays: Vec<Vec<(_, Scripted)>> = vec![Vec::new()];
+            while let Some(play) = plays.pop() {
+                let (opened, steps) = run(&play);
+                let left = look();
+                let taken = told(&left)[1..] != ["-", "-"];
+                assert!(
+                    opened.is_some() || !play.is_empty(),
+                    "{:?}: the open with no step failed",
+                    told(&files)
+                );
+                if let Some(opened) = opened {
+                    assert_eq!(opened, held, "{:?}, {play:?}: the marks", told(&files));
+                    assert!(!taken, "{:?}, {play:?}: {:?}", told(&files), told(&left));
+                }
+                seen.borrow_mut().push(left);
+                let passed = |(step, outcome): &(_, Option<Scripted>)| {
+                    (*step, outcome.unwrap_or(Scripted::Pass))
+                };
+                for at in play.len()..steps.len() {
+                    let mut next: Vec<_> = steps[..at].iter().map(passed).collect();
+                    next.push((steps[at].0, Scripted::Errno(libc::EIO)));
+                    plays.push(next);
+                }
             }
             for files in seen.take() {
                 if !found.contains(&files) {

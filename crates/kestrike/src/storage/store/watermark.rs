@@ -559,15 +559,21 @@ impl Watermark {
         })
     }
 
-    /// PRESENCE-KEPT between two files: whether this watermark holds each observation of `other`, the same one at the
-    /// same version. An observation refuses records above its version ([`check_presence`](Self::check_presence)), and
-    /// one of a later version can admit a record that it refuses. Equality refuses no file that an open leaves: an open
-    /// removes a displaced file ahead of its client's first raise or refuses, so behind a stop of it the two files hold
-    /// the same observations, or the displaced one holds none, as a format 2 file and a conversion's do.
+    /// PRESENCE-KEPT between two files: whether this watermark holds each observation and each adopted checkpoint of
+    /// `other`, the same one at the same version. Both refuse records above their mark's version
+    /// ([`check_presence`](Self::check_presence), [`check_checkpoint`](Self::check_checkpoint)), and those of a later
+    /// mark can admit a record that they refuse. Equality refuses no file that an open leaves: an open removes a
+    /// displaced file ahead of its client's first raise or refuses, so behind a stop of it the two files hold the same
+    /// marks, and the same observations or, in a file of format 2 or a conversion's, none.
     fn recalls(&self, other: &Self) -> bool {
-        (other.marks.iter().filter(|(_, mark)| mark.seen.0.is_some())).all(|(entry, mark)| {
-            (self.marks.get(entry))
-                .is_some_and(|held| held.version == mark.version && held.seen == mark.seen)
+        (other.marks.iter()).all(|(entry, mark)| {
+            let (seen, adopted) = (mark.seen.0.is_some(), mark.adopted.is_some());
+            let same = |held: &Mark| {
+                held.version == mark.version
+                    && (!seen || held.seen == mark.seen)
+                    && (!adopted || held.adopted == mark.adopted)
+            };
+            !(seen || adopted) || self.marks.get(entry).is_some_and(same)
         })
     }
 
@@ -1639,6 +1645,10 @@ impl FileLog {
             version,
             owner,
         } = read;
+        // A raise that was cut ahead of its sync can leave a slot that the page cache alone holds. This sync puts the
+        // bytes read on the device ahead of the copy's link and of the displaced file's removal, so a power cut behind
+        // either one finds no older slot in the file read.
+        step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
         self.cleared(&file, &mark, owner);
         let table = match version == FORMAT {
             true => {
@@ -1654,7 +1664,6 @@ impl FileLog {
             }
             false => {
                 drop((bytes, slots));
-                step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
                 crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
                 let over = Published::Over(&file);
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
