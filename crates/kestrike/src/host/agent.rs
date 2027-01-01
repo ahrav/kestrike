@@ -2148,11 +2148,13 @@ impl Agent {
         let nominated = |r: &&ShardRecord| {
             self.kept.iter().any(|kept| {
                 let target = kept.nominated.nomination.target;
+                // An epoch is twice the attempt that activated it, and [`held_tenure`] gives a target of attempt
+                // zero none.
                 let served = || {
                     self.served.iter().any(|&(shard, volume, tenure)| {
                         (shard, volume) == role(r)
                             && tenure.0 == target.generation
-                            && held_tenure(target).is_none_or(|aimed| tenure > aimed)
+                            && tenure.1.get() / 2 > target.attempts
                     })
                 };
                 kept.sent_at.is_some()

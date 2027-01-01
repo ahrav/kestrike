@@ -1371,6 +1371,27 @@ fn a_tenure_served_ahead_of_its_store_s_erasure_bars_no_mark_behind_it() {
     assert_eq!(read, [true, false], "a hold behind the takeover");
 }
 
+/// The rule reads a target of attempt zero, which no takeover aims at, as any other: the tenure of epoch 0 is the
+/// target's own, and that of epoch 2 is above it.
+#[test]
+fn a_served_tenure_bars_the_mark_only_above_the_target_s_also_at_a_target_of_attempt_zero() {
+    let at_attempt = |attempts, record| ShardRecord { attempts, ..record };
+    let read = [0, 2].map(|epoch| {
+        let served = Status {
+            tenure: Some(tenure_at(epoch)),
+            ..status(1, Phase::Serving)
+        };
+        let waiting = [status(1, Phase::Standby)];
+        let (mut agent, sent) = nominated(&[at_attempt(0, prior())], &waiting);
+        let sent = nominations(&sent);
+        assert_eq!(sent.len(), 1, "premise: the nomination is sent");
+        turn(&mut agent, 45, None, &[served]);
+        turn(&mut agent, 50, Some(&[at_attempt(2, above(0))]), &[]);
+        healthy_at_a_hold(&mut agent, 1)
+    });
+    assert_eq!(read, [true, false], "served at epoch 0 and at epoch 2");
+}
+
 /// The owner bumps its record and then hands the shard to this host by a planned transfer, which leaves the
 /// record two attempts above the nomination. The agent reads the record and cannot tell that transfer from a
 /// takeover behind a bump, so it marks the role where it still holds the nomination.
