@@ -48,9 +48,10 @@ there and one in the guide that no text of this build's own carries the
 three words.
 
 Limits. The cases hold every refusal that they plant to none of the
-three words: each slip of the crate's cases of the loader, through each
-of the five words that load the files, and each kind of `shape` over a
-probe type. They do not enumerate every text that a dependency can
+three words: each slip of the crate's cases of the loader, seventeen
+slips through each of the five words that load the files, a host's
+state and a disk's reach outside their words among them, and each kind
+of `shape` over a probe type. They do not enumerate every text that a dependency can
 print. A line of an operating-system error, which the loader prints as
 the system words it, is outside the cases. A line that repeats the name
 of an unknown field or a path can hold the words in that name or path,
