@@ -506,7 +506,7 @@ impl<'w> Paging<'w> {
 /// one on to the hook and sets `waiting`, and hands on no other until the hook's answer to it came; it
 /// writes each answer it is handed and returns once the hook's sender dropped, behind the answers the
 /// channel still held.
-fn page_helper(
+pub(super) fn page_helper(
     served: &Exchange,
     waiting: &AtomicBool,
     requests: &mpsc::SyncSender<Request>,
