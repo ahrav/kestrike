@@ -510,8 +510,8 @@ fn held_launched(
 
 /// `held_submitted` submits the owner of the held start `ordinal` as the cell's [`submitted`] does, with one
 /// wait and one ending more. While the wait for the open record runs, each listing of the units is taken
-/// behind a read of the start's trip record ([`point::held`]). Where the confirmed trip record of that
-/// start and of `instant` stands, the listing leaves the start's own
+/// behind a read of the start's records ([`point::credited`]). Where the trip record of that start and of
+/// `instant` stands beside its writes record and its tenure record, the listing leaves the start's own
 /// unit out: the cell's wait takes a unit it does not list as ended and hands
 /// the ending no open record. The ending then writes `HELD` with the state's name to `out`, behind the last
 /// look ([`lined_behind`]), and leaves the unit at its hold, with no open
@@ -523,7 +523,7 @@ fn held_launched(
 ///
 /// # Errors
 ///
-/// As [`submitted`], [`point::held`] and [`lined_behind`].
+/// As [`submitted`], [`point::credited`] and [`lined_behind`].
 pub(super) fn held_submitted(
     var: Var<'_>,
     binder: &dyn Owner,
@@ -535,7 +535,7 @@ pub(super) fn held_submitted(
 ) -> Result<(), Vec<String>> {
     let (base, ordinal) = (given.0, given.1);
     let held = (base.state.as_path(), (base, ordinal), instant);
-    let stands = || point::held(held.0, held.1, instant).map(|line| line.is_some());
+    let stands = || point::credited(held.0, held.1, instant);
     let waiting = Cell::new(true);
     let mut parked = Parked {
         units,
@@ -596,21 +596,22 @@ pub(super) struct Look<'l> {
 
 /// `lined_behind` is the last look ahead of a line of a hold, and the one place such a line is written
 /// from: the `HELD` of a held start and the `INSTANT` of a fill. It writes the line `tag` with the state's
-/// name to `out` and returns `true` only where the confirmed trip record of the start and of `instant`
-/// stands ([`point::held`]).
+/// name to `out` and returns `true` only where the records stand and fit: the confirmed trip record of the
+/// start and of `instant`, beside the writes record of its tenure and that start's tenure record
+/// ([`point::credited`]).
 ///
 /// It returns `false`, with no line, where no trip record stands.
 ///
 /// # Errors
 ///
-/// As [`point::held`], and the failure of the line's write. Each gives no line.
+/// As [`point::credited`], and the failure of the line's write. Each gives no line.
 fn lined_behind(
     tag: &str,
     (dir, start, instant): (&Path, (&Base, u64), Instant),
     _look: &Look<'_>,
     out: &mut impl Write,
 ) -> Result<bool, String> {
-    if point::held(dir, start, instant)?.is_none() {
+    if !point::credited(dir, start, instant)? {
         return Ok(false);
     }
     lined(tag, instant, out).map(|()| true)

@@ -10,11 +10,15 @@
 //!   already `Err`.
 //! - CREDIT-BY-HIT: [`ruled`] requires a warm open and an exact `reuse` hit before the judged session's
 //!   first refill.
+//! - LINE-BESIDE-ITS-RECORDS: [`credited`] passes a trip record for a line of a hold only beside the writes
+//!   record whose header states its tenure and the tenure record of its start, the two records the
+//!   cycle's next start holds a trip record to.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::super::cell::exercise::entered;
 use super::super::cell::inputs::Base;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
@@ -51,9 +55,18 @@ pub(super) struct Invalidated {
 /// [`super::hold::Header::created`].
 pub(super) fn held(
     dir: &Path,
-    (base, ordinal): (&Base, u64),
+    start: (&Base, u64),
     point: Instant,
 ) -> Result<Option<String>, String> {
+    Ok(stood(dir, start, point)?.map(|trip| trip.line()))
+}
+
+/// `stood` is the trip record that [`held`] returns the line of.
+fn stood(
+    dir: &Path,
+    (base, ordinal): (&Base, u64),
+    point: Instant,
+) -> Result<Option<Trip>, String> {
     let Ok(Some(trip)) = Trip::standing(dir) else {
         return Ok(None);
     };
@@ -66,7 +79,41 @@ pub(super) fn held(
         ));
     }
     of.created(dir)?;
-    Ok(Some(trip.line()))
+    Ok(Some(trip))
+}
+
+/// `credited` is whether a line of the hold of start `ordinal` at `point` may stand: the trip record of
+/// that start and point stands ([`held`]) beside the two records that the cycle's next start holds it
+/// to, the writes record whose header states the trip record's tenure ([`super::hold::armed`]) and the
+/// tenure record of that start ([`super::commands::written`]). It is `false` where no trip record
+/// stands.
+///
+/// # Errors
+///
+/// As [`held`]; and, for a trip record that stands, the reason where no writes record stands, where
+/// its header states another tenure than the trip record, where the writes record or the tenure record
+/// does not read, and where the tenure record of the start does not stand as the run's and cycle's.
+pub(super) fn credited(
+    dir: &Path,
+    (base, ordinal): (&Base, u64),
+    point: Instant,
+) -> Result<bool, String> {
+    let Some(trip) = stood(dir, (base, ordinal), point)? else {
+        return Ok(false);
+    };
+    let refused = |lacks: &str| {
+        format!(
+            "{TRIP} of start {ordinal} stands beside {lacks}: the cycle's next start refuses the trip \
+             record there"
+        )
+    };
+    if super::hold::standing(dir)? != Some(trip.of) {
+        return Err(refused(&format!("no {WRITES} of its tenure")));
+    }
+    match entered(dir, ordinal, base)? {
+        true => Ok(true),
+        false => Err(refused("no tenure record of that start")),
+    }
 }
 
 /// For `judged`'s check, `met` verifies `interrupted`'s hold at `point`.

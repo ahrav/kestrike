@@ -8933,6 +8933,48 @@ fn each_cycle_held_in_its_first_start_runs_through_its_second_start_and_the_chec
     }
 }
 
+/// The records that a line of a hold stands behind are there at each state's hold. A row for each of the
+/// nine states: at the park of its hold, the state directory holds the start's tenure record, which the
+/// owner publishes at its entry, the writes record, whose header the owner writes as it begins the
+/// record, ahead of its first driver, and the confirmed trip record, beside no mark of a pending publish.
+/// The line's own rule then passes that directory ([`super::point::credited`]), so no state holds its
+/// owner ahead of the records its line waits for.
+#[test]
+fn each_state_s_hold_stands_behind_the_tenure_record_and_the_writes_record_of_its_start() {
+    for instant in Instant::ALL {
+        let name = instant.name();
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let hung = hung(&setup, &mut rig, instant, true);
+        let dir = setup.state.as_path();
+        let at_park = hung
+            .at_park
+            .unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
+        let stands = |entry: &str| at_park.entries.iter().any(|stood| stood == entry);
+        let stood = [
+            stands(&record_name("tenure", 1)),
+            stands(WRITES),
+            stands(TRIP),
+            stands(hold::PENDING),
+        ];
+        assert_eq!(
+            stood,
+            [true, true, true, false],
+            "{name}: {:?}",
+            at_park.entries
+        );
+        let header = at_park.trip.as_ref().map(|trip| trip.of.clone());
+        assert_eq!(
+            hold::standing(dir),
+            Ok(header),
+            "{name}: the writes record's header"
+        );
+        let credited = super::point::credited(dir, (&base(dir), 1), instant);
+        assert_eq!(credited, Ok(true), "{name}");
+    }
+}
+
 /// `armed_beside` lays, behind the header of the writes record of `dir` and under the header's instant,
 /// the line in which a tenure states the regions its hold was armed by, the first byte of the delta
 /// region and of the payload.
