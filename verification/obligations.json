@@ -27013,6 +27013,7 @@
         "native::watchdog_tests::the_monotonic_timer_idles_past_its_deadline_and_expires_a_rearmed_one",
         "native::watchdog_tests::a_containment_that_unwinds_still_lets_the_disarm_report_the_expiry",
         "native::burst_tests::late::a_stage_that_returns_at_the_deadline_ahead_of_the_worker_ends_the_episode_contained",
+        "native::burst_tests::late::a_stage_that_returns_a_nanosecond_short_of_the_deadline_leaves_the_episode_running",
         "native::burst_tests::late::a_deadline_reached_behind_the_last_stage_s_check_ends_the_episode_contained_at_its_disarm"
       ],
       "controls": [],
