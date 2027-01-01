@@ -871,7 +871,9 @@ fn a_handoff_target_held_on_its_lineage_arm_reads_unhealthy_once_the_outgoing_ow
 /// host unhealthy. The takeover fenced A, so each designation names B.
 ///
 /// The agent of these timelines sent no nomination for C's tenure, as one that started again behind the takeover. A
-/// host whose own agent sent it reads healthy there until C serves (HOST-HEALTH in `host::agent`).
+/// host whose own agent sent it reads healthy there until C serves, where that agent's first sync that names C owner
+/// reads one attempt above the nomination's target (`Agent::sync` in `host::agent` marks the takeover). A first sync
+/// behind the bump of C's next start reads two above it and marks nothing, and the host is judged as here.
 ///
 /// A designation inside a takeover needs a live B, which the takeover finds unfenced when it reads the volume record
 /// behind its second Report: it refuses behind its write, and the record keeps the standby. The control beside it
