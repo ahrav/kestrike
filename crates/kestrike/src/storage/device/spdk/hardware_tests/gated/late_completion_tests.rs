@@ -4314,28 +4314,35 @@ fn largest_filled(exercise: &Exercise, acts: &Acts) -> (u64, u64) {
 }
 
 #[test]
-fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
+fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
     // The wire's own wait of 5 s holds both acts. A wait of 1 s ends the get as the wire ends an act past its
     // wait. The fill behind it ends in one of these ways, and runs differ in which: on the owner's answer that
     // the upload did not publish; acknowledged on the upload's publication, also in the turn that finds the wait
     // passed, since a turn's replies settle an upload ahead of its deadline; at that wait with the wire's error
     // for an upload whose outcome it does not know; or, where a turn comes late, with that error for a fill that
     // the wire cancels at the wait's backstop, or that the wait ends ahead of its admission or its first send.
-    for wait_us in [None, Some(1_000_000)] {
-        let given = late(TIMEOUT_US);
+    //
+    // The rig reads the key's object by 13 commands, one behind the other, so the get takes 13 times the delay.
+    // Under the wire's own wait a tenth of the exercise's two values leaves it nine tenths of that wait. The
+    // short wait keeps the exercise's values, under which the get outlasts it.
+    for (wait_us, timeout_us, latency) in [
+        (None, SCALED_TIMEOUT_US, SCALED_LATENCY),
+        (Some(1_000_000), TIMEOUT_US, LATENCY),
+    ] {
+        let given = late(timeout_us);
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
         let (dir, base) = (cycle.dir(), cycle.base());
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
-        let counts = Rc::new(Counts::against(TIMEOUT_US));
+        let counts = Rc::new(Counts::against(timeout_us));
         // Under the wire's own wait the adapter's reader stands in for a driver's count, which rises by 7
         // behind the wrapper's first reading; under the short wait it reads 0, as the simulated driver does.
         let (mut kept, reports) = match wait_us {
             None => (reporting(&counts), 7),
             Some(_) => (keeping(&counts), 0),
         };
-        let delay = Delay::of(LATENCY);
+        let delay = Delay::of(latency);
         let log = Rc::new(RefCell::new(Vec::new()));
         // How long the wire held the act that it ended last, by its own clock. It takes an act behind its turn,
         // so the act's wait counts from the turn ahead of the first one that shows the act.
@@ -4439,7 +4446,7 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                 );
                 assert_eq!(put, Ok(Replied::Acked), "{ended:?} {fill_span:?}");
                 assert!(
-                    get_span >= LATENCY && fill_span >= LATENCY,
+                    get_span >= latency && fill_span >= latency,
                     "each act waited on a delayed command: {get_span:?} {fill_span:?}"
                 );
                 assert!(
@@ -4498,7 +4505,7 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
         }
         assert_eq!(
             (kept.timeout_us, kept.reports, kept.window_closed),
-            (TIMEOUT_US, reports, false),
+            (timeout_us, reports, false),
             "the record states the rise the adapter's reader read behind the wrapper's first reading, and \
              the Report is not delayed: {kept:?}"
         );
