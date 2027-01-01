@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 116 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1874,7 +1874,14 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     may be gone. Where the error names a read ahead of these words, as
     `the metadata read of the opened log found no entry:` or `fstat of watermark behind its open:`, that read
     failed. Neither form shows by itself that the file is lost or that it stands: establish that by the reads below
-    before any act. Record the line whole with what each read printed. Another
+    before any act. Record the line whole with what each read printed.
+    `the record's name links another file than the one written`: a raise that wrote the watermark whole read,
+    behind its rename, another file under the name `watermark` than the one it wrote, which is a replaced file.
+    Issue no start behind this line, whatever the reads below print: the branch below for exit 4 with any other
+    cause gives the act behind a cause that opens with `the record's name links another file`, and that act
+    applies here. A cause that opens with `the record's name links another file than the one read, or none` or
+    with `the record's name links no entry behind the write's publication` ends a start alone, by exit 4
+    behind the path of the state directory, and the same branch gives its act. Another
     error, or no such line, as a build that prints none leaves it: the cause is not named, and the disk under
     `{state_dir}` is one cause among those above. The line names the first failed step of one write and rules
     out no second cause, so the reads that follow stand in every case. Read whether a mount covers the entry
@@ -2077,7 +2084,15 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     [the watermark rules](#watermark-rules) to the holder before either signal below. Find the holder:
     `sudo lsof {state_dir}`
     lists the processes with the directory open, and `ps -o pid,lstart,unit,uunit,args -p <pid>` shows each one's
-    start, unit and command. A reconciler process of this host that no service owns, by the reading of the two
+    start, unit and command. The listing shows each process that has the directory open at its moment, also one
+    that has it as its working directory alone (`cwd`), and it names no holder of the lock: the refused start read
+    none, and the holder can have ended ahead of the listing. Send a signal only to a run that is shown to hold
+    this directory: its row of the listing shows the directory on a descriptor and not as `cwd`, and the file that
+    its `--config` names, read by the rule by which [Deployment](../../agents/reconciler.md#deployment) shows the
+    zone of a listed run, names this directory in `state`. Read its row of `ps` once more immediately ahead of the
+    signal. A signal to a run over another directory ends that run and the volume marks that it holds in memory
+    alone, so signal no other process to empty the listing. A process not so shown is a holder you cannot name.
+    A reconciler process of this host that no service owns, by the reading of the two
     unit columns that the takeover paragraph of [Deployment](../../agents/reconciler.md#deployment) states: stop it
     (`sudo kill -TERM <pid>`; it reads only, as this step's effect states), wait until `sudo lsof {state_dir}`
     lists no process, then start the
