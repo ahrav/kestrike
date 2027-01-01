@@ -35,15 +35,16 @@
 //!   The bit passes over a role that carries the takeover mark: its hold, its silence and its missing status turn
 //!   no bit. The agent marks a role at the accepted sync that newly names this host owner of it, where it still
 //!   holds a nomination it sent for the shard whose target reads the record's generation and an attempt below the
-//!   record's, and where it took no status of a served tenure ([`Status::served`]) that names that shard and
-//!   volume and a tenure of that generation above the target's. The mark ends at a status of a served tenure of
-//!   the role, at an accepted sync that names another owner or another active volume for the shard, and with the
-//!   agent, which keeps it in memory.
-//!   The agent reads the synced record and the statuses it took and no result of a write, so it also marks a
-//!   planned transfer's target and a role that another host held between two syncs where that nomination stands,
-//!   marks a role whose serving status never reached it, and marks no role gained after a sync ended the
-//!   nomination or after the agent restarted; the mark covers neither another role of the host nor a fence that
-//!   comes by another road, and the gap between two accepted syncs has no bound in seconds.
+//!   record's, and where the last status of a served tenure ([`Status::served`]) that it keeps for the volume
+//!   names no tenure of that shard, in that generation, above the target's. The mark ends at a status of a served
+//!   tenure of the role, at an accepted sync that no longer names this host owner of the shard with that volume
+//!   active, and with the agent, which keeps it in memory.
+//!   The agent reads the synced record and the statuses it took and no result of a write, so where that
+//!   nomination stands it also marks a planned transfer's target, a role that another host held between two
+//!   syncs and a role whose serving status never reached it, and it reads a role gained after a sync ended the
+//!   nomination, or after the agent restarted, as any owner; the mark is one role's, so the host's other roles
+//!   and a fence that comes by another road act as they do without it, and the time between two accepted syncs
+//!   is the caller's, with no bound in seconds.
 //!   Peers read a false bit in the detector's onset count of windows as a declared failure (DECLARED-FRESH in
 //!   `failover::detect::host`), which the arbiter nominates on the ordinary quorum while every counted vote reads
 //!   silent or declared and the declarations of fewer than [`SELF_SUSPECT`] hosts stand at the standby's detector
