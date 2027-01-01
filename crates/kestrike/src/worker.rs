@@ -4627,22 +4627,56 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(Some(unmet))
     }
 
+    /// The records of the bundle `bytes` whose tag `kept` admits, in file
+    /// order, by this case's own reading of the file: the bundle in whole
+    /// records of [`RECORD`](crate::sim::trace::RECORD) bytes, each named by
+    /// its first byte.
+    fn records_of(bytes: &[u8], kept: impl Fn(u8) -> bool) -> Result<Vec<&[u8]>, String> {
+        let (records, rest) = bytes.as_chunks::<{ crate::sim::trace::RECORD }>();
+        if !rest.is_empty() {
+            return Err(format!("{} bytes are no whole records", bytes.len()));
+        }
+        let kept = records.iter().filter(|record| kept(record[0]));
+        Ok(kept.map(|record| &record[..]).collect())
+    }
+
     /// The place at which `printed`, the first output of a replay of the
     /// bundle `changed`, says that the replay diverged, where the case
-    /// accepts it: a semantic record behind the changed selection, the
-    /// first of `interval`, and no later than its turn's record, the
-    /// second.
+    /// accepts it. The place is the first semantic record, counting `Begin`
+    /// as 0, in which `changed` and `replayed`, the bundle that the replay
+    /// wrote of its own run, differ by the case's reading of both, or the
+    /// shorter count where one is a prefix of the other; two equal bundles
+    /// differ nowhere, and no place is accepted for them. The place also
+    /// lies behind the changed selection, the first of `interval`, and no
+    /// later than its turn's record, the second, which checks the change
+    /// that the case made.
     fn divergence_placed(
-        _changed: &[u8],
-        _replayed: &[u8],
+        changed: &[u8],
+        replayed: &[u8],
         printed: &str,
         (drawn, turned): (usize, usize),
     ) -> Result<usize, String> {
+        use crate::sim::trace::Tag;
         let at = printed
             .strip_prefix("replay: diverged at semantic record ")
             .and_then(|rest| rest.split_once(':'))
             .and_then(|(at, _)| at.parse::<usize>().ok())
             .ok_or("no semantic record named")?;
+        let semantic = |tag| tag != Tag::Checkpoint as u8 && tag != Tag::Diagnostic as u8;
+        let (ours, theirs) = (
+            records_of(changed, semantic)?,
+            records_of(replayed, semantic)?,
+        );
+        let shared = ours
+            .iter()
+            .zip(&theirs)
+            .position(|(ours, theirs)| ours != theirs);
+        let first = shared.or((ours.len() != theirs.len()).then(|| ours.len().min(theirs.len())));
+        if first != Some(at) {
+            return Err(format!(
+                "place {at} named where the two bundles first differ at {first:?}"
+            ));
+        }
         if !(drawn < at && at <= turned) {
             return Err(format!(
                 "place {at} outside the changed selection's interval"
@@ -4653,14 +4687,20 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// A cluster-broad manifest records in two fresh worker processes into
     /// bundles with one digest, decision count and passing terminal, one of
-    /// them replays in a third into a bundle with the same three, and
+    /// them replays in a third into a bundle with the same three, whose
+    /// records, all but the diagnostics, the case reads equal to the
+    /// recorded bundle's one by one, and
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
     /// dimensions, with no unsuccessful line. The same bundle with one draw
     /// changed does not replay: a fourth process reports that it diverged at
-    /// a semantic record behind the changed draw and no later than the
-    /// record of the turn that the draw selected, the places read from the
-    /// bundle's own records.
+    /// the first semantic record in which the changed bundle and the bundle
+    /// of its own run differ, by the case's reading of both files, which
+    /// lies behind the changed draw and no later than the record of the
+    /// turn that the draw selected. The case rejects two wrong forms of that
+    /// process on what its own processes wrote: the changed bundle handed in
+    /// as the replay's output, and the replay's line with its place moved
+    /// one record later, inside the interval.
     /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
@@ -4726,6 +4766,28 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 loaded[0]
             ));
         }
+        // The two files record by record, by this case's own reading and no
+        // loader's: every record but the diagnostics, which hold a process's
+        // timings, stands alike in both.
+        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let written =
+            std::fs::read(output.join("replay.bundle")).map_err(|error| error.to_string())?;
+        let untimed = |tag| tag != crate::sim::trace::Tag::Diagnostic as u8;
+        let (ours, theirs) = (
+            records_of(&recorded, untimed)?,
+            records_of(&written, untimed)?,
+        );
+        if ours != theirs {
+            let at = ours
+                .iter()
+                .zip(&theirs)
+                .position(|(ours, theirs)| ours != theirs);
+            return Err(format!(
+                "the replay's bundle holds {} records that are no diagnostics against the recorded bundle's {}, and the two first differ at {at:?}",
+                theirs.len(),
+                ours.len()
+            ));
+        }
         // The control: the recorded bundle with one draw changed, the first
         // selection among several candidates whose turn draws a decision,
         // moved to the next candidate. The places are of the semantic
@@ -4734,7 +4796,6 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         // record behind it, which holds the candidate that the selection
         // chose. The turn's decisions stand between the two, so the interval
         // behind the selection holds more than one place.
-        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
         let (mut drawn, mut turned) = (0, 0);
         let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
             let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());

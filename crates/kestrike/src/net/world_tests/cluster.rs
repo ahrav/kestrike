@@ -48,12 +48,18 @@
 //! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, and its driver retires an ended request in a turn of
-//! its own. So once the owner's links hold none, a source slot or an upload
-//! that stands with every request retired fails the judgment at once, and
-//! behind the wait of [`RETIRE_WAIT_US`] that an unretired request gets for
-//! those turns, no unretired request, source slot
-//! or upload may remain. A probe that fails three times, or a healed
-//! owner that keeps finished work's resources, ends the run unsuccessful.
+//! its own. The judgment of a probed owner asks each driver whether every
+//! collected operation left its table, and asks the engines themselves:
+//! each client's engine at that owner for a live request and a receive
+//! reservation, and client 0's for an upload and a source slot. An entry
+//! that left a driver's table says nothing of a slot its engine holds. So
+//! once the owner's links hold no reference, an engine's request or
+//! reservation, a source slot or an upload that stands with every request
+//! retired fails the judgment at once, and behind the wait of
+//! [`RETIRE_WAIT_US`] that an unretired request gets for those turns, no
+//! unretired request and none of those may remain. A probe that fails three
+//! times, or a healed owner that keeps finished work's resources, ends the
+//! run unsuccessful.
 //!
 //! The drivers send each key's operations to the owner their key function
 //! names, which is the owner the checker's contract names; the wrong-owner
@@ -95,11 +101,19 @@
 //! stale read, and every pending outcome report still finds its upload.
 //!
 //! A GET with outcome `Missing`, `Pressure` or `Failed` exposes zero bytes.
-//! A driver's terminal carries a complete object alone, so the bytes an
-//! engine handed a GET that did not complete are read from the driver's
-//! test record of the fragments its own step took, and the checker judges
-//! them as it judges an engine's: [`fetched`] gives the outcome the engine
-//! classifies such a GET under.
+//! A driver's terminal carries a complete object alone and names `Failed`
+//! and `Incomplete` alike, so the checker takes two things from the
+//! driver's test record, each noted apart from the other in the driver's
+//! own step: the outcome the engine gave the GET, as the step read it
+//! ahead of the terminal, and the bytes of the fragments the step took.
+//! It judges a GET an engine decided under the engine's own outcome
+//! against those bytes. A GET its driver ended alone, at its deadline, by
+//! the caller's cancel or where no endpoint of its slot admitted it, is
+//! named the driver's ([`Ended::Driver`]): no engine gave it an outcome
+//! and the checker makes none up, and holds the bytes an engine handed it,
+//! if any, to a prefix of one upload the GET could read. A turn's
+//! observation has no variant for such a GET and keeps the layout
+//! [`laid_out`] states; the checker reads no outcome of the observation.
 //!
 //! In a profile with versioned sessions each owner holds a fenced
 //! coverage over a store of its own. An upload names its cache version,
@@ -1664,10 +1678,11 @@ impl Checker {
     }
 
     /// Judges a decided GET, and keeps what it read exactly as `last`.
-    fn decided(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) {
-        let answered = matches!(outcome, Fetched::Complete | Fetched::Missing);
+    fn decided(&mut self, get: Judged, ended: impl Into<Ended>, bytes: &[u8]) {
+        let ended = ended.into();
+        let answered = matches!(ended, Ended::Engine(Fetched::Complete | Fetched::Missing));
         self.last = self
-            .judged(get, outcome, bytes)
+            .judged(get, ended, bytes)
             .map(|version| (get.owner, get.key, version));
         self.answered = answered;
     }
@@ -1719,8 +1734,12 @@ impl Checker {
 
     /// The version a complete GET read when every check passes. A GET that
     /// passes raises its key's floor to the version it read, for GETs
-    /// issued later.
-    fn judged(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) -> Option<u32> {
+    /// issued later. A GET an engine decided is held to the engine's own
+    /// outcome: `Incomplete` exposed bytes, and `Missing`, `Pressure` and
+    /// `Failed` exposed none. A GET its driver ended alone has no outcome
+    /// of an engine, and the bytes an engine handed it, if any, are held
+    /// to what an incomplete GET's are.
+    fn judged(&mut self, get: Judged, ended: Ended, bytes: &[u8]) -> Option<u32> {
         let Judged {
             client,
             owner,
@@ -1728,13 +1747,18 @@ impl Checker {
             floor,
             probe,
         } = get;
-        match outcome {
-            Fetched::Complete => {}
-            Fetched::Incomplete(_) if bytes.is_empty() => {
+        use Ended::{Driver, Engine};
+        match ended {
+            Engine(Fetched::Complete) => {}
+            Engine(Fetched::Incomplete(_)) if bytes.is_empty() => {
                 self.foreign(rule!("an incomplete GET exposed no bytes"));
                 return None;
             }
-            Fetched::Incomplete(_) if !self.prefix_of_one(key, bytes) => {
+            Driver if bytes.is_empty() => {
+                self.reached.refused += u64::from(!probe);
+                return None;
+            }
+            Engine(Fetched::Incomplete(_)) | Driver if !self.prefix_of_one(key, bytes) => {
                 // The bytes are a prefix of an object of a version a window
                 // cut retired, which the whole history reads as one the GET
                 // could not read.
@@ -1759,13 +1783,15 @@ impl Checker {
                 }
                 return None;
             }
-            Fetched::Incomplete(_) if self.readable(get, bytes).next().is_none() => {
+            Engine(Fetched::Incomplete(_)) | Driver
+                if self.readable(get, bytes).next().is_none() =>
+            {
                 self.violation(rule!(
                     "an incomplete GET exposed bytes of a version or owner it could not read"
                 ));
                 return None;
             }
-            Fetched::Incomplete(_) => {
+            Engine(Fetched::Incomplete(_)) | Driver => {
                 self.reached.refused += u64::from(!probe);
                 // When one upload the GET could read starts with the
                 // prefix, as every prefix holding the object header does,
@@ -1779,17 +1805,19 @@ impl Checker {
                 }
                 return None;
             }
-            Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_) if !bytes.is_empty() => {
+            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_))
+                if !bytes.is_empty() =>
+            {
                 self.foreign(rule!(
                     "a GET exposed bytes under an outcome that hands none out"
                 ));
                 return None;
             }
-            Fetched::Missing => {
+            Engine(Fetched::Missing) => {
                 self.reached.misses += u64::from(!probe);
                 return None;
             }
-            Fetched::Pressure(_) | Fetched::Failed(_) => {
+            Engine(Fetched::Pressure(_) | Fetched::Failed(_)) => {
                 self.reached.refused += u64::from(!probe);
                 return None;
             }
@@ -1843,6 +1871,26 @@ impl Checker {
     }
 }
 
+/// How a GET ended, as the checker judges it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// An engine decided the GET: the outcome the engine gave it, as its
+    /// driver read it ahead of the driver's own terminal.
+    Engine(Fetched),
+    /// The driver alone ended the GET: at its deadline, by the caller's
+    /// cancel, where no endpoint of its slot admitted it, or by refusing
+    /// for its manifest an object an engine completed. No engine gave the
+    /// GET this ending, and the checker names no outcome of an engine for
+    /// it.
+    Driver,
+}
+
+impl From<Fetched> for Ended {
+    fn from(outcome: Fetched) -> Self {
+        Self::Engine(outcome)
+    }
+}
+
 /// A decided GET as the checker judges it: the logical client that issued
 /// it, the owner it went to, its key, the key's floor when it was issued,
 /// and whether it was a healthy phase's probe, which reaches no coverage
@@ -1884,25 +1932,56 @@ struct Put {
     probe: bool,
 }
 
-/// The outcome the engine classifies a GET under whose driver ended it
-/// `outcome` with `status`, `exposed` being whether an engine handed the
-/// GET a fragment: the engine's own classifier over the terminal's status,
-/// and over the status the engine gives its wait, a cancel and a refused
-/// admission where the driver's deadline, the caller's cancel or the
-/// router ended the GET with none. So a GET that failed behind exposed
-/// bytes reads `Incomplete`, as the engine decides it, whatever the
-/// driver's terminal calls it.
-fn fetched(outcome: Outcome, status: Option<Status>, exposed: bool) -> Fetched {
-    match (outcome, status) {
-        (Outcome::Complete, _) => Fetched::Complete,
-        (Outcome::Missing, _) => Fetched::Missing,
-        (Outcome::Pressure | Outcome::Failed, Some(status)) => Fetched::of(status, exposed),
-        (Outcome::Expired, _) => Fetched::of(Status::TimedOut, exposed),
-        (Outcome::Cancelled, _) => Fetched::of(Status::Cancelled, exposed),
-        (Outcome::OwnerUnavailable, _) => Fetched::of(Status::OwnerUnavailable, false),
-        // A driver ends a get in no other way: the rest are a put's and an invalidate's endings, the stop's, which a hosted handle writes, and a refused or failed get, which carries the engine's status.
-        (outcome, status) => unreachable!("a get ended {outcome:?} with status {status:?}"),
+/// How the GET whose driver wrote `terminal` ended, `engine` being the
+/// outcome an engine gave it, by the driver's record of what its step read
+/// from the engine ahead of the terminal. A terminal that folds an
+/// engine's outcome is judged under that outcome: `Complete` and `Missing`
+/// under their own, `Pressure` under the engine's `Pressure` of its
+/// status, and `Failed` under the engine's `Failed` or `Incomplete` of its
+/// status, which the terminal does not tell apart. The driver alone ended
+/// every other GET: one with the terminal `Expired`, `Cancelled` or
+/// `OwnerUnavailable`, which no engine decided, and one an engine
+/// completed that the driver failed for its manifest.
+fn ended(terminal: &Terminal, engine: Option<Fetched>) -> Ended {
+    match (terminal.outcome, terminal.status, engine) {
+        (Outcome::Complete, None, Some(Fetched::Complete)) => Ended::Engine(Fetched::Complete),
+        (Outcome::Missing, None, Some(Fetched::Missing)) => Ended::Engine(Fetched::Missing),
+        (Outcome::Pressure, Some(status), Some(Fetched::Pressure(given))) if given == status => {
+            Ended::Engine(Fetched::Pressure(given))
+        }
+        (
+            Outcome::Failed,
+            Some(status),
+            Some(engine @ (Fetched::Failed(given) | Fetched::Incomplete(given))),
+        ) if given == status => Ended::Engine(engine),
+        (Outcome::Failed, Some(Status::IntegrityError), Some(Fetched::Complete))
+        | (Outcome::Expired | Outcome::Cancelled | Outcome::OwnerUnavailable, None, None) => {
+            Ended::Driver
+        }
+        // A driver ends a get in no other way: the rest are a put's and an invalidate's endings, the stop's, which a hosted handle writes, and a terminal that is no fold of the outcome its step read.
+        (outcome, status, engine) => unreachable!(
+            "a get ended {outcome:?} with status {status:?} under the engine's {engine:?}"
+        ),
     }
+}
+
+/// The outcome a turn's observation names for a collected GET. For a GET
+/// an engine decided it is the engine's own. The observation has no
+/// variant for a GET its driver ended alone, and the record keeps the
+/// layout its bundles hold for one: the engine's classifier over the
+/// terminal's status, or, where the terminal carries none, over the status
+/// the engine gives its wait, a cancel and a refused admission, `exposed`
+/// being whether an engine handed the GET a fragment. The checker reads
+/// nothing of that layout.
+fn laid_out(terminal: &Terminal, ended: Ended, exposed: bool) -> Fetched {
+    let status = match (ended, terminal.outcome, terminal.status) {
+        (Ended::Engine(outcome), _, _) => return outcome,
+        (Ended::Driver, _, Some(status)) => status,
+        (Ended::Driver, Outcome::Expired, None) => Status::TimedOut,
+        (Ended::Driver, Outcome::Cancelled, None) => Status::Cancelled,
+        (Ended::Driver, _, None) => Status::OwnerUnavailable,
+    };
+    Fetched::of(status, exposed)
 }
 
 /// The outcome an upload's terminal reports, as the engine names it: a put
@@ -2080,7 +2159,10 @@ trait Cell {
     /// Drops each collected operation whose engine request its driver has
     /// retired; whether none remains.
     fn retired(&mut self) -> bool;
-    /// No source slot holds a piece and no upload is live.
+    /// No collected operation waits for its driver to retire its engine
+    /// request, no engine of a client at this owner holds a live request
+    /// or a receive reservation, no source slot holds a piece and no
+    /// upload is live.
     fn reclaimed(&self) -> bool;
     /// Takes a decided probe upload's outcome.
     fn take_probe(&mut self) -> Option<UploadOutcome>;
@@ -2403,16 +2485,20 @@ impl<'s, 'm> Part<'s, 'm> {
         })
     }
 
-    /// Collects the terminal of GET `at` of `client` and judges it. The
-    /// checker reads a complete object from the terminal, and for a GET
-    /// that did not complete the bytes an engine handed it, from the
-    /// driver's record of its own takes; whether an engine handed it any
-    /// is read from the driver's mark of a get whose step took a fragment,
-    /// which stands whether or not the record of the bytes was armed. The
-    /// buffer the terminal returns says nothing of it: a driver lends an
-    /// engine the buffer for the fragments that arrive, in any order, and
-    /// clears what it lent where the get fails, though no step took a
-    /// fragment. The owner that served the GET is the endpoint whose reply
+    /// Collects the terminal of GET `at` of `client` and judges it, under
+    /// the outcome an engine gave it or as one its driver ended alone, as
+    /// [`ended`] reads the terminal beside the driver's record of the
+    /// engine's outcome. The checker reads a complete object from the
+    /// terminal, and for a GET that did not complete the bytes an engine
+    /// handed it, from the driver's record of its own takes. The driver's
+    /// mark of a get whose step took a fragment, which stands whether or
+    /// not the record of the bytes was armed, lays out the turn's
+    /// observation of a GET its driver ended alone and enters no judgment.
+    /// The buffer the terminal returns says nothing of the bytes handed: a
+    /// driver lends an engine the buffer for the fragments that arrive, in
+    /// any order, and clears what it lent where the get fails, though no
+    /// step took a fragment. The owner that served the GET is the endpoint
+    /// whose reply
     /// decided it, as the terminal names it; with none, the endpoint whose
     /// engine handed it bytes; and with neither, a GET that no reply
     /// decided and that exposed no byte, this partition's owner, which the
@@ -2449,23 +2535,30 @@ impl<'s, 'm> Part<'s, 'm> {
         {
             checker.leaked = Some(self.cell);
         }
-        checker.acted |=
-            plant == Plant::FailedBehind && matches!(engine, Some(Fetched::Incomplete(_)));
+        // The plant's engine reports a failure behind a fragment it handed
+        // out.
+        let engine = match (plant, engine) {
+            (Plant::FailedBehind, Some(Fetched::Incomplete(status))) => {
+                checker.acted = true;
+                Some(Fetched::Failed(status))
+            }
+            (_, engine) => engine,
+        };
+        let ended = ended(&terminal, engine);
         let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
             .or(handing)
             .unwrap_or(self.cell);
-        let (ended, status) = (terminal.outcome, terminal.status);
-        let complete = ended == Outcome::Complete;
-        let (outcome, mut bytes) = if complete {
-            (Fetched::Complete, terminal.bytes().to_vec())
+        let complete = terminal.outcome == Outcome::Complete;
+        let mut bytes = if complete {
+            terminal.bytes().to_vec()
         } else {
-            let bytes = exposed.map_or_else(Vec::new, |exposed| exposed.bytes);
-            (fetched(ended, status, handed), bytes)
+            exposed.map_or_else(Vec::new, |exposed| exposed.bytes)
         };
         let logical = u16::try_from(client).expect("a client index");
+        let observed = laid_out(&terminal, ended, handed);
         self.collected
-            .add(Collected::Get(logical, owner.into(), outcome));
+            .add(Collected::Get(logical, owner.into(), observed));
         let judged = Judged {
             client,
             owner,
@@ -2512,7 +2605,7 @@ impl<'s, 'm> Part<'s, 'm> {
         if (selected || plant == Plant::Misread && complete) && misread(&mut bytes) {
             checker.acted = true;
         }
-        checker.decided(judged, outcome, &bytes);
+        checker.decided(judged, ended, &bytes);
         APPLIED
     }
 
@@ -3608,8 +3701,9 @@ impl Cluster<'_> {
     /// the next fault phase or to its end; a rest whose time came begins
     /// the next fault phase. A probe read whose owner kept work waits while
     /// the owner's links hold
-    /// a device reference. Behind the last returned reference an owner that
-    /// holds a source slot or an upload with every request retired ends the
+    /// a device reference. Behind the last returned reference an owner
+    /// whose engines hold a request, a receive reservation, a source slot
+    /// or an upload with every request retired ends the
     /// run unsuccessful at once: no turn of a driver frees what no request
     /// of its table holds. An owner with an unretired request waits,
     /// while a driver names a turn, for that driver to retire the request.
@@ -3696,10 +3790,10 @@ impl Cluster<'_> {
                     // own, so behind the last returned reference the
                     // judgment of an unretired request waits
                     // `RETIRE_WAIT_US` for the turns a driver names, and
-                    // no longer. A source slot or an upload that stands
-                    // with every request retired is held by no request of
-                    // a driver's table, so no turn frees it and it waits
-                    // for none.
+                    // no longer. An engine's request or reservation, a
+                    // source slot or an upload that stands with every
+                    // request retired is held by no request of a driver's
+                    // table, so no turn frees it and it waits for none.
                     if unretired && turning {
                         let clear = *self.clear_at.get_or_insert(now);
                         if now - clear < RETIRE_WAIT_US {

@@ -256,14 +256,23 @@ impl<'m> Clients<'m> {
         engine.state() == SessionState::Active
     }
 
-    /// Whether client 0's engine at `owner` holds no live upload and no
-    /// source slot that holds a piece or a device reference.
+    /// Whether the engines at `owner` hold nothing of finished work: each
+    /// client's engine there holds no live request, active or draining,
+    /// and no receive reservation, and client 0's holds no live upload and
+    /// no source slot that holds a piece or a device reference. A driver's
+    /// table says of an operation that its entry is gone, and these reads
+    /// ask the engines themselves.
     pub(super) fn reclaimed(&self, owner: u8) -> bool {
+        let released = self.drivers.iter().all(|driver| {
+            let engine = driver.client_of(usize::from(owner));
+            let (census, _) = engine.admission_state();
+            census.active + census.draining == 0 && engine.reserved() == 0
+        });
         let engine = self.drivers[0].client_of(usize::from(owner));
         let idle = |slot: &crate::net::upload::SourceSlot<'_>| {
             slot.piece().is_none() && !slot.device_held()
         };
-        engine.live_uploads() == 0 && engine.sources().iter().all(idle)
+        released && engine.live_uploads() == 0 && engine.sources().iter().all(idle)
     }
 
     /// The leak plant: begins an upload of `key` at client 0's engine of
