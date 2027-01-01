@@ -54,8 +54,8 @@
 //!   second read runs on a survey `create_settle_us` or more after the first survey that followed the first read
 //!   (`Create::stamp`). `SettleError::Unread`, `SettleError::Ambiguous` and an `Unconfirmed` that the provider
 //!   itself returns raise the alarm `Reason::Step` with `ReconcileError::Settle` on each tick that reads, and the
-//!   receipt stays issued. The read needs no admission by `plan::complete_loss`: a volume with no record beside
-//!   another shard's issued receipt leaves each such shard's view incomplete (`Lookup::unknown` in
+//!   receipt stays issued. The read needs no admission by `plan::complete_loss`: a volume with no record that the
+//!   create can have made leaves the view of each other shard incomplete while the receipt reads issued (`Lookup::unknown` in
 //!   `zone_loop::observe`), and the read that records the volume ends that state, so each issued token of a
 //!   refused layout settles whatever other issued receipts and unrecorded volumes stand. Such a step passes the
 //!   create step the count of other impaired volumes only while the shard's own loss reads confirmed, so it

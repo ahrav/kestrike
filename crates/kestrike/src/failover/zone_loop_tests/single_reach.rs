@@ -17,7 +17,7 @@ use crate::failover::records::{
 use crate::failover::report::status::{BLOCKERS, CLASSES, Class, STANDBYS, Standby};
 use crate::failover::report::{Ended, Metadata, Phase as OwnerPhase, VolumeEntry};
 use crate::failover::retire::Target;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, layout};
 use crate::failover::standbys::{Attach, Census, Entry, Need, Population};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
@@ -40,7 +40,7 @@ use super::config::config_of;
 use super::directory::instance;
 use super::observe::{S, ZONE, condition, entry, error, id, in_use, owner_of, verdict, volume};
 use super::wide_record::{NARROW_END, chain_ending_at};
-use super::world::Event;
+use super::world::{Event, UNITS};
 
 const HOSTS: u64 = 6;
 const TICKS: usize = 40;
@@ -1635,11 +1635,13 @@ fn the_same_created_receipt_beside_a_shared_shard_reads_replacing() {
 }
 
 /// Shard 2 `Shared` with its owner lost and its volume in error, shard 1's volume healthy, an issued receipt of a
-/// later generation stored beside shard 1, and a listed volume in error that no record names.
+/// later generation stored beside shard 1, and a listed volume in error that no record names and that carries the
+/// layout tag of a create.
 fn issued_beside_a_lost_shared_shard(reach: Reach) -> (Cell, crate::failover::loss::Receipt) {
     let mut cell = beside_a_lost_shared_shard(reach, false);
     cell.fixture.world.volume(volume(1), in_use());
     cell.fixture.world.volume(volume(7), error());
+    (cell.fixture.world).shape(volume(7), UNITS, Some(layout()));
     let seeded = seed_receipt(&cell, Phase::Issued);
     (cell, seeded)
 }
@@ -1732,6 +1734,7 @@ fn omitted_after_its_receipt_read(reach: Reach, seen: Phase) -> (Cell, Vec<Surve
     let mut cell = beside_a_lost_shared_shard(reach, false);
     cell.fixture.world.volume(volume(1), in_use());
     cell.fixture.world.volume(volume(7), error());
+    (cell.fixture.world).shape(volume(7), UNITS, Some(layout()));
     seed_receipt(&cell, seen);
     for _ in 0..3 {
         let survey = cell.survey();

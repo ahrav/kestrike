@@ -4215,7 +4215,7 @@ pub(super) fn listed_layout(
     let volume = receipt.phase.volume()?;
     let rows = view.volumes.as_ref().ok()?;
     let row = rows.iter().find(|row| row.volume == volume)?;
-    Some(receipt.layout.check_listed(row.units, row.layout))
+    Some(receipt.layout.check_listed(row.units, row.layout.flatten()))
 }
 
 fn reserves(step: &Step) -> bool {

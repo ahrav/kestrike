@@ -1956,7 +1956,7 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
     for retag in [false, true] {
         let mut fixture = Fixture::new(2, 1);
         fixture.world.volume(volume(1), error());
-        fixture.world.volumes[0].layout = Some(layout());
+        fixture.world.volumes[0].layout = Some(Some(layout()));
         let mut other = fixture.world.volumes[0].clone();
         fixture.world.volumes.push(other.clone());
         let observation = fixture.observe(START);
@@ -1964,10 +1964,10 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
         let entries = layout().entries + 1;
         match retag {
             true => {
-                other.layout = Some(Layout {
+                other.layout = Some(Some(Layout {
                     entries,
                     ..layout()
-                })
+                }))
             }
             false => other.units += 1,
         }
@@ -2029,7 +2029,7 @@ fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in
         (
             "the layout tag",
             false,
-            Some(|_, row| row.layout = Some(layout())),
+            Some(|_, row| row.layout = Some(Some(layout()))),
         ),
     ];
     for (case, expected, change) in cases {

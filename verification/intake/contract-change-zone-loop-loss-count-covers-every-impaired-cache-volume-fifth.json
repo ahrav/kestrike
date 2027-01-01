@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-loss-count-covers-every-impaired-cache-volume-fifth",
+  "kind": "contract-change",
+  "changed": "The invariant of zone-loop-loss-count-covers-every-impaired-cache-volume changes in the clause on a looked-up volume with no stored record beside a receipt of a Shared shard that reads issued. The clause had every such volume leave the view incomplete for every shard but the issuer of a later-generation receipt. Now such a volume does so only where its row of the zone listing can be the product of a create: the row holds the layout tag, or a tag that cannot be read and can hide it. A volume with no record that carries no layout tag counts nothing, as it does beside no such receipt (ZoneLoop::look_up of crates/kestrike/src/failover/zone_loop/observe.rs, over ListedVolume::layout of zone_loop/sources.rs, which the EC2 adapter fills in Volumes::zone_listing of crates/kestrike-aws/src/ec2/volumes.rs). No other clause changes. The record names one more test.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-loss-count-covers-every-impaired-cache-volume",
+    "reason": "Its invariant states the condition in the words that begin \"whose row can be the product of a create\". The rule it narrows protects the count from a volume that a create with a lost reply made and that no record names. VolumeActions::create of crates/kestrike-aws/src/ec2/actions.rs sends the layout tag in the CreateVolume request itself, and no other production code sends that request, so each such volume carries the tag. failover::zone_loop::tests::loss::beside_an_issued_receipt_a_volume_with_no_layout_tag_leaves_an_isolated_loss_decided reads shard 2's judgement and state beside shard 1's issued receipt: decided with no further volume, decided beside a volume with no record and no layout tag, in creation, impaired, in error and with no status value, and undecided beside the same volume with the tag and with tags that do not read. a_record_less_volume_beside_an_issued_receipt_leaves_an_isolated_loss_unconfirmed lists the volume that the create made with its tag and keeps its expectations. The listing's delay stays a limit: a volume that the listing does not show yet, or shows ahead of its tags, counts nothing until the tag shows."
+  }
+}

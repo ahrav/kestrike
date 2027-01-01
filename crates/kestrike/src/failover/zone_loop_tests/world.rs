@@ -285,7 +285,7 @@ impl World {
     /// Lists `volume` with a capacity of `units` and the layout tag `layout`, as a resized or retagged volume lists.
     pub(crate) fn shape(&mut self, volume: VolumeId, units: u64, layout: Option<Layout>) {
         let listed = self.listed(volume);
-        (listed.units, listed.layout) = (units, layout);
+        (listed.units, listed.layout) = (units, layout.map(Some));
     }
 
     fn listed(&mut self, volume: VolumeId) -> &mut ListedVolume {
@@ -734,7 +734,7 @@ impl Provider for World {
         let row = row.ok_or(Unlisted)?;
         Ok(ListedLayout {
             units: row.units,
-            layout: row.layout,
+            layout: row.layout.flatten(),
         })
     }
 }

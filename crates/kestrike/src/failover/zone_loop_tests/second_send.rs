@@ -370,7 +370,7 @@ fn the_restart_read_draws_on_the_tick_s_sixteen_second_sends() {
             condition: condition(ListedVolumeState::Available, VolumeStatus::Ok),
             attachments: Vec::new(),
             units: UNITS,
-            layout: Some(layout()),
+            layout: Some(Some(layout())),
         });
     }
     let (mut zone, script) = scripted(&fixture, SHARDS);
@@ -710,7 +710,7 @@ fn list(
             condition,
             attachments: Vec::new(),
             units: UNITS,
-            layout,
+            layout: layout.map(Some),
         });
         Key::Volume(volume)
     };
@@ -1015,7 +1015,7 @@ fn the_restart_pass_s_receipt_read_lost_once_answers_at_its_second_send() {
         condition: condition(ListedVolumeState::Available, VolumeStatus::Ok),
         attachments: Vec::new(),
         units: UNITS,
-        layout: Some(layout()),
+        layout: Some(Some(layout())),
     });
     let mut other = super::observe::reconciler(&fixture.store);
     other

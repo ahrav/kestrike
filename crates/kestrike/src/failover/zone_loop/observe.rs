@@ -235,7 +235,7 @@ pub struct ShardRecords {
     /// not, and every other listed volume whose health reads impaired, lost or unvalued and whose own record shows it
     /// short of retired (`ZoneLoop::judge`). A named volume the complete listing omits has no health value and
     /// leaves `complete` false without adding to `others`. [`VolumeJudgement::complete`] states the other inputs
-    /// that leave it false, a listed volume with no record beside an `Issued` receipt among them. A call that makes
+    /// that leave it false, a listed volume with no record that an unresolved create may have made among them. A call that makes
     /// no lookup (`ZoneLoop::judge`) judges every shard incomplete, and its `others` counts the volumes the read
     /// records name.
     pub judgement: VolumeJudgement,
@@ -506,7 +506,7 @@ struct Lookup {
     owned: BTreeMap<Shard, BTreeSet<VolumeId>>,
     /// The looked-up volumes that read impaired or lost and whose record reads short of retired.
     unnamed: u32,
-    /// A looked-up volume has no record in the store.
+    /// A looked-up volume has no record in the store, and its row can be the product of a create.
     recordless: bool,
     /// The store answered a volume-record lookup or an issuer receipt reread with bytes that do not decode.
     undecoded: bool,
@@ -573,7 +573,9 @@ impl Lookup {
 
     /// Whether the membership of a listed volume is unknown for `records`' shard: a lookup or reread failed or
     /// returned bytes that do not decode, or a looked-up volume has no record while an unresolved create may have
-    /// made it as another shard's volume. That create is any other shard's `Issued` receipt, or this shard's own
+    /// made it as another shard's volume. A create can have made the volume only where its row shows the layout tag
+    /// or tags that cannot be read ([`ListedVolume::layout`]): a create sends the tag with its request. That create
+    /// is any other shard's `Issued` receipt, or this shard's own
     /// `Issued` receipt of a generation the shard record already holds. The shard's own `Issued` receipt of a later
     /// generation leaves it known: the volume is then that create's product, one of the shard's own volumes once
     /// recorded, or another workload's. `issuers` holds `Shared` shards alone, since the create of any other shard
@@ -1007,8 +1009,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let viewed =
             (census.as_ref()).is_ok_and(|census| shards.iter().all(|shard| !shard.unread(census)));
         let countable = store && volumes.is_ok();
-        let (looked_up, unnamed, unjudged) =
-            self.judge(&mut shards, (viewed, countable), tick, !advanced, sources);
+        let (looked_up, unnamed, unjudged) = self.judge(
+            &mut shards,
+            volumes.as_deref().unwrap_or_default(),
+            (viewed, countable),
+            tick,
+            !advanced,
+            sources,
+        );
         let unnamed = unnamed.filter(|_| store && volumes.is_ok());
         let counted = unnamed.is_some() || volumes.is_err();
         let complete = Completeness {
@@ -1436,10 +1444,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// produces, so a count read the store leaves unanswered leaves the first return value `true` and the count `None`;
     /// `ZoneLoop::observe` clears [`Completeness::store`] for it and leaves [`Observation::answered`] set. When an
     /// earlier call has the same numbered tick, `repeat` is true; a shard with no run then starts from an unjudged run
-    /// of that tick.
+    /// of that tick. `rows` holds the tick's volume listing, and no row where that listing failed.
     fn judge(
         &mut self,
         shards: &mut [ShardView],
+        rows: &[ListedVolume],
         (viewed, countable): (bool, bool),
         tick: u64,
         repeat: bool,
@@ -1463,7 +1472,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (lookup, unnamed) = match needed {
             true => {
                 let listed: BTreeSet<Shard> = shards.iter().map(|shard| shard.shard).collect();
-                let lookup = self.look_up(read(), &listed, tick, sources);
+                let lookup = self.look_up(read(), rows, &listed, tick, sources);
                 let unnamed = lookup.read.then_some(lookup.unnamed);
                 (lookup, unnamed)
             }
@@ -1587,9 +1596,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// record reads short of retired joins the named volumes, so a looked-up volume with no status value leaves every
     /// judgement incomplete. A volume a read record shows retired, or whose own record reads retired, counts nothing.
     /// A volume the store holds no record of counts as another workload's volume, except while a receipt reads
-    /// `Issued`: its create may have made that volume before writing its record, so the volume's membership is
+    /// `Issued` and the volume's row of `rows` shows the layout tag or tags that cannot be read: the receipt's create
+    /// may have made that volume before writing its record, so the volume's membership is
     /// unknown ([`Lookup::unknown`]) for every shard but the issuer of a later-generation receipt, until the receipt
-    /// leaves `Issued`. The receipts are those of the call's read `Shared` shards and, by one read each, those of the
+    /// leaves `Issued`. The provider can list a new volume late, or ahead of its tags. Until the listing shows the
+    /// volume with its tag, no judgement accounts for it, whether the listing omits it or shows it with no tag. An
+    /// isolated loss waits for its run of complete views, and each later step of its replacement reads that run
+    /// again (`plan::complete_loss`), so a tag that shows inside the run or between two steps holds what is left.
+    /// The receipts are those of the call's read `Shared` shards and, by one read each, those of the
     /// shards in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
     /// membership and costs no read here. A delisted shard stays in `issuers` while its receipt reads `Open` or
     /// `Issued`. A failed read clears `read` and leaves every shard's membership unknown.
@@ -1601,6 +1615,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn look_up<'r>(
         &mut self,
         read: impl Iterator<Item = &'r ShardRecords> + Clone,
+        rows: &[ListedVolume],
         listed: &BTreeSet<Shard>,
         tick: u64,
         sources: &mut impl VolumeSource,
@@ -1656,7 +1671,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
                 }
-                Ok(None) => recordless = true,
+                Ok(None) => {
+                    let mut own = rows.iter().filter(|row| row.volume == volume);
+                    recordless |= own.any(|row| row.layout.is_some());
+                }
                 Err(Source::Store(StoreError::Codec(error))) => {
                     undecoded = true;
                     self.undecoded.push((Key::Volume(volume), error));
@@ -1678,13 +1696,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
 
     /// `due` returns `None` when `view.volumes` is `Err`.
     ///
-    /// A listed layout or an earlier unread result makes a volume a candidate for `due`.
+    /// A stated layout or an earlier unread result makes a volume a candidate for `due`.
     pub(super) fn due(&self, view: &ZoneView) -> Option<BTreeSet<VolumeId>> {
         let listed = view.volumes.as_ref().ok()?;
         let read = (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
         let (named, retired) = Lookup::named(read, |_| true);
         let tagged = (listed.iter())
-            .filter(|row| row.layout.is_some())
+            .filter(|row| row.layout.flatten().is_some())
             .map(|row| row.volume);
         let kept = &self.survey.retired;
         let due = tagged

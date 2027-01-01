@@ -3,7 +3,7 @@
 
 use crate::failover::loss::{Health, Phase, Receipt};
 use crate::failover::reconcile::{Reconciler, StandbyGate};
-use crate::failover::records::{ERA, ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{ERA, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
 use crate::failover::standbys::Entry;
@@ -15,7 +15,7 @@ use crate::failover::zone_loop::observe::{ShardRecords, Source};
 use crate::failover::zone_loop::plan::{Survey, hold_due};
 use crate::failover::zone_loop::sources::Unreachable;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
-use crate::failover::zone_loop::tests::world::{Event, Provisioner, Recording, World};
+use crate::failover::zone_loop::tests::world::{Event, Provisioner, Recording, UNITS, World};
 use crate::net::ownership::Shard;
 use crate::storage::store::StoreError;
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
@@ -621,6 +621,7 @@ fn a_record_less_volume_beside_an_issued_receipt_leaves_an_isolated_loss_unconfi
     let absent = owner(&fixture.store).read::<VolumeRecord>(Key::Volume(made));
     assert!(absent.is_err(), "the create wrote no volume record");
     fixture.world.volume(made, creating());
+    fixture.world.shape(made, UNITS, Some(layout()));
     fixture.world.volume(volume(2), error());
     let survey = warmed(&mut fixture);
     assert!(enrolls(&survey, 1), "{:?}", state(&survey, 1));
@@ -649,6 +650,48 @@ fn a_record_less_volume_beside_an_issued_receipt_leaves_an_isolated_loss_unconfi
         !judgement(&survey, 1).complete && !judgement(&survey, 2).complete,
         "beside another shard's issued receipt the volume is unknown for both"
     );
+}
+
+/// Beside a create that got no answer, a listed volume with no record leaves another shard's isolated loss
+/// unconfirmed only where its row can be that create's product: a create sends its layout tag with the request, so
+/// such a row holds the tag, or tags that cannot be read and can hide it. A volume of another workload with no
+/// layout tag, in creation, impaired, in `error` or with no status value yet, leaves the loss decided, as a listing
+/// without that volume does.
+#[test]
+fn beside_an_issued_receipt_a_volume_with_no_layout_tag_leaves_an_isolated_loss_decided() {
+    let beside = |row: Option<(VolumeCondition, Option<Option<Layout>>)>| {
+        let mut fixture = roomy_fixture(6, 2);
+        let mut reconciler = reconciler(&fixture.store);
+        let gate = StandbyGate::qualified();
+        let evidence = (volume(1), Health::Lost);
+        reconciler
+            .replacement(&gate, id(1), evidence, 0, layout())
+            .unwrap();
+        let mut provider = Provisioner {
+            lose: 1,
+            ..Provisioner::default()
+        };
+        let created = reconciler.create_replacement(&gate, id(1), 0, &mut provider);
+        assert!(created.is_err());
+        if let Some((condition, tag)) = row {
+            fixture.world.volume(orphan(), condition);
+            fixture.world.volumes.last_mut().unwrap().layout = tag;
+        }
+        fixture.world.volume(volume(2), error());
+        let survey = warmed(&mut fixture);
+        (judgement(&survey, 2).complete, state(&survey, 2))
+    };
+    assert_eq!(beside(None), (true, replacing()), "no further volume");
+    for condition in [creating(), impaired(), error(), unvalued()] {
+        for (tag, read) in [
+            (None, (true, replacing())),
+            (Some(Some(layout())), (false, unconfirmed())),
+            (Some(None), (false, unconfirmed())),
+        ] {
+            let beside = beside(Some((condition, tag)));
+            assert_eq!(beside, read, "{condition:?} with the tag {tag:?}");
+        }
+    }
 }
 
 /// A lookup that fails leaves every judgement incomplete and the tick's store source incomplete.
@@ -1267,6 +1310,7 @@ fn an_issued_receipt_at_the_shard_s_generation_keeps_a_record_less_volume_unknow
     assert_eq!(receipt.request.generation, shard.generation);
     fixture.world.volume(spare, in_use());
     fixture.world.volume(made, creating());
+    fixture.world.shape(made, UNITS, Some(layout()));
     fixture.world.volume(volume(1), error());
     let survey = warmed(&mut fixture);
     assert!(!judgement(&survey, 1).complete);
@@ -1317,7 +1361,8 @@ fn calls_at_one_instant_share_a_tick_at_a_one_microsecond_period() {
 /// with shard 1 delisted, so each earlier receipt read returned `Open`. After a receipt reread fails, the tick
 /// clears its store flag and continues to the volume lookup. The survey plans shard 2's replacement
 /// once the receipt leaves `Issued` and the volume's record reads retired. The control lists a record-less volume
-/// from another workload. With shard 1's receipt absent, the survey plans shard 2's replacement.
+/// that carries the layout tag, as one of another store's reconciler does. With shard 1's receipt absent, the survey
+/// plans shard 2's replacement.
 #[test]
 fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
     let history = |seen: Option<Phase>| {
@@ -1342,6 +1387,7 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
         }
         if seen != Some(Phase::Open) {
             fixture.world.volume(made, error());
+            fixture.world.shape(made, UNITS, Some(layout()));
         }
         fixture.world.volume(volume(2), error());
         let survey = warmed(&mut fixture);
@@ -1361,6 +1407,7 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
                 assert!(created.is_err());
                 made = provider.created[0].1;
                 fixture.world.volume(made, error());
+                fixture.world.shape(made, UNITS, Some(layout()));
             }
             let survey = surveyed(&mut fixture, START + step * 10 * S);
             assert_eq!(survey.observation().zone.as_ref().unwrap().shards.len(), 1);
@@ -1397,6 +1444,9 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
             }
             fixture.world.log.borrow_mut().clear();
             let survey = surveyed(&mut fixture, START + step * 10 * S);
+            // The restart read of a survey takes each listed volume with a stated layout behind an answered call.
+            let restart = answered.then_some(Key::Volume(made));
+            let expected: Vec<Key> = expected.into_iter().chain(restart).collect();
             assert_eq!(reads(&fixture.world), expected, "one reread, {phase:?}");
             assert_eq!(survey.observation().complete.store, answered, "{phase:?}");
             assert!(!judgement(&survey, 2).complete, "{phase:?}");
@@ -1430,7 +1480,7 @@ fn an_unresolved_create_counts_after_its_issuer_leaves_the_directory() {
     }
 
     let (_, _, _, _, listed, omitted) = history(None);
-    assert_eq!(listed, replacing(), "a volume of another workload, listed");
+    assert_eq!(listed, replacing(), "another reconciler's volume, listed");
     assert_eq!(omitted, [replacing(); 6]);
 }
 

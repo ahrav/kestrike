@@ -118,7 +118,7 @@ fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_e
     let attached = |order: [&str; 2]| ListedVolume {
         attachments: order.map(str::to_owned).to_vec(),
         units: 128,
-        layout: Some(layout),
+        layout: Some(Some(layout)),
         ..volume("vol-0b", ListedVolumeState::InUse, VolumeStatus::Warning)
     };
     let other_layout = Layout {
@@ -133,7 +133,7 @@ fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_e
         ),
         attached(["i-0000000000000000b", "i-0000000000000000c"]),
         ListedVolume {
-            layout: Some(other_layout),
+            layout: Some(Some(other_layout)),
             ..volume("vol-0d", ListedVolumeState::InUse, VolumeStatus::Ok)
         },
         volume("vol-0a", ListedVolumeState::InUse, VolumeStatus::Ok),
@@ -321,12 +321,12 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
             ..first()
         },
         ListedVolume {
-            layout: Some(Layout {
+            layout: Some(Some(Layout {
                 units: 64,
                 slots: 3,
                 slot_units: 3,
                 entries: 64,
-            }),
+            })),
             ..first()
         },
     ];

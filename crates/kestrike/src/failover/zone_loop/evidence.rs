@@ -1091,9 +1091,11 @@ pub struct VolumeJudgement {
     /// listed volume it looks up, and to find a shard record for every census slot of a directory shard, on a call
     /// that makes the lookups: one where a read shard's active volume has an error run on the tick or a read `Shared` shard
     /// holds a later-generation receipt. A call that makes no lookup judges every shard incomplete. A looked-up
-    /// volume the store holds no record of leaves a judgement incomplete while a receipt reads `Issued`, until that
+    /// volume the store holds no record of, whose row shows the layout tag or tags that cannot be read
+    /// (`ListedVolume::layout`), leaves a judgement incomplete while a receipt reads `Issued`, until that
     /// receipt leaves `Issued`: for every shard of the zone but the issuer of a later-generation receipt, whose own
-    /// create may have made the volume and whose retry of the same token settles it. With no such receipt the volume
+    /// create may have made the volume and whose retry of the same token settles it. With no such receipt, and with
+    /// no such tag beside one, the volume
     /// adds 0 to `others`. After the directory delists a shard, the loop rereads that shard's receipt while its last
     /// read showed `Open` or `Issued`. A loop whose last read of the shard showed `Created` or no receipt skips the
     /// reread, as does a loop started after the delisting; for such a loop the volume adds 0 to `others`. A

@@ -53,9 +53,12 @@
 //!   The view holds the volumes in `DescribeVolumes` order, with the states,
 //!   statuses and attachment entries as the replies give them. Each row
 //!   also holds the volume's capacity, its `size` in GiB as units of
-//!   `storage::IO_UNIT` bytes, and the layout its `LAYOUT_TAG` tag states,
-//!   which the loop holds a created replacement to (LAYOUT-LISTED in
-//!   `failover::records`). An item of a row's `tagSet` is readable when
+//!   `storage::IO_UNIT` bytes, and what its `LAYOUT_TAG` tag shows: the
+//!   layout the tag states, which the loop holds a created replacement to
+//!   (LAYOUT-LISTED in `failover::records`), or that no row of the volume
+//!   holds an item under `LAYOUT_TAG` or an unreadable item. No create of
+//!   `VolumeActions` makes such a volume, since `create` sends the tag with
+//!   its request. An item of a row's `tagSet` is readable when
 //!   whitespace is the only text outside its fields, it holds one
 //!   non-empty key as text and each of its fields holds text alone. A
 //!   row states a layout when exactly one of its items is under
@@ -281,13 +284,17 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
                     _ => Ok(()),
                 }
             })?;
-        let unread: BTreeSet<VolumeId> = (listed.iter().filter(|row| row.1.tags.unread))
-            .map(|(volume, _)| *volume)
-            .collect();
+        let volumes = |shows: fn(&Tags) -> bool| -> BTreeSet<VolumeId> {
+            let rows = listed.iter().filter(|(_, row)| shows(&row.tags));
+            rows.map(|(volume, _)| *volume).collect()
+        };
+        let tagged = volumes(|tags| tags.tagged);
+        let unread = volumes(|tags| tags.unread);
         Ok(listed
             .into_iter()
             .map(|(volume, row)| {
                 let status = statuses.get(&volume).copied();
+                let stated = (row.tags.reading.flatten()).filter(|_| !unread.contains(&volume));
                 ListedVolume {
                     volume,
                     condition: VolumeCondition {
@@ -296,7 +303,7 @@ impl<W: Wire, C: Clock> Volumes<W, C, ZoneListing> {
                     },
                     attachments: row.attachments,
                     units: row.units,
-                    layout: (row.tags.reading.flatten()).filter(|_| !unread.contains(&volume)),
+                    layout: tagged.contains(&volume).then_some(stated),
                 }
             })
             .collect())
@@ -320,6 +327,8 @@ struct Tags {
     reading: Option<Option<Layout>>,
     /// Whether the row holds an unreadable item.
     unread: bool,
+    /// Whether the row holds a layout item or an unreadable one.
+    tagged: bool,
 }
 
 fn same_row(first: &Row, second: &Row) -> bool {
@@ -418,6 +427,7 @@ fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
         return Ok(Tags {
             reading: Some(None),
             unread: false,
+            tagged: false,
         });
     }
     let tags = volume.items("tagSet").ok_or(Unlisted)?;
@@ -437,6 +447,7 @@ fn stated_layout(volume: &Element) -> Result<Tags, Unlisted> {
     Ok(Tags {
         reading: settled.then_some(layout),
         unread,
+        tagged: unread || !layouts.is_empty(),
     })
 }
 

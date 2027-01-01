@@ -54,7 +54,7 @@ pub trait InstanceSource {
 
 /// One volume row of a zone listing: its state and status, the instance ID of every attachment record, in
 /// every state the control plane reports, as `attachments::ControlPlane::attachments` lists them, its capacity and
-/// the layout its layout tag states.
+/// what its layout tag shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedVolume {
     pub volume: VolumeId,
@@ -62,9 +62,11 @@ pub struct ListedVolume {
     pub attachments: Vec<String>,
     /// The volume's capacity in units of `storage::IO_UNIT` bytes, a partial unit dropped.
     pub units: u64,
-    /// The layout the volume's layout tag states, `None` for a volume that carries no such tag or whose tag states
-    /// no layout. `Layout::check_listed` reads both fields (LAYOUT-LISTED in `failover::records`).
-    pub layout: Option<Layout>,
+    /// What the volume's layout tag shows. `None` is a volume that carries no such tag: no create of the reconciler
+    /// makes one, since a create sends the tag with its request. `Some(None)` is a tag that states no layout, or tags
+    /// that cannot be read and can hide one. `Some(Some(layout))` is the layout the tag states, which
+    /// `Layout::check_listed` reads beside `units` (LAYOUT-LISTED in `failover::records`).
+    pub layout: Option<Option<Layout>>,
 }
 
 impl ListedVolume {

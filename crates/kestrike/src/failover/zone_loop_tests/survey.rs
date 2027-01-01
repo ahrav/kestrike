@@ -10093,7 +10093,7 @@ fn a_created_receipt_its_listing_refuses_takes_no_unit_and_no_host() {
         created_receipt(&mut scene.shards[0]);
         if let Some((units, layout)) = row {
             let mut row = listed(made, &[]);
-            (row.units, row.layout) = (units, layout);
+            (row.units, row.layout) = (units, layout.map(Some));
             scene.volumes.push(row);
         }
         scene

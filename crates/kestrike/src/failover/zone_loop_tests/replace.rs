@@ -577,7 +577,7 @@ fn actuate_makes_no_provider_call_on_a_refused_survey_whose_create_is_due() {
 fn relist(cell: &mut Cell, volume: VolumeId, status: VolumeStatus, tag: Option<Layout>) {
     let mut rows = cell.fixture.world.volumes.iter_mut();
     let row = rows.find(|row| row.volume == volume).unwrap();
-    (row.condition.status, row.layout) = (status, tag);
+    (row.condition.status, row.layout) = (status, tag.map(Some));
 }
 
 /// TICK-ORDER beside LAYOUT-LISTED, ahead of each of the four effects that check gates: the attach record, the
@@ -617,7 +617,7 @@ fn a_created_replacement_s_step_pairs_no_later_listing_s_health_with_its_survey_
             let view = observation.zone.as_ref().unwrap();
             let mut rows = view.volumes.as_ref().unwrap().iter();
             let row = rows.find(|row| row.volume == volume).unwrap();
-            (row.condition.status, row.units, row.layout)
+            (row.condition.status, row.units, row.layout.flatten())
         };
         let stands = |cell: &Cell, volume: VolumeId| {
             let requested = cell.attach_calls().len();
@@ -1931,7 +1931,7 @@ fn a_replacement_listed_with_enough_capacity_is_attached_and_flipped_under_a_cha
     let listed = |cell: &Cell| {
         let mut rows = cell.fixture.world.volumes.iter();
         let row = rows.find(|row| row.volume == replacement).unwrap();
-        (row.units, row.layout)
+        (row.units, row.layout.flatten())
     };
     assert_eq!(listed(&cell), (UNITS, Some(held)));
     let mut verdicts = Vec::new();
@@ -6547,6 +6547,12 @@ fn a_replacement_whose_row_states_its_layout_on_a_later_listing_is_read_on_that_
     let (_, untagged) = survey_reads(&mut cell);
     assert_eq!(untagged.last(), Some(&Key::Volume(unrecorded)));
     assert!(!untagged.contains(&Key::Volume(first)), "{untagged:?}");
+    let mut rows = cell.fixture.world.volumes.iter_mut();
+    rows.find(|row| row.volume == first).unwrap().layout = Some(None);
+    cell.now_us += TICK;
+    let (_, unstated) = survey_reads(&mut cell);
+    assert_eq!(unstated.last(), Some(&Key::Volume(unrecorded)));
+    assert!(!unstated.contains(&Key::Volume(first)), "{unstated:?}");
     cell.fixture.world.shape(first, UNITS, Some(layout));
     cell.now_us += TICK;
     let (_, tagged) = survey_reads(&mut cell);
