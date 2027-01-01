@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_458,
-        wrong_passes: 1_229,
-        wrong_failures: 308,
-        other_rule: 300,
-        other_row: 87,
-        other_key_rule: 143,
+        histories: 4_496,
+        wrong_passes: 1_263,
+        wrong_failures: 304,
+        other_rule: 310,
+        other_row: 88,
+        other_key_rule: 145,
         orders_part: 0,
-        orders_differ: 41,
+        orders_differ: 42,
     };
     assert_eq!(counts, registered);
 }
@@ -208,11 +208,11 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
     each(4, &mut |steps| counts.take(&rows(steps).expect("a script")));
     let registered = Counts {
         histories: 56_992,
-        wrong_passes: 2_329,
-        wrong_failures: 1_338,
-        other_rule: 95,
+        wrong_passes: 2_953,
+        wrong_failures: 1_312,
+        other_rule: 113,
         other_row: 210,
-        other_key_rule: 1_725,
+        other_key_rule: 1_743,
         orders_part: 0,
         orders_differ: 732,
     };
@@ -239,7 +239,10 @@ type Named = (&'static str, &'static str, usize, Stands);
 
 /// Each breaks the recorder's rule: a label is acknowledged behind its own
 /// capture, so no order gives both the acknowledgment and the capture a landing.
-const ACKNOWLEDGED_BEHIND_ITS_CAPTURE: [Named; 4] = [
+/// What takes the acknowledged landing out leaves the capture as it is.
+const ACKNOWLEDGED_BEHIND_ITS_CAPTURE: [Named; 6] = [
+    ("A1? 0<A A2w T<0", LOST, 2, PARTS),
+    ("A1? 0<A A2 eA T<0", LOST, 2, PARTS),
     ("A1? 0<A x* T<0 A2", LOST, 2, SAME),
     ("A1? 0<A x1 B3 A5 T<0 hA", LOST, 2, SAME),
     ("A3? 0<A x3 A5 T<0 eA", STALE, 2, SAME),
@@ -389,6 +392,7 @@ const NAMED: &[Named] = &[
     ("A3? 0<A A5w? x3 T<0 eA", COVERED_END, 6, PARTS),
     ("A3? 0<A T<0 A5? x3? T<0 eA", LOST, 2, SAME),
     ("A1? 0<A x1 A5 T<0 rA", PASS, 0, SAME),
+    ("A1? 0<A A2w T<0 rA", LIVE_ONLY, 5, SAME),
     ("A3? 0<A x3? A5? T<0 eA", STALE, 2, SAME),
     ("A3? 0<A x3 A5? T<0 eA", COVERED_END, 6, OTHER),
     ("A3? 0<A x3? T<0 A5? eA", STALE, 2, SAME),

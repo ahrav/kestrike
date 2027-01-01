@@ -32,8 +32,13 @@
 //!   provider witness is owed a restore, unless an effect took it out: a landing
 //!   of the key's other label behind it, below that tenure; an end of the label
 //!   behind the capture and ahead of the activation that no later restore undid;
-//!   a cover of it, below that tenure or in it. An entry that no order landed is
-//!   owed one as well, since the cut holds it.
+//!   a cover of it, below that tenure or in it.
+//! - A capture is bound to the landing that stands at its place: an acknowledgment
+//!   behind it is no origin of it. An entry that no order explains so is owed a
+//!   restore as well, since the cut holds it, and no effect takes it out.
+//!   `A1? 0<A A2w T<0` loses it at the capture, and `A1? 0<A x1 A5 T<0 rA` passes,
+//!   since the restore gives it. Such a history breaks the recorder's rule below,
+//!   so its pass shows nothing.
 //! - A landing with the witness is live-only: the tenure leaves the entry out,
 //!   and a restore, a hit, an expired lookup or an end of the label there fails.
 //!   A logical eviction ahead of the tenure's first restore from its cut is the
@@ -185,9 +190,9 @@ struct State {
     gone: Vec<Label>,
     /// The labels whose capture is placed.
     seen: Vec<Label>,
-    /// The numbers of the held labels whose capture is placed, and of those that
-    /// ended behind it.
-    captured: Vec<usize>,
+    /// The held labels whose capture is placed, each by its number with the landing
+    /// that stood at the capture, and the numbers of those that ended behind it.
+    captured: Vec<(usize, Option<usize>)>,
     ended: Vec<usize>,
     /// The later activations whose instant this tenure has passed.
     passed: Vec<usize>,
@@ -501,7 +506,8 @@ impl<'r> Judge<'r> {
             if held.by != state.tenure {
                 continue;
             }
-            let place = (state.landings.iter()).position(|landing| landing.label == held.label);
+            let stood = (state.captured.iter()).find(|captured| captured.0 == number);
+            let place = stood.and_then(|captured| captured.1);
             let owed = place.is_none_or(|place| {
                 let superseded = place + 1 < state.landings.len();
                 !state.landings[place].witness && !superseded && !state.ended.contains(&number)
@@ -573,8 +579,10 @@ impl<'r> Judge<'r> {
             }
             (What::Capture, _) => {
                 state.seen.extend(row.label);
+                let stood =
+                    (state.landings.iter()).position(|landing| row.label == Some(landing.label));
                 let captured = (0..self.held.len()).filter(|&held| self.held[held].op == row.op);
-                state.captured.extend(captured);
+                state.captured.extend(captured.map(|held| (held, stood)));
             }
             (What::Activation(by), _) => state.passed.push(by),
             _ => {}
@@ -663,7 +671,7 @@ impl<'r> Judge<'r> {
     /// Marks the label's end, or its return, for each cut that holds it and whose
     /// activation the state's tenure has not passed.
     fn mark(&self, state: &mut State, label: Label, ended: bool) {
-        for number in state.captured.clone() {
+        for (number, _) in state.captured.clone() {
             let held = &self.held[number];
             if held.label != label || held.by <= state.tenure || state.passed.contains(&held.by) {
                 continue;
