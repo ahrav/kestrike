@@ -3574,9 +3574,15 @@ mod plan_word {
         assert_eq!(budget, "536870912 kept_places=1260770 tails_lack_bytes=-");
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
-        // A larger budget keeps more places, so the charge under it is at least the charge that was refused, and
-        // never the limit that refused it.
-        assert!((303_971_696..536_870_912).contains(&charge), "{charge}");
+        // The plan keeps one place of 184 bytes for each that the budget holds above the charge and two pages of 4,096
+        // bytes, so a budget of 536,870,912 bytes with 1,260,770 kept places puts the charge between 304,880,857 and
+        // 304,881,040 bytes. The least charge that the sizing can have, 303,971,696, would leave 1,265,712 places.
+        assert_eq!(
+            (536_870_912 - 2 * 4_096 - charge) / 184,
+            1_260_770,
+            "{charge}"
+        );
+        assert_eq!(charge, 304_881_008);
         // The start's allowance counts the routing block of a checkpoint's warm load, which holds a key hasher.
         // On x86-64 that hasher records which of its two mechanisms it runs, in a byte that its alignment
         // rounds to one word; on aarch64 it has one mechanism and no such byte.
