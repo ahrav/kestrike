@@ -15,7 +15,9 @@
 //!
 //! After a Publish whose outcome is unknown, the duties adopt a view's shard record as the next base only when it
 //! names the checkpoint that Publish's base named or the one it submitted; any other checkpoint stops the open, so
-//! no Confirm, suffix open or pass runs over a pointer the tenure did not write.
+//! no Confirm, suffix open or pass runs over a pointer the tenure did not write. After a Publish that ended in a
+//! store error which rules a commit out, the record may name the base's checkpoint alone, and the checkpoint that
+//! Publish submitted stops the open as any other does.
 //!
 //! Each Publish with an unknown outcome adds its submitted checkpoint to the checkpoints a view may name, until an
 //! acknowledged own write, such as the settling Confirm below, settles the set. While the opened tenure holds a read, a newer view stops the open if its checkpoint differs from both the read's
@@ -292,11 +294,13 @@ enum Set {
     Away(Option<UnitTerms>),
 }
 
-/// The shard record may name the prior checkpoint or a submitted checkpoint while a Publish's outcome is unknown.
+/// The checkpoints the shard record may name behind a Publish that ended in a store error, until an acknowledged
+/// own write settles the set.
 struct Unsettled {
     /// The checkpoint the base of the first such Publish named.
     prior: Option<NamedCheckpoint>,
-    /// The checkpoint each such Publish submitted.
+    /// The checkpoint each such Publish submitted whose outcome is unknown. A Publish whose store error rules a
+    /// commit out adds none.
     submitted: Vec<NamedCheckpoint>,
 }
 
@@ -312,7 +316,7 @@ enum Judged {
     /// that Publish's commit.
     Stale,
     /// The record's version is above the held read's, and the record names the held read's checkpoint or one an
-    /// unsettled Publish submitted.
+    /// unsettled Publish with an unknown outcome submitted.
     Base,
     /// The record's version is above the held read's, and the record names any other checkpoint.
     Foreign,
@@ -1568,7 +1572,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             // After a store error the next view of the tenure that reconciles becomes the base. A newer read naming
             // the base's checkpoint, such as one after a spare designation, or the checkpoint of an unsettled
-            // Publish, becomes the base of the next Publish. Neither settles anything in the set.
+            // Publish whose outcome is unknown, becomes the base of the next Publish. Neither settles anything in
+            // the set.
             (_, Some(shard)) if self.open == Open::Opened && names => {
                 let judged = (self.read.as_ref()).map(|held| self.judge(held, &shard));
                 match judged {
@@ -1597,7 +1602,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Any read reconciles when all Publishes are settled. Otherwise, `shard` must name the first unsettled
-    /// Publish's base checkpoint or a checkpoint submitted by an unsettled Publish.
+    /// Publish's base checkpoint or a checkpoint submitted by an unsettled Publish whose outcome is unknown.
     fn reconciles(&self, shard: &Read<ShardRecord>) -> bool {
         let named = shard.value().checkpoint;
         (self.unsettled.as_ref())

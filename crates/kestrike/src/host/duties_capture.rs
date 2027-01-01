@@ -2023,7 +2023,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                             prior,
                             submitted: Vec::new(),
                         });
-                        unsettled.submitted.push(submitted);
+                        // Every store error holds the next view to the base's checkpoint. A view may name the
+                        // submitted one as well only where the request may have committed.
+                        if error.may_commit() {
+                            unsettled.submitted.push(submitted);
+                        }
                     }
                     if first || open_again {
                         self.reopen(Open::Viewing);
