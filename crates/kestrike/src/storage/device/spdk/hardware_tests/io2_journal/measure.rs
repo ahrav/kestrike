@@ -355,7 +355,7 @@ pub(super) fn named(rows: Rows) -> (&'static [&'static str], &'static str) {
     }
 }
 
-/// The groups of a run's rows in the order the run prints them, the span "journal", the span "journal-capture" and the load's rate, each with its lines or the word that withholds them. `ran` is what the run left, `None` for a run that was refused ahead of its tenure; `clean` says that the run's end lets lines stand, as the cell's own end holds it: the device was released, no teardown step failed, no driver's stop is unproven and the limit has not passed; `judged` holds the judge runs over the three samples files, in the order of [`FILES`].
+/// The groups of a run's rows in the order the run prints them, the span "journal", the span "journal-capture" and the load's rate, each with its lines or the word that withholds them. `ran` is what the run left, `None` for a run that was refused ahead of its tenure; `clean` says that the run's end lets lines stand, as the cell's own end holds it: the device was released, no teardown step failed, no driver's stop is unproven and the limit has not passed. The run reads the limit for the last time behind its last judge run and ahead of the seal of its record, so the limit covers the run up to its last judge: a seal that ends past the limit withholds no line and states no passed limit. `judged` holds the judge runs over the three samples files, in the order of [`FILES`].
 ///
 /// A group's lines are printed where the run's own conditions let them stand ([`Measured::withheld`]), the end is clean and the judge of the group's own file printed one line of each of the group's measures. The words beside the run's own: `end` for an end that is not clean, `unrun` for a run with no tenure, `unjudged` for a file no judge ran over, `judge` for a judge that refused its file, and `lines` for a judge that printed another count of the group's lines than its measures.
 pub(super) fn lines(
@@ -469,7 +469,7 @@ pub(super) struct Stated<'s> {
 
 /// The run's end: `ended`, the cell's end of a run that its five phases did not make, which states the cell's members of the build, the inputs and the workload, with the case's own members set over it and the members of the cell's own phases left out ([`UNOBSERVED`]). The run exits 0 where it prints a line; its lines are the groups' lines in their order, each with the io2 case's member. `cut` is the step that ended the run early or what refused it, and for a run that no step cut and that printed no line the word that withheld each group, so a record whose exit is not 0 states by what; it is null for a run that printed a line and that no step cut. `judge` is the refusal of a judge run, the first in the order of the files, null where there was none. `verdict` is null: a run that prints no line exits 1.
 ///
-/// `journal_run` states: under `rows`, for each group, whether its lines were printed, the word that withheld them, the ids of the lines printed and under `lines` each of those lines whole, as the run printed it, so that a reader can hold it to a judgement of its own; under `judged`, for each samples file, whether a judge ran over it and the case took its lines; the digests of the three samples files as the run published them, a cut stretch's file among them, and under `samples_held` what each file holds of the tape as its judge was told it, the roles and the shift of its miss keys; the session of the run's open and whether its log read open; `opening`, the turns and the microseconds of the machine's clock that the wait of the tenure's opening took, whose bound is the working value `opening_bound_s`, with what the two leave out: the attach ahead of the wait, and the wait's last turn, which read the volume live; each stretch that closed ([`stretch`]); the pass's units, pace, encode time, whether it ran intact to its end, and the three things that word holds: `proven`, whether the storage gave it the proof that its cut may publish, `stage_ended`, whether it reached its ended stage, and `ended`, what ended it early; `polls`, the polls counted in the tenure's clock, apart for the two spans, for the pass's unpaced end, for the drain behind the run and for the read of the check behind that drain, with their sum, beside `polls_a_ns`, the polls that move that clock by one nanosecond, and `clock_polls_most`, the poll that sets the clock's last reading; where the unwritten blocks were read; `cut_in`, the stretch whose own step cut the run; each judge's refusal; and the working values, with the workload's rate, steady seconds and population, which fix the rows of each stretch.
+/// `journal_run` states: under `rows`, for each group, whether its lines were printed, the word that withheld them, the ids of the lines printed and under `lines` each of those lines whole, as the run printed it, so that a reader can hold it to a judgement of its own; under `judged`, for each samples file, whether a judge ran over it and the case took its lines; the digests of the three samples files as the run published them, a cut stretch's file among them, and under `samples_held` what each file holds of the tape as its judge was told it, the roles and the shift of its miss keys; the session of the run's open and whether its log read open; `opening`, the turns and the microseconds of the machine's clock that the wait of the tenure's opening took, whose bound is the working value `opening_bound_s`, with what they leave out and hold: the attach ahead of the wait is in neither, and the wait's last turn, which read the volume live, is none of the turns while its time is part of the microseconds; each stretch that closed ([`stretch`]); the pass's units, pace, encode time, whether it ran intact to its end, and the three things that word holds: `proven`, whether the storage gave it the proof that its cut may publish, `stage_ended`, whether it reached its ended stage, and `ended`, what ended it early; `polls`, the polls counted in the tenure's clock, apart for the spans that closed, for the pass's unpaced end, for the drain behind the run and for the read of the check behind that drain, with their sum: the pass's end is the rest of the run's own count behind the spans that closed, so for a run that was cut inside a span the polls of the cut stretch stand under it, and no further counter sets them apart; beside `polls_a_ns`, the polls that move that clock by one nanosecond, and `clock_polls_most`, the poll that sets the clock's last reading; where the unwritten blocks were read; `cut_in`, the stretch whose own step cut the run; each judge's refusal; and the working values, with the workload's rate, steady seconds and population, which fix the rows of each stretch.
 pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     let Stated {
         ran,
@@ -570,7 +570,7 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
         "opening": (ran.and_then(|ran| ran.opening)).map(|took| json!({
             "polls": took.polls,
             "us": took.us,
-            "leaves_out": "the attach ahead of the wait, and the wait's last turn, which read the volume live",
+            "leaves_out": "the attach ahead of the wait, which is in neither; the wait's last turn, which read the volume live, is none of the polls, and its time is part of the microseconds",
         })),
         "stretches": closed.iter().map(stretch).collect::<Vec<Value>>(),
         "pass": pass,
@@ -751,7 +751,9 @@ read released at no poll, and ran intact to its end. A group that is withheld st
 cut, unrun, samples, flight, unread, released, share, records, pass, end, unjudged, judge, lines or seal.
 The other groups are printed. A cut of the tenure outside its stretches and an end
 that is not clean (a failed release or teardown step, an unproven stop, a passed limit) withhold every line,
-and so does a seal of the record that fails: the groups then read seal, ahead of the print.
+and so does a seal of the record that fails: the groups then read seal, ahead of the print. The limit is read
+for the last time behind the last judge run and ahead of the record's seal: it covers the run up to its last
+judge, and a seal that ends past it withholds nothing.
 The run exits 0 where it printed a line and 1 where it printed none, and its cut then states by what. It
 exits 2 with this text where it is refused ahead of its bind: for a refused variable, a short limit, an entry
 at a staging name, a process that is not root in the host's PID namespace, a state directory whose lifecycle
@@ -768,15 +770,18 @@ judged, for each samples file whether a judge ran over it and the run took its l
 samples_held of the three files; session and log_open; stretches, for the load and each span that closed its
 length, its rows by outcome, its acknowledged fills, the journal records appended and the blocks sealed and
 written with the log's reading at both ends, boundary_sealed, the blocks that the pass's start sealed at the
-capture span's boundary, ahead of that span's opening reading, the microseconds under a poll that read a pass
+capture span's boundary, ahead of that span's opening reading, or the word unread where a reading of the log
+beside that start failed, the microseconds under a poll that read a pass
 in flight and released, the polls of the paced rig, each counted in the tenure's clock, with those of them
 and of the closing read that read a pass in flight, that read one released and that could not read the
 word, the thread's processor microseconds, and sealed_unwritten_sampled_most, the most sealed blocks read
 unwritten at the stretch's two ends and at its settles that ended published fills, a sample that counts no
 record of the log's open block; opening, the turns and the microseconds that the wait of the tenure's opening
-took, with what the two leave out, under the working value opening_bound_s; pass, its units, pace, encode
+took, with what they leave out and hold (the attach is in neither, and the turn that read the volume live is
+none of the turns while its time is part of the microseconds), under the working value opening_bound_s; pass,
+its units, pace, encode
 time, whether it ran intact, and the three things that holds: proven, stage_ended and ended, what ended it
-early; polls, the tenure's count apart for the spans, the
+early; polls, the tenure's count apart for the spans that closed, the
 pass's end, the drain behind the run and the read of the check behind it, with their sum, polls_a_ns and
 clock_polls_most; cut_in, the stretch whose own step cut the run; each judge's refusal; and the working
 values, the workload's rate, steady seconds and population among them. The case judged of this module reads
@@ -1157,6 +1162,7 @@ fn measured(var: &dyn Fn(&str) -> Option<OsString>) -> i32 {
     // Each file is judged apart, by its own role and shift, in the order of the files.
     let judged = [Rows::Rate, Rows::Journal, Rows::Capture].map(judge);
     let judged = judged.each_ref();
+    // The limit's last look stands here, behind the last judge run and ahead of the seal of the record: the limit covers the run up to its last judge.
     provenance.limit_reached = !inside(clock_us(), limit_us);
     let digest = |file: usize| files[file].as_ref().map(|(digest, _)| digest.as_str());
     provenance.samples_sha256 = digest(file_of(Rows::Journal)).map(str::to_owned);

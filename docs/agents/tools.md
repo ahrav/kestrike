@@ -5357,7 +5357,7 @@ section lists the commands and states how to read their lines.
 | `measure-tape tape` | writes the tape of a workload file and a seed |
 | `measure-tape fio-job` | prints the fio job file of the raw mode |
 | `measure-tape fio-shape-job` | prints the job file of the raw mode at a shape, with each device named as text |
-| `measure-judge samples` | judges a samples file against its workload file and the tape of its seed; with `--roles` and `--shift` it judges one file of a run that writes a file a span, held to the tape's rows that the roles name with the key of each steady miss raised by the shift, and prints the lines of those roles alone |
+| `measure-judge samples` | judges a samples file against its workload file and the tape of its seed; with `--roles` and `--shift` it judges one file of a run that writes a file a stretch, held to the tape's rows that the roles name with the key of each steady miss raised by the shift and to the body size of each row's class, and prints the MEASURE lines of those roles alone |
 | `measure-judge fio` | judges a raw fio output, which a receipt of form 1 binds to its run |
 | `measure-judge fio-run` | starts fio on one device, or with `--shape` and `--devices` on each device that the devices file names, hands fio the names of the descriptors it holds of each device, the job file and the output, and publishes the run's receipt |
 | `measure-judge fio-shape` | judges the output of a shape run, which a receipt of form 2 binds to its run |
