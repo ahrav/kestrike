@@ -9447,11 +9447,16 @@ pull request that cites a mutation report, follow
   them can replace the run directory, send the runner's writes by name into
   files the starter owns, and supply the evidence the receipt digests, so name
   a directory only you control. When the command refuses
-  because the test body or its `mod` line sits in the fixed production file, or
-  because the base crashes as the declared defect, the pull request cites the
+  because the test body or its `mod` line sits in the fixed production file,
+  because the base crashes as the declared defect, or because it hangs as the
+  declared defect under a `--watchdog` well above the head's own time, the
+  pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
-  Where that line reads that the test is absent on the base, first show that
+  A unit test of a binary has no such line, since `--target` names the library
+  or an integration test alone: the pull request says so and states both runs
+  in prose.
+  Where the line reads that the test is absent on the base, first show that
   the head lists the ID in the named target, with the `--list` of its test
   binary: a wrong `--target` or `--test` gives the same line.
 - Every ignored test of a target that `scripts/test-inventory.json` declares
