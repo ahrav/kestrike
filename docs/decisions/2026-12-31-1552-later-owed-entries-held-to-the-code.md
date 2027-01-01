@@ -50,15 +50,15 @@ reload's look there is `FileLog::clears` of
 mark's version, value and adopted checkpoint and not the checkpoint
 presence the client last observed, which a log of format 3 stores. This
 clause does not keep its words, since a reader who acts on them loses
-what they promise: the entry now says what the comparison reads and no
-more. The entry of 2026-12-26 that opens "A reload of the watermark log
-publishes the log's file again", to which the clause sends its reader,
-said the same of the same removal. It is none of the entries this
-reading covered. It gains a sentence at its end all the same, and its
-sentence on what the reset does over an entry that passes gives way to a
-reference to the reset's own entry, since a correction cannot name a
-sentence that says the opposite. The code gets a change of its own,
-which holds the consumers of that comparison.
+what they promise: the entry now says that the reload attempts removal,
+and what the comparison reads. The entry of 2026-12-26 that opens "A
+reload of the watermark log publishes the log's file again", to which
+the clause sends its reader, said the same of the same removal. It is
+none of the entries this reading covered. It gains a sentence at its end
+all the same, and its sentence on what the reset does over an entry that
+passes gives way to a reference to the reset's own entry, since a
+correction cannot name a sentence that says the opposite. The code gets
+a change of its own, which holds the consumers of that comparison.
 
 Reason: as for the first reading, a clause that says more than the code
 misleads the reader who acts on it, and an entry is dated and is not

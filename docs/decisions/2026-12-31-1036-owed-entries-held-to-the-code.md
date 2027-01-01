@@ -26,8 +26,9 @@ page. By what each reading covered: this reading read none of either
 landing's entries, and the entry that opens "A measuring driver's
 samples file of form 2" is one of the earlier landing's; the reading of
 the later landing, whose file names what it took, read of the earlier
-landing's entries only the words that the later landing changed in the
-entry of 2026-12-29 that opens "The binder's tool runner".
+landing's entries the affected sentence of the binder entry and its dated
+closing sentence, in the entry of 2026-12-29 that opens "The binder's tool
+runner".
 
 Reason: an entry is dated and the reviews of its change read it, so it
 is not written anew; a clause that says more than the code misleads the
