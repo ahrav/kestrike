@@ -1,11 +1,15 @@
 #[cfg(target_os = "linux")]
 use std::cell::Cell;
-use std::fs::{self, DirBuilder, OpenOptions};
+#[cfg(target_os = "linux")]
+use std::fs::OpenOptions;
+use std::fs::{self, DirBuilder};
 #[cfg(target_os = "linux")]
 use std::io;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::thread::JoinHandle;
@@ -14,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use super::{Evidence, Readings, evidence};
 use crate::genmc::case::tests::socket_at;
+#[cfg(target_os = "linux")]
+use crate::hardware_host::within::{BESIDE, partner, released, returned_during};
 use crate::paths::DEPTH;
 use crate::paths::tests::{Scratch, on_main_thread_stack};
 use crate::red_green::reasons::tests::{leg, options};
@@ -656,10 +662,12 @@ fn a_leg_counts_only_its_own_readable_artifact_and_a_reported_verdict() {
     }
 }
 
-/// An `artifact.json` that is a FIFO is read as its writer wrote it; with no writer the read waits for
-/// one.
+/// An `artifact.json` that is a FIFO is no record: the read opens no FIFO, waits for no writer and
+/// gives the leg's evidence as unreadable by the artifact's path. A read whose open waits for a
+/// writer is released by a writer the case opens, and fails the case.
+#[cfg(target_os = "linux")]
 #[test]
-fn an_artifact_that_is_a_fifo_reads_what_its_writer_wrote() {
+fn an_artifact_that_is_a_fifo_is_unreadable_and_its_read_waits_for_no_writer() {
     let scratch = Scratch::new("red-green-evidence");
     let receipt = scratch.0.join("local-1-1");
     let leg = receipt.join("local-1-1-1-base");
@@ -667,24 +675,124 @@ fn an_artifact_that_is_a_fifo_reads_what_its_writer_wrote() {
     fs::write(leg.join("attempt-1.stdout"), EXPECT).expect("written");
     let artifact = leg.join("artifact.json");
     mkfifo(&artifact);
-    let writer = {
-        let artifact = artifact.clone();
-        std::thread::spawn(move || fs::write(artifact, "{}\n"))
-    };
     let announced = Text::from_os(artifact.as_os_str());
-    let found = evidence(&receipt, &Text::from("1"), "base", Some(&announced));
-    let release = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&artifact)
-        .expect("the FIFO opens for reading without a wait");
-    let written = writer.join().expect("the writer ends");
-    drop(release);
-    assert_eq!(
-        found.expect("the path resolves"),
-        read(artifact, &["stdout"])
+    let (root, pipe) = (receipt.clone(), artifact.clone());
+    let found = released(
+        "the read of an artifact that is a FIFO with no writer",
+        move || {
+            evidence(&root, &Text::from("1"), "base", Some(&announced))
+                .map_err(|error| error.to_string())
+        },
+        move || partner(&pipe),
     );
-    written.expect("the FIFO takes the bytes");
+    let unreadable = text!(
+        Text::from_os(artifact.as_os_str()),
+        ": the entry is no regular file"
+    );
+    assert_eq!(found, Ok(Evidence::Unreadable(unreadable)));
+}
+
+/// A leg of one run with its artifact and its two attempt outputs, each a short regular file.
+#[cfg(target_os = "linux")]
+fn one_leg(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let receipt = scratch.0.join("local-1-1");
+    let leg = receipt.join("local-1-1-1-base");
+    fs::create_dir_all(&leg).expect("the leg is made");
+    fs::write(leg.join("artifact.json"), "{}\n").expect("written");
+    fs::write(leg.join("attempt-1.stdout"), EXPECT).expect("written");
+    fs::write(leg.join("attempt-1.stderr"), "").expect("written");
+    (receipt, leg)
+}
+
+/// Holds the read of the leg's file `name`, whose length stands at `index` of the lengths read,
+/// to `bound`. A file of exactly the bound is read to its last byte. A file of one byte
+/// more is unreadable by its path, and no part of it is returned: a read to the file's end gives
+/// the leg's readings there. The case compares the lengths read and the sentence of an
+/// unreadable file, so a failure prints no file.
+///
+/// A file of twice the bound holds the read to its length, which the evidence does not show:
+/// the reads of that call return the bound and one byte of the file to the thread, with
+/// [`BESIDE`] for the leg's other two files. A read to the file's end that turns the file down
+/// by its length afterwards gives the same evidence and fails there.
+#[cfg(target_os = "linux")]
+fn held_to_its_bound(name: &str, index: usize, bound: u64) {
+    // What the leg's evidence is with the file `name` at `length` bytes: the length read of each
+    // of the three files, or the sentence of the unreadable one, and the bytes that the call's
+    // reads returned.
+    let read = |length: u64| {
+        let scratch = Scratch::new("red-green-evidence-bound");
+        let (receipt, leg) = one_leg(&scratch);
+        let file = OpenOptions::new()
+            .write(true)
+            .open(leg.join(name))
+            .expect("the leg's file opens");
+        crate::hit_gate::test_support::sparse(&file, length);
+        drop(file);
+        let announced = Text::from_os(leg.join("artifact.json").as_os_str());
+        let (found, returned) = returned_during(|| {
+            evidence(&receipt, &Text::from("1"), "base", Some(&announced))
+                .expect("the path resolves")
+        });
+        let found = match found {
+            Evidence::Read(readings) => {
+                let [out, err] = readings
+                    .outputs
+                    .map(|output| output.map(|bytes| bytes.len()));
+                Ok([Some(readings.data.len()), out, err])
+            }
+            Evidence::Unreadable(sentence) => Err(Some(sentence)),
+            Evidence::Absent => Err(None),
+        };
+        (found, returned, leg.join(name))
+    };
+    let whole = usize::try_from(bound).expect("the bound fits usize");
+    let (found, ..) = read(bound);
+    assert_eq!(
+        found.map(|lengths| lengths[index]),
+        Ok(Some(whole)),
+        "{name} of the bound"
+    );
+    let longer = |path: &Path| {
+        Err(Some(text!(
+            Text::from_os(path.as_os_str()),
+            ": longer than ",
+            bound.to_string(),
+            " bytes"
+        )))
+    };
+    let (found, _, path) = read(bound + 1);
+    assert_eq!(found, longer(&path), "{name} one byte past the bound");
+    let (found, returned, path) = read(2 * bound);
+    assert_eq!(found, longer(&path), "{name} of twice the bound");
+    if let Some(returned) = returned {
+        assert!(
+            bound < returned && returned <= bound + 1 + BESIDE,
+            "the reads returned {returned} bytes beside {name} of twice the bound"
+        );
+    }
+}
+
+/// `evidence` reads the artifact within 16 MiB, the bound that the plant runner holds for the
+/// same record.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_artifact_is_read_within_its_bound_and_one_byte_past_it_is_unreadable() {
+    held_to_its_bound("artifact.json", 0, 16 << 20);
+}
+
+/// `evidence` reads an attempt's standard output within 64 MiB, the bound within which the
+/// runner itself reads that output.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_standard_output_is_read_within_its_bound_and_one_byte_past_it_is_unreadable() {
+    held_to_its_bound("attempt-1.stdout", 1, 64 << 20);
+}
+
+/// `evidence` reads an attempt's standard error within the bound of its standard output.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_standard_error_is_read_within_its_bound_and_one_byte_past_it_is_unreadable() {
+    held_to_its_bound("attempt-1.stderr", 2, 64 << 20);
 }
 
 /// An attempt output that links to a file outside the leg's directory is read at its target, and the base
