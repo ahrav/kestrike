@@ -1026,14 +1026,16 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 /// early, at the command's own end with the lane's stop pending, and a process that the tool
 /// leaves behind that early end stands in the scan for what remains. The tool's end record,
 /// `end`, says how each command ended: `signal 9` for the stubborn one, `exit 0` for the
-/// cooperative one.
+/// cooperative one. The cooperative row shows the command's own end and not that the tool
+/// returned early: a tool that waited its whole grace on an empty group would pass it, and the
+/// cases of `lane_supervise` hold that early return.
 ///
 /// The shell's `EXIT` trap writes `leaving`: whether the tool's job still runs as the lane
 /// exits. That record is the case's observation at the lane's exit. The scan follows
 /// [`watched`]'s return and finds what remains of the lane by then.
 ///
 /// The trap's action names its files through the exported `EVIDENCE`. That directory's name
-/// holds a space, and `with`, the file at the first word of its path, keeps its bytes. The
+/// holds a space, and `with`, the sibling of `with space`, keeps its bytes. The
 /// case's launcher hands `lane-supervise` to Cargo's own build of the tool, so its shell starts
 /// no build of the checkout's launcher, which would carry no marker of the lane.
 ///
@@ -1122,7 +1124,7 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         assert_eq!(
             lane.read("with"),
             "kept\n",
-            "{name}: the file at the first word of the evidence's path"
+            "{name}: the sibling of the evidence's directory"
         );
     }
 }
@@ -1313,7 +1315,24 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
         Path::new("/proc").join(other.trim()).exists() && !struck.exists(),
         "the stop reached the startup file's job"
     );
-    File::create_new(&release).expect("the startup file's job is released");
+    // The job's own trap is tried behind that observation: its `TERM` creates `struck` under the
+    // spaced directory, and the job exits.
+    let job: libc::pid_t = other.trim().parse().expect("the job's number");
+    let pinned = Pinned::carrying(job, "RUNNER_TRACKING_ID", OsStr::new(lane.marker()))
+        .expect("the startup file's job is pinned");
+    let sent = pinned.signal(libc::SIGTERM);
+    assert!(matches!(sent, Ok(true)), "the job took TERM: {sent:?}");
+    let begun = Instant::now();
+    while settled(
+        present(&struck).then_some(()),
+        begun.elapsed(),
+        PAUSED,
+        "the trap of the startup file's job",
+    )
+    .is_none()
+    {
+        thread::sleep(LOOK);
+    }
     await_untracked(&lane, 0);
     assert_eq!(tracked(&lane), Vec::new());
 }
