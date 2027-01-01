@@ -46,6 +46,7 @@ fn ticked(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> (Readin
     let answers = outcome.decisions.iter().map(|decision| match decision {
         Decision::Accepted => Answer::Accepted,
         Decision::Admitted(action) => {
+            assert!(outcome.admitted.contains(action), "{action:?}");
             let (host, shard) = pair(action);
             Answer::Admitted(host, shard)
         }
@@ -321,24 +322,30 @@ fn an_owner_that_held_ahead_of_a_wave_holds_the_zone_on_owner_not_serving() {
 }
 
 /// With no wave, one tick takes three handoffs beside host 1's owner of shard 5: of that shard, of shard 4, whose
-/// owner stands by for it, and of shard 3, whose standby is host 1.
+/// owner stands by for it, and of shard 3, whose standby is host 1. The admitted action is the transfer that its
+/// command named, onto the standby that the shard's record names.
 #[test]
 fn a_holding_owner_s_handoff_and_its_standby_s_are_refused_and_one_onto_its_host_is_admitted() {
     let refused = Answer::Refused(Reason::OwnerNotServing);
     let busy = Answer::Refused(Reason::Busy);
     let onto_its_host = [refused, refused, Answer::Admitted(3, 3)];
     let rows = [
-        (Hold::Absent, onto_its_host, (3, 3)),
-        (Hold::Entry, onto_its_host, (3, 3)),
-        (Hold::Serves, [Answer::Admitted(1, 5), busy, busy], (1, 5)),
+        (Hold::Absent, onto_its_host, (3, 3), (11, 1)),
+        (Hold::Entry, onto_its_host, (3, 3), (11, 1)),
+        (
+            Hold::Serves,
+            [Answer::Admitted(1, 5), busy, busy],
+            (1, 5),
+            (9, 4),
+        ),
     ];
-    for (held, answers, admitted) in rows {
-        let mut world = World::new();
+    for (held, answers, admitted, (id, target)) in rows {
+        let mut world = World::new().current();
         let mut gate = gate_with(2, 1);
         hold(&mut world, held, 5);
         world.later(20);
         let commands = [(5, 9), (4, 10), (3, 11)].map(|(at, id)| handoff(&world, at, id));
-        let (read, _) = ticked(&mut gate, &mut world, commands.into());
+        let (read, actions) = ticked(&mut gate, &mut world, commands.into());
         let expected = Reading {
             admitted: vec![admitted],
             answers: answers.into(),
@@ -346,5 +353,8 @@ fn a_holding_owner_s_handoff_and_its_standby_s_are_refused_and_one_onto_its_host
             ..quiet(State::Verifying, None)
         };
         assert_eq!(read, expected, "{held:?}");
+        let target = host(target);
+        let named = (operation(id), ActionKind::Transfer { target });
+        assert_eq!((actions[0].id, actions[0].kind), named, "{held:?}");
     }
 }
