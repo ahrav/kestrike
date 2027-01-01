@@ -2102,6 +2102,22 @@ const KEPT: [&str; 3] = [
     reading::ADMISSION,
 ];
 
+/// The opening words of the cell's refusal beside an entry at `cell-discard` (`discard_vacant` of the cell's
+/// binding file). Behind them that refusal tells its reader to move the entry and to run the command again.
+const PARKED_ENTRY: &str = "cell-discard holds an entry: ";
+
+/// What the wipe tells beside an entry at `cell-discard`. Behind a moved entry both names of a handback read
+/// free and nothing was shown of the device, so the sentence puts the host's own reading ahead of any move.
+/// No command of the cell confirms a handback there: the cell's `stop` reads the volume's block node only
+/// where its read of a standing binding passes, and that read refuses beside the entry.
+const PARKED: &str = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed \
+                      handed back: the entry is evidence of that cycle's binding and is kept; the cell's stop \
+                      confirms nothing beside it, since it refuses at that name ahead of its read of the \
+                      volume's block node, so the handback is read on the host ahead of a retry and ahead of \
+                      a detach of the volume: the volume's controller stands on the kernel's nvme driver and \
+                      the volume's block node reads its serial; behind that reading alone the operator sets \
+                      the entry aside outside the state directory and keeps it";
+
 fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
     let reader = Reader(var);
     let (run, cycle) = (reader.run()?, reader.number("CYCLE")?);
@@ -2178,9 +2194,14 @@ pub(crate) fn unused(
     }
     // The lock's acquisition returns a record parked at `cell-discard` to the mappings name only where the
     // record decodes, so an entry that still stands there can be the record of a device the host holds bound:
-    // the handback is confirmed by both names.
-    super::super::cell::binding::discard_vacant(&lock)
-        .map_err(|refused| format!("the mappings file: {refused}"))?;
+    // the handback is confirmed by both names. Beside such an entry the wipe tells `PARKED` and no word of the
+    // cell's refusal, which opens with `PARKED_ENTRY`; every other refusal of that look keeps the cell's words.
+    super::super::cell::binding::discard_vacant(&lock).map_err(|refused| {
+        match refused.starts_with(PARKED_ENTRY) {
+            true => PARKED.to_owned(),
+            false => format!("the mappings file: {refused}"),
+        }
+    })?;
     let boot = boot.ok_or("the host's boot id is unreadable")?;
     // `emptied` removes every entry but the lock files unread, so the wipe asks an owner's admission for its
     // judgment under the owner lock: it judges the entry at the mark's own name and each entry at a name that a

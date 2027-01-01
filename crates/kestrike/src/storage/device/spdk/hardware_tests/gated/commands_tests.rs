@@ -4052,12 +4052,20 @@ fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_e
 /// A discard parks the mappings record at `cell-discard`, and the owner lock's acquisition returns it to the
 /// mappings name only where it decodes. An entry that stays there can be the record of a device the host still
 /// holds bound, so the wipe refuses beside any entry at that name: a file that decodes as no record, a link,
-/// which is judged as it stands at the name, and a directory. A parked record that decodes is planted behind
-/// the creation of the lock files, so the wipe's own taking of the owner lock is the one that returns it to
-/// the mappings name, and the wipe refuses beside it there.
+/// which is judged as it stands at the name, and a directory. There it tells a sentence of its own, whole, and
+/// no word of the cell's refusal, which tells its reader to move the entry and to run the command again. A
+/// parked record that decodes is planted behind the creation of the lock files, so the wipe's own taking of
+/// the owner lock is the one that returns it to the mappings name, and the wipe refuses beside it there.
 #[test]
 fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
     use super::super::cell::binding::DISCARD;
+    let sentence = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed \
+                    back: the entry is evidence of that cycle's binding and is kept; the cell's stop confirms \
+                    nothing beside it, since it refuses at that name ahead of its read of the volume's block \
+                    node, so the handback is read on the host ahead of a retry and ahead of a detach of the \
+                    volume: the volume's controller stands on the kernel's nvme driver and the volume's \
+                    block node reads its serial; behind that reading alone the operator sets the entry \
+                    aside outside the state directory and keeps it";
     let rows = [
         Standing::File(b"no mappings record".to_vec()),
         Standing::Link("absent".into()),
@@ -4065,10 +4073,9 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
     ];
     for stands in rows {
         let wipe = Wipe::beside(&[(DISCARD, stands)]);
-        wipe.kept(
-            "the mappings file: cell-discard holds an entry: ",
-            &wipe.before,
-        );
+        wipe.kept(sentence, &wipe.before);
+        let told = format!("wipe removed nothing: {sentence}");
+        assert_eq!(wipe.told, Err(told), "the wipe's sentence, whole");
     }
     let record = std::fs::read(custody::Cycle::new().state.join("mappings")).unwrap();
     let parked = (DISCARD.to_owned(), Standing::File(record.clone()));
