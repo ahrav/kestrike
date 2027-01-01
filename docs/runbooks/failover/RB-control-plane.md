@@ -1239,14 +1239,20 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     unit, and all else unchanged. Where one of these fails,
     start nothing and tell both parties that the bar may stand.
 
-    For boot protection, save the unit reply, the matched `Started` and the word from
+    For a unit that this step keeps from a start over its watermark, or leaves active over a known write: for
+    boot protection, save the unit reply, the matched `Started` and the word from
     `systemctl is-enabled --full kestrike-reconciler`, or say which was unread. Use
     [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) to report
     other paths at that sample. For `enabled`, under the unit's lock with no R1 hold and the recorded run and
     state read again, require just the shipped wants link and no `Also=` in
     `systemctl cat kestrike-reconciler`, then `sudo systemctl disable kestrike-reconciler` to exit 0 naming
     just that link `Removed`, then `sync -f /etc/systemd/system` and, where `multi-user.target.wants` still
-    stands in it, `sync -f` of that directory, each to exit 0. This stops no running unit. Report `disabled`
+    stands in it, `sync -f` of that directory, each to exit 0. For a unit that read `disabled` at first, make
+    the same syncs under the same lock and the same reads. For either word require behind them that
+    `systemctl is-enabled --full kestrike-reconciler` prints `disabled` (nonzero), that those start-path reads
+    show no other unit that starts it, and that the unit read, with an empty `Job`, and the `Started` line are
+    the recorded ones still. Where one of these fails, the escalation names the unit's boot protection as
+    unproved, with the readings. This stops no running unit. Report `disabled`
     only as the word read; it does not exclude a manual start. Name unproved boot protection as such. Give the
     readings and any earlier disable record to the party that settles the file and the party that deploys.
     Neither a disable nor this report clears an enable, start or restart.
