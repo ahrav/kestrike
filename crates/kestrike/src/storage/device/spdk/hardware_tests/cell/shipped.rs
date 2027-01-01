@@ -2235,8 +2235,10 @@ impl<'e, 'l, N: Native> Drive<'_, 'e, 'l, N> {
         self.finish_by(|| Watchdog::arm(TEARDOWN, Arc::new(Unreachable)))
     }
 
-    /// [`Self::finish`] under the watchdog that `arm` starts. A registration that stands here has no proven stop behind
-    /// it, so where no watchdog starts for its undo it stays, and its arena with it, until the process ends.
+    /// [`Self::finish`] under the watchdog that `arm` starts. Where none starts, the registration is not undone, so the
+    /// mark holds the release back, and the registration and its arena stay until the process ends. The mark is no
+    /// proof that the controller is enabled: it is set here also behind an attach that was refused ahead of its
+    /// connect, or whose controller was refused its configuration and then proven disabled and detached.
     pub(super) fn finish_by(
         &mut self,
         arm: impl FnOnce() -> std::io::Result<Watchdog>,
