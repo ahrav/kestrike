@@ -1422,6 +1422,52 @@ fn workload_outcome_counts_that_fit_are_kept_ahead_of_the_legend_hint() {
     );
 }
 
+/// One build of a profile under two variants that differ in `disk_depth`,
+/// beside another profile with an `actors` of its own. The ids take three rows
+/// at 80 columns and leave the counts one.
+/// Rejects the five common counts alone, and a cut that gives no number.
+#[test]
+fn the_workload_detail_names_the_count_that_separates_two_variants() {
+    let ids = ["1", "2", "3"].map(|digit| digit.repeat(64));
+    let counts = |disk_depth: u64, actors: u64| {
+        json!({"actors": actors, "bytes": 16_777_216, "disk_depth": disk_depth,
+               "no_progress": 5000, "records": 65_536, "same_time": 400, "turns": 20_000})
+    };
+    let jobs = ["upload", "upload", "verify"]
+        .iter()
+        .zip(&ids)
+        .enumerate()
+        .map(|(n, (profile, variant))| {
+            let mut row = job(n, profile, "pass");
+            row["build"] = json!("b".repeat(64));
+            row["variant"] = json!(variant);
+            row
+        })
+        .collect();
+    let [first, second, other] = &ids;
+    let variants = json!({first: counts(8, 16), second: counts(16, 16), other: counts(8, 4)});
+    let mut app = app(jobs, json!({"variants": variants}));
+    app.tab = Tab::Profiles;
+    let five = "bytes=16777216 no_progress=5000 records=65536 same_time=400 turns=20000";
+    for (wide, narrow) in [
+        (
+            format!("│disk_depth=8 {five} "),
+            "│disk_depth=8 bytes=16777216 no_progress=5000 records=65536 +2 more ",
+        ),
+        (
+            format!("│disk_depth=16 {five} "),
+            "│disk_depth=16 bytes=16777216 no_progress=5000 records=65536 +2 more ",
+        ),
+        (format!("│{five} "), five),
+    ] {
+        for (width, height, line) in [(180, 40, wide.as_str()), (80, 24, narrow)] {
+            let shown = screen(&app, width, height);
+            assert!(shown.contains(line), "{width} lacks {line:?}: {shown}");
+        }
+        key(&mut app, KeyCode::Down.into());
+    }
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();

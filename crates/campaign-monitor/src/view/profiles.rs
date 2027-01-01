@@ -8,7 +8,7 @@ use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::layout;
 use super::panes::{
-    SELECTED, SELECTED_WIDTH, columns, rows_of, selection, table_rows, title, window_note,
+    SELECTED, SELECTED_WIDTH, columns, rows, rows_of, selection, table_rows, title, window_note,
 };
 use super::{LEGEND, VARIANT_WIDTH};
 use crate::model::{MatrixRow, glyph};
@@ -206,7 +206,10 @@ pub(super) fn profiles(frame: &mut Frame, area: Rect, app: &App, d: &Derived, t:
     let inner = usize::from(detail.width.saturating_sub(2)).max(1);
     let room = usize::from(detail.height.saturating_sub(2));
     let mut lines = match matrix.rows.get(app.selected()) {
-        Some(row) => workload(row, &summary.counts[app.selected()], snapshot, t),
+        Some(row) => {
+            let counts = &summary.counts[app.selected()];
+            workload(row, &matrix.rows, counts, snapshot, (inner, room), t)
+        }
         None => vec![Line::from("no jobs")],
     };
     // A note on what is left out stands in the title: in a row of its own it
@@ -234,44 +237,65 @@ pub(super) fn profiles(frame: &mut Frame, area: Rect, app: &App, d: &Derived, t:
 const LEGEND_LINE: usize = 3;
 
 /// The selected workload's identity, its outcome `counts`, its declared
-/// counts and the glyph legend, in the order a short pane keeps them.
+/// counts and the glyph legend, in the order a short pane keeps them. Of the
+/// declared counts, those in which another variant of its profile and build
+/// among `all` differs stand first, then the five that each workload shows.
+/// Where they do not fit in a pane of `width` columns and `height` rows, the
+/// line ends in how many are left out.
 pub(super) fn workload(
     row: &MatrixRow,
+    all: &[MatrixRow],
     counts: &str,
     snapshot: &Snapshot,
+    (width, height): (usize, usize),
     t: &Theme,
 ) -> Vec<Line<'static>> {
-    let declared = snapshot
+    let beside: Vec<_> = all
+        .iter()
+        .filter(|other| other.profile == row.profile && other.build == row.build)
+        .filter_map(|other| snapshot.variants.get(&other.variant))
+        .collect();
+    let (apart, common): (Vec<_>, Vec<_>) = snapshot
         .variants
         .get(&row.variant)
-        .map(|counts| {
-            counts
-                .iter()
-                .filter(|(key, _)| {
-                    matches!(
-                        key.as_str(),
-                        "turns" | "same_time" | "no_progress" | "records" | "bytes"
-                    )
-                })
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .partition(|(key, value)| beside.iter().any(|other| other.get(*key) != Some(value)));
+    let common = common.into_iter().filter(|(key, _)| {
+        matches!(
+            key.as_str(),
+            "turns" | "same_time" | "no_progress" | "records" | "bytes"
+        )
+    });
+    let declared: Vec<String> = (apart.into_iter().chain(common))
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
     let build = if row.build.is_empty() {
         String::new()
     } else {
         format!(" · build {}", row.build)
     };
-    vec![
+    let mut lines = vec![
         Line::from(format!(
             "{} · {}{build} · variant {}",
             row.profile, row.campaign, row.variant
         ))
         .style(t.heading),
         Line::from(counts.to_owned()),
-        Line::from(declared).style(t.muted),
+    ];
+    let room = height.saturating_sub(rows_of(&lines, width)).max(1);
+    let mut cut = (0..=declared.len()).rev().map(|shown| {
+        let shorter = declared[..shown].join(" ");
+        Line::from(match declared.len() - shown {
+            0 => shorter,
+            more => format!("{shorter} +{more} more"),
+        })
+    });
+    let declared = cut.find(|line| rows(line, width) <= room);
+    lines.extend([
+        declared.unwrap_or_default().style(t.muted),
         Line::from(LEGEND[0]).style(t.muted),
         Line::from(LEGEND[1]).style(t.muted),
-    ]
+    ]);
+    lines
 }

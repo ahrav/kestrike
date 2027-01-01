@@ -95,6 +95,11 @@ signals for low space and for no free inodes need no history.
 | `4` | Jobs | jobs, with the selected job's signals and attempts |
 | `5` | Findings | failure groups, with copy-paste replay and dispose commands |
 
+The workload pane of Profiles lists the counts in which variants of one
+profile on one build differ, then `bytes`, `no_progress`, `records`,
+`same_time` and `turns`, and says how many of these do not fit. The command
+`campaign status` prints each count of a variant under `variants`.
+
 A signal's domain says where to look first: `service` (a checked property
 failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
