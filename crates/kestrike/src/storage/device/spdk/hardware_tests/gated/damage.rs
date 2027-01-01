@@ -1230,8 +1230,12 @@ fn following(exercise: &Exercise) -> Result<(u64, Option<u64>, String), String> 
         }
     }
     let marks = marks(dir)?;
-    let held = state::read(dir, commands::LIFECYCLE);
-    let held = held.map_err(|error| format!("{}: {:?}", commands::LIFECYCLE, error.kind()))?;
+    // A step publishes its marks whole and as short text, and the lock takes its file with any content: a file that is
+    // too long or no text holds none of them, and no wipe takes it away.
+    let held = match state::read(dir, commands::LIFECYCLE) {
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => None,
+        held => held.map_err(|error| format!("{}: {:?}", commands::LIFECYCLE, error.kind()))?,
+    };
     let held = held.unwrap_or_default();
     if let Some(own) = marks
         .lines()
@@ -1455,10 +1459,13 @@ pub(super) fn stepped<U: Units>(
     }
 }
 
-/// Ends the device part of a step with 2, as [`usage`] does, with `why` the first line of the error stream. The acts of
-/// that part queued what they tell of the device, the environment's startup among it, and those lines follow.
+/// Ends the device part of a step with 2, as [`usage`] does, with `why` the first line of the error stream and the closing
+/// line its last. The acts of that part queued what they tell of the device, the environment's startup among it, and a
+/// held log keeps what the native code told: both follow the reason, the held log at once, since its hold outlives the
+/// step's own lines.
 fn turned_away(why: &str) -> i32 {
     written(&format_args!("cell: {why}"));
+    HeldLog::aside();
     let closed = commands::closed(why, USAGE);
     let rest = closed.strip_prefix(why).unwrap_or(&closed);
     told(format_args!("the step wrote nothing{rest}"));

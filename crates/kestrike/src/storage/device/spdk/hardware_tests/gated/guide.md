@@ -3759,7 +3759,8 @@ leave all that a step asks for. Ahead of its write the step therefore also marks
 line each in `cell-lifecycle.lock`, a file that a wipe keeps: `struck`, the entry's name, its inode and its birth in
 nanoseconds since the epoch. A step needs both entries, and while one stands no start and no fill makes it anew. A
 step that finds the ledger or the store of a mark refuses: the strike stays spent until a wipe that ended whole took
-both, whatever a wipe that was cut took and whatever starts came behind it. The mark then binds no later cycle.
+both, whatever a wipe that was cut took and whatever starts came behind it. The mark then binds no later cycle. The
+lock takes its file with any content, and a file that is no text or longer than one holds no mark.
 
 **The showing.** Behind its write the step reads the slot and the suffixes once more, and the root pair no second
 time. It ends with a record only where the target reads the damaged bytes, the cache's decode of that one read fails

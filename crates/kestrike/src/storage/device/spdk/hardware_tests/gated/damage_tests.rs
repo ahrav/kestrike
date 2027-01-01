@@ -2695,10 +2695,12 @@ fn launching(text: &str) -> Option<String> {
 /// store, the pattern and the ledger. Restarts and refills can then leave another eligible target on the device. Starts
 /// behind such a wipe draw the ordinals anew, and one that fails ahead of its tenure draws one as well, so the history
 /// can hold as many starts as the store counts tenures. The file of the lifecycle lock keeps the marks of the ledger and
-/// the store through a wipe, and either of the two bars the step. Behind a wipe that took both, they bind none.
+/// the store through a wipe, and either of the two bars the step. Behind a wipe that took both, they bind none. A lock
+/// file that holds no text of a step holds no mark, and the next step writes its own over it.
 ///
-/// Rejects a step whose one fence is the attempt, one that knows the struck cycle by the record of its first start, and
-/// one that counts the starts of the history against the tenures of the store.
+/// Rejects a step whose one fence is the attempt, one that knows the struck cycle by the record of its first start, one
+/// that counts the starts of the history against the tenures of the store, and one that a lock file with other content
+/// bars for good.
 #[test]
 fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     let arena = Left::Suffix.arena();
@@ -2758,6 +2760,18 @@ fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     let ledger = marked.lines().next().unwrap();
     std::fs::write(place("cell-lifecycle.lock"), format!("{ledger}\n{own}")).unwrap();
     refused(&mut cell, "all but the store");
+
+    for (what, text) in [
+        ("no text", vec![0xff; 16]),
+        ("longer than a text", vec![b'x'; state::TEXT_LIMIT + 1]),
+    ] {
+        std::fs::write(place("cell-lifecycle.lock"), &text).unwrap();
+        let reached = cell.freed(|cell| cell.stepped(word, Ok(Vec::new()), device));
+        assert_eq!(reached.0, 1, "over a lock file that is {what}");
+    }
+    cell.damaged(word);
+    let marked = std::fs::read_to_string(place("cell-lifecycle.lock")).unwrap();
+    assert!(marked.contains(&own), "the step's own marks: {marked}");
 }
 
 /// The step's bind takes the admission of a gated start's bind ahead of the binder: beside another holder of it, such as
