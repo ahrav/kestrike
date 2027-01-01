@@ -208,6 +208,7 @@ fn a_read_beside_a_held_range_whose_count_filled_joins_that_range_s_pair() {
         "a refused read leaves neither edge counted"
     );
     let held = (8 * UNIT, 9 * UNIT);
+    let (behind, ahead) = ((9 * UNIT, 10 * UNIT), (7 * UNIT, 8 * UNIT));
     let kept: Vec<u32> = (0..=u64::from(u8::MAX))
         .map(|token| {
             let index = state(&mut slots).accept_read(token, held).unwrap();
@@ -216,25 +217,70 @@ fn a_read_beside_a_held_range_whose_count_filled_joins_that_range_s_pair() {
         })
         .collect();
     let pair = state(&mut slots).placed(kept[0]);
-    let probe = state(&mut slots).accept_read(902, (9 * UNIT, 10 * UNIT));
-    assert!(
-        LOOKED.get() > looks,
-        "256 held ranges of one end send a read that begins there to the comparison"
-    );
-    state(&mut slots).refuse(probe.unwrap());
+    for (beside, edge) in [(behind, "end"), (ahead, "start")] {
+        let looks = LOOKED.get();
+        let probe = state(&mut slots).accept_read(902, beside).unwrap();
+        assert!(
+            LOOKED.get() > looks,
+            "256 held ranges of one {edge} send a read that touches it to the comparison"
+        );
+        state(&mut slots).refuse(probe);
+    }
     for &index in &kept[1..] {
         state(&mut slots).refuse(index);
     }
-    assert_eq!(
-        (state(&mut slots).out(pair), state(&mut slots).out(1 - pair)),
-        (1, 0),
-        "premise: a read placed by the count takes the other pair"
+    for (beside, edge) in [(behind, "end"), (ahead, "start")] {
+        assert_eq!(
+            (state(&mut slots).out(pair), state(&mut slots).out(1 - pair)),
+            (1, 0),
+            "premise: a read placed by the count takes the other pair"
+        );
+        let probe = state(&mut slots).accept_read(903, beside).unwrap();
+        assert_eq!(
+            state(&mut slots).placed(probe),
+            pair,
+            "a read at the {edge} of the one range left"
+        );
+        state(&mut slots).refuse(probe);
+    }
+    state(&mut slots).discard();
+    let looks = LOOKED.get();
+    for beside in [behind, ahead] {
+        let probe = state(&mut slots).accept_read(904, beside).unwrap();
+        state(&mut slots).refuse(probe);
+    }
+    assert_eq!(LOOKED.get(), looks, "a proven stop leaves no range counted");
+    free(slots);
+}
+
+#[test]
+fn a_refusal_of_one_of_two_equal_held_ranges_leaves_the_other_counted_at_both_edges() {
+    const UNIT: u64 = 4096;
+    let rings = [Ring::new(std::ptr::null(), 1); 2];
+    let mut slots = Slots::over(8, &rings, 4);
+    let held = (8 * UNIT, 9 * UNIT);
+    let [first, second] = [0, 1].map(|token| {
+        let index = state(&mut slots).accept_read(token, held).unwrap();
+        state(&mut slots).keep_read(index, held);
+        index
+    });
+    let pair = state(&mut slots).placed(second);
+    assert_ne!(
+        state(&mut slots).placed(first),
+        pair,
+        "premise: two equal ranges do not touch, so the second goes by the count"
     );
-    let beside = state(&mut slots).accept_read(903, (9 * UNIT, 10 * UNIT));
-    assert_eq!(
-        beside.map(|index| state(&mut slots).placed(index)),
-        Some(pair)
-    );
+    state(&mut slots).refuse(first);
+    for beside in [(9 * UNIT, 10 * UNIT), (7 * UNIT, 8 * UNIT)] {
+        assert_eq!(
+            (state(&mut slots).out(pair), state(&mut slots).out(1 - pair)),
+            (1, 0),
+            "premise: a read placed by the count takes the other pair"
+        );
+        let probe = state(&mut slots).accept_read(2, beside).unwrap();
+        assert_eq!(state(&mut slots).placed(probe), pair);
+        state(&mut slots).refuse(probe);
+    }
     free(slots);
 }
 
