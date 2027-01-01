@@ -4,7 +4,7 @@ use kestrike::net::ownership::Shard;
 use serde_json::{Value, json};
 
 use super::{DirectoryError, read};
-use crate::fixture::Scratch;
+use crate::fixture::{DIRECTORY, Scratch};
 
 fn refused(scratch: &Scratch, edit: impl FnOnce(&mut Value)) -> String {
     read(&scratch.directory(edit)).unwrap_err().to_string()
@@ -365,8 +365,33 @@ fn a_decision_of_another_form_is_refused_by_its_field_s_name_alone() {
             let expected = format!("`{field}`: expected 64 lowercase hexadecimal digits");
             assert_eq!(with(json!(digits)), expected, "{digits:?}");
         }
-        let null = with(Value::Null);
-        assert!(null.starts_with("a value of the wrong type at "), "{null}");
+    }
+}
+
+/// NO-KEY-TEXT for a decision that is no text, and for a repeated one. The field stands first on the file's second
+/// line, so each column is the count of the characters up to the end of what the parser read there.
+#[test]
+fn a_decision_that_is_no_text_is_refused_by_its_place_and_a_repeated_one_by_its_field_s_name() {
+    let scratch = Scratch::new("decisions-shape");
+    let mut directory: Value = serde_json::from_str(DIRECTORY).unwrap();
+    directory["format"] = json!(4);
+    let rest = directory.to_string().split_off(1);
+    let with = |line: String| {
+        let path = scratch.write("directory.json", &format!("{{\n{line},\n{rest}"));
+        read(&path).unwrap_err().to_string()
+    };
+    for ((field, digest), [null, number, repeated]) in
+        DECISIONS.into_iter().zip([[21, 24, 100], [24, 27, 106]])
+    {
+        let wrong = "a value of the wrong type at line 2 column";
+        let named = |value: &str| format!("\"{field}\":{value}");
+        assert_eq!(with(named("null")), format!("{wrong} {null}"));
+        assert_eq!(with(named("8675309")), format!("{wrong} {number}"));
+        let quoted = named(&format!("\"{digest}\""));
+        assert_eq!(
+            with(format!("{quoted},{quoted}")),
+            format!("duplicate field `{field}` at line 2 column {repeated}")
+        );
     }
 }
 

@@ -1055,14 +1055,31 @@ fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
     });
     let both = [1, 2].map(|number| Unkept::ShardLeft(shard(number)));
     assert_eq!(unkept(&further.unwrap_err()), both);
-    scratch.directory(|d| {
-        d["version"] = json!(6);
-        d["format"] = json!(3);
-        d["start_decision"] = json!(NEW_KEY);
-    });
-    fix(&|_| {}).expect("a repair takes the decision out that the error names");
-    let beside = fix(&|d| leave(d, 2)).unwrap_err();
-    assert_eq!(unkept(&beside), [Unkept::ShardLeft(shard(2))]);
+    for field in ["start_decision", "rollback_decision"] {
+        for (format, digits) in [(2, NEW_KEY), (3, NEW_KEY), (2, "3d"), (3, "3d")] {
+            scratch.directory(|d| {
+                d["version"] = json!(6);
+                d["format"] = json!(format);
+                d[field] = json!(digits);
+            });
+            let row = format!("{field} under format {format}: {digits}");
+            fix(&|_| {}).expect("a repair takes the decision out that the error names");
+            let beside = fix(&|d| leave(d, 2)).unwrap_err();
+            assert_eq!(unkept(&beside), [Unkept::ShardLeft(shard(2))], "{row}");
+            let unraised = fix(&|d| d["version"] = json!(6)).unwrap_err();
+            assert!(
+                matches!(
+                    unraised,
+                    Refused::Version {
+                        stood: 6,
+                        version: 6,
+                        ..
+                    }
+                ),
+                "{row}: {unraised}"
+            );
+        }
+    }
 }
 
 #[test]

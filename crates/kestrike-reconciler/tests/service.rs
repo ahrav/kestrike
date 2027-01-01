@@ -1905,9 +1905,9 @@ mod check {
             stderr(&refused),
             format!(
                 "kestrike-reconciler: candidate {}: refused by succession (Version) over directory file {}; the \
-                 loop admits that listing and its report and request keys at its `version`, or a higher \
-                 `version` that keeps every host it listed, with its instance and zone, and every retired host \
-                 retired\n",
+                 loop admits that listing, its two decisions and its report and request keys at its `version`, or a \
+                 higher `version` that keeps every host it listed, with its instance and zone, and every retired \
+                 host retired\n",
                 kept.display(),
                 current.display()
             )
@@ -4420,9 +4420,9 @@ mod runs {
             json!({ "outcome": "refused", "succession": "Version", "sha256": sha256sum(&file) });
         assert_eq!(document["directory_read"], version, "{document}");
         assert_eq!(document["directory_held"], second_held, "{document}");
-        let rule = "the loop admits that listing and its report and request keys at its `version`, or a higher \
-                    `version` that keeps every host it listed, with its instance and zone, and every retired host \
-                    retired";
+        let rule = "the loop admits that listing, its two decisions and its report and request keys at its \
+                    `version`, or a higher `version` that keeps every host it listed, with its instance and zone, \
+                    and every retired host retired";
         let succession = format!(
             "kestrike-reconciler: tick {}: directory file {}: refused by succession (Version) over the directory \
              last admitted, so the tick read no store record; {rule}",
@@ -5130,9 +5130,9 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0), "{}", log());
         assert!(
             log().contains(
-                "the loop admits that listing and its report and request keys at its `version`"
+                "the loop admits that listing, its two decisions and its report and request keys at its `version`"
             ),
-            "the refusal names both key kinds a repeat compares: {}",
+            "the refusal names the decisions and both key kinds a repeat compares: {}",
             log()
         );
         let (exit, calls) = calls(&scratch);

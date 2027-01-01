@@ -39,9 +39,9 @@ pub(crate) const ROLLBACK_DECISION: &str = "rollback_decision";
 pub const LIMIT: u64 = 4 << 20;
 /// `SUCCESSION` describes which listings a loop admits after its last admission (`Directory::repeats`,
 /// `Directory::succeeds`).
-pub const SUCCESSION: &str = "the loop admits that listing and its report and request keys at its `version`, or a \
-                              higher `version` that keeps every host it listed, with its instance and zone, and \
-                              every retired host retired";
+pub const SUCCESSION: &str = "the loop admits that listing, its two decisions and its report and request keys at \
+                              its `version`, or a higher `version` that keeps every host it listed, with its \
+                              instance and zone, and every retired host retired";
 
 #[derive(Debug)]
 pub enum DirectoryError {
@@ -440,7 +440,8 @@ impl Rows {
 }
 
 /// `rows` accepts otherwise valid files containing `disks` or a decision in readable formats that do not admit the
-/// field; [`checked`] rejects them.
+/// field; [`checked`] rejects them. It reads no digits of such a decision, so a repair that takes the field out is
+/// held to the file's rows and version whatever text the field holds.
 pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
     let Values { listing, keys, .. } = values(bytes, false).ok()?;
     Some(Rows {
@@ -574,12 +575,16 @@ fn values(bytes: &[u8], by_format: bool) -> Result<Values, DirectoryError> {
         disks,
     };
     let held = Keys { reports, requests };
+    let named = |digits: Option<String>, field: &str| match format < DECISIONS {
+        true => Ok(None),
+        false => decision(digits, field),
+    };
     Ok(Values {
         listing,
         keys,
         held,
-        start: decision(parsed.start_decision, START_DECISION)?,
-        rollback: decision(parsed.rollback_decision, ROLLBACK_DECISION)?,
+        start: named(parsed.start_decision, START_DECISION)?,
+        rollback: named(parsed.rollback_decision, ROLLBACK_DECISION)?,
     })
 }
 

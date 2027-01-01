@@ -29,9 +29,9 @@
 //!   directory checks the range only; a later version may name another value, and an owner keeps the divisor it
 //!   attached under.
 //! - A directory names at most one decision to start a deploy wave and one to roll one back, each by the SHA-256 of
-//!   the decision's bytes ([`Directory::deciding`]). No rule reads the two digests: the deploy phase and its gate
-//!   take neither, so a named digest admits no wave and an absent one refuses none. [`Directory::repeats`] compares
-//!   both. [`Directory::succeeds`] asks nothing of them, so a later version may name, drop or replace either.
+//!   the decision's bytes ([`Directory::deciding`]). No deployment rule consumes either digest: the deploy phase and
+//!   its gate take neither, so a named digest admits no wave and an absent one refuses none. [`Directory::repeats`]
+//!   compares both. [`Directory::succeeds`] asks nothing of them, so a later version may name, drop or replace either.
 //!
 //! A directory lists the fleet's hosts, those of other zones included, with the keys of each. Every shard it lists
 //! is of its own zone. [`Directory::zone_hosts`] and [`Directory::largest_partition`] read only the hosts of the

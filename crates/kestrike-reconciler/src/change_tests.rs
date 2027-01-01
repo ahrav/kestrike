@@ -181,12 +181,14 @@ const ROLLBACK_42: &str = "bdfa32ea8eb636d3a731f468fb5dad33a4bd1b4b6166bb817c53f
 fn each_decision_named_dropped_or_replaced_gets_a_phrase_of_its_own_with_the_file_s_digits() {
     let scratch = Scratch::new("change-decisions");
     type Named<'a> = [Option<&'a str>; 2];
-    let directory = |name: &str, version: u64, named: Named| {
+    let directory = |name: &str, version: u64, named: Named, beside: bool| {
         keyed(&scratch, name, |directory| {
             directory["format"] = json!(4);
             directory["version"] = json!(version);
-            directory["host_roles_max"] = json!(version + 9);
-            directory["hosts"][0]["color"] = json!(version);
+            if beside {
+                directory["host_roles_max"] = json!(version + 9);
+                directory["hosts"][0]["color"] = json!(version);
+            }
             for (field, digest) in ["start_decision", "rollback_decision"].iter().zip(named) {
                 if let Some(digest) = digest {
                     directory[*field] = json!(digest);
@@ -239,8 +241,14 @@ fn each_decision_named_dropped_or_replaced_gets_a_phrase_of_its_own_with_the_fil
         ([start, rollback], [start, rollback], vec![]),
     ];
     for (from, to, expected) in cases {
-        let prior = directory("prior.json", 1, from);
-        let next = directory("next.json", 2, to);
+        let prior = directory("prior.json", 1, from, false);
+        let next = directory("next.json", 2, to, false);
+        let mut alone = vec!["version 1 -> 2".to_owned()];
+        alone.extend(expected.clone());
+        alone.push("2 of at most 4096 hosts listed".to_owned());
+        assert_eq!(phrases(&next, &prior), alone);
+        let prior = directory("prior.json", 1, from, true);
+        let next = directory("next.json", 2, to, true);
         let mut lines = vec![
             "version 1 -> 2".to_owned(),
             "host_roles_max 10 -> 11".to_owned(),

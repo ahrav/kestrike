@@ -4046,7 +4046,7 @@ back. Each value is the SHA-256 of the decision's bytes, as 64 lowercase
 hexadecimal digits. Each field is optional by itself, and an absent one names
 no decision.
 
-No rule reads either digest. The deploy phase and its gate take nothing from
+No deployment rule consumes either digest. The deploy phase and its gate take nothing from
 the two fields: a named digest starts and permits no wave, and an absent or
 dropped one refuses and stops none. No program checks that a digest belongs to
 a decision. Step 3 of RB-control-plane names the fields for removal; it does
@@ -4083,7 +4083,11 @@ build. A rollback to a build that reads format 3 at most takes the other
 order: first the file goes back to a format that build reads, without the two
 fields and, for format 2, without `disks`, by
 [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
-and the running loop admits it, and then the earlier build starts
+and the running loop admits it. Then, with the lock of that edit still held,
+the operator reads the `format` of the very file whose digest the loop
+admitted, and holds it against the range that the earlier executable prints
+behind `family=directory reads=`. Only a number in that range lets the
+earlier build start; any other reading leaves the running build in place
 ([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
 
 ## Status key file
