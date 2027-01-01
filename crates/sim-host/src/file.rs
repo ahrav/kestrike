@@ -622,13 +622,16 @@ pub(crate) fn binary(path: &Path, bytes: &[u8]) {
 /// A shell opens `path` for writing, so only its process tree holds the
 /// writable descriptor. If a child forked by another thread of this
 /// process inherited that descriptor, an exec of `path` while the child
-/// held it would fail with `ETXTBSY`.
+/// held it would fail with `ETXTBSY`. The shell starts without the
+/// caller's `SHELLOPTS`: a Bash that reads `noexec` from an exported one
+/// runs neither the redirection nor `chmod`.
 #[cfg(test)]
 pub(crate) fn script(path: &Path, text: &str) {
     use std::io::Write as _;
     let mut shell = std::process::Command::new("sh")
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(path)
+        .env_remove("SHELLOPTS")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("a shell starts");
@@ -686,6 +689,53 @@ mod tests {
         );
         assert!(read_plain(&link, 5).is_err(), "read_plain refuses the link");
         fs::remove_dir_all(&dir).expect("the directory is removed");
+    }
+
+    /// `script` leaves its text as a file its owner can start, also in a
+    /// process that inherits a `SHELLOPTS` of `noexec`, under which a Bash
+    /// as `sh` runs no command it reads: the case writes a script, reads
+    /// its bytes and its mode, and does so once more in a run of this
+    /// executable that inherits the variable.
+    #[test]
+    fn a_script_is_written_whole_under_an_exported_shellopts() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const NAME: &str = "file::tests::a_script_is_written_whole_under_an_exported_shellopts";
+        const SECOND: &str = "SIM_HOST_SCRIPT_UNDER_SHELLOPTS";
+        let dir = scratch("script-shellopts");
+        let path = dir.join("script");
+        let text = "#!/bin/sh\nexit 7\n";
+        script(&path, text);
+        assert_eq!(fs::read(&path).expect("the script reads"), text.as_bytes());
+        let mode = fs::metadata(&path)
+            .expect("the script's status")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755, "the script's mode");
+        fs::remove_dir_all(&dir).expect("the directory is removed");
+        if std::env::var_os(SECOND).is_none() {
+            let mut second =
+                std::process::Command::new(std::env::current_exe().expect("this executable"));
+            second
+                .args(["--exact", NAME])
+                .env(SECOND, "")
+                .env("SHELLOPTS", "noexec");
+            let wait = std::time::Duration::from_secs(60);
+            let second = crate::capture::run(
+                "the case under `SHELLOPTS`",
+                &mut second,
+                wait,
+                1 << 20,
+                crate::capture::Halt::At(std::time::Instant::now() + wait),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+            assert!(
+                second.success() && String::from_utf8_lossy(&second.stdout).contains("1 passed"),
+                "the case under an exported `SHELLOPTS` of `noexec` exits {}: {}{}",
+                second.code,
+                String::from_utf8_lossy(&second.stdout),
+                String::from_utf8_lossy(&second.stderr)
+            );
+        }
     }
 
     #[test]
