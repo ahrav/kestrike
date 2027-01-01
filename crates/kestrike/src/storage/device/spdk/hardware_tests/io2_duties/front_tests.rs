@@ -879,26 +879,28 @@ fn a_cut_front_sends_nothing_that_had_not_left() {
     });
 }
 
-/// A front starts no fill of a class that is not its plan's, whichever list its rows name their classes in: a fill of the
-/// workload's smallest class at one byte more of body is a cut that names its key and starts nothing. A get under the same
+/// A front starts no fill of a class that is not the one of its client's own plan. The front is made for another plan, whose
+/// smallest class is a byte longer, with the list of that plan, so the two agree with each other. A load's fill of that class
+/// is a cut that names its key and starts nothing. A get under the same
 /// list starts, since a get can ask for another object than the one that is resident.
 #[test]
-fn a_front_fills_no_class_that_its_plan_does_not_have() {
+fn a_front_fills_no_class_that_its_client_s_plan_does_not_have() {
     let plan = planned(&mixed(4));
+    let (mut shape, residents) = mixed(4);
+    shape.classes[3].body += 1;
+    let other = planned(&(shape, residents));
     standing_over(&plan, &mut |client, at, objects| {
-        let mut classes = objects.classes.to_vec();
-        classes[3].body += 1;
         let longer = Objects {
-            classes: &classes,
+            classes: &other.shape().classes,
             ..objects
         };
         let rows = [fill(3)];
-        let mut load = Front::load(&rows, longer, &plan);
-        let why = Cut::new("front: the class of key 3 is not the plan's");
+        let mut load = Front::load(&rows, longer, &other);
+        let why = Cut::new("client: the class of key 3 is not the plan's");
         assert_eq!(step(&mut load, client, at), Err(why));
         assert_eq!(client.in_flight(), 0, "a fill of another class");
         let rows = [get(0, 3)];
-        let mut tape = armed(&plan, &rows, at, longer, client);
+        let mut tape = armed(&other, &rows, at, longer, client);
         assert_eq!(step(&mut tape, client, at), Ok(false));
         assert_eq!(client.in_flight(), 1, "a get of another class");
     });

@@ -431,7 +431,8 @@ fn a_request_that_no_tape_holds_starts_no_flight() {
 /// A get names a key and no version, so a class whose bytes do not name the version starts no flight. Of 257 versions of a
 /// key two share the first byte, so with one byte an object the get of the one hits on the bytes of the other. The client
 /// refuses a list that holds such a class, for a get and for a fill, up to seven bytes. It takes eight, as metadata and body
-/// together, and no two of the same 257 versions share those.
+/// together, and no two of the same 257 versions share those. A get of such a class starts, and a fill of it is refused as one
+/// of another class than the plan's.
 #[test]
 fn a_class_whose_bytes_do_not_name_their_version_starts_no_flight() {
     let bytes = |version, len| content(SEED, 0, version, len);
@@ -455,18 +456,21 @@ fn a_class_whose_bytes_do_not_name_their_version_starts_no_flight() {
     let words: BTreeSet<_> = (1..=257).map(|version| bytes(version, 8)).collect();
     assert_eq!(words.len(), 257, "premise: eight bytes do");
     standing(&mut |client, at, objects| {
-        for (metadata, body, taken) in [(0, 1, 0), (0, 7, 0), (6, 1, 0), (0, 8, 2), (7, 1, 4)] {
+        for (metadata, body, taken) in [(0, 1, 0), (0, 7, 0), (6, 1, 0), (0, 8, 1), (7, 1, 2)] {
             let classes = [Class { metadata, body }];
             let objects = Objects {
                 classes: &classes,
                 ..objects
             };
-            for op in [Op::Get, Op::Fill] {
-                let started = client.start((at, at), Request { op, ..named }, objects);
-                let refused = Err(Cut::new(UNFIT));
-                let expected = if taken > 0 { Ok(()) } else { refused };
-                assert_eq!(started, expected, "{op:?} of {classes:?}");
-            }
+            let unplanned = Err(Cut::new("client: the class of key 0 is not the plan's"));
+            let unfit = Err(Cut::new(UNFIT));
+            let expected = match taken {
+                0 => [unfit.clone(), unfit],
+                _ => [Ok(()), unplanned],
+            };
+            let started = [Op::Get, Op::Fill]
+                .map(|op| client.start((at, at), Request { op, ..named }, objects));
+            assert_eq!(started, expected, "{classes:?}");
             assert_eq!(client.in_flight(), taken, "{classes:?}");
         }
     });

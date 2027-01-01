@@ -17,6 +17,9 @@
 //! - ONE-SEED: two seeds can give two versions of a key the same bytes, to the last one. So the seed of the first flight is
 //!   the client's for its life, and a flight under another one is a cut. No object outlives that life at the owner: a tenure
 //!   makes its store, its storage and its one client anew, and no request reaches the owner but through that client.
+//! - FILLS-AS-PLANNED: a fill is of a class that the plan of the client's own owner has at the same index, so no object is
+//!   filled that the owner was not planned for. A get can name another class, for an end that is no hit. Where such a get
+//!   misses, the fill that would answer it is the cut.
 //! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
 //!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
 //!   so is each turn behind an opening of the session that failed: no such turn polls, so an answer of the owner that comes
@@ -42,7 +45,8 @@ use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Pattern, Request, content, key_bytes};
 use super::super::cell::owner::Cut;
-use super::{host_form, sizing};
+use super::host_form;
+use super::sizing::{self, Plan};
 use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{PRINCIPALS, configured_client, packet_arena};
@@ -143,15 +147,19 @@ pub(super) struct Memory {
     places: u32,
     /// The owner's longest wait, which [`TapeClient`] holds each flight to.
     wait_us: u64,
+    /// The classes of the owner's plan, which [`TapeClient::start`] holds a fill's class to.
+    planned: Vec<Class>,
 }
 
 impl Memory {
-    /// The memory of a client of the owner that `owner` configures, which has a place for each fill of `places` flights.
+    /// The memory of a client of the owner that `plan` states, which has a place for each fill of as many flights as the
+    /// plan's places take ([`sizing::Places::flights`]).
     ///
     /// # Errors
     ///
     /// The cut is that of [`config`], or it names an arena that does not map or the refused release board.
-    pub(super) fn new(owner: &OwnerConfig, places: u32) -> Result<Self, Cut> {
+    pub(super) fn new(plan: &Plan) -> Result<Self, Cut> {
+        let (owner, places) = (&plan.host.owner, plan.host.places.flights());
         let config = config(owner, places)?;
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
@@ -162,6 +170,7 @@ impl Memory {
             releases,
             places,
             wait_us: owner.serve.max_wait_us,
+            planned: plan.shape().classes.clone(),
             config,
         })
         .map_err(|_| Cut::new("client: an arena does not map"))
@@ -475,6 +484,8 @@ pub(super) struct TapeClient<'m> {
     wait_us: u64,
     /// The requests that the product's client holds at once.
     slots: usize,
+    /// The classes of the owner's plan.
+    planned: &'m [Class],
     /// The seed of the first flight, and so of each later one.
     seed: Option<u64>,
     /// The last reading of the clock.
@@ -508,6 +519,7 @@ impl<'m> TapeClient<'m> {
                 places: memory.places,
                 wait_us: memory.wait_us,
                 slots: config.caps.slots as usize,
+                planned: &memory.planned,
                 seed: None,
                 read_us: 0,
             })
@@ -567,8 +579,9 @@ impl<'m> TapeClient<'m> {
     /// # Errors
     ///
     /// The cut names a request of no class, a class among the objects that has no body, holds fewer than eight bytes or
-    /// passes one extent, an invalidation, which no tape holds, another seed than that of the client's first flight, or a
-    /// start whose deadline passes the clock's end. The client then holds no flight for the request.
+    /// passes one extent, a fill of a class that is not the plan's at that index, an invalidation, which no tape holds,
+    /// another seed than that of the client's first flight, or a start whose deadline passes the clock's end. The client
+    /// then holds no flight for the request.
     pub(super) fn start(
         &mut self,
         (intended_us, start_us): (u64, u64),
@@ -581,12 +594,17 @@ impl<'m> TapeClient<'m> {
             version,
             class,
         } = request;
+        let planned = self.planned.get(class);
         let Some(&class) = objects.classes.get(class) else {
             return Err(Cut::new(format!("client: key {key} names no class")));
         };
         if objects.classes.iter().any(unfit) {
             let why =
                 "client: a class has no body, is under 8 bytes or passes one extent's payload";
+            return Err(Cut::new(why));
+        }
+        if op == Op::Fill && planned != Some(&class) {
+            let why = format!("client: the class of key {key} is not the plan's");
             return Err(Cut::new(why));
         }
         if let Some(seed) = self.seed.filter(|&seed| seed != objects.seed) {
