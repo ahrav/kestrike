@@ -746,8 +746,9 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   operation and tenure. If the withdrawal was `planned` with no flip request and the owner could not submit the
   transfer job after closing admission, it requests the restart without a shard reread. The entry does not identify
   the transfer outcome. Before any other act, read the shard record for the current `(g, owner, E)`, captured and
-  decoded as [RB-unknown-write](RB-unknown-write.md) steps 1 and 2 state. Take those two reads alone and not that
-  procedure: the evidence that opens it, an answer that never came or its alarm, can be absent here, since the owner
+  decoded as [RB-unknown-write](RB-unknown-write.md) steps 1 and 2 state. Take that capture and that decode alone and
+  not that procedure:
+  the evidence that opens it, an answer that never came or its alarm, can be absent here, since the owner
   may never have sent the write. Do not retry the transfer write.
   `overtaken`: the owner read a later tenure of the shard, which another writer recorded, behind a first answer
   to its transfer write that was a refusal or in a view it sent ahead of that write and adopted while the write

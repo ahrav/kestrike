@@ -1805,5 +1805,9 @@
   {"case": "a_first_copy_a_hold_delays_starts_the_progress_bound_of_its_action",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Timeout"}],
-   "in": ["from the admission that step 2 recorded, of the action, or of its retry where a record gives the time of that admission; where none does, the action's holds. He escalates at it as the Deviation states."]}
+   "in": ["from the admission that step 2 recorded, of the action, or of its retry where a record gives the time of that admission; where none does, the action's holds. He escalates at it as the Deviation states."]},
+  {"case": "a_committed_handoff_reads_the_record_alone_behind_a_restart_one_attempt_above_the_admission",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["Take that capture and that decode alone and not that procedure"]}
 ]}
