@@ -1330,11 +1330,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     // The table has to hold the whole sum, so the part of a unit rounds up.
     let asked_beside = (28 * 5 * 301 * 30 + 430 * 301_u64).div_ceil(30);
     page.states(&format!(
-        "`W >= N x r x U + P x U / 30` write units a second for `N` owners at `r` INVALIDATEs a second each on \
+        "ask the table on average for `N x r x U + P x U / 30` write units a second, for `N` owners at `r` INVALIDATEs a second each on \
          pages of their own, `U` write units a page write and `P` pages of the starting shard. For the 28 owners of 5 \
          INVALIDATEs a second each, beside a start of 430 pages at 301 write units a page write, that is {} write \
          units a second. This is the demand on writes alone, and the start's reads come beside it",
         grouped(asked_beside)
+    ));
+    page.states(&format!(
+        "and a start that fences no page for {} s ends without serving.",
+        FENCE_SPAN_US / 1_000_000
     ));
 
     let rated = Config {

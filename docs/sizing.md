@@ -3506,14 +3506,19 @@ throttled again 1 ms behind the pass, and 100 ms behind a pass with a read
 that returned no value, and an owner asks its own throttled page again a
 thirty-second of its view period later. So such a start takes longer than alone, and
 in a model of the table it took longer again under a wait of 100 ms behind each
-throttled pass. A table that admits the start's reads and holds the purges' asks and
-the start's units over 30 s ends such a start inside 30 s under either wait:
-`W >= N x r x U + P x U / 30` write units a second for `N` owners at `r`
+throttled pass. The purges and a start that is to fence its pages in 30 s ask the
+table on average for
+`N x r x U + P x U / 30` write units a second, for `N` owners at `r`
 INVALIDATEs a second each on pages of their own, `U` write units a page write and `P` pages of the starting shard. For
 the 28 owners of 5 INVALIDATEs a second each, beside a start of 430 pages at 301
 write units a page write, that is 46,455 write units a second. This is the
 demand on writes alone, and the start's reads come beside it
-([Store reads](agents/reconciler.md#store-reads)). No provider's store was called for
+([Store reads](agents/reconciler.md#store-reads)). A table that admits fewer falls
+behind that demand. One that admits as many ends the start in 30 s only where its
+units reach each page as it asks and its calls are answered in time: with units to
+spare, a page whose partition of the table is at its limit, or whose calls are
+slow, stays unfenced, and a start that fences no page for 30 s ends without serving. No
+provider's store was called for
 these figures.
 
 Two rules for a planner follow from the two bounds:
