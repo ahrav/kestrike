@@ -8784,6 +8784,12 @@ prints and a nonempty reason:
 Weakens-Test: CLASS:PATH: REASON
 ```
 
+The length of a row's list `members` in the inventory is a declared budget,
+as the row's numbers are. A list that grows shorter, or leaves a row that
+stays, is `budget-lowered`. A member that is added is no finding, and
+neither is one that is renamed with the count kept: the scan compares no
+name, so read what a renamed member ran.
+
 The report, the hint and each refusal line write each code point of the table
 of unprintable code points that `Text::repr` in
 `crates/kestrike-tools/src/text.rs` uses, such as a control character, a

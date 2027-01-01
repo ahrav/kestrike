@@ -1517,6 +1517,48 @@ fn a_count_or_a_field_that_leaves_an_object_that_remains_blocks() {
     }
 }
 
+/// It rejects a scan that reads a row's numbers and texts alone: the row then loses 2 of its 3 runs unseen.
+#[test]
+fn a_row_that_remains_and_loses_members_blocks() {
+    let repo = Repo::new("members");
+    let [a, b, f] = rows();
+    let listed = |names: &[&str]| {
+        let names = J::A(names.iter().copied().map(s).collect());
+        inventory(&[a.clone(), b.clone(), f.with("members", names)])
+    };
+    let three = listed(&["seed 1", "seed 2", "seed 3"]);
+    let full = repo.change(&[(INVENTORY, &three)]);
+    let unlisted = inventory(&rows());
+    for (text, line) in [
+        (&listed(&["seed 1"]), "3 -> 1"),
+        (&listed(&[]), "3 -> 0"),
+        (&unlisted, "3 -> absent"),
+    ] {
+        let head = repo.change(&[(INVENTORY, text)]);
+        assert_blocks(
+            &repo.scan_parent(&head),
+            &format!("budget-lowered:{INVENTORY} qualified.lane.rows[f].members: {line}"),
+        );
+        repo.reset(&full);
+    }
+    for (text, kept) in [
+        (
+            listed(&["seed 1", "seed 2", "seed 3", "seed 4"]),
+            "a member is added",
+        ),
+        (
+            listed(&["seed 1", "seed 2", "seed 9"]),
+            "a member is renamed",
+        ),
+        (inventory(&[a.clone(), b.clone()]), "the row leaves whole"),
+    ] {
+        let head = repo.change(&[(INVENTORY, &text)]);
+        let run = repo.scan_parent(&head);
+        assert_eq!(run.outcome(), (Some(0), ""), "{kept}: {}", run.stderr);
+        repo.reset(&full);
+    }
+}
+
 #[test]
 fn a_removed_object_and_a_reworded_text_with_every_count_are_no_finding() {
     let repo = Repo::new("reworded");
