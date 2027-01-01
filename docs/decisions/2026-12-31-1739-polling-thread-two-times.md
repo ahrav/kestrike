@@ -72,8 +72,9 @@ reader refuses it as the entry of 2026-12-22 refuses a file that states
 counters on some phase lines alone. So no record is made from a file
 that states a time on one line and lacks a time that the rule asks on
 another. The rule holds a file to completeness and detects no failed
-reading by itself. The writer states each reading that the client gave
-and leaves out each that is absent (`Counted` of `samples.rs`). A hosted
+reading by itself. The writer states a supplied CPU time at either bound
+and a supplied longest turn at a close alone (`Counted` of
+`samples.rs`). A hosted
 client's CPU time is absent while the polling thread has no clock
 named, as a thread whose clock has no id never has, and where the named
 clock gives no reading (`Clocked::over` of `runtime.rs`,
