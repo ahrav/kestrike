@@ -55,17 +55,17 @@ What it rests on, as premises of the read-through and none of its
 bound: no receive but the hub's one call draws from the transport's
 source between the turn's two reads of the count, so the rise is that
 call's draw; the transport hands datagrams over in arrival order and
-keeps the owner's; the frames ahead of the owner's datagram at the
-deadline's turn, with that datagram, are no more than the ring holds;
-and each receive call draws the lesser of the hub's batch and what
-stands ready, which takes a transport whose own batch is at least the
-hub's. Under them `k + 1` receive calls have room for more frames than
-the ring holds. They need not draw that many: they draw what stands
-ready, the owner's datagram among it. The driver reads no batch of its
-transport and refuses none: the program `kestrike-client` sets each
-client's batch no higher than the dataplane's (`Start::hosted` in
-`crates/kestrike/src/native/hosted.rs`), and the load of a hosted
-configuration compares the two nowhere.
+keeps the owner's for this hub; the frames ahead of the owner's
+datagram at the deadline's turn, with that datagram, are no more than
+the ring holds; and each receive call draws the lesser of the hub's
+batch and what stands ready, which takes a transport whose own batch is
+at least the hub's. Under them `k + 1` receive calls have room for more
+frames than the ring holds. They need not draw that many: they draw
+what stands ready, the owner's datagram among it. The driver reads no
+batch of its transport and refuses none: the program `kestrike-client`
+sets each client's batch no higher than the dataplane's
+(`Start::hosted` in `crates/kestrike/src/native/hosted.rs`), and the
+load of a hosted configuration compares the two nowhere.
 
 What it costs: an opening behind frames that no poll accepts, and a
 relaunch's HELLO under them, come up to `k` turns later. Each such turn
