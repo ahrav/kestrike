@@ -127,7 +127,8 @@
 //! `librte_eal.a`, which defines `rte_firmware_read`, reads a compressed
 //! firmware file through that library, and under the patch it reads a
 //! plain file alone; with libbsd each member that copies a string by
-//! `strlcpy` calls that library's, and under the patch the header's own.
+//! `strlcpy` calls that library's, and under the patch the header's own,
+//! which has the same contract.
 //! The five DPDK drivers that call `rte_firmware_read` (`ml/cnxk`,
 //! `net/bnx2x`, `net/intel/ice`, `net/nfp`, `net/qede`) are none of the
 //! controlled build's, whose install holds the definition and no
