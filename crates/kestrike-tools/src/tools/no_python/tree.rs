@@ -1785,12 +1785,14 @@ mod tests {
     /// stream here holds 65,536 bytes, and the thread's allocator refuses a request above
     /// 65,535: `ceiled` asks for the 65,536 bytes of its first read, and `capped` for its cap
     /// of 65,535 bytes and one more. Each gives an error of the kind `OutOfMemory`, and with no
-    /// limit each gives the stream's bytes. `ceiled` reserves again as its output grows. Under a
-    /// limit of 65,536 bytes it returns a stream of that length, and a stream of one byte more,
-    /// which takes a second and larger request, gives an error of the same kind. It gives that
-    /// error also where its cap is 65,536 bytes, so that the first piece fills the cap and the
-    /// one byte behind it, by which `held_within` tells a listing above the cap, is refused, and
-    /// where its cap is 65,538 bytes, which the refused byte would not fill. A stream of 65,536
+    /// limit each gives the stream's bytes. `capped` asks for that room ahead of its first read, so
+    /// it gives the error for a stream of one byte as well, where a read that turns to the growing
+    /// one behind a refused reservation gives the byte. `ceiled` reserves again as its output
+    /// grows. Under a limit of 65,536 bytes it returns a stream of that length, and a stream of one
+    /// byte more, which takes a second and larger request, gives an error of the same kind. It
+    /// gives that error also where its cap is 65,536 bytes, so that the first piece fills the cap
+    /// and the one byte behind it, by which `held_within` tells a listing above the cap, is refused,
+    /// and where its cap is 65,538 bytes, which the refused byte would not fill. A stream of 65,536
     /// bytes is returned also where that is its cap: the piece fills the cap, and no byte stands
     /// behind it. The 65,537 bytes under the cap of 65,536 come once more in pieces of 32,768,
     /// 32,768 and 1, as a pipe may give them, and the error is the same. The case holds that kind
@@ -1814,6 +1816,8 @@ mod tests {
         let kinds = refused.map(|held| held.map_err(|error| error.kind()));
         let memory = io::ErrorKind::OutOfMemory;
         assert_eq!(kinds, [Err(memory), Err(memory)]);
+        let short = crate::heap::limited(65_535, || capped(&stream[..1], 65_535));
+        assert_eq!(short.map_err(|error| error.kind()), Err(memory));
         for held in read() {
             assert!(held.expect("the memory is given") == stream);
         }
