@@ -399,6 +399,23 @@ mod endpoint_tests {
         assert_eq!(why, named);
     }
 
+    /// The largest metadata of this shape, 100 bytes, and its largest body, 253,888, come from two classes. An object of both
+    /// spans two extents: 63 units for the full one, 62 of payload and one of header, and one for the last 36 bytes. Eight
+    /// PUTs hold 512, so the watermark and the owner's floor stand at 1 + 512 + 512. Counted by its first extent alone, the
+    /// watermark would be 1,009, under that floor. The class of 148 bytes takes one unit, so the pool holds 512 slots for
+    /// retired objects beside the 24 keys, the 8 PUTs and the spare. The storage of this tree's tenure takes such a class. The
+    /// measured tree's form refuses it, since no storage of a deployed owner admits it.
+    #[test]
+    fn a_plan_s_watermarks_count_an_object_of_both_caps_whole() {
+        let shape = small(24, &[(0, 253_888), (100, 48)], RECORD).unwrap();
+        let plan = Plan::new(&shape, &[12, 12], 24, 8).unwrap();
+        let storage = plan.storage().unwrap();
+        assert_eq!(storage.pool().records().len(), 24 + 8 + 512 + 1);
+        let terms = storage.floor_terms().unwrap();
+        assert_eq!(terms.marks.unwrap().low_units, 1025);
+        assert_eq!(terms.floor(8), Ok(1025));
+    }
+
     /// What a plan states on this tree: the fixture's values, no rate, no join and no bound on open writes. The pool holds a
     /// window of 4 for each of the 8 PUTs and a batch of 8, and a turn copies 8 fragments of 8,192 bytes. The poll and the
     /// depth are those of the cell's rig over the plan's shape. Beside 4 read commands, 1 metadata command and 2 reservation

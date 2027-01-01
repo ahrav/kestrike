@@ -301,14 +301,8 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
 ///   leaves 976, which pass the watermark as they stand and hold 16 whole charges, 944 units, one under it. At 470 keys
 ///   two even halves charge 14,335 and fit, and 260 large objects beside 210 small ones charge 15,760, past the payload.
 ///   The classes' mean would take both mixes of 475 keys, and both of 470.
-///
-/// The last shape's largest metadata, 100 bytes, and its largest body, 253,888, come from two classes. An object of both
-/// spans two extents: 63 units for the full one, 62 of payload and one of header, and one for the last 36 bytes. Eight PUTs
-/// hold 512, so the watermark and the owner's floor stand at 1 + 512 + 512. Counted by its first extent alone, the
-/// watermark would be 1,009, under that floor. The class of 148 bytes takes one unit, so the pool holds 512 slots for
-/// retired objects beside the 24 keys, the 8 PUTs and the spare.
 #[test]
-fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both_caps_whole() {
+fn a_plan_refuses_what_it_cannot_hold() {
     let asked = Asked {
         rates: (6_000, 1_500 << 20),
         ..asked()
@@ -355,14 +349,6 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
         let why = mixed(470, residents).expect_err("counts that are not the shape's");
         assert!(why.starts_with("residents: "), "{why}");
     }
-
-    let shape = shaped(load, 24, &[(0, 253_888), (100, 48)]).unwrap();
-    let plan = Plan::over(&shape, &[12, 12], 24, 8, &asked).unwrap();
-    let storage = plan.storage().unwrap();
-    assert_eq!(storage.pool().records().len(), 24 + 8 + 512 + 1);
-    let terms = storage.floor_terms().unwrap();
-    assert_eq!(terms.marks.unwrap().low_units, 1025);
-    assert_eq!(terms.floor(8), Ok(1025));
 }
 
 /// A plan refuses a shape over which no front plays a row, ahead of any storage: one with a load of no request, and one with

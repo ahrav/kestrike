@@ -29,8 +29,8 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CommandTable, CpuSet, Disk, EngineBudget, HostGrant, PhysicalClock, SMALL_UNITS, Storage,
-    TickConfig, VolumeConfig, VolumeWatermarks,
+    CommandTable, CpuSet, Decision, Disk, EngineBudget, HostGrant, PhysicalClock, SMALL_UNITS,
+    Storage, TickConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
@@ -202,7 +202,9 @@ mod deployed {
 ///   helpers'.
 ///
 /// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
-/// each fill, and its watermarks stand at the floor of the owner's places, where the host's stand above it.
+/// each fill, its watermarks stand at the floor of the owner's places, where the host's stand above it, and its metadata cap
+/// is the largest of the shape's classes. A class that the storage of the host's plan does not admit is refused, so a fill
+/// of this tenure is one that the deployed owner's storage takes too.
 ///
 /// The host lays the arena on the memory node of the owner's CPU. The start commit's owner has its arena on node 0 whatever
 /// that CPU is, so over a CPU on another node the two trees would not run one comparison, and the form takes no such pair. A
@@ -210,13 +212,12 @@ mod deployed {
 ///
 /// # Errors
 ///
-/// A CPU pair on another node than 0, and one that leaves no CPU for a thread that the host's owner checks bodies on: over
-/// such a pair the tenure would run another owner than the one of its rates. A shape with no pair takes the CPUs of the
-/// calling thread and goes on without the thread where they leave none, as a start of the host does. The refusal of the
-/// thread's affinity, and the plan's refusal of the shape or the rates, in its words.
-/// Sizes at which the cell's record of the rates is another attach than the plan's.
-/// A record with an engine budget of its own, which neither this storage nor the tenure's would keep.
-/// The CPUs of a shape with no pair leave out the one that its thread stands on.
+/// A record with an engine budget of its own, which neither this storage nor the tenure's would keep. A CPU pair that states
+/// another node than 0, and one that leaves no CPU for a thread that the host's owner checks bodies on: over such a pair the
+/// tenure would run another owner than the one of its rates. A shape with no pair takes the CPUs of the calling thread but the
+/// one it stands on, and goes on without the thread where they leave none for it, as a start of the host does over two CPUs.
+/// The refusal of the thread's affinity, and the plan's refusal of the shape or the rates, in its words. Sizes at which the
+/// cell's record of the rates is another attach than the plan's. A class that the storage of the host's plan does not admit.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     if let Some(bytes) = shape.record.as_ref().and_then(Record::budget) {
         return Err(format!(
@@ -240,6 +241,14 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let record = Record::selected(KIND.name(), Some(&rated))?.ok_or("the cell's record")?;
     deployed::runs(&plan, &record)?;
     let (data, storage) = (plan.dataplane(), plan.storage(TestPlatform::heap(4096))?);
+    for class in &shape.classes {
+        let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
+        if !matches!(decision, Decision::Admit(_)) {
+            return Err(format!(
+                "classes: the storage of the host's plan answers {decision:?} to {class:?}"
+            ));
+        }
+    }
     let owner = plan.owner(&storage)?;
     let (arena, put) = (data.arena.validate(), owner.put);
     let shape = Shape {
@@ -480,7 +489,7 @@ mod deployed_tests {
     use super::super::sizing::{Asked, Plan, RECORD, beside};
     use super::super::sizing_tests::{asked, small};
     use crate::storage::owner_fixture::TestPlatform;
-    use crate::storage::{AttachShape, CpuSet, NodeMask, PoolKind};
+    use crate::storage::{AttachShape, CpuSet, Decision, NodeMask, PoolKind};
 
     /// The host's own plan for `shape`, which states no CPU pair.
     fn planned(shape: &Shape, asked: &Asked) -> crate::host::plan::Plan {
@@ -661,6 +670,23 @@ mod deployed_tests {
         let why = why.expect_err("a budget that no storage keeps");
         assert!(
             why.starts_with("engine budget: ") && why.contains("4096"),
+            "{why}"
+        );
+    }
+
+    /// A class that the storage of a deployed owner does not admit is refused. That storage caps an object's metadata at 64
+    /// bytes, whatever the classes are. The tenure's own storage takes its cap from the classes, so it would take a fill that
+    /// the deployed owner refuses.
+    #[test]
+    fn a_class_past_the_metadata_of_a_deployed_owner_is_refused() {
+        let planned = |metadata| {
+            let shape = small(24, &[(48, 241_011), (metadata, 48)], RECORD).unwrap();
+            Plan::new(&shape, &[12, 12], 24, 8).map(drop)
+        };
+        assert_eq!(planned(64), Ok(()));
+        let why = planned(65).expect_err("a class that no deployed owner takes");
+        assert!(
+            why.starts_with("classes: the storage of the host's plan"),
             "{why}"
         );
     }
