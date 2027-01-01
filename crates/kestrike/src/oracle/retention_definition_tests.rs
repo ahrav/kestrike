@@ -703,7 +703,7 @@ impl Accounts {
             return;
         };
         self.histories += 1;
-        let claims: Vec<Member> = joined.claims().copied().collect();
+        let claims: Vec<Member> = joined.retained_set().copied().collect();
         let due = [K, J].map(|key| memberships(rows, key, None).unwrap_or_default());
         self.parted += usize::from(sorted(&claims) != sorted_due(due.concat()));
         let all = in_order(rows.iter());

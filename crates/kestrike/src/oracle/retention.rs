@@ -653,8 +653,12 @@ impl Joined {
         (self.keys.iter()).any(|(of, judged)| *of == key && stands(judged))
     }
 
-    /// Each claim's membership in the orders of a key that stands.
-    pub(super) fn claims(&self) -> impl Iterator<Item = &Member> {
+    /// What each retained set holds of its cut, for every key that stands: each captured
+    /// entry that an activation names the cut of, with whether the orders of its key all
+    /// keep it in the set and whether some do. An entry that none keeps is an exclusion:
+    /// an eviction, an expiry or a visibility end, an acknowledged invalidation or a
+    /// replacement took it out, or its landing is live-only.
+    pub(super) fn retained_set(&self) -> impl Iterator<Item = &Member> {
         let kept = self.keys.iter().filter_map(|(_, judged)| match judged {
             Ok(Ok(kept)) => Some(&kept.claims),
             _ => None,
@@ -713,7 +717,7 @@ pub(super) fn sparing(
     let keys = each_key(rows, log, &drops, entry.key(), |orders| {
         orders.sparing(entry.label, settled)
     });
-    Joined { drops, keys }.claims().copied().collect()
+    Joined { drops, keys }.retained_set().copied().collect()
 }
 
 /// Judges the cut that each activation names, or the cold start where it names
