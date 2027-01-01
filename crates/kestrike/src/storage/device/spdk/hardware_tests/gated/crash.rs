@@ -5715,6 +5715,14 @@ pub(crate) fn checking<C: Call>(
                         Ok(own) => own,
                         Err(why) => {
                             told(format_args!("{why}"));
+                            // No report follows this refusal, so its words are the one place that names
+                            // the keys that the scan read with other bytes.
+                            let other = &reads.borrow().other;
+                            if !other.is_empty() {
+                                told(format_args!(
+                                    "the scan read keys {other:?} with other bytes"
+                                ));
+                            }
                             None
                         }
                     }

@@ -2181,11 +2181,14 @@ What a verdict of `check` rests on, beside the rules above:
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
   wrote the record, and its cycle is no result, unless a failure stands without it.
 - **What these rules do not give.** The rules read the state directory as it stands while the command runs. No
-  command of the cell removes or renames a record of an earlier start while a `check` runs, and a hand that
-  does so between two reads of one `check` can give it two histories; no rule here is held against that.
+  command of a cycle removes or renames a record of an earlier start; `wipe` does, and the order of this guide
+  keeps it off a `check` that runs. A hand that moves such a record between two reads of one `check` can give
+  it two histories; no rule here is held against that.
   Behind a scan that did not finish, a listing of the reuse records or a start's record that does not read
   ends the check with no result, also where one record that does read names a miss or a hit with other bytes.
-  The printed words name the error, and the records stay, so whoever runs the cell reads each reuse record of
+  Beside such a listing alone, a hit that the scan itself read still fails the cycle. Where the refusal stands ahead of the judgment and no report follows, the printed words name the error and
+  the keys that the scan read with other bytes; a hit at a version that a later row superseded is not among
+  them and is lost to the cycle. The records stay, so whoever runs the cell reads each reuse record of
   such a cycle by hand ahead of any next run. An error of the directory's sync behind the reservation's link
   spends the start's attempt though no request was sent. A name whose lookup fails with an error other than
   absence reads as refused, and the words may say more of it than the lookup showed. The judgment of a
