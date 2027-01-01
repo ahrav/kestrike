@@ -198,6 +198,8 @@ pub(super) enum Plant {
     NoWatchdog,
     /// The scripted clock passes the teardown watchdog's deadline inside the release's one ask for it, and the expiry is published before the arm returns: the release holds a watchdog that is due from its first stage on.
     DueAtArm,
+    /// The scripted clock reaches the teardown watchdog's deadline inside the release's one ask for it with the worker left in its wait, so no expiry is published where the arm returns: the release holds a watchdog that only a read of the clock finds due.
+    CrossAtArm,
     /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
     NoRecoveryWorker,
     /// The calling thread's core is unreadable.
@@ -432,7 +434,7 @@ pub(super) struct Script {
     pub(super) kept: KeptLog,
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`], [`Plant::StalledStop`] and [`Plant::StalledDrop`].
+    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`], [`Plant::CrossAtArm`], [`Plant::StalledStop`] and [`Plant::StalledDrop`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
@@ -1364,6 +1366,13 @@ impl Stages<TestPlatform> for Scripted {
             Some(Plant::DueAtArm) => {
                 let (watchdog, clock) = scripted(supervisor);
                 assert!(clock.pass(), "the deadline passed inside the arm");
+                *self.script.deadline.borrow_mut() = Some(clock);
+                Ok(watchdog)
+            }
+            Some(Plant::CrossAtArm) => {
+                let (watchdog, clock) = scripted(supervisor);
+                clock.cross();
+                assert!(!watchdog.expired(), "no expiry is published at the arm");
                 *self.script.deadline.borrow_mut() = Some(clock);
                 Ok(watchdog)
             }
@@ -3845,6 +3854,10 @@ fn a_forbidden_posture_is_read_behind_the_reservation_the_core_and_the_configura
 /// still in its wait and has published no expiry, holds the release there
 /// too: the coordinator's check reads the clock, and the stage does not
 /// begin.
+/// A start that made no pool has no pool's gate behind its port's stop:
+/// where its port's map refused and the deadline passes inside that stop,
+/// the undo is called and refuses with the watchdog's step as the
+/// registration's cause.
 /// Each refused pool reports its refused dequeue count and outstanding
 /// object count.
 #[cfg_attr(
@@ -4059,15 +4072,56 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: a port the release did not stop stops as its drop stops it"
         );
     }
+
+    // A start whose port's map refused attached its port and made no pool, so no pool's gate stands behind its port's stop. The deadline passes inside that stop, at the receive pool's place: the next stage that exists is the undo, which is called and refuses with the watchdog's step as the registration's cause, where a gate of the coordinator would hold the release as expired with no call.
+    let mut process = Process::new();
+    let plant = Plant::Expire(ReleaseStage::ReceivePool);
+    let (ended, log) = process.served(Some(Stage::Map), Some(plant));
+    assert_eq!(ended.body, Err(planted(Stage::Map)));
+    let stopped = [ReleaseStage::CallerStop, ReleaseStage::PortStop];
+    let retained = Held {
+        stage: ReleaseStage::Undo,
+        cause: Cause::Registration(RegistrationError {
+            step: RegistrationStep::Watchdog,
+            code: None,
+            page: None,
+            retained: true,
+        }),
+        ran: stopped.to_vec(),
+    };
+    assert_eq!(ended.release, Err(retained), "no pool");
+    assert_eq!(
+        downs(&log),
+        [stopped[0], stopped[1], ReleaseStage::Undo],
+        "no pool: the undo is called, and no stage behind it"
+    );
+    let stops = process.script.stops.borrow().clone();
+    let began = (StopCall::Port, Watched::Running);
+    assert!(
+        stops.contains(&began) && stops.iter().all(|(_, read)| *read == Watched::Running),
+        "no pool: each stop began inside the deadline: {stops:?}"
+    );
+    assert_eq!(
+        process.stages.pci.command() & BUS_MASTER,
+        0,
+        "no pool: the port's stop cleared the function"
+    );
+    assert_eq!(process.supervisor.requests(), 1, "no pool: the watchdog");
+    assert_eq!(process.unmaps(), 0, "no pool: no unmap call");
+    assert_eq!(process.mapped(), 1, "no pool: the arena stays mapped");
+    assert_eq!(process.stages.armed, 1, "no pool: one watchdog");
 }
 
 /// A teardown watchdog that is due where its arm returns holds the release
 /// at its first gated stage, and that stage is not called. The scripted
-/// clock passes the deadline inside the release's one ask for the watchdog,
-/// with the expiry published before the arm returns.
+/// clock reaches the deadline inside the release's one ask for the
+/// watchdog, under one of two plants: with the expiry published before the
+/// arm returns, and with the worker left in its wait, so that nothing is
+/// published and only a read of the clock finds the deadline.
 ///
 /// A start whose registration refuses runs the port's stop stage alone,
-/// ahead of its environment's finish. Its release is held at the port's
+/// ahead of its environment's finish. Under each plant its release is held
+/// at the port's
 /// stop as expired with no stage run, and the script is called for nothing
 /// behind the refused registration: neither for the stop of the allowed
 /// functions nor, for a start whose case claimed its network function, for
@@ -4082,7 +4136,10 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// A start that reached its body and handed its transport back has its
 /// hand-back made, which gives the release its port whatever the clock
 /// reads, and is held at the caller's stop, the next stage, as expired,
-/// with the hand-back alone as ran. The hold starts no stage. The port,
+/// with the hand-back alone as ran. Its row stands under the published
+/// expiry alone: the gate ahead of the caller's stop is the one that the
+/// table of refused stages holds under a crossed clock. The hold starts no
+/// stage. The port,
 /// which still runs, is dropped there, and its drop makes the driver's
 /// stop and the function's reset under the expired watchdog, which asks no
 /// second time: the card's acts behind the hold are the hand-back, the
@@ -4093,7 +4150,10 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// watchdog and begins its stop with no read of the deadline: the stop is
 /// then called, and the release is held behind it, at the environment's
 /// finish, where the case requires the hold at the port's stop with no
-/// stage run.
+/// stage run. Under the crossed clock it rejects as well a release whose
+/// gate reads the published expiry and not the clock: nothing is published
+/// at that gate, so the stop is called and the release is held at the
+/// finish in the same way.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -4109,8 +4169,13 @@ fn a_watchdog_due_at_its_arm_holds_the_release_at_its_first_gated_stage_with_no_
         })
     };
     let six = "the release, the asks of the claim's stop, whether the stop of the allowed functions was called, the card's acts, the askings and the unmap calls";
-    for claim in [false, true] {
-        let row = if claim { "a claim" } else { "no claim" };
+    let plants = [Plant::DueAtArm, Plant::CrossAtArm];
+    let rows = plants
+        .into_iter()
+        .flat_map(|plant| [(plant, false), (plant, true)]);
+    for (plant, claim) in rows {
+        let claimed = if claim { "a claim" } else { "no claim" };
+        let row = format!("{plant:?} with {claimed}");
         let mut process = Process::new();
         if claim {
             Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
@@ -4125,7 +4190,7 @@ fn a_watchdog_due_at_its_arm_holds_the_release_at_its_first_gated_stage_with_no_
             }
         }));
         let refused = Some(Stage::Registration);
-        let (left, called, process) = left_behind_the_probe(process, refused, due);
+        let (left, called, process) = left_behind_the_probe(process, refused, Some(plant));
         let stood = at_registration.take();
         let stood = stood.expect("the registration's stage was called");
         let script = &process.script;

@@ -259,8 +259,8 @@ const PAGE_REFUSED: &str = concat!(
     "a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by_that_name",
 );
 
-/// The page whose hold the pin refuses in the cases of an environment that comes back live and not ready, and the error a start then ends with.
-const REFUSED_PAGE: (usize, usize) = (STARTED[1], LIBRARY_PAGE);
+/// The page that is pinned and read behind the refused hold in the cases of an environment that comes back live and not ready, and the error a start then ends with. The pin refuses the hold of the library's first page, `STARTED[0]`, which so leaves no event; the library goes on with this one.
+const PINNED_PAGE: (usize, usize) = (STARTED[1], LIBRARY_PAGE);
 const PAGE_ERROR: PinError = PinError {
     step: PinStep::Page,
     code: libc::ENOMEM,
@@ -278,7 +278,7 @@ struct PageRefused {
     process: Process,
 }
 
-/// One start under `plant` whose environment meets a refused hold of [`REFUSED_PAGE`] inside its initialization and comes back live and not ready: the start ends with [`PAGE_ERROR`] behind its environment's stage.
+/// One start under `plant` whose environment meets a refused hold of the library's first page inside its initialization, goes on with [`PINNED_PAGE`] and comes back live and not ready: the start ends with [`PAGE_ERROR`] behind its environment's stage.
 fn refused_page(plant: Option<Plant>) -> PageRefused {
     let mut made = Made::new();
     made.refuse = Some((2, libc::ENOMEM));
@@ -322,12 +322,12 @@ fn refused_page(plant: Option<Plant>) -> PageRefused {
 /// release then asks no stop and its log holds the arena's release alone.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 fn a_page_hold_refused_inside_the_environment_s_initialization_ends_the_start_by_that_name() {
     run_in_scratch(PAGE_REFUSED, CHILD, || {
-        let page = REFUSED_PAGE;
+        let page = PINNED_PAGE;
         let ended_under = refused_page;
         let read = [Event::Pin(page.0, page.1), Event::Frame(page.0, page.1)];
 
@@ -373,17 +373,23 @@ const DUE: &str = concat!(
 
 /// An environment that came back live and not ready, behind a page hold
 /// the pin refused, has its release's teardown watchdog due where the arm
-/// returns: the scripted clock passes the deadline inside the release's
-/// one ask for it, with the expiry published. The release is held at the
+/// returns: the scripted clock reaches the deadline inside the release's
+/// one ask for it, under one of two plants, with the expiry published and
+/// with the worker left in its wait, so that only a read of the clock
+/// finds the deadline. Under each plant the release is held at the
 /// port's stop as expired with no stage run. One comparison holds six
 /// values: that release; no ask of a claim's stop; the stop of the
 /// functions the environment was allowed not called; no act of the
 /// scripted card; one asking of the supervisor, by the watchdog; and no
 /// unmap call. Beside them the environment is not finished, and the ring
-/// stands with the library's page and the arena's range pinned.
+/// stands with the library's page and the arena's range pinned. The case
+/// ends that ring itself between its two starts, so the second meets the
+/// refused hold in a ring of its own.
 ///
 /// The case rejects a release that asks for its watchdog and begins that
 /// stop with no read of the deadline: its script records the port's stop.
+/// Under the crossed clock it rejects as well a release whose gate reads
+/// the published expiry and not the clock.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -391,38 +397,41 @@ const DUE: &str = concat!(
 #[test]
 fn a_watchdog_due_at_its_arm_holds_a_live_environment_that_is_not_ready_ahead_of_its_stop() {
     run_in_scratch(DUE, CHILD, || {
-        let page = REFUSED_PAGE;
+        let page = PINNED_PAGE;
         let read = [Event::Pin(page.0, page.1), Event::Frame(page.0, page.1)];
-        let PageRefused {
-            release,
-            asked,
-            arena,
-            rest,
-            process,
-        } = refused_page(Some(Plant::DueAtArm));
-        let held: Release<Refused> = Err(Held {
-            stage: ReleaseStage::PortStop,
-            cause: Cause::Expired,
-            ran: Vec::new(),
-        });
-        let script = &process.script;
-        assert_eq!(
-            (
+        for plant in [Plant::DueAtArm, Plant::CrossAtArm] {
+            let PageRefused {
                 release,
-                script.counted.clears(),
-                script.allowed.get(),
-                script.card.acts(),
-                process.supervisor.requests(),
-                process.unmaps(),
-            ),
-            (held, 0, false, Vec::new(), 1, 0),
-            "the release, the asks of the claim's stop, whether the stop of the allowed functions was called, the card's acts, the askings and the unmap calls"
-        );
-        assert_eq!(asked, [], "the script is called for no release stage");
-        assert_eq!(*script.stops.borrow(), [], "no stop");
-        assert_eq!(rest, read, "the ring stands: {rest:?}");
-        assert!(pin::covers(page.0, page.1) && pin::covers(arena.0, arena.1));
-        assert_eq!(process.stages.armed, 1, "one teardown watchdog");
+                asked,
+                arena,
+                rest,
+                process,
+            } = refused_page(Some(plant));
+            let held: Release<Refused> = Err(Held {
+                stage: ReleaseStage::PortStop,
+                cause: Cause::Expired,
+                ran: Vec::new(),
+            });
+            let script = &process.script;
+            assert_eq!(
+                (
+                    release,
+                    script.counted.clears(),
+                    script.allowed.get(),
+                    script.card.acts(),
+                    process.supervisor.requests(),
+                    process.unmaps(),
+                ),
+                (held, 0, false, Vec::new(), 1, 0),
+                "{plant:?}: the release, the asks of the claim's stop, whether the stop of the allowed functions was called, the card's acts, the askings and the unmap calls"
+            );
+            assert_eq!(asked, [], "{plant:?}: the script is called for no stage");
+            assert_eq!(*script.stops.borrow(), [], "{plant:?}: no stop");
+            assert_eq!(rest, read, "{plant:?}: the ring stands: {rest:?}");
+            assert!(pin::covers(page.0, page.1) && pin::covers(arena.0, arena.1));
+            assert_eq!(process.stages.armed, 1, "{plant:?}: one teardown watchdog");
+            pin::end();
+        }
     });
 }
 
