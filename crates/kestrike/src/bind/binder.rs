@@ -1422,8 +1422,8 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// directory is created with mode `0o700`, top level first, as an entry of the
 /// directory above it that the call holds and judged, whatever that directory's path names by then. The
 /// made level is then opened below that held directory with no link followed and judged on that
-/// descriptor before the next level is made in it, and the whole path passes
-/// [`private_state_dir`] afterwards. A `name/../` detour can lead the path
+/// descriptor before the next level is made in it. At its close the whole path passes
+/// [`private_state_dir`], the kernel resolves it, and it ends at a directory for both ([`stands`]). A `name/../` detour can lead the path
 /// above a missing level out of the nearest existing ancestor and back to a level that stands, so a
 /// level that ends in `..`, and one that stands once the levels above it do, is walked and judged by its
 /// path, and the next level is made in the directory that walk ended at.
@@ -1477,14 +1477,6 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     // Ahead of anything made: the walk passes a link that the kernel follows for nobody.
     followed(existing, Last::Followed)
         .map_err(|error| shared(Untrusted::unexamined(existing, PathFault::Unread, error)))?;
-    if missing == 0 {
-        // Nothing to create: an existing entry that is no directory fails as its creation does.
-        let stands = above.metadata();
-        if !stands.map_err(|error| unmade(state_dir, error))?.is_dir() {
-            let exists = io::Error::from_raw_os_error(libc::EEXIST);
-            return Err(unmade(state_dir, exists));
-        }
-    }
     for depth in (0..missing).rev() {
         let level = levels[depth];
         above = match level.file_name() {
@@ -1493,7 +1485,32 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             None => judged(level)?.1,
         };
     }
-    judged(state_dir).map(drop)
+    // An entry that is no directory fails as its creation does: one that stood under the name, and one that
+    // took the name behind the levels.
+    match stands(trusted, state_dir)? {
+        true => Ok(()),
+        false => Err(unmade(
+            state_dir,
+            io::Error::from_raw_os_error(libc::EEXIST),
+        )),
+    }
+}
+
+/// Whether a directory stands at `state_dir` for the walk and for the kernel alike. The walk judges every
+/// entry of the spelling and ends at an entry that is no link, the kernel resolves the spelling once
+/// ([`followed`]), and each of the two ends is a directory. The walk admits a private regular file by its
+/// owner and mode, so its success alone does not say that a directory stands. An entry of another kind at
+/// either end answers `false`, which the caller refuses in its own words.
+///
+/// # Errors
+///
+/// The walk's refusal, and a lookup that fails as a [`StateDirRefusal`] of `state_dir` that holds the
+/// lookup's error.
+fn stands(trusted: Trusted, state_dir: &Path) -> io::Result<bool> {
+    let (_, end) = trusted.judged(state_dir).map_err(level_refused)?;
+    let unread = |error| level_refused(Untrusted::unexamined(state_dir, PathFault::Unread, error));
+    let spelled = followed(state_dir, Last::Followed).map_err(unread)?;
+    Ok(spelled.is_dir() && end.metadata().map_err(unread)?.is_dir())
 }
 
 pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
