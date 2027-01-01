@@ -1166,11 +1166,16 @@ impl Case {
         let mut command = Command::new(SIM_HOST);
         // A shell that reads `xtrace` from an exported `SHELLOPTS` would
         // write each line of a build's launcher to standard error ahead of
-        // what the fake writes there.
+        // what the fake writes there. The two variables a launcher sets
+        // for the fake leave the host's environment as well, so a fake
+        // logs a program and a mark only where a launcher of this start
+        // set them, whatever the harness's caller exports.
         command
             .args(args)
             .env(fake::CASE, &self.dir)
             .env_remove("SHELLOPTS")
+            .env_remove(fake::LAUNCHED)
+            .env_remove(fake::MARK)
             .env("TMPDIR", self.dir.join("tmp"))
             .env(
                 "PATH",
@@ -4774,8 +4779,9 @@ fn a_published_build_is_fetched_and_swept() {
     // leaves one: this executable under that name, which the fake `cargo`
     // links while `cargo.native` stands. Its bytes are no text and fill
     // more than two of the chunks of 1 MiB in which the publisher and the
-    // host digest a file. Every other case's `campaign` is the launcher,
-    // which is text and shorter than one chunk.
+    // host digest a file. The `campaign` of every other case is the
+    // launcher or, in one helper, the launcher with a mark and a comment
+    // behind it: text in either form.
     case.script("cargo.native", "");
     let native = fs::read(std::env::current_exe().expect("this executable")).expect("it reads");
     assert!(
@@ -4823,6 +4829,10 @@ fn a_published_build_is_fetched_and_swept() {
         .into_iter()
         .find(|entry| arg(entry, "--archive").contains(&build))
         .expect("a sweep of the published build");
+    // A native program sets no variable for the fake, so the sweep's line
+    // names no program. That tells a native start from a launcher's; it
+    // does not tell which native file the host started. What the host
+    // holds at the build's path is read above, from the installed bytes.
     assert_eq!(
         swept["program"],
         Value::Null,
@@ -5158,6 +5168,13 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
             .any(|start| start["mark"] == NAMED_AGAIN)
     });
     stop(runner);
+    let starts = case.events("sweep", "start");
+    assert_eq!(
+        starts[0]["mark"],
+        Value::Null,
+        "the first sweep ran the build's first `campaign`, which sets no mark: {}",
+        starts[0]
+    );
     let fetched = fetch_calls(&case, &build)
         .into_iter()
         .min()
@@ -8107,11 +8124,13 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
             "a `campaign` stands in {entry}, which the case puts on the host's `PATH`"
         );
     }
-    assert!(
-        host.get_envs()
-            .any(|(name, value)| name == "SHELLOPTS" && value.is_none()),
-        "the host inherits the harness's `SHELLOPTS`"
-    );
+    for removed in ["SHELLOPTS", fake::LAUNCHED, fake::MARK] {
+        assert!(
+            host.get_envs()
+                .any(|(name, value)| name == removed && value.is_none()),
+            "the host inherits the harness's `{removed}`"
+        );
+    }
     let program = case.dir.join("a build/campaign");
     fs::create_dir(program.parent().expect("the build's directory")).expect("the build");
     fake::write_launcher(&program);

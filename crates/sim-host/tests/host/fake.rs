@@ -26,13 +26,14 @@ pub const CAMPAIGN: &str = "fake/campaign";
 /// Names, to the fake that [`launcher`]'s program started, the path that
 /// program was started under: the `campaign` of one build's tree. A fake
 /// `campaign` that no launcher started reads the variable as its start's
-/// environment holds it, so it logs no program only where that
-/// environment holds none.
-const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
+/// environment holds it; a host that a case builds starts without it,
+/// so such a fake logs no program there.
+pub const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
 
 /// Names, to the fake that a program of [`marked_launcher`] started, the
-/// mark that program set ahead of its `exec`.
-const MARK: &str = "SIM_HOST_MARK";
+/// mark that program set ahead of its `exec`. A host that a case builds
+/// starts without it.
+pub const MARK: &str = "SIM_HOST_MARK";
 
 /// The bytes of the program a case stores, installs and builds as
 /// `campaign` where it names no other: a script that replaces its shell
