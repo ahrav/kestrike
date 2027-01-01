@@ -1,10 +1,11 @@
-//! Owner starts refused at or after the boot nonce draw.
+//! Owner starts refused at or after the boot nonce draw, and one refused ahead of it for its lookup work.
 //!
 //! An owner start that is refused returns its bundle and its transport and leaves the engine budget as it was, and
 //! the transport it returns has taken no reclaim and no receive call. The refusals here are the ones at or after
 //! the boot nonce draw: a nonce of all zeros and a failed draw (`Entropy`), a key of the wrong length (`Keys`), a
 //! PUT grant that names an unconfigured principal (`Permits`), and a budget one byte short of the owner's whole
-//! charge (`Budget`).
+//! charge (`Budget`); and one ahead of the draw, a lookup work one step below the least that start admits over
+//! the storage's fill table (`LookupWork`).
 //!
 //! The first scenario runs the five refusals in turn over one stack. Each start gets a budget that already carries
 //! a charge, the configuration that passes every check before the draw, a nonce closure that counts its calls, and
@@ -13,7 +14,10 @@
 //! nonce, and the budget ends full with its limit unchanged. The second scenario runs a first start twice, each
 //! over a fresh stack with the same inputs and no refusal before it, and compares the bytes the two charge. The
 //! third runs a first start with joins on and one with joins off, each at a batch of two over a fresh stack whose
-//! index admits batches of eight keys, and compares their window charges and their whole charges.
+//! index admits batches of eight keys, and compares their window charges and their whole charges. The fourth
+//! refuses a start one step below the least lookup work, with a nonce closure that counts its calls, and then
+//! starts an owner at that work from the returned bundle and transport, under a budget with room for exactly one
+//! owner as a first start at that work charges it.
 //!
 //! Each scenario decides its verdict into a value, returns its fixtures and then asserts, so a failure ends in a
 //! result line.
@@ -43,6 +47,10 @@ const STRANGER: u32 = 0x0BAD;
 
 /// A key one byte short of a key's length.
 const SHORT_KEY: [u8; 31] = [0x6D; 31];
+
+/// The least lookup work start admits with joins on over [`storage`], whose largest fill table holds two records
+/// under an index of depth one: the least proved miss and the least join over that table, `2 + 14 + 15 * 2`.
+const LEAST_WORK: usize = 46;
 
 /// What a scenario found: `Err` names a premise that did not form, and `Ok` lists each way a start departed from
 /// the property, empty when it held.
@@ -321,6 +329,112 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
     Ok(departures)
 }
 
+/// A start one step below [`LEAST_WORK`] over a fresh stack, then a start at that work with the bundle and
+/// transport the refusal returned.
+fn a_lookup_work_refusal_then_a_start() -> Verdict {
+    let receive = pool();
+    let entries = entries();
+    let keys = Keys {
+        principals: &PRINCIPALS,
+        entries: &entries,
+        epoch: 1,
+        put: &[],
+    };
+    let least = OwnerConfig {
+        lookup_work: LEAST_WORK,
+        ..OWNER
+    };
+    let short = OwnerConfig {
+        lookup_work: LEAST_WORK - 1,
+        ..OWNER
+    };
+    let (charge, _) = first_charge(least, storage(8))?;
+    let storage = storage(8);
+    let buffers = arena(8);
+    if storage.join_minimum() != Some(LEAST_WORK) {
+        return Err(format!(
+            "premise: the least lookup work over the storage is {LEAST_WORK}: {:?}",
+            storage.join_minimum()
+        ));
+    }
+    let mut budget = charged(PRIOR + charge)?;
+    let before = budget;
+    let calls = Cell::new(0u32);
+    let started = Owner::start_with_nonce(
+        short,
+        bundle(&storage, &buffers)?,
+        keys,
+        ends(),
+        &receive,
+        &mut budget,
+        drawn(Ok(NONCE), &calls),
+    );
+    let refused = match started {
+        Ok(_) => {
+            return Err(format!(
+                "premise: the start at a lookup work of {} is accepted",
+                short.lookup_work
+            ));
+        }
+        Err(refused) => *refused,
+    };
+    let mut departures = Vec::new();
+    let expected = OwnerError::LookupWork {
+        minimum: LEAST_WORK,
+    };
+    if refused.error != expected || calls.get() != 0 {
+        departures.push(format!(
+            "the start at a lookup work of {} is refused with {:?} behind {} calls of its nonce closure, not with {expected:?} ahead of the draw",
+            short.lookup_work,
+            refused.error,
+            calls.get()
+        ));
+    }
+    if budget != before {
+        departures.push(format!(
+            "the start refused with {:?} leaves the budget at {} used of {}, not at {} of {}",
+            refused.error,
+            budget.used(),
+            budget.limit(),
+            before.used(),
+            before.limit()
+        ));
+    }
+    if (refused.transport.reclaims, refused.transport.receives) != (0, 0) {
+        departures.push(format!(
+            "the transport returned by the start refused with {:?} has taken {} reclaims and {} receives",
+            refused.error, refused.transport.reclaims, refused.transport.receives
+        ));
+    }
+    let mut budget = charged(PRIOR + charge)?;
+    let started = Owner::start_with_nonce(
+        least,
+        refused.bundle,
+        keys,
+        refused.transport,
+        &receive,
+        &mut budget,
+        crate::entropy::fixed_draws(NONCE),
+    );
+    match started {
+        Ok(_) => {
+            let whole = PRIOR + charge;
+            if (budget.used(), budget.limit()) != (whole, whole) {
+                departures.push(format!(
+                    "the owner started at a lookup work of {LEAST_WORK} from the returned bundle and transport leaves the budget at {} used of {}, not at {whole} of {whole}: the prior {PRIOR} and the {charge} a first start at that work charges",
+                    budget.used(),
+                    budget.limit()
+                ));
+            }
+        }
+        Err(refused) => departures.push(format!(
+            "the returned bundle and transport start no owner at a lookup work of {LEAST_WORK} under a budget with room for one: {:?}",
+            refused.error
+        )),
+    }
+    Ok(departures)
+}
+
 /// A start refused at the nonce draw, at the key set, at the PUT grant or at the budget returns a bundle and a
 /// transport that start an owner afterwards, makes no reclaim or receive call on that transport, and leaves a
 /// budget that already carried a charge exactly as it was.
@@ -370,5 +484,20 @@ fn joins_add_the_parked_table_alone_to_the_charge_of_a_batch_below_the_index_lim
         on,
         off + table,
         "joins on add the parked table alone to the charge"
+    );
+}
+
+/// A start refused for a lookup work one step below the least, a check that stands ahead of the nonce draw,
+/// draws no nonce, makes no reclaim or receive call on the transport it returns, and leaves a budget that
+/// already carried a charge exactly as it was. The bundle and the transport it returns then start an owner at
+/// the least work, whose charge is that of a first start at that work: a refusal that charged the budget, used
+/// the transport or spoiled the bundle would depart from one of these.
+#[test]
+fn a_start_refused_for_its_lookup_work_draws_no_nonce_returns_its_parts_and_leaves_the_budget() {
+    let verdict = a_lookup_work_refusal_then_a_start();
+    let departures = verdict.unwrap_or_else(|premise| panic!("{premise}"));
+    assert!(
+        departures.is_empty(),
+        "a start refused for its lookup work drew a nonce, changed the budget or kept its parts: {departures:#?}"
     );
 }
