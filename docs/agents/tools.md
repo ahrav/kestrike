@@ -4960,7 +4960,21 @@ image as `lane-supervise --drain 30m cargo check --locked -p kestrike --lib --pr
 pass that compiled, once more with `--config profile.test.debug-assertions=false`, in the same target
 directory and with message files of its own. A row compiles where both passes do: the measured
 executable is a release build, and a laid line that names an item compiled under debug assertions
-alone passes the first and fails the second. The limit of 30 minutes is each pass's. Each Cargo start of a row, the read of the configuration,
+alone passes the first and fails the second. A pass compiles where its build ends well, names no
+error and shows four things, the first three in Cargo's messages: the closing line of a build that
+succeeded, `"reason":"build-finished"` with `"success":true`; one artifact line of the row's own
+unit, which is the line `"reason":"compiler-artifact"` whose `target.src_path` is the library root
+`crates/kestrike/src/lib.rs` inside the start tree and whose `profile.test` is true; on that line,
+as `profile.debug_assertions`, the debug assertions the pass asked for; and, in the record that the
+compiler wrote beside the `.rmeta` file that line names, the exchanged file at its path inside the
+start tree. The record is the unit's dependency file, under the `.rmeta` file's name without `lib`
+and ending `.d`. A build that ends well without one of the four gives the row no verdict, in the
+words of the first that is missing in that order. A profile setting of the operator's Cargo
+configuration for the package itself stands above the debug assertions a pass states, and the
+artifact line states the ones that were in force; a build whose target compiles none of the
+overlay's module reads no file of it, and its record names none. The tool compares the library
+root's path and not the package's name, which stands on an artifact line inside an id whose form is
+Cargo's. The limit of 30 minutes is each pass's. Each Cargo start of a row, the read of the configuration,
 `cargo -vV`, `cargo metadata` for the lock and
 the check, runs with `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` at the tree's own `target` and
 `CARGO_RESOLVER_LOCKFILE_PATH` at the tree's own `Cargo.lock`, as the cell's recipe exports the three
@@ -4984,6 +4998,10 @@ One line a row goes to standard output, in the table's order, and each notice to
 | A pass of the build passed its limit | `ROW: no verdict: the build passed its limit of 30m`, behind a line for each error the compiler had reported by then; an error in a laid file among them makes the row broken | 3, or 1 |
 | The build failed with no compiler error | `ROW: no verdict: the build failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
 | The build's messages do not read | `ROW: no verdict: PATH: KIND`, with `PATH` the row's `messages.json`, or `messages.unasserted.json` for the second pass, and `KIND` the read's error, whatever the build's exit; the limit's line follows it where the build passed its limit | 3 |
+| A build that ended well printed no closing line of a build that succeeded | `ROW: no verdict: Cargo's messages hold no closing line of a build that succeeded` | 3 |
+| Behind that line, the messages name no artifact of the row's own unit, or more than one | `ROW: no verdict: Cargo's messages name no artifact of the library test target at crates/kestrike/src/lib.rs`, or `ROW: no verdict: Cargo's messages name N artifacts of the library test target at crates/kestrike/src/lib.rs, and the tool judges one` | 3 |
+| The unit was compiled with other debug assertions than the pass asked for | `ROW: no verdict: the pass asked for debug assertions ASKED, and the build compiled the library test target at crates/kestrike/src/lib.rs with them HAD`, with `on` or `off` for each, and `unstated` as `HAD` for an artifact line that states none | 3 |
+| The unit's record does not show that the build read the exchanged file | `ROW: no verdict: the record RECORD does not name FILE, so the build of the library test target at crates/kestrike/src/lib.rs did not read that laid file`, with `FILE` by its path inside the start tree; `ROW: no verdict: RECORD: KIND` for a record that does not read; `ROW: no verdict: RECORD is no dependency file of one build: line N is no rule` for one whose lines are no rules of one build; and `ROW: no verdict: the artifact of the library test target at crates/kestrike/src/lib.rs names no one .rmeta file, so its record is not found` | 3 |
 | The Cargo configuration in effect for the start tree sets `build.target` to another platform than the host's | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to another platform than this host's, HOST`, with `HOST` the host's triple | 3 |
 | It sets `build.target` to a list with no member | `ROW: no verdict: the Cargo configuration in effect for the start tree sets build.target to an empty list, which names no platform, so Cargo compiles no unit` | 3 |
 | Cargo adds or moves a package in the lock it adapts | `ROW: no verdict: Cargo adds or moves the package NAME VERSION in the lock it adapts from HEAD's` | 3 |
@@ -5128,6 +5146,13 @@ What a pass does not show:
   no code: an error that only the release build's optimisation, its link or another `cfg` gives
   passes both.
 - It judges `HEAD`, and only where someone runs it.
+- The record says that the compiler read a file, and not by which road. A source that takes a file
+  in as text, by `include_str!`, names it in the record as a module's file is named. In the row
+  `cell`, `binding_tests.rs` and `arrival_tests.rs` take the exchanged file `binding.rs` in that
+  way, so its name in the record does not show by itself that the module was compiled; both stand
+  in the same overlay, so the record shows that the overlay was.
+- A laid file that no `mod` line of the start tree names and no source takes in is read by nobody:
+  the record names no such file, and the tool asks for none.
 - It resolves no link of a path the compiler names: a laid file that a message names through a link
   inside the start tree is read by the name the compiler wrote.
 - Four more start forms stand under the hardware tests and have no row:
@@ -5145,7 +5170,10 @@ stand-ins for Cargo and for the supervisor: a pass with what the build is starte
 passes, and what the
 start tree holds, a start commit the checkout lacks, each cause of no verdict of a failed build and a
 limit behind an error, an error of the second pass alone, of the first alone and a row that passes
-both, messages that were not read behind a failed build, behind a good one and at the
+both, a build that ends well without each thing that shows its compile, by nothing printed, by
+lines that do not parse, by the artifact line of another package alone, by the library's line
+outside the test profile, by no closing line and by a record that is absent, that is no
+dependency file or that does not name the exchanged file, messages that were not read behind a failed build, behind a good one and at the
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
@@ -5179,7 +5207,18 @@ in a second process of the test executable whose own environment holds `PKG_CONF
 over a row with an install and a stand-in for `pkg-config`: the three queries reach the stand-in with
 that variable absent, and a query it refuses gives the row's line with the reader's refusal. The
 fixture's image hands the word `native-install answer` to the test executable, which runs the word
-as the tool's image does. No
+as the tool's image does. The stand-in for Cargo answers a check of a package with no plan by the
+good answer of a build: the artifact line of the package's library test target with the debug
+assertions the pass asked for, the closing line, and a record under the target directory that names
+the exchanged file; a plan calls the same answer or one part of it. Two cases take the Cargo that
+runs them, by the variable `CARGO`, in the stand-in's place, with its directory ahead on the
+fixture's `PATH` for its compiler, over a package of their own with no dependency and a Cargo home
+that keeps Cargo off the network. One holds that a pass compiled with other debug assertions than
+it asked for gets no verdict, under a Cargo home that sets them for the package, over a laid line
+that calls an item compiled under debug assertions alone, and that the same line is an error of
+the second pass without that setting. One holds that a module whose line stands behind a condition
+false on the host gets no verdict by its record, and compiles with the condition true. A Cargo that
+fails there fails the case. No
 case builds a start form or reads a real install's metadata: the two rows' real builds are runs on a checkout of
 the repository.
 

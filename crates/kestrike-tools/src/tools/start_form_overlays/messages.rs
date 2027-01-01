@@ -5,14 +5,23 @@
 //! laid file holds it. The tool reads the messages and no word of Cargo's own text, so a build that
 //! fails with no such message gives no error here and its caller words the failure by the exit.
 //!
-//! A file is known by where it stands and not by its path's text: each path a span names is
-//! brought to one form ([`formed`]) ahead of every match with the row's laid paths, and a row's
-//! line prints that form.
+//! Of a build that ended well with no such message the tool reads what shows that it compiled the
+//! row's overlay: the closing line of a build that succeeded and the one artifact line of the
+//! row's own unit, the library test target of its package ([`unit`]), and the files that the
+//! unit's record names ([`sources`]). The record is the dependency file the compiler writes beside
+//! the unit's `.rmeta` file. It names each file the compiler read and not the road a file came
+//! by: a file that a source takes in as text, by `include_str!`, stands there as a module's file
+//! does.
+//!
+//! A file is known by where it stands and not by its path's text: each path a span, an artifact
+//! line or a record names is brought to one form ([`formed`]) ahead of every match with the
+//! row's paths, and a row's line prints that form.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use super::table::Row;
 use crate::json::{self, Value};
+use crate::orderings::built::ruled;
 use crate::text::escaped;
 
 /// Where an error stands.
@@ -156,4 +165,100 @@ pub(super) fn faults(row: &Row<'_>, tree: &Path, messages: &str) -> Vec<Fault> {
         }
     }
     found
+}
+
+/// What a build's messages state of the row's own unit, the library test target of its package.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Unit {
+    /// The debug assertions the unit was compiled with, and `None` where its artifact line
+    /// states none.
+    pub(super) assertions: Option<bool>,
+    /// The unit's record, as its artifact line places it: beside the one `.rmeta` file the line
+    /// names, under that file's name without its `lib` and with `.d` at its end. `None` where
+    /// the line names no such file, or several.
+    pub(super) record: Option<PathBuf>,
+}
+
+/// `unit` reads from the build's `messages` what a build that compiled the row's unit prints: the
+/// closing line of a build that succeeded, a line that reads as a JSON object whose `reason` is
+/// `build-finished` and whose `success` is true, and the one artifact line of the row's own unit,
+/// one whose `reason` is `compiler-artifact`, whose `target.src_path` is the row's library root
+/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. The library
+/// root tells the unit from every other package's, and the test profile's mark tells it from the
+/// same library compiled for another target of the package.
+///
+/// # Errors
+///
+/// `Cargo's messages hold no closing line of a build that succeeded`; and, behind such a line,
+/// `Cargo's messages name no artifact of the library test target at ROOT` and `Cargo's messages
+/// name N artifacts of the library test target at ROOT, and the tool judges one`, since two such
+/// lines can state two answers.
+pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, String> {
+    let lines = messages.lines().filter(|line| line.starts_with('{'));
+    let read: Vec<Value> = lines.filter_map(|line| json::parse(line).ok()).collect();
+    let stated = |value: Option<&Value>| match value {
+        Some(Value::Bool(stated)) => Some(*stated),
+        _ => None,
+    };
+    let finished = |line: &Value| {
+        string(line, "reason") == Some("build-finished")
+            && stated(member(line, "success")) == Some(true)
+    };
+    if !read.iter().any(finished) {
+        return Err("Cargo's messages hold no closing line of a build that succeeded".to_owned());
+    }
+    let profile = |line: &Value, key: &str| stated(member(member(line, "profile")?, key));
+    let units: Vec<&Value> = read
+        .iter()
+        .filter(|line| {
+            let root = member(line, "target").and_then(|target| string(target, "src_path"));
+            string(line, "reason") == Some("compiler-artifact")
+                && root.and_then(|root| formed(tree, root)).as_deref() == Some(row.root)
+                && profile(line, "test") == Some(true)
+        })
+        .collect();
+    let &[line] = units.as_slice() else {
+        let target = format!("the library test target at {}", row.root);
+        return Err(match units.len() {
+            0 => format!("Cargo's messages name no artifact of {target}"),
+            count => format!(
+                "Cargo's messages name {count} artifacts of {target}, and the tool judges one"
+            ),
+        });
+    };
+    let named: Vec<&Path> = match member(line, "filenames") {
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(|name| match name {
+                Value::String(name) => name.to_str().map(Path::new),
+                _ => None,
+            })
+            .filter(|name| name.extension().is_some_and(|ending| ending == "rmeta"))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let record = match named.as_slice() {
+        &[metadata] => metadata
+            .file_stem()
+            .and_then(|stem| stem.to_str()?.strip_prefix("lib"))
+            .map(|name| metadata.with_file_name(format!("{name}.d"))),
+        _ => None,
+    };
+    Ok(Unit {
+        assertions: profile(line, "debug_assertions"),
+        record,
+    })
+}
+
+/// `sources` returns the files that the dependency file `record` names, in the order of its
+/// per-file rules, each in its one form inside the start tree at `tree` ([`formed`]); a file
+/// outside that tree is left out. The compiler names a file by its path from the directory it
+/// ran in, which is the start tree for a package of the tree's workspace.
+///
+/// # Errors
+///
+/// The words of `orderings::built::ruled` for a text that is no dependency file of one build.
+pub(super) fn sources(tree: &Path, record: &str) -> Result<Vec<String>, String> {
+    let (_, files) = ruled(record)?;
+    Ok(files.iter().filter_map(|file| formed(tree, file)).collect())
 }

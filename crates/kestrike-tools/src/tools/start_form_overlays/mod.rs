@@ -5,7 +5,12 @@
 //! tool is the one that refuses it: for each row of its table (`table.rs`) it makes the start tree
 //! as a worktree in a scratch directory, lays `HEAD`'s blobs through the lay of the tool
 //! `baseline-executor`, and runs `cargo check` of the package's library test target there, with
-//! the test profile's debug assertions on and then off.
+//! the test profile's debug assertions on and then off. A pass counts as compiled only on what
+//! shows it: the build ends well and names no error, Cargo's messages hold the closing line of a
+//! build that succeeded and the one artifact line of the row's own unit, that line states the
+//! debug assertions the pass asked for, and the record the compiler wrote beside the unit's
+//! `.rmeta` file names the exchanged file. A build that ends well without one of them gives the
+//! row no verdict.
 //!
 //! One line a row goes to standard output, `ROW: compiles over START`, or one line for each error:
 //! `ROW: FILE:LINE: ERROR` for an error in a laid file, with the file as `HEAD` names it, and
@@ -14,6 +19,13 @@
 //! such an error, 2 behind its usage line, 128 plus the signal's number behind a recorded SIGINT,
 //! SIGTERM or SIGHUP, and 120 where standard output takes no line. A pass says that both library
 //! test targets compile in both passes: the tool generates no code, links nothing and runs no case.
+//!
+//! Two limits stand on what the record shows. It says that the compiler read a file, and not by
+//! which road. In the row `cell`, `binding_tests.rs` and `arrival_tests.rs` take the exchanged
+//! file `binding.rs` in as text, by `include_str!`, so its name in the record does not show by
+//! itself that the module was compiled; both stand in the same overlay, so the record shows that
+//! the overlay was. And a laid file that no `mod` line of the start tree names and no source
+//! takes in is read by nobody: the record names no such file, and the tool asks for none.
 
 pub const NAME: &str = "start-form-overlays";
 

@@ -11,7 +11,11 @@
 //! install's digest in the scratch tree's record, the lock where the start commit tracks none, and
 //! two passes of `cargo check` over the package's library test target under the supervisor, the
 //! first with the test profile's debug assertions on and the second, behind a first that compiled,
-//! with them off, as the measured release build compiles. The JSON messages of the first pass
+//! with them off, as the measured release build compiles. A pass compiles where its build ends
+//! well, names no error and shows that it compiled the overlay with the debug assertions the
+//! pass asked for ([`shown`]): by Cargo's closing line, the artifact line of the row's own unit and
+//! the unit's record, which names the exchanged file. A build that ends well and lacks one of them
+//! gives the row no verdict. The JSON messages of the first pass
 //! that does not compile give the row's lines.
 //!
 //! The directory goes on every way out of a row but one: the worktree by `git worktree remove`, then the
@@ -68,7 +72,7 @@ use std::time::Duration;
 use super::NAME;
 use super::install;
 use super::lock;
-use super::messages::{Place, faults};
+use super::messages::{Place, faults, sources, unit};
 use super::table::{Lock, Row};
 use crate::environ::{Environ, get, set};
 use crate::json::Value;
@@ -451,8 +455,9 @@ const PASSES: [Pass; 2] = [
 ];
 
 /// `compiled` makes the two passes of [`PASSES`] over the row's start tree and returns the
-/// row's outcome: the row compiles where both passes do, and the first pass that does not gives
-/// the row its lines. The second pass starts only behind a first one that compiled, and behind a
+/// row's outcome: the row compiles where both passes do, each by what its build shows
+/// ([`shown`]), and the first pass that does not gives the row its lines. The second pass starts
+/// only behind a first one that compiled, and behind a
 /// read of the record of signals: a signal recorded by then ends the row. A line that names an
 /// item compiled under debug assertions alone passes the first and fails the second, as it fails
 /// the release build. `stop` is the one [`pass`] takes.
@@ -475,11 +480,69 @@ fn compiled(
     pass(second, run, row, place, cargo, said, stop)
 }
 
+/// `shown` holds a pass whose build ended well with no error to what shows that it compiled the
+/// row's overlay with the debug assertions `which` asked for. A build can end well and have
+/// compiled none of it: one that compiles no unit, one whose target compiles none of the
+/// overlay's module, and one that a Cargo configuration gave other debug assertions than the
+/// pass stated, as a profile setting for the package itself does, which stands above the one
+/// the pass gives. The pass counts where Cargo's `messages` hold the closing line of a build that
+/// succeeded and the one artifact line of the row's own unit, the library test target of its
+/// package (`messages::unit`), where that line states the debug assertions of `which`, and
+/// where the unit's record, the dependency file the compiler wrote beside the unit's `.rmeta`
+/// file, names the exchanged file at its path inside the start tree at `tree`. The record says
+/// that the compiler read a file and not that it compiled the file as a module: a source that
+/// takes a file in as text, by `include_str!`, names it there as well.
+///
+/// # Errors
+///
+/// The first of these that holds, as the cause of a row with no verdict: the errors of
+/// `messages::unit`; `the pass asked for debug assertions ASKED, and the build compiled the
+/// library test target at ROOT with them HAD`, with `on` or `off` for each and `unstated` for a
+/// line that states none; `the artifact of the library test target at ROOT names no one .rmeta
+/// file, so its record is not found`; the record's path and the error's kind for a record that
+/// does not read; the record's path and the words of `messages::sources` for one that is no
+/// dependency file of one build; and `the record RECORD does not name FILE, so the build of the
+/// library test target at ROOT did not read that laid file`.
+fn shown(which: &Pass, row: &Row<'_>, tree: &Path, messages: &str) -> Result<(), String> {
+    let unit = unit(row, tree, messages)?;
+    let target = format!("the library test target at {}", row.root);
+    let worded = |assertions: Option<bool>| match assertions {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unstated",
+    };
+    if unit.assertions != Some(which.assertions) {
+        return Err(format!(
+            "the pass asked for debug assertions {}, and the build compiled {target} with them {}",
+            worded(Some(which.assertions)),
+            worded(unit.assertions)
+        ));
+    }
+    let Some(record) = unit.record else {
+        return Err(format!(
+            "the artifact of {target} names no one .rmeta file, so its record is not found"
+        ));
+    };
+    let text = fs::read_to_string(&record).map_err(|error| unread(&record, &error))?;
+    let read = sources(tree, &text).map_err(|words| format!("{} {words}", record.display()))?;
+    let form = format!("{}/{}", row.overlay.module(), row.overlay.form[0]);
+    if !read.contains(&form) {
+        return Err(format!(
+            "the record {} does not name {form}, so the build of {target} did not read that \
+             laid file",
+            record.display()
+        ));
+    }
+    Ok(())
+}
+
 /// `pass` builds the library's test target of the row's package in the start tree, at the
 /// check depth, under the supervisor and the run's limit, with the debug assertions as `which`
 /// states them, and reads Cargo's messages. Cargo's
 /// standard output and its standard error go to the two files of `which`, both in the
-/// row's directory. `cargo` is the environment of [`pinned`]. A build that the supervisor stopped
+/// row's directory. `cargo` is the environment of [`pinned`]. A build that ended well and named
+/// no error is a pass that compiled only where [`shown`] finds what shows it, and gets no
+/// verdict with that function's words otherwise. A build that the supervisor stopped
 /// at its limit always gets the limit's line, behind each error the compiler had reported by then.
 /// A row whose messages do not read gets no verdict with the messages' path and the error's kind,
 /// whatever the supervisor's exit, and the limit's line behind it at the limit: no row is judged on
@@ -551,10 +614,14 @@ fn pass(
             };
         }
     };
-    let found = faults(row, &place.tree, &String::from_utf8_lossy(&read));
+    let read = String::from_utf8_lossy(&read);
+    let found = faults(row, &place.tree, &read);
     if found.is_empty() {
         return match ended {
-            Ok(ended) if ended.success() => Outcome::Compiles,
+            Ok(ended) if ended.success() => match shown(which, row, &place.tree, &read) {
+                Ok(()) => Outcome::Compiles,
+                Err(missing) => no_verdict(missing),
+            },
             Ok(_) if timed_out => Outcome::Lines {
                 broken: false,
                 lines: vec![limit()],
@@ -687,7 +754,8 @@ fn host(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<String, S
 /// returns it, or `host-tuple`, or a list that holds a member and whose members are each such a
 /// text. The build names no target itself, so under a configured target of another platform it
 /// would compile neither overlay, whose modules compile on 64-bit Linux alone, and under an empty
-/// list no unit at all, and the row would pass unread. The JSON form of the configuration leaves
+/// list no unit at all: the refusal names that cause ahead of a build that [`shown`] would give
+/// no verdict for what it lacks. The JSON form of the configuration leaves
 /// out the environment; the tool refuses a `CARGO_BUILD_TARGET` of its caller ahead of every row
 /// and sets none. The host is asked for only where a target is configured, and the tool reads no
 /// target file: a path is another text than the host's triple. Both reads stand under the tool's

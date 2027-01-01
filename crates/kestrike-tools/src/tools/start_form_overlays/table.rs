@@ -38,6 +38,10 @@ pub(super) struct Row<'a> {
     pub(super) overlay: Overlay<'a>,
     /// The package whose library test target the row compiles.
     pub(super) package: &'a str,
+    /// The library root of that package. The tool knows the artifact line of the row's own unit
+    /// among a build's messages by this path and the test profile's mark: the package's name
+    /// stands on such a line inside an id whose form is Cargo's.
+    pub(super) root: &'a str,
     pub(super) lock: Lock,
     /// The native install the build asks for, and `None` for a row whose build asks for none.
     pub(super) install: Option<Install<'a>>,
@@ -71,6 +75,9 @@ const SPDK: Install<'static> = Install {
     script: "crates/spdk-sys/native/header-digest.sh",
 };
 
+/// The library root of the kernel crate, whose library test target both rows compile.
+const KERNEL_ROOT: &str = "crates/kestrike/src/lib.rs";
+
 /// The measuring cell over its start commit, as `cell/start-commit-recipe.md` states the harness.
 pub(super) const CELL: Row<'static> = Row {
     name: "cell",
@@ -103,6 +110,7 @@ pub(super) const CELL: Row<'static> = Row {
         ],
     },
     package: "kestrike",
+    root: KERNEL_ROOT,
     lock: Lock::Head,
     install: Some(SPDK),
 };
@@ -112,6 +120,7 @@ pub(super) const IO2_ROW: Row<'static> = Row {
     name: "io2",
     overlay: IO2,
     package: IO2_PACKAGE,
+    root: KERNEL_ROOT,
     lock: Lock::Tracked,
     install: Some(SPDK),
 };

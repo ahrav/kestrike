@@ -173,7 +173,9 @@ impl Fixture {
         }
     }
 
-    fn new() -> Self {
+    /// `rooted` makes the fixture's root with its four directories and, in `top`, a repository with
+    /// no commit.
+    fn rooted() -> Self {
         let beside = std::env::current_exe().expect("the test executable's path");
         let beside = beside.parent().expect("the executable's directory");
         let made = make_temp_dir("start-form-overlays-", beside).expect("a directory beside it");
@@ -190,6 +192,11 @@ impl Fixture {
         let mut fixture = Self::over(root);
         fixture._root = Some(made);
         fixture.git(&["init", "--quiet", "--template=", "--initial-branch=main"]);
+        fixture
+    }
+
+    fn new() -> Self {
+        let mut fixture = Self::rooted();
         fixture.write("src/tests.rs", TESTS);
         fixture.write("src/volume.rs", VOLUME);
         fixture.write("src/cell.rs", "the start commit's cell\n");
@@ -209,13 +216,52 @@ impl Fixture {
     }
 
     /// `admitted` is [`Fixture::new`] where the tool's two rules of a scratch directory admit the
+    /// fixture's ([`Fixture::admit`]).
+    fn admitted() -> Option<Self> {
+        Self::new().admit()
+    }
+
+    /// `compiled_by_cargo` is a fixture whose row the Cargo that runs the case builds, where the
+    /// tool's rules admit its scratch directory ([`Fixture::admit`]): the package `one`, with no
+    /// dependency and a lock of its own, whose library root is `lib` at the start commit and
+    /// whose module `src/kind` is laid with `start_form` as the form for the start commit. The
+    /// tool's supervisor is the stand-in, and the directory of that Cargo stands ahead on the
+    /// fixture's `PATH`, where its compiler is found: the tool gives a child no other variable
+    /// of the toolchain. The Cargo home under the fixture's home keeps Cargo off the network,
+    /// since the tool's words for a build hold no `--offline`, and holds `profiles`, the
+    /// profile tables of the case.
+    fn compiled_by_cargo(lib: &str, start_form: &str, profiles: &str) -> Option<Self> {
+        let cargo = std::env::var_os("CARGO").expect("Cargo names itself to the cases");
+        let mut fixture = Self::rooted();
+        fixture.write("Cargo.toml", MANIFEST);
+        fixture.write("Cargo.lock", MANIFEST_LOCK);
+        fixture.write("src/lib.rs", lib);
+        fixture.write("src/last.rs", "");
+        fixture.start = leaked(fixture.committed());
+        fixture.write("src/kind/mod.rs", "mod form;\n");
+        fixture.write("src/kind/form.rs", "pub fn call() {}\n");
+        fixture.write("src/kind/form.start.rs", start_form);
+        fixture.committed();
+        installed(&fixture.root.join("bin/tools"), SUPERVISOR);
+        let home = fixture.root.join("home/.cargo");
+        fs::create_dir(&home).unwrap();
+        let config = format!("[net]\noffline = true\n{profiles}");
+        fs::write(home.join("config.toml"), config).unwrap();
+        let mut path = OsString::from(Path::new(&cargo).parent().expect("Cargo has a directory"));
+        path.push(":");
+        path.push(crate::environ::get(&fixture.caller, "PATH").expect("the fixture has a PATH"));
+        set(&mut fixture.caller, "PATH", path);
+        fixture.admit()
+    }
+
+    /// `admit` returns the fixture where the tool's two rules of a scratch directory admit the
     /// fixture's, and `None` where they refuse it for a directory above the test executable, as
     /// on a host whose build directory stands below a directory that others can write. A case
     /// then holds what such a host leaves it, the one line ahead of every row, exit 3 and no
     /// build, and does not run its body: it prints one line that opens with `skipped:` and names
     /// the premise, and it fails where `KESTRIKE_REQUIRE_BODY` requires the body.
-    fn admitted() -> Option<Self> {
-        let fixture = Self::new();
+    fn admit(self) -> Option<Self> {
+        let fixture = self;
         let refused = {
             let _unsignalled = unsignalled();
             scratch_refusal(Some(fixture.tmp.clone().into()), "run").is_some()
@@ -302,6 +348,29 @@ impl Fixture {
                 patches: Box::leak(Box::new([patch])),
             },
             package: name,
+            root: "src/lib.rs",
+            lock: Lock::Tracked,
+            install: None,
+        }
+    }
+
+    /// The row of a fixture that Cargo builds ([`Fixture::compiled_by_cargo`]): the module
+    /// `src/kind` laid, with its line ahead of `mod last;` in the library root, and no patch.
+    fn cargo_row(&self) -> Row<'static> {
+        Row {
+            name: "one",
+            overlay: Overlay {
+                start: self.start,
+                laid: &["src/kind"],
+                form: ["form.rs", "form.start.rs"],
+                tests: "src/lib.rs",
+                beside: "mod last;",
+                added: "mod kind;",
+                ahead: true,
+                patches: &[],
+            },
+            package: "one",
+            root: "src/lib.rs",
             lock: Lock::Tracked,
             install: None,
         }
@@ -383,6 +452,16 @@ const LOCK: &str = "version = 4\n\n[[package]]\nname = \"kept\"\nversion = \"1.0
     source = \"registry+https://example.invalid/index\"\nchecksum = \"aa\"\n\n\
     [[package]]\nname = \"left-out\"\nversion = \"2.0.0\"\n";
 
+/// The manifest of the package `one` that Cargo builds in a case: no dependency, and a workspace
+/// of its own, since the fixture stands below the checkout's.
+const MANIFEST: &str =
+    "[package]\nname = \"one\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n";
+
+/// The lock of [`MANIFEST`], as Cargo writes it.
+const MANIFEST_LOCK: &str = "# This file is automatically @generated by Cargo.\n\
+    # It is not intended for manual editing.\nversion = 4\n\n\
+    [[package]]\nname = \"one\"\nversion = \"0.0.0\"\n";
+
 /// One span of a compiler message, primary, at `file` and `line`, inside the macro expansion
 /// `expansion`, a JSON value.
 fn span((file, line): (&str, u64), expansion: &str) -> String {
@@ -432,8 +511,11 @@ fn failing(messages: &[String]) -> String {
 /// messages, each under the supervisor and the limit, in a start tree that
 /// holds the overlay: the module's line ahead of the line the row names, the start form over the
 /// exchanged file, the patched file and the file laid beside the module. Cargo starts with its
-/// target directory, its build directory and its lock's path inside that tree. A warning in a
-/// laid file, an artifact's line and the build's closing line change nothing of a pass.
+/// target directory, its build directory and its lock's path inside that tree. Each pass is read
+/// as compiled on the good answer of the stand-in: the closing line of a build that succeeded,
+/// the artifact line of the row's own unit with the debug assertions that pass asked for, and
+/// the unit's record, which names the exchanged file. A warning in a laid file, printed ahead of
+/// that answer, changes nothing of a pass.
 #[test]
 fn each_row_that_compiles_prints_one_line_and_leaves_no_tree() {
     let Some(fixture) = Fixture::admitted() else {
@@ -658,6 +740,147 @@ fn a_row_compiles_where_both_of_its_passes_do() {
     let passed = format!("one: compiles over {}\n", fixture.start);
     assert_eq!(fixture.run(&rows), (0, passed, String::new()), "both pass");
     assert_eq!(fixture.recorded("cargo.args"), format!("{on}{off}"));
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A build that ends well and names no error is a pass only on what shows that it compiled the
+/// row's unit: Cargo's closing line of a build that succeeded, the one artifact line of the
+/// library test target at the row's library root, with the debug assertions the pass asked for,
+/// and the unit's record, which names the exchanged file. Each answer of the stand-in below
+/// ends at 0 and lacks one of them, and the row gets `no verdict` with the words of what it
+/// lacks, at exit 3: a check that takes a good exit with no error for a pass prints `compiles
+/// over` for each. Each expected record is below the working directory the stand-in recorded.
+#[test]
+fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let rows = [fixture.row("one")];
+    // The answers whose row did not get the one line of its cause, each with what the run gave.
+    let mut differing = Vec::new();
+    // A build whose stand-in runs `plan` gets the row's line of `cause`, with the record's path
+    // for `RECORD` there.
+    let mut lacks = |plan: &str, cause: &str, context: &str| {
+        fixture.plan("one", &format!("{plan}\n"));
+        let found = fixture.run(&rows);
+        let cwd = fixture.recorded("cargo.cwd");
+        let tree = cwd.lines().last().expect("the build started");
+        let record = format!("{tree}/target/debug/deps/one-0123456789abcdef.d");
+        let line = format!("one: no verdict: {}\n", cause.replace("RECORD", &record));
+        if found != (NO_VERDICT, line, String::new()) {
+            differing.push(format!("{context}: {found:?}"));
+        }
+    };
+    let named = "record src/lib.rs src/kind/form.rs";
+    let own = "artifact \"$(pwd)/src/lib.rs\" true \"$asked\"";
+    let unclosed = "Cargo's messages hold no closing line of a build that succeeded";
+    let unnamed = "Cargo's messages name no artifact of the library test target at src/lib.rs";
+
+    lacks(":", unclosed, "nothing printed");
+    lacks("good | sed 's/}$//'", unclosed, "lines that do not parse");
+    let other = "artifact \"$(pwd)/other/src/lib.rs\" true \"$asked\"";
+    lacks(
+        &format!("{named}; {other}; closing"),
+        unnamed,
+        "the artifact line of another package alone",
+    );
+    let untested = "artifact \"$(pwd)/src/lib.rs\" false \"$asked\"";
+    lacks(
+        &format!("{named}; {untested}; closing"),
+        unnamed,
+        "the library's artifact line outside the test profile",
+    );
+    lacks(&format!("{named}; {own}"), unclosed, "no closing line");
+    lacks(&format!("{own}; closing"), "RECORD: NotFound", "no record");
+    lacks(
+        "good; echo 'no rule' >> \"${unit%/*}/one-0123456789abcdef.d\"",
+        "RECORD is no dependency file of one build: line 5 is no rule",
+        "a record that does not read as one",
+    );
+    lacks(
+        &format!("record src/lib.rs src/kind/measure.rs; {own}; closing"),
+        "the record RECORD does not name src/kind/form.rs, so the build of the library test \
+         target at src/lib.rs did not read that laid file",
+        "a record that does not name the exchanged file",
+    );
+    assert_eq!(differing, Vec::<String>::new());
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// The library root of the package that Cargo builds in a case, at its start commit: an item
+/// compiled under debug assertions alone, and the line the module's line is laid ahead of.
+const ASSERTED: &str = "#[cfg(debug_assertions)]\npub fn asserted() {}\nmod last;\n";
+
+/// A start form that calls the item of [`ASSERTED`], on its second line.
+const CALLS: &str = "pub fn call() {\n    crate::asserted();\n}\n";
+
+/// A pass counts with the debug assertions it asked for and no other. The tool states them on
+/// Cargo's command line, and a profile setting for the package itself stands above that: under a
+/// Cargo home that turns the debug assertions on for the package, the second pass compiles the
+/// unit with them on, ends well and names no error in a laid line that calls an item compiled
+/// under debug assertions alone. Cargo's artifact line states the assertions that were in force,
+/// and the row gets `no verdict` by them, where a check of the exit and the errors alone prints
+/// `compiles over`. Without that setting the second pass names the error in the laid file, by
+/// the start form's path at `HEAD`, at exit 1. The Cargo that runs the case builds both.
+#[test]
+fn a_pass_that_cargo_compiled_with_other_debug_assertions_than_it_asked_for_gets_no_verdict() {
+    let asserting = "[profile.test.package.one]\ndebug-assertions = true\n";
+    let Some(fixture) = Fixture::compiled_by_cargo(ASSERTED, CALLS, "") else {
+        return;
+    };
+    let (exit, out, said) = fixture.run(&[fixture.cargo_row()]);
+    let broken = out.starts_with("one: src/kind/form.start.rs:2: error[E0425]: ");
+    assert!(broken && out.lines().count() == 1, "{out}");
+    assert_eq!((exit, said), (BROKEN, String::new()), "{out}");
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+
+    let Some(fixture) = Fixture::compiled_by_cargo(ASSERTED, CALLS, asserting) else {
+        return;
+    };
+    let unasked = "one: no verdict: the pass asked for debug assertions off, and the build \
+                   compiled the library test target at src/lib.rs with them on\n";
+    assert_eq!(
+        fixture.run(&[fixture.cargo_row()]),
+        (NO_VERDICT, unasked.to_owned(), String::new())
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
+/// A pass counts where the build read the exchanged file. With the module's line laid behind a
+/// condition that is false on the host, the compiler reads no file of the module, the build ends
+/// well in both passes, and the record of the row's unit does not name the exchanged file: the
+/// row gets `no verdict` with the record and the file named, where a check of the exit and the
+/// errors alone prints `compiles over`. With the condition true the row compiles. The Cargo that
+/// runs the case builds both.
+#[test]
+fn a_build_that_did_not_read_the_exchanged_file_gets_no_verdict() {
+    let form = "pub fn call() {}\n";
+    let gated = |condition: &str| format!("#[cfg({condition})]\nmod last;\n");
+    let Some(fixture) = Fixture::compiled_by_cargo(&gated("target_os = \"linux\""), form, "")
+    else {
+        return;
+    };
+    let passed = format!("one: compiles over {}\n", fixture.start);
+    assert_eq!(
+        fixture.run(&[fixture.cargo_row()]),
+        (0, passed, String::new())
+    );
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+
+    let lib = gated("not(target_os = \"linux\")");
+    let Some(fixture) = Fixture::compiled_by_cargo(&lib, form, "") else {
+        return;
+    };
+    let (exit, out, said) = fixture.run(&[fixture.cargo_row()]);
+    let record = format!(
+        "one: no verdict: the record {}/kestrike-start-form-",
+        fixture.tmp.display()
+    );
+    let unread = ".d does not name src/kind/form.rs, so the build of the library test target at \
+                  src/lib.rs did not read that laid file\n";
+    let named = out.starts_with(&record) && out.ends_with(unread) && out.lines().count() == 1;
+    assert!(named, "{out}");
+    assert_eq!((exit, said), (NO_VERDICT, String::new()), "{out}");
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
