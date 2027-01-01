@@ -24,7 +24,7 @@ pub use layout::{MIN_HEIGHT, MIN_WIDTH};
 use crate::signals::Severity;
 use crate::state::{App, Tab};
 use crate::tui::keymap::Keymap;
-use crate::tui::text::clip;
+use crate::tui::text::{clip, clip_left};
 use crate::tui::theme::{Theme, marker};
 use layout::Body;
 
@@ -85,11 +85,32 @@ fn body_rect(body: Body) -> Rect {
 }
 
 fn waiting(app: &App) -> String {
-    format!("waiting for the first snapshot from {}", app.source)
+    if app.holding() {
+        "a snapshot is held while paused; p shows it".to_owned()
+    } else {
+        format!("waiting for the first snapshot from {}", app.source)
+    }
+}
+
+/// `cause` with the path that it opens with, the saved snapshot or the
+/// program, cut from the left to `room` columns, so that a long path leaves
+/// place for what failed.
+fn short_path(app: &App, cause: &str, room: usize) -> String {
+    let program = app.source.split(' ').next().unwrap_or_default();
+    let split = [app.source.as_str(), program].into_iter().find_map(|path| {
+        let failure = cause.strip_prefix(path)?.strip_prefix(": ")?;
+        Some((path, failure))
+    });
+    match split {
+        Some((path, failure)) => format!("{}: {failure}", clip_left(path, room)),
+        None => cause.to_owned(),
+    }
 }
 
 /// The compact view. Ahead of the first snapshot nothing was counted, so it
 /// opens with the fetch error, or with the wait, in the place of the counts.
+/// A snapshot that is held because the monitor was paused ahead of the first
+/// one is named behind an error too.
 fn tiny(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
     let room = usize::from(area.width) * 2;
     let mut lines = Vec::new();
@@ -109,10 +130,15 @@ fn tiny(frame: &mut Frame, area: Rect, app: &App, t: &Theme) {
         if let Some(signal) = worst {
             lines.push(Line::from(clip(&signal.title, room)).style(style));
         }
-    } else if let Some(cause) = header::cause(app) {
-        lines.push(Line::from(clip(cause, room)).style(t.error));
     } else {
-        lines.push(Line::from(clip(&waiting(app), room)).style(t.text));
+        let cause = header::cause(app);
+        if let Some(cause) = cause {
+            let cause = short_path(app, cause, usize::from(area.width) / 2);
+            lines.push(Line::from(clip(&cause, room)).style(t.error));
+        }
+        if cause.is_none() || app.holding() {
+            lines.push(Line::from(clip(&waiting(app), room)).style(t.text));
+        }
     }
     let quits = if app.searching() {
         "a search is open; ctrl-c quits"

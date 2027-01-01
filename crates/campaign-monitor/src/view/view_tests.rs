@@ -184,6 +184,49 @@ fn compact_counts_wait_for_the_first_snapshot() {
     assert!(failed.contains("q quits"), "{failed}");
 }
 
+/// `p` is pressed ahead of the first snapshot, so the one that comes is held
+/// and nothing is counted. Rejects a small screen that goes on waiting for
+/// it, and one that says so no more once a later poll fails.
+#[test]
+fn a_snapshot_held_ahead_of_the_first_one_is_named_on_a_small_screen() {
+    let mut app = Monitor::new();
+    key(&mut app, KeyCode::Char('p').into());
+    let held = "a snapshot is held while paused; p shows it";
+    assert!(!screen(&app, 59, 16).contains(held));
+    app.feed(parsed(json!({})), Duration::ZERO);
+    for (width, height) in [(59, 16), (80, 24)] {
+        let shown = screen(&app, width, height);
+        assert!(shown.contains(held), "{shown}");
+        assert!(!shown.contains("waiting for"), "{shown}");
+    }
+    app.fail("ssh: refused", Duration::ZERO);
+    let shown = screen(&app, 59, 16);
+    assert!(shown.starts_with("ssh: refused "), "{shown}");
+    assert!(shown.contains(held), "{shown}");
+}
+
+/// A saved snapshot whose path alone takes more than the two rows of the
+/// first line, and a program of such a path. Rejects a first line that is
+/// full of the path and cuts the cause.
+#[test]
+fn the_first_line_of_a_small_screen_names_the_cause_ahead_of_a_long_path() {
+    let missing = format!("/{}/snap.json", "d".repeat(150));
+    let refused = "No such file or directory (os error 2)";
+    for source in [
+        crate::source::Source::File(missing.clone().into()),
+        crate::source::Source::local(&missing, "/s"),
+    ] {
+        let error = source.fetch(crate::source::Limits::default()).unwrap_err();
+        assert_eq!(error, format!("{missing}: {refused}"));
+        let mut app = Monitor::new();
+        app.source = source.describe();
+        app.fail(&error, Duration::ZERO);
+        let shown = screen(&app, 59, 3).replace('\n', "");
+        assert!(shown.contains("d/snap.json: No such file"), "{shown}");
+        assert!(shown.contains("(os error 2)"), "{shown}");
+    }
+}
+
 #[test]
 fn the_overview_at_the_minimum_size_lists_signal_rows() {
     let app = app(vec![job(0, "get", "violation")], findings());
