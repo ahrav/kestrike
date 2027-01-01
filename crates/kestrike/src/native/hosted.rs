@@ -55,6 +55,17 @@
 //!   refusal would name a rightly given value. A line that lacks words
 //!   its step requires is refused once, for every such word, in the
 //!   usage's order, and ahead of a word it holds outside its grammar.
+//!   A pool's buffer length is a power of two of at least 4,096 bytes
+//!   that divides the page size. That rule and every other bound of the
+//!   arena are stated once, in the arena's validator, which the bring-up
+//!   and the hosted configuration call: the parse calls the same
+//!   function on the buffer configuration a start's words give and
+//!   tests no bound of its own. What the validator refuses is refused
+//!   there by the name of the word that gave the refused value, `--pool`
+//!   for every refusal a command line can cause, with the validator's
+//!   sentence behind it. So the pools' words end at the parse, as every
+//!   refused word does: at status 2 with the usage, with no lock taken,
+//!   no record written or removed and no count read.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -206,8 +217,9 @@
 //!   spell them. `failed` also spells the three stages the hosted start
 //!   adds around the bring-up's own, `Thread`, `Memory` and `Driver`, and
 //!   reads `unstarted` for a start that reached no stage, one the hosted
-//!   configuration's checks refused among them; an arena the words give no
-//!   valid configuration reads the arena's stage. A served start that
+//!   configuration's checks refused among them; a start whose arena has no
+//!   valid configuration reads the arena's stage, and no command line gives
+//!   one, since the parse refuses such words (WORDS). A served start that
 //!   came up and whose service of the request words then failed reads
 //!   `Service` there beside `ready=true`: ready is a fact of the start's
 //!   history, and the verdict is held to both. `start_us` runs from
@@ -497,7 +509,8 @@ use crate::net::{
 };
 use crate::storage::device::connect::{file_size_signal_blocked, hold_once};
 use crate::storage::{
-    BufferConfig, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind, PoolSpec,
+    BufferConfig, BufferConfigError, HugepageSize, LinuxPlatform, NodeMask, Platform, PoolKind,
+    PoolSpec,
 };
 
 pub mod boundary;
@@ -539,9 +552,10 @@ use runtime::{Observer, Rig, Wire};
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
+use worded::Worded;
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; a value is an absolute path, a number or a fixed token, and a --peer's and a --pool's are none of these and no word either, so no step needs a value spelled as a word of that step, and the word that takes such a value refuses it by its own name; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation, and <bytes> a power of two, at least 4096, that divides the --page size; the arena's validator judges the --pool words where they are read, and a start whose pools it refuses ends at 2 with this usage, as for any value a word does not take; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; a value is an absolute path, a number or a fixed token, and a --peer's and a --pool's are none of these and no word either, so no step needs a value spelled as a word of that step, and the word that takes such a value refuses it by its own name; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set";
@@ -807,8 +821,9 @@ pub(crate) struct Start {
 impl Start {
     /// The pages of the words' size that the arena's stage maps: the
     /// validated configuration's backing length over the page's bytes, which
-    /// divide it. `None` for words that give the arena no valid
-    /// configuration, which the bring-up refuses ahead of every stage.
+    /// divide it. `None` for a start whose arena has no valid configuration,
+    /// which the bring-up refuses ahead of every stage and which no command
+    /// line gives: [`parse`] refuses such words by the same validator.
     pub(crate) fn backing(&self) -> Option<u64> {
         let arena = self.config().arena.validate().ok()?;
         u64::try_from(arena.backing_len() / arena.hugepage().bytes()).ok()
@@ -1094,8 +1109,10 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 /// The line's refusal, as a sentence for the program's error stream: a
 /// first word that is no step; the first word that is unknown to its
 /// step, has no value or has a word of its step in its value's place;
-/// every required word the line lacks, in the usage's order; or the
-/// first word that is repeated or outside its grammar.
+/// every required word the line lacks, in the usage's order; the first
+/// word that is repeated or outside its grammar; or, for a start whose
+/// words give the arena no valid configuration, the arena's validator's
+/// sentence behind the name of the word that gave the refused value.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
@@ -1159,6 +1176,20 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
                 })
                 .map(|allow_no_iommu| DmaPolicy { allow_no_iommu })?,
         };
+        // WORDS: the buffer configuration the words give is judged by the arena's own validator, the one function the bring-up and the hosted configuration call, and no bound is tested here. What it refuses is refused by the word that gave the refused value, ahead of every effect of a start.
+        if let Err(refused) = start.config().arena.validate() {
+            let word = match refused {
+                BufferConfigError::EmptyNodeMask => "--node",
+                BufferConfigError::NoPools
+                | BufferConfigError::DuplicateKind(_)
+                | BufferConfigError::ZeroCount(_)
+                | BufferConfigError::ZeroBufferLen(_)
+                | BufferConfigError::MisalignedBufferLen { .. }
+                | BufferConfigError::BackingOverflow
+                | BufferConfigError::BackingTooLarge { .. } => "--pool",
+            };
+            return Err(format!("{word}: {}", Worded(&refused)));
+        }
         return Ok(Step::Start(kind, start));
     }
     if let Some(known) = words::Ask::known(step) {

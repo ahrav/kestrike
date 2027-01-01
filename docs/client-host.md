@@ -238,7 +238,10 @@ A client that asks more slots than the owner gives holds the owner's count in
 flight, and its receive buffers stay sized by what it asked.
 
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
-the page size. A start refuses any other length ahead of its first stage.
+the page size. The program refuses any other length where it reads its words,
+as it refuses every `--pool` word that the arena's validator refuses: the
+start exits 2 with `--pool: `, the validator's sentence and the usage line,
+takes no lock and writes or removes no record.
 
 ## Hugepages
 

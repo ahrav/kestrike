@@ -198,13 +198,20 @@
 //! a `read-response` pool
 //! of at least one buffer for each `--peer`, of 8,192 bytes or more, beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
-//! record whose `failed` reads `unstarted`, with one exception: where the
-//! words give the arena no valid configuration, `failed` reads `Arena`,
-//! the arena's stage, though no stage ran. A `--recovery-ms` or a
-//! `--teardown-ms` of zero ends earlier: the program refuses it where it
-//! reads the word, by the rule the hosted configuration holds its
-//! deadlines to, and the start exits 2 with the usage line before any
-//! effect, as for any value a word does not take. The start's table holds eight
+//! record whose `failed` reads `unstarted`. Two kinds of word end
+//! earlier: the program refuses them where it reads its words, and the
+//! start exits 2 with the usage line before any effect, as for any value
+//! a word does not take. One is a `--recovery-ms` or a `--teardown-ms` of
+//! zero, by the rule the hosted configuration holds its deadlines to. The
+//! other is `--pool` words that give the arena no valid configuration:
+//! the program hands the buffer configuration its words give to the
+//! arena's own validator, the one function the bring-up and the hosted
+//! configuration call, and tests no bound of its own. A kind given
+//! twice, a pool of no buffer or of buffers of no byte, a length outside
+//! the rule of a pool's bytes below, and pools whose bytes overflow or
+//! pass the largest extent of one mapping are each refused by `--pool: `
+//! and the validator's sentence, with no lock taken and no record
+//! written or removed. The start's table holds eight
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
@@ -214,7 +221,9 @@
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
 //!                                 packet-header, read-response, receive-write,
-//!                                 maintenance, reservation
+//!                                 maintenance, reservation; <bytes> is a power
+//!                                 of two, at least 4,096, that divides the
+//!                                 `--page` size
 //! --page 2M|1G                    the arena's hugepage size
 //! --node <n>                      the NUMA node the arena binds to
 //! --reserve <buffers>             receive buffers kept from data use
@@ -671,7 +680,8 @@
 //! `check:concurrent`; it is null where `ok` is true. It exits 0 once the line went out, as `check` does.
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
-//! among them, with the usage line, before any
+//! and its `--pool` words that the arena's validator refuses among them,
+//! with the usage line, before any
 //! effect. The usage line is a best effort: the step waits at most two
 //! seconds on an error stream that does not take the line, and exits 2
 //! whether or not the line went out. A `format-set` exits 2 as well where it printed no set whole, with its
@@ -710,8 +720,9 @@
 //! and the client's driver; and `Service` for a served start
 //! that came up and whose service of the request words then failed), `held` (the release stage that held, or `none`), `page`
 //! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
-//! that size the `--pool` words back the arena with, or `none` where the
-//! words give the arena no valid configuration), `first`,
+//! that size the `--pool` words back the arena with, or `none` for an
+//! arena with no valid configuration, which no words of this program
+//! give, since it refuses them at 2), `first`,
 //! `arena`, `environment`, `share`, `second`, `view` (the count read between the view's drop and the arena's release; `noview` in its place for a start that made no view), `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
 //! a record takes only one the program can have written: a regular file
 //! that root or the step's user owns and no other user can write, each key once,
