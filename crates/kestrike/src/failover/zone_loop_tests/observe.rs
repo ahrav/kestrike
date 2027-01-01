@@ -1991,7 +1991,7 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
 #[test]
 fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in_one_form() {
     type Change = fn(&mut ListedVolume, &mut ListedVolume);
-    let cases: [(&str, bool, Option<Change>); 10] = [
+    let cases: [(&str, bool, Option<Change>); 11] = [
         ("a failed listing", false, None),
         ("a row repeated in one form", true, Some(|_, _| {})),
         (
@@ -2036,6 +2036,11 @@ fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in
             "a layout tag that states no layout",
             false,
             Some(|_, row| row.layout = Some(None)),
+        ),
+        (
+            "a layout tag that states no layout, on the first row alone",
+            false,
+            Some(|first, _| first.layout = Some(None)),
         ),
     ];
     for (case, expected, change) in cases {

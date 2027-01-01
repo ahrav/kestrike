@@ -170,7 +170,9 @@ fn a_zone_listing_holds_every_instance_page_as_reported() {
 /// Each check reads its own text: beside such a text in one check, the other
 /// keeps its known value, `ok` or `impaired`, in both places. Two rows of one
 /// instance, one with a known word and one with such a text in the same
-/// check, leave the listing unlisted in both orders.
+/// check, leave the listing unlisted in both orders. Beside a row that reads
+/// `insufficient-data` in that check, the row with such a text repeats it, and
+/// both list.
 #[test]
 fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
     use StatusCheck::{Impaired, InsufficientData, Ok as Passed};
@@ -217,6 +219,24 @@ fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_ro
     for unknown in [("degraded", "ok"), ("ok", "degraded")] {
         for rows in [[known, unknown], [unknown, known]] {
             assert_eq!(listed(&rows), Err(Unlisted), "{rows:?}");
+        }
+    }
+    for (unknown, literal, system, own) in [
+        (
+            ("degraded", "ok"),
+            ("insufficient-data", "ok"),
+            InsufficientData,
+            Passed,
+        ),
+        (
+            ("ok", "degraded"),
+            ("ok", "insufficient-data"),
+            Passed,
+            InsufficientData,
+        ),
+    ] {
+        for rows in [[unknown, literal], [literal, unknown]] {
+            assert_eq!(listed(&rows), Ok((2, system, own)), "{rows:?}");
         }
     }
 }
@@ -271,8 +291,9 @@ fn a_page_set_past_the_bound_is_unlisted_without_its_last_page() {
 /// without its state or a check or with a blank check, a page without its
 /// set, a set or a state holding text, and a token holding an element each
 /// leave the listing unlisted, and the read sends no page after the refused
-/// one. A zone other than the configured one is unlisted before any
-/// request.
+/// one. The line of a row whose instance ID holds a period ends with the
+/// action and the place, and does not print the ID. A zone other than the
+/// configured one is unlisted before any request.
 #[test]
 fn an_unreadable_value_leaves_the_instances_unlisted() {
     let cases = [
@@ -309,6 +330,19 @@ fn an_unreadable_value_leaves_the_instances_unlisted() {
         assert_eq!(view, Err(Unlisted), "{name}");
         assert_eq!(replay.sent().len(), 2, "{name}");
     }
+    let dotted = row(
+        "i-1a2b.3c4d",
+        (16, "running"),
+        ("ok", "passed"),
+        ("ok", "passed"),
+    );
+    let (view, sent, refusal) = read_held(&[single(&dotted)]);
+    assert_eq!((view, sent), (Err(Unlisted), 1), "an ID with a period");
+    assert_eq!(
+        refusal.unwrap().to_string(),
+        "item 1 of DescribeInstanceStatus is a row the listing cannot read, or one that differs from \
+         an earlier row of its volume or instance"
+    );
     let replay = Replay::new([]);
     let mut instances =
         Instances::new(client(replay.clone(), "fake", DEADLINE), listing(3)).unwrap();

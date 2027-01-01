@@ -2103,6 +2103,40 @@ fn a_repeated_row_with_an_unreadable_tag_item_in_one_copy_lists_with_no_stated_l
     assert_eq!(retagged, Err(Unlisted), "two readable copies that differ");
 }
 
+/// A volume lists the layout tag of its own rows alone. Of two volumes added
+/// to the authored pages, one in good health and one impaired, one row holds
+/// the tag: that volume lists with the layout it states and the other with
+/// no tag, whichever of the two holds it and whichever row stands first.
+#[test]
+fn a_volume_beside_a_tagged_one_lists_with_no_tag_of_its_own() {
+    let (sound, troubled) = ("vol-00000000000000d01", "vol-00000000000000d02");
+    let tags = format!("<tagSet>{}</tagSet>", tag(LAYOUT_TAG, "64/3/2/1"));
+    let statuses = status_row(sound, "ok") + &status_row(troubled, "impaired");
+    for holder in [sound, troubled] {
+        for order in [[sound, troubled], [troubled, sound]] {
+            let rows = order.map(|id| {
+                let own = if id == holder { tags.as_str() } else { "" };
+                let size = format!("<size>500</size>{own}");
+                volume_row(id, "available", &[]).replacen("<size>500</size>", &size, 1)
+            });
+            let mut bodies = zone_bodies();
+            bodies[2] = prepended(&bodies[2], "volumeSet", &rows.concat());
+            bodies[4] = prepended(&bodies[4], "volumeStatusSet", &statuses);
+            let view = zone(answers(&bodies), 3).0.unwrap();
+            let listed = [sound, troubled].map(|id| {
+                let row = view.iter().find(|row| row.volume.as_str() == id);
+                row.map(|row| (row.condition.status, row.layout)).unwrap()
+            });
+            let own = |id: &str| (id == holder).then_some(Some(STATED));
+            let expected = [
+                (VolumeStatus::Ok, own(sound)),
+                (VolumeStatus::Impaired, own(troubled)),
+            ];
+            assert_eq!(listed, expected, "{holder} holds the tag, in {order:?}");
+        }
+    }
+}
+
 /// The ID of the three volume rows that `copied` builds.
 const COPIED: &str = "vol-00000000000000d01";
 
@@ -2626,7 +2660,8 @@ fn a_refused_row_is_held_with_its_action_and_its_place_in_reply_order() {
 /// undocumented state, of a volume row whose ID `VolumeId` refuses, and of a status row with no status. The ID is
 /// outside text, so a line holds one of at most 64 ASCII letters, digits and hyphens. A longer one, one with a
 /// period, a space, a line end, an escape character or a letter outside ASCII, an empty one, and a row with no ID
-/// element or with two each leave the line with the action and the place alone.
+/// element or with two each leave the line with the action and the place alone, and so does a status row whose ID
+/// holds a period.
 #[test]
 fn a_refused_row_s_line_names_its_id_only_as_64_letters_digits_and_hyphens() {
     let line = |answers: Vec<Answer>| refused(answers, 3).unwrap().to_string();
@@ -2667,6 +2702,14 @@ fn a_refused_row_s_line_names_its_id_only_as_64_letters_digits_and_hyphens() {
         let row = row.replacen(element, &elements, 1);
         assert_eq!(line(with_third_page_row(&row)), fifth, "{elements:?}");
     }
+    let mut bodies = zone_bodies();
+    let dotted = status_row("vol-b01.2", "ok");
+    bodies[3] = prepended(&bodies[3], "volumeStatusSet", &dotted);
+    assert_eq!(
+        line(answers(&bodies)),
+        "item 1 of DescribeVolumeStatus is a row the listing cannot read, or one that differs from an \
+         earlier row of its volume or instance"
+    );
 }
 
 /// The adapter holds a refusal from an `Unlisted` zone listing until its next zone listing starts: none before
