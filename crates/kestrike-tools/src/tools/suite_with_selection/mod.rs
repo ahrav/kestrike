@@ -287,7 +287,8 @@
 //! own: it goes to each command that still runs, also to one that a stop signal of that number
 //! went to or was refused for, with a line of its own where the kernel refuses it.
 //! The tool catches SIGXFSZ, ahead of the stop signals' handlers, so a write
-//! past the caller's file size limit is a write that fails, with the end stated below.
+//! past the caller's file size limit is a write that fails, with the end stated below. Where it cannot
+//! catch the signal, it ends 1 and writes no line: that write could end the tool by the signal.
 //!
 //! On
 //! SIGTERM, SIGINT or SIGHUP it sends that signal once to each command that runs, or to each command it
@@ -1562,8 +1563,9 @@ mod linux {
     }
 
     pub fn run_tool(top: &Path, arguments: &[OsString], tmpdir: Option<&OsStr>) -> u8 {
-        if let Err(error) = catch_file_size_signal() {
-            say(&format!("{NAME}: cannot catch SIGXFSZ: {error}\n"));
+        // Under the signal's default action a write of a line past the file size limit would end the
+        // tool by the signal, with no status, so a failed catch is a status with no line.
+        if catch_file_size_signal().is_err() {
             return 1;
         }
         if let Err(error) = install_handlers() {
@@ -1629,9 +1631,8 @@ mod linux {
     /// replaces the calling process with
     /// the program the words name, and returns only where that program did not start. It can then
     /// return with the process's standard error turned to the entry's file, with a handler of
-    /// SIGXFSZ installed and with SIGPIPE ignored, the two settings it tries to make ahead of its
-    /// one line; it reads the result of neither, and where one did not take, the write of that line
-    /// can end the entry by the signal, with no status. Every other
+    /// SIGXFSZ installed and with SIGPIPE ignored, the two settings behind which alone it writes its
+    /// one line. Every other
     /// `args` is a run of the suite, and the rest of this comment is about that run.
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,

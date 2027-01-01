@@ -1558,18 +1558,43 @@ fn status_answered(errno: libc::c_int) {
     }
 }
 
+/// The statement of a filter that loads the low word of the call's argument `index`.
+fn argument(index: u32) -> libc::sock_filter {
+    // `seccomp_data` holds each argument as 8 bytes from offset 16. A big-endian target stores
+    // an argument's low word 4 bytes further.
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let at = 16 + 8 * index + low;
+    statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
+}
+
+/// Installs on the calling thread a filter that answers `rt_sigaction` with `EPERM` where the
+/// call's first argument is the signal `signal`. It allows every other system call, the settings
+/// of every other signal among them.
+///
+/// # Panics
+///
+/// The kernel refuses the filter.
+pub(crate) fn setting_refused(signal: libc::c_int) {
+    let call = u32::try_from(libc::SYS_rt_sigaction).expect("a system call number");
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
+    let mut filter = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
+        statement(equal, 0, 3, call),
+        argument(0),
+        statement(equal, 0, 1, signal.cast_unsigned()),
+        statement(libc::BPF_RET, 0, 0, refusal),
+        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let installed = installed(&mut filter, 0);
+    assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
+}
+
 /// Installs on the calling thread a filter that answers the status call of a descriptor number
 /// with `EPERM`: each `fstat`, and each `newfstatat` of an empty path, except through the
 /// descriptor `kept`. It allows every other system call, the status of a name among them.
 fn number_status_refused(kept: libc::c_int) {
     let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
-    // `seccomp_data` holds each argument as 8 bytes from offset 16. A big-endian target stores
-    // an argument's low word 4 bytes further.
-    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-    let load = |index: u32| {
-        let at = 16 + 8 * index + low;
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, at)
-    };
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let empty = u32::try_from(libc::AT_EMPTY_PATH).expect("the flag fits");
     let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).expect("an errno");
@@ -1577,9 +1602,9 @@ fn number_status_refused(kept: libc::c_int) {
         statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
         statement(equal, 3, 0, number(libc::SYS_fstat)),
         statement(equal, 0, 5, number(STATUS_AT)),
-        load(3),
+        argument(3),
         statement(equal, 0, 3, empty),
-        load(0),
+        argument(0),
         statement(equal, 1, 0, kept.cast_unsigned()),
         statement(libc::BPF_RET, 0, 0, refusal),
         statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
@@ -1925,4 +1950,27 @@ fn a_refused_open_leaves_the_count_of_open_descriptors_unchanged() {
         Some(pipe),
         "{leg}: the held pipe stands"
     );
+}
+
+/// The filter of [`setting_refused`] answers a read of its own signal's action with `EPERM` and lets
+/// a read of another signal's action through.
+#[test]
+fn a_refused_setting_is_refused_for_its_own_signal_alone() {
+    let filtered = std::thread::spawn(|| {
+        setting_refused(libc::SIGXFSZ);
+        [libc::SIGXFSZ, libc::SIGPIPE].map(|signal| {
+            // SAFETY: all-zero bytes are a valid `sigaction`, which the call writes through the pointer
+            // to a live value; a null new action changes nothing.
+            let read = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, std::ptr::null(), &raw mut action)
+            };
+            match read {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error().raw_os_error()),
+            }
+        })
+    });
+    let read = filtered.join().expect("the filtered thread ends");
+    assert_eq!(read, [Err(Some(libc::EPERM)), Ok(())]);
 }
