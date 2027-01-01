@@ -13645,7 +13645,7 @@ D19), which, as the takeover does, names the standby owner at the next
 attempt and leaves no standby, a flip to the next generation on a volume its
 new owner alone attaches (`flip`), and the fresh first acquisition after a
 flip (`fresh`). The transfer is one of the shard-record moves of every
-scheduler, and 21 of the 27 rooted searches hold one, so the census invariants
+scheduler, and 21 of the 27 recorded rooted searches hold one, so the census invariants
 are checked where a transfer clears the standby: the `transferred` and
 `redesignating` roots in their prefixes, and 19 roots past them, each with
 the reach case `standbys-<root>-reach-witnessTransferred`: `reserved`,
@@ -13762,16 +13762,18 @@ acknowledges that write, as the model takes it to, the record's version goes up
 and a planned handoff that read the attach live is refused. A takeover that read
 it live writes nothing there: it waits for the fence of every other host. For an owner the record
 keeps its version. The replay asks the zone loop's plan at each end of an owner
-and requires that it detaches nothing; the detach of a named standby is a step
-of its own (`standbyReclaim`).
+and requires that it detaches the owner where the record names an enrolled
+standby and nowhere else. The detach of an ended owner and that of a named
+standby are steps of their own (`ownerFence`, `standbyReclaim`).
 In `failover/zone_loop/plan.rs` ordinary reclaim passes an owner over
 (`unwindable`), and the takeover fence (`Zone::fence`) does not: where the
 record names an enrolled standby and the volume record still pins the pair of
 the owner's ended attach, the fence detaches the owner's listed attachment.
-`enrollRefusedUnattached` holds such a record
-at state 19, where host 2 owns shard 1 and host 3 stands by. The replay's
-driver writes the pair drop ahead of asking the plan, so the plan it asks
-shows no such detach, and the model has no step for it. An
+That is a step of its own as well (`ownerFence`): the loop writes the shard
+record back, detaches the owner and appends the fence's mark behind its entry,
+and both records' versions go up by one. `replay_endedOwnerFenced` takes it at
+the record that `enrollRefusedUnattached` holds at state 19, where host 2 owns
+shard 1, its attach ended, and host 3 stands by. An
 attach the control plane had not answered when its end landed is never
 answered, since `attachEnds` answers only a live attach: a premise of
 `HostAttachmentsWithinLimit`, stated below with its control
@@ -13798,8 +13800,10 @@ census took its slot, which breaks `HostAttachmentsWithinLimit`; the `cross`
 and `cross-bumped` roots' searches find it too. An
 end can land on a host that took the shard over after the decision
 (`endLandsOnOwner`): the owner keeps its attach, and the model's one end
-step also drops the owner's pair from the record. The code's end write
-changes only the entry's kind to ended and keeps its pair, and the code's
+step takes the owner out of `enrolled`, which names live attaches alone. The
+code's end write changes only the entry's kind to ended and keeps its pair,
+which no owner drops while that host is the owner, and the replay compares it
+(`en.endedOwners`). The code's
 serving check and `Takeover::records` read the owner's pair with
 `VolumeRecord::records_pair_of`, which accepts a pair on an ended entry, so
 in Rust such an end refuses neither a standby step nor a takeover by itself;
@@ -13819,8 +13823,9 @@ record, and the volume record then enrolls a pair with no live attach
 record with its attachment, so a reservation or an attach record of that
 host refuses `Closed` (`reservationClosedForDeposedOwner`), as
 `Reconciler::reserve` refuses it in the replay: a host that still holds the
-volume is no standby candidate until it is detached. The model has no step
-that detaches it (see the abstractions).
+volume is no standby candidate until it is detached. The takeover fence
+detaches it while it is still the owner (`ownerFence`); the model has no step
+that detaches it behind the takeover (see the abstractions).
 All three follow that second takeover. `enroll_standby` refuses
 `Enrollment(Unattached)` for a host whose volume record shows no live attach,
 the condition the model checks; the model checks that refusal and not the
@@ -13880,10 +13885,17 @@ Abstractions:
   an ended entry, and the code's end keeps that pair
   (`failover::takeover::tests::a_predecessor_recorded_for_an_ended_attach_is_preempted`).
   `enrollRefusedUnattached` and `enroll-unattached` follow that takeover.
-- An owner that an end landed on keeps its attachment (`endLandsOnOwner`),
-  and the model holds that attachment until a flip: `endRead` decides the
-  end of a live attach only, and no other step releases it. A host that a
-  takeover deposed after such an end therefore refuses `Closed` at every
+- An owner that an end landed on keeps its attachment (`endLandsOnOwner`)
+  until `ownerFence` or a flip. The fence's step needs a standby that the
+  record names, live and enrolled, as the code's does, and the model takes it
+  whether or not the standby's report would let the code act. It writes the
+  shard record at each such step, where the loop writes it once for the ended
+  entries its survey shows. A host that the fence detached may attach again
+  once it is deposed. The code admits that only behind two more writes of the
+  volume record, the successor's drop of the pinned pair and the gone mark, so
+  the model's histories are a superset there, and no committed trace drives
+  one. A host that a
+  takeover deposed after such an end with no fence refuses `Closed` at every
   reservation and attach record of that shard until the shard flips
   (`reservationClosedForDeposedOwner`). In the code that attachment is
   released: the new owner drops the ended pair after a Report shows its key
@@ -14442,6 +14454,12 @@ reservation refusing `Closed`. `releasedEnded` describes the census write
 that committed last, and a flip clears the shard's `ended`, `closed` and
 `reopenable` with the displaced volume. `standbys-safety` and every root's search run with `endRead` and
 `endWrite` in the scheduler, so `StandbyCovered` and `CensusUnderCap` hold when attaches end.
+One root searches the takeover fence over an ended owner, which no other
+search reaches: `fenced` (host 2's end lands on it as shard 1's owner, and the
+record names the enrolled host 3, 6 steps). `ownerFence` is one of its first
+steps (`witnessOwnerFenced`), and `safety` holds behind it, a new attach of the
+fenced host included. It stands behind the recorded cases
+(`quint_check/added_cases.json`).
 Three roots search the end's races: `ending` (host 2's end decided, then its
 slot reserved, 6 steps), `endingDesignation` (the end decided before a
 designation of host 2 that has read the volume record, 6 steps) and `endingCross` (S2H
@@ -14509,6 +14527,11 @@ conditions.
 - Two start conditions: a reservation names no host its reconciler holds
   lost, and an attach record starts only for a host with no live attach.
 
+The checker's server reads at most 20,000,000 characters of one string (see
+[Reclaim schedule](#reclaim-schedule)). Of this family's searches of `safety`
+the longest string is that of `standbys-cross-both-safety`, 19,951,657
+characters.
+
 On a 16-vCPU Graviton4 host (aarch64, a share of the socket) with Quint
 0.33.0, Apalache 0.62.1, Temurin 21.0.12.1 and Node.js v24.22.3 built for
 aarch64, at eight workers, with the attach end and the S3 storm in the model:
@@ -14562,10 +14585,10 @@ stand in that action outside comments, as its last lines and once there.
 
 The Rust standbys writer, `bash scripts/tool.sh standbys_fixtures --quint QUINT --output DIR`,
 uses the [Rust declaration](../crates/kestrike-tools/src/quint_check/standbys/fixtures.rs).
-It declares 114 traces, committed under
+It declares 115 traces, committed under
 `crates/kestrike/src/failover/standbys_replay_fixtures`:
 the recipe of every run and recipe case of [the standbys family](../crates/kestrike-tools/src/quint_check/standbys/family.rs)
-in that case's instance but `renewedEntryKeptWhileRecording` (47), nineteen
+in that case's instance but `renewedEntryKeptWhileRecording` (47), twenty
 recipes of its own (the static `REPLAY` of that declaration) that reach the designation's `stale`,
 `asis` and `unenrolled` results, a designation stale by the attempt alone
 and one stale by the generation alone, the candidate filter's exclusion by a
@@ -14578,7 +14601,8 @@ refused for headroom after an outside actor took the host's slot and one
 ineligible on a tenure no owner has acquired, and the end of an attach that
 `record_standby` wrote, of one whose pair `enroll_standby` wrote and, behind
 the owner's `bump`, of one that failed for good, a named standby whose ended
-attach `standbyReclaim` releases and that attaches and enrolls again, sixteen
+attach `standbyReclaim` releases and that attaches and enrolls again, an owner
+whose ended attach `ownerFence` detaches ahead of its standby's takeover, sixteen
 recipes (`WRITE_BACKS`) that carry the shard
 write-back of `record_standby` and of `enroll_standby` in S2E, once after
 the binder's own volume write and once on a retry that starts after that
@@ -14665,8 +14689,9 @@ Action map. Every choice of the model's `step` runs.
 | `lose`, `occupy` | no request; `occupy` reaches the candidate report |
 | `learn`, `suspect`, `attachEnds` | the `lost` closure; a completed attach reaches the candidate report |
 | `endRead` | `end_attach`'s shard and volume reads; the driver passes `end_attach` the shard's active volume and the number of the host's latest entry, read from the stored records at this step, standing for the caller's survey |
-| `endWrite` | `end_attach`'s write and its shard write-back, whose result must be the witness where the model records `ended` and `Conflict` where it records `conflict`, the driver's write of the owner's pair drop through `Client::replace`, which the volume record's successor rule judges, the zone loop's plan over the shard record and the volume record the store then holds and a listing of the volume that shows the hosts the model holds attached ahead of the step; the attachments the model holds behind the step must be those ahead of it, less the one the plan detaches, and behind a refused end those ahead of it; then, for a host the plan detaches or the shard record names standby, `confirm_ends` behind a `Conflict`, whose requests must be a read and a write of the shard record, and, for a host the plan detaches or releases, `detachable` and `release_attach`, whose requests must be two reads of the volume record, a read of the shard record where the volume record lists fewer than two other hosts that are not fenced, and one write of the volume record, after which the entry must read gone |
+| `endWrite` | `end_attach`'s write and its shard write-back, whose result must be the witness where the model records `ended` and `Conflict` where it records `conflict`, the driver's write of the owner's pair drop through `Client::replace`, which the volume record's successor rule judges and which an end of the owner's own attach leaves out, the zone loop's plan over the shard record and the volume record the store then holds and a listing of the volume that shows the hosts the model holds attached ahead of the step; the attachments the model holds behind the step must be those ahead of it, less the one the plan detaches, and behind a refused end those ahead of it; then, for a host the plan detaches or the shard record names standby, `confirm_ends` behind a `Conflict`, whose requests must be a read and a write of the shard record, and, for a host the plan detaches or releases, `detachable` and `release_attach`, whose requests must be two reads of the volume record, a read of the shard record where the volume record lists fewer than two other hosts that are not fenced, and one write of the volume record, after which the entry must read gone |
 | `standbyReclaim` | the zone loop's plan over the stored records and a listing that shows the host, which must detach the named standby; then `detachable` and `release_attach`, with the requests `endWrite` states for them, after which the entry must read gone |
+| `ownerFence` | the zone loop's plan over the stored records, which must detach the owner where the listing shows the hosts the model holds attached and release its entry where the listing omits it; then `deposition`, `confirm_ends`, `deposition` again and `mark_deposed`, whose requests must be a read of both records, a read and a write of the shard record, a read of both records twice and a write of the volume record, after which the entry must carry the fence's mark |
 
 Atomicity. One production store request falls on each model step, with four
 stated exceptions, and each request event must name the operation, shard and
@@ -14763,7 +14788,8 @@ A release that returns `unlisted` at a census read that lists its shard
 fails at that read, and one that returns it only after its shard read fails
 there; a detach behind a refused write-back with no `confirm_ends`, and an end
 that finds its host named standby and makes none,
-fail at their `endWrite`, as do a detach of the named standby, which the plan
+fail at their `endWrite`, as do a drop of the pair of an owner whose own attach
+ended, a detach of the named standby, which the plan
 leaves attached, a detach of a host that never attached, planned over a
 listing that shows it, an end's write-back of a changed value, a cleanup that
 makes no

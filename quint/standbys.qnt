@@ -538,11 +538,12 @@ module standbys {
   /// The decided end's volume write, conditioned on the volume version its decision read, whatever the shard record
   /// and the census name by then. It refuses with no write when the volume record moved (`endRefused`), and the
   /// decision ends. Otherwise the volume record no longer shows the attach live or enrolled and its slot under
-  /// `VOLMAX` is free; the host's attachment is released unless the shard record names the host owner, which keeps
-  /// its attach and never detaches itself, or standby, whose detach the zone loop plans from a later survey
+  /// `VOLMAX` is free; the host's attachment is released unless the shard record names the host owner, whose
+  /// detach is the takeover fence's (`ownerFence`), or standby, whose detach the zone loop plans from a later survey
   /// (`standbyReclaim`); an attach that failed for good stays failed for the shard. The end mark,
   /// the owner's pair drop, the detach and the gone mark are one step here; the tenure model's reclaim schedule
-  /// checks their order. The end is in a race with a designation of the host when the shard record names the host
+  /// checks their order. An end that lands on the owner drops no pair, since no other owner serves. The end is in a
+  /// race with a designation of the host when the shard record names the host
   /// standby though the decision read another standby; a designation that commits after the end is judged at its
   /// own write. Behind the volume write the end writes the shard record back at the version its decision read, and
   /// returns `ended`; at a moved version it returns `conflict` with no write. Behind `conflict` the zone loop writes
@@ -551,8 +552,8 @@ module standbys {
   /// that read the earlier version is refused. The listing omits a host whose attach failed for good or was never
   /// answered: the loop marks its entry gone with no detach and no write of the shard record, which behind `conflict`
   /// keeps its version. Where `holds` is true the step leaves the attachment as it stands. An end that finds its host
-  /// named standby since the decision (`namedSince`) writes the shard record back at once, so a takeover that read the
-  /// attach live is refused; one that finds its host owner writes nothing more.
+  /// named standby since the decision (`namedSince`) writes the shard record back at once, so a planned transfer that
+  /// read the attach live is refused; an end that finds its host owner writes nothing more.
   action endWrite(s: int, h: int): bool = {
     val v = st.volumes.get(s)
     val r = st.shards.get(s)
@@ -584,12 +585,30 @@ module standbys {
   /// wherever the record names the host and the ended attach still holds its attachment, a superset of the code's
   /// steps. The volume record then admits the host's next attach (ATTACH-AFTER-GONE), which `record`, `attachEnds` and
   /// `enroll` carry under the name the record holds.
-  action standbyReclaim(s: int, h: int): bool = {
+  action standbyReclaim(s: int, h: int): bool = all {st.shards.get(s).standby == h,
+    releases(s, h, st.shards, "standbyReclaim")
+  }
+  /// The takeover fence over an owner whose attach ended (`Zone::fence`): while the record names a standby whose
+  /// attach is live and enrolled, the zone loop writes the shard record back, detaches the owner's attachment, which
+  /// the volume's listing shows, and appends the fence's mark behind the entry, whose pair the volume record still
+  /// pins. The model takes the three as one step. In the code the mark blocks the host's next attach until a successor
+  /// dropped the pair and the loop marked the entry gone. The model takes neither write and admits that attach from
+  /// the host's deposition on, a superset of the code's histories.
+  action ownerFence(s: int): bool = {
+    val r = st.shards.get(s)
     val v = st.volumes.get(s)
-    all {count, SHARDS.contains(s), HOSTS.contains(h), st.shards.get(s).standby == h, not(v.live.contains(h)),
-      st.attached.contains((s, h)),
-      st' = {...st, volumes: st.volumes.set(s, {...v, ver: v.ver + 1}), attached: st.attached.exclude(Set((s, h)))},
-      en' = en, procs' = procs, ev' = env("standbyReclaim", 0, s, h)
+    all {r.standby != 0, v.live.contains(r.standby), v.enrolled.contains(r.standby),
+      releases(s, r.owner, st.shards.set(s, {...r, ver: r.ver + 1}), "ownerFence")
+    }
+  }
+  /// The detach of host `h`, whose attach of shard `s`'s volume ended and still holds its attachment, with the mark
+  /// behind its entry, one write of the volume record: `records` is the shard records the step leaves.
+  action releases(s: int, h: int, records: int -> Record, act: str): bool = {
+    val v = st.volumes.get(s)
+    all {count, SHARDS.contains(s), HOSTS.contains(h), not(v.live.contains(h)), st.attached.contains((s, h)),
+      st' = {...st, shards: records, volumes: st.volumes.set(s, {...v, ver: v.ver + 1}),
+        attached: st.attached.exclude(Set((s, h)))},
+      en' = en, procs' = procs, ev' = env(act, 0, s, h)
     }
   }
   /// An actor outside the census takes one of host `h`'s attachment slots while the host's attachments plus the
@@ -767,6 +786,8 @@ module standbys {
   /// A reservation finds the slot already listed for a live host at the role limit, which keeps its role.
   val witnessListedAtLimit = ev.res == "listed" and not(st.gone.contains(ev.h)) and roles(st, ev.h) == ROLES
   val witnessClosed = ev.res == "closed"
+  /// The takeover fence detaches an owner whose attach ended.
+  val witnessOwnerFenced = ev.act == "ownerFence"
   val witnessAttachFailed = ev.act == "attachEnds" and ev.res == "failed"
   /// Shard `x` at generation 1 with an owner other than its initial one. A takeover and a planned transfer keep the
   /// generation and a flip raises it, so this state shows that the shard's standby became its owner by one of the
@@ -825,7 +846,7 @@ module standbys {
   action endStep = {
     nondet s = SHARDS.oneOf()
     nondet h = HOSTS.oneOf()
-    any {endRead(s, h), endWrite(s, h), standbyReclaim(s, h)}
+    any {endRead(s, h), endWrite(s, h), standbyReclaim(s, h), ownerFence(s)}
   }
   action tenureStep = {
     nondet s = SHARDS.oneOf()

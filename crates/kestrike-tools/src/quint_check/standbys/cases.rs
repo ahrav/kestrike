@@ -1,4 +1,4 @@
-use super::roots::{CONSTANTS, WITNESSES, root_cases};
+use super::roots::{CONSTANTS, WITNESSES, fenced_cases, root_cases};
 use super::tables::{MUTANTS, MutantRecipeRow, RECIPES, RUNS, RecipeRow, RunRow};
 use crate::json::Integer;
 use crate::quint_check::{Case, CaseFields, Command, Depth, Expected, Refusal, Settings, forms};
@@ -107,5 +107,6 @@ pub(super) fn cases(
 pub(super) fn family_cases() -> Result<Vec<Case>, Refusal> {
     let mut all = cases(&RUNS, &MUTANTS, &RECIPES)?;
     all.extend(root_cases()?);
+    all.extend(fenced_cases()?);
     Ok(all)
 }

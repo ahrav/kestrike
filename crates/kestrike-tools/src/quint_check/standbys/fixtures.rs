@@ -241,6 +241,13 @@ static REPLAY: LazyLock<Vec<ReplayRecipe>> = LazyLock::new(|| {
             ]),
             Some(&*S2E),
         ),
+        // The end of host 2's attach lands on it as owner beside the enrolled standby 3. The takeover fence detaches
+        // and marks host 2, and host 3 takes over.
+        (
+            "endedOwnerFenced",
+            chain(&[&ENDED_OWNER, &acts(&["ownerFence(1)", "takeover(1)"])]),
+            None,
+        ),
     ]
 });
 
