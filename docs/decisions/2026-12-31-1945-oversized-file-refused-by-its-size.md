@@ -9,8 +9,9 @@ refused with no byte read and no buffer. The size counts from the position,
 as the limit does. The read behind the judgment still stops one byte past
 the limit, so a file that grows behind the judgment, or one whose status
 shows less than it holds, is refused as before. A file that tells no
-position, as one that does not seek, is left to that read, and the position
-is asked only where the whole size is over the limit.
+position, as one that does not seek, is left to that read, which takes its
+bytes up to the limit ahead of the refusal, and the position is asked only
+where the whole size is over the limit.
 
 This changes when the tool refuses, under the entry of 2026-11-27 in
 [Decisions](../DECISIONS.md) on a change to what a tool checks. It adds to
@@ -33,10 +34,13 @@ sentence. The lane tools and `workload-inputs` print it. `read_or_none` of
 `evidence.rs` in that directory, which reads the files a receipt binds,
 takes a file that the reader refuses for one that is absent or changed, so
 credit answers `unbound-input` and says that the file "changed since the
-receipt or is missing". One ending changes. Where the buffer found no room
-below the limit, the reader ended an oversized file as "<n> more bytes do
-not fit in memory", which some callers keep apart from a refusal of the file
-and which ends some commands as a crash. The reader now ends it by the
-limit's sentence, and the caller by its answer to that: a refusal of the
-file, and for a file that a receipt binds the refusal `unbound-input` in the
-place of the fault.
+receipt or is missing". One ending changes, for a file that the judgment of
+the size refuses. Where the buffer found no room below the limit, the reader
+ended an oversized file as "<n> more bytes do not fit in memory", which some
+callers keep apart from a refusal of the file and which ends some commands
+as a crash. The reader now ends such a file by the limit's sentence, and the
+caller by its answer to that: a refusal of the file, and for a file that a
+receipt binds the refusal `unbound-input` in the place of the fault. An
+oversized file that tells no position, and one that its status gives no more
+than the limit, still end by the buffer's sentence where it finds no room
+ahead of the limit.

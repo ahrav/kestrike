@@ -401,7 +401,9 @@ pub fn open_nowait(path: &Path, link: Link) -> io::Result<File> {
 /// ends in `: <repr of the opened path>` when the open fails or the read returns `EISDIR`.
 /// When the opened file's status names a FIFO or a device, `read_json` returns the crash with
 /// the reason `it is no regular file` and reads no byte of it. A regular file that its status gives
-/// more than [`READ_LIMIT`] bytes is refused with no byte read either.
+/// more than [`READ_LIMIT`] bytes behind its position is refused with no byte read either. One that
+/// tells no position, as a file that does not seek, is read up to the limit before its refusal, so
+/// a reservation that the allocator refuses ahead of the limit ends it by that reason.
 /// A failed close replaces a failed read other than `EISDIR`. The sentence's head writes `path`
 /// as given, and the opened path is its form by `paths::pure_bytes`.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
@@ -521,7 +523,8 @@ pub(super) fn json_of<E: fmt::Display>(
 /// `Unread::System` holds `[Errno 21] Is a directory` for a directory, and the text of a failed
 /// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
 /// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
-/// from the regular file's current position, ahead of any read where the file's status shows them.
+/// from the regular file's current position, ahead of any read where the file's status and its position
+/// show them.
 /// `Unread::NoRoom` holds `<n> more bytes do not fit in
 /// memory` where the allocator refuses a reservation of the read buffer, the error of
 /// [`refused_room`]. A failed close replaces every other outcome.
