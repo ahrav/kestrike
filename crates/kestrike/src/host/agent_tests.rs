@@ -11585,6 +11585,36 @@ fn a_clear_reading_between_two_regressions_stands_in_its_report_and_each_pages()
     assert_reports("a clear reading", 10, &received, &expected, &fired);
 }
 
+/// A tenure polls a reservation that it does not hold, and the report of 10 s pages that hold and its failed read.
+/// It ends with a mark of the client, and a later tenure can end for the store as well. The volume's latest alarm
+/// stands alone in the next report. No report says the hold or the failed read again, so each of them pages once.
+#[test]
+fn a_store_alarm_behind_a_hold_that_paged_leaves_the_hold_at_its_one_page() {
+    let polling = ended_under(Some(Withdrawal::Unheld), Watermark::Clear);
+    let [_, (failed, failure), ..] = counting(polling);
+    let unheld = changed(failed, |entry| {
+        entry.registrants = Some(crate::failover::report::Registrants::NotHolder);
+    });
+    let marked = changed(unheld, |entry| entry.watermark = Watermark::Log);
+    let later = [(13, serving(2)), (14, regressed(2)), (15, starting(3))];
+    for (behind, last, alarm) in [
+        (&later[..], regressed(2), "withdrawn-regression"),
+        (&[], marked, "store-regression"),
+    ] {
+        let mut received = vec![
+            (8, serving(1)),
+            (9, unheld),
+            (11, marked),
+            (12, starting(2)),
+        ];
+        received.extend(behind);
+        let (first, last) = ([reported(&unheld)], [kept_alarm(&last)]);
+        let expected: [&[_]; 4] = [&first, &last, &[], &[]];
+        let fired = [("hold-no-holder-serving", 1), (failure, 1), (alarm, 1)];
+        assert_reports(alarm, 10, &received, &expected, &fired);
+    }
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
