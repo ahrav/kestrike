@@ -651,11 +651,12 @@ fn limited(cell: &Cell, line: &str, limit: u64, grace: Duration) -> (String, boo
     let mut asked = asked(cell, Word::Point, "spdk", line);
     asked.spdk.as_mut().expect("the road through SPDK").grace = grace;
     let begun = Instant::now();
-    seen(
+    let (ran, ready) = seen(
         || written(&cell.at("ready")).is_some(),
         begun + Duration::from_secs(limit),
-        || done(&cell.host, Word::Point, &asked, begun).expect_err("a run past the limit"),
-    )
+        || done(&cell.host, Word::Point, &asked, begun),
+    );
+    (ran.expect_err("a run past the limit"), ready)
 }
 
 #[test]
@@ -1154,12 +1155,17 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         let asked = asked(&cell, Word::Point, "spdk", &line);
         let begun = Instant::now();
         // The event is the first bind's line in the binder's order, found ahead of the limit's
-        // end on the clock of `begun`.
-        let (refusal, began) = seen(
+        // end on the clock of `begun`. The command's time is read on its own thread as it
+        // returns, ahead of the join with the thread that looks.
+        let ((ran, took), began) = seen(
             || !lines(&cell, "order").is_empty(),
             begun + Duration::from_secs(limit),
-            || done(&cell.host, Word::Point, &asked, begun).expect_err("the limit"),
+            || {
+                let ran = done(&cell.host, Word::Point, &asked, begun);
+                (ran, begun.elapsed())
+            },
         );
+        let refusal = ran.expect_err("the limit");
         let order = lines(&cell, "order");
         // No attempt holds a second bind, whether or not its first began ahead of the limit.
         assert!(
@@ -1167,7 +1173,7 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
             "{order:?}"
         );
         if !began {
-            missed(&cell, limit, begun.elapsed(), &refusal);
+            missed(&cell, limit, took, &refusal);
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));

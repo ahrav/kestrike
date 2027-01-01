@@ -1245,25 +1245,23 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         let end = begun + Duration::from_secs(limit);
         // The event is the process id that fio's stand-in wrote, found whole ahead of the
         // limit's end on the clock of `begun`. The times of the file stand on another clock
-        // and are not read.
-        let (refusal, running) = seen(
+        // and are not read. The command's time and the wait for its thread's children are
+        // taken on the command's thread as it returns, ahead of the join with the thread that
+        // looks: the wait asks the kernel whether this thread has a child left, running or
+        // ended and not reaped. The command starts each child on the thread that called it,
+        // so a child that it left behind fails the attempt that left it, whether or not it
+        // had come as far as the line that writes `fio.pid`.
+        let ((ran, took, childless), running) = seen(
             || started(&cell).is_some(),
             end,
             || {
                 let ran = cell.run_from(Word::Point, &line, begun);
-                ran.expect_err("a run past the limit")
+                let took = begun.elapsed();
+                (ran, took, crate::chaos_harness::tests::childless())
             },
         );
-        let took = begun.elapsed();
-        // The wait asks the kernel on every attempt, ahead of any look at the stand-in's
-        // files, whether this thread has a child left, running or ended and not reaped. The
-        // command starts each child on the thread that called it, so a child that it left
-        // behind fails the attempt that left it, whether or not it had come as far as the
-        // line that writes `fio.pid`.
-        assert!(
-            crate::chaos_harness::tests::childless(),
-            "the command reaps each child it started"
-        );
+        let refusal = ran.expect_err("a run past the limit");
+        assert!(childless, "the command reaps each child it started");
         if !running {
             missed(&cell, limit, took, &refusal);
             return false;
