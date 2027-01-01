@@ -1440,27 +1440,54 @@ fn recorded_scenarios_over_an_in_memory_table_satisfy_the_store_contract() {
         Duration::from_nanos(paused) >= in_memory().pause,
         "paused wrote {paused} ns after its read"
     );
-    // A page starts at fence zero and each commit writes the session of a later
-    // attempt than the one its read returned, so the attempt that the raced
-    // page's fence names exceeds the page's count of commits.
-    let raced = text(&Key::Page(Shard::new(2).unwrap(), 1));
-    let commits = lines
+    // A page starts at fence zero, under no attempt. Each later commit writes the
+    // session of generation 1, at twice its attempt, of the attempt next above
+    // the later of two: the one whose session the page held at the version the
+    // write's condition names, and the client's own.
+    let fence_of: BTreeMap<String, u64> = fake
+        .requests()
         .iter()
-        .filter(|line| line["key"] == raced.as_str() && line["op"] == "cas")
-        .filter(|line| line["client"] != "init" && line["outcome"] == "ok")
-        .count();
-    let stored = fake.item(&raced).unwrap()["val"]["B"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let page = CoveragePage::decode_owned(STANDARD.decode(stored).unwrap()).unwrap();
-    assert!(commits >= 1, "the raced page's first writes commit one");
-    let (generation, attempt) = (page.fence >> 32, u64::from(page.fence as u32) / 2);
-    assert!(
-        generation == 1 && attempt > commits as u64,
-        "{commits} commits on {raced} left its fence at {}",
-        page.fence
-    );
+        .filter(|(action, body)| {
+            action == "PutItem"
+                && body["Item"]["pk"]["S"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("page#"))
+        })
+        .map(|(_, body)| {
+            let bytes = |name: &str| {
+                let text = body["Item"][name]["B"].as_str().unwrap();
+                STANDARD.decode(text).unwrap()
+            };
+            let page = CoveragePage::decode_owned(bytes("val")).unwrap();
+            (hex(&bytes("wid")), page.fence)
+        })
+        .collect();
+    for page in 0..PAGES {
+        let key = text(&Key::Page(Shard::new(2).unwrap(), page));
+        let (mut held, mut raises) = (0, 0);
+        for commit in fake.commits().iter().filter(|commit| commit.key == key) {
+            let wid = hex(&commit.wid);
+            let line = lines
+                .iter()
+                .find(|line| line["op"] == "cas" && line["wid"] == wid.as_str())
+                .unwrap();
+            let client = line["client"].as_str().unwrap();
+            if client == "init" {
+                assert_eq!((commit.ver, fence_of[&wid]), (1, 0), "{key}");
+                continue;
+            }
+            assert_eq!(line["expect"], commit.ver - 1, "{key}: {client}");
+            held = held.max(client[1..].parse::<u64>().unwrap()) + 1;
+            raises += 1;
+            assert_eq!(
+                fence_of[&wid],
+                (1 << 32) + 2 * held,
+                "{key}: {client} at version {}",
+                commit.ver
+            );
+        }
+        assert!(page != 1 || raises >= 1, "the raced page's first writes");
+    }
     let retried = "page-fences: no refused write retried on its key and version";
     let missing = coverage(&lines, Shard::new(2).unwrap());
     assert!(
