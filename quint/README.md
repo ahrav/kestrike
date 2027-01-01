@@ -5418,8 +5418,12 @@ the command's first LSN. One terminal ends a command: `complete` that of a
 command of one block, and `completeRun` that of a command of several, which
 the ring's scheduler offers. A
 block below the certified end may be damaged. So may a landed block above
-it. Host loss keeps the open block
-and every unlanded attempt from the successor; the successor's fence ends the
+it. A host loss keeps the open block
+from the successor. An attempt of the outstanding command that has not landed
+at the loss can still land behind it, until the successor's fence ends it. A
+`load` can leave attempts of that command past its fence, and those can land
+behind the load. What has landed by the load is on the medium that the load
+reads. The successor's fence ends all the other
 attempts, and its recovery replays the checkpoint and then every suffix of
 the chain from the cut, each up to the end that
 [its place in the chain](#closed-end-of-an-earlier-suffix) gives it. The
@@ -17937,10 +17941,12 @@ bounds refuse a region of two blocks.
 
 Behind each step the replay compares:
 
-- the capacity with `given`, whether the log takes a record at its head with
-  `roomFor`, and whether the tenure still gains room with `turns`;
-- the head, the durable end, the count of queued blocks, and whether a block
-  waits for a write;
+- while the log is open, the capacity with `given`, whether it refuses a fill for
+  its capacity or as exhausted where `top` has reached `given`, whether the tenure
+  still gains room with `turns`, and the head, the durable end, the count of queued
+  blocks and whether a block waits for a write;
+- between a start and that open, that the log refuses a fill as closed and that no
+  block waits;
 - the unit that each `take_within` gave: its LSN, session and record, the journal
   unit that its write goes to while the block is out, and that every attempt of one
   block holds the same bytes. A landing of the first
