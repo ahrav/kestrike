@@ -1217,11 +1217,14 @@ fn a_scan_under_an_unselected_barrier_lane_is_no_selected_lane_s_artifact_whatev
 /// has no artifact at all still reads as one that did not run.
 #[test]
 fn a_lane_whose_one_artifact_is_the_barrier_lane_s_does_not_read_as_one_that_did_not_run() {
-    let malformed = r#"{"refused": "the receipt names no revision", "barrier": true}"#;
+    let malformed = r#"{"refused": "the receipt's executions is bool, not int", "barrier": true}"#;
     let unanswered = "reading evidence-campaigns-77-2 returned no artifact document";
     for (file, refusal) in [
         (("scan", ""), unanswered),
-        (("document", malformed), "the receipt names no revision"),
+        (
+            ("document", malformed),
+            "the receipt's executions is bool, not int",
+        ),
     ] {
         let scratch = Scratch::new("aggregate");
         let lanes = &scratch.0;
