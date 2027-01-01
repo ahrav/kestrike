@@ -28,8 +28,10 @@ pub(super) const ABOVE: u64 = 2;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sample {
     /// The log's session, its first block, its certified end and its reserved end. A log that never opened has the
-    /// session 0.
+    /// session 0, and one that closed keeps its own.
     pub(super) recorded: Suffix,
+    /// Whether the log admitted records at that instant.
+    pub(super) open: bool,
     /// The block that the next sealed one takes.
     pub(super) head: u64,
     /// The end of the blocks that are durable.
@@ -53,9 +55,15 @@ impl Sample {
     pub(super) fn read(storage: &Storage<TestPlatform>) -> Result<Self, CaptureError> {
         storage.with_suffix(|log| Self {
             recorded: log.recorded(),
+            open: log.is_open(),
             head: log.head(),
             durable: log.durable(),
         })
+    }
+
+    /// Whether a span of the tenure of `session` can open behind this sample: the log is that tenure's and stands open.
+    pub(super) fn opens(&self, session: u64) -> bool {
+        self.open && session != 0 && self.recorded.session == session
     }
 
     pub(super) fn since(&self, opening: &Self) -> Moved {
@@ -99,8 +107,9 @@ impl Sampling {
 /// # Errors
 ///
 /// The word of why the span's line is held back: `unread`, a sample that no turn read; `another`, samples of two logs, of a
-/// log that never opened or of another tenure's; `back`, an end that reads lower at the close; and `idle`, a closing
-/// certified end under [`ABOVE`] blocks above the opening head, which is a measured figure.
+/// log that never opened or of another tenure's; `closed`, a log that admitted no record at one of the two instants;
+/// `back`, an end that reads lower at the close; and `idle`, a closing certified end under [`ABOVE`] blocks above the
+/// opening head, which is a measured figure.
 pub(super) fn gate(
     session: u64,
     (opening, closing): (Option<Sample>, Option<Sample>),
@@ -111,6 +120,9 @@ pub(super) fn gate(
     let log = |sample: &Sample| (sample.recorded.session, sample.recorded.start);
     if session == 0 || opening.recorded.session != session || log(&opening) != log(&closing) {
         return Err("another");
+    }
+    if !(opening.open && closing.open) {
+        return Err("closed");
     }
     let moved = closing.since(&opening);
     if [moved.certified, moved.reserved, moved.head, moved.durable]

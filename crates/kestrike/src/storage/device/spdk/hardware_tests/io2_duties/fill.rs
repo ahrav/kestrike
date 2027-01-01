@@ -5,9 +5,10 @@
 //!
 //! - BEHIND-THE-HITS: the span starts with what the hit span handed over, so that span's samples, counts and end stand
 //!   ahead of the first fill, and nothing of this span changes them.
-//! - OPENED-LOG: the span opens only while the report's last captures follow one another, and behind a sample that read a
-//!   log. A pass starts only once the duties read their open as done, and the first Publish of a cold tenure sets that open
-//!   back. So the second capture shows that they read it done over a record that names the tenure's checkpoint.
+//! - OPENED-LOG: the span opens only while the report's last captures follow one another, and behind a sample that read the
+//!   tenure's own log open at that instant. A pass starts only once the duties read their open as done, and the first Publish
+//!   of a cold tenure sets that open back. So the second capture shows that they read it done over a record that names the
+//!   tenure's checkpoint.
 //! - RECORDED-OR-VOID: a log opens once and stays required from then on. So behind the opening sample the owner acknowledges
 //!   no fill that the log did not record. A fill that it refuses, or that fails while it waits for room in the log, voids
 //!   the span.
@@ -196,7 +197,7 @@ impl<'r> FillSpan<'r> {
         self.stage = match self.stage {
             Stage::Waits if sampled => match self.opening.sample() {
                 None => Stage::Over,
-                Some(sample) if sample.recorded.session != 0 && self.passes.follows() => {
+                Some(sample) if sample.opens(turn.session) && self.passes.follows() => {
                     self.opened(turn.session)?;
                     self.reported[0] = reported.into();
                     Stage::Plays
@@ -284,6 +285,7 @@ fn stated(sample: &Sample) -> Value {
         "reserved": sample.recorded.end,
         "head": sample.head,
         "durable": sample.durable,
+        "open": sample.open,
     })
 }
 

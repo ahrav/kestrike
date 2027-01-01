@@ -11,7 +11,7 @@ use super::super::cell::owner::{CellRig, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Header;
 use super::super::cell::timed::Row;
-use super::super::gated::owner::boot_ticks;
+use super::super::gated::owner::{BOUNDS, boot_ticks};
 use super::super::io2::tenure::Counted;
 use super::client::Objects;
 use super::client_tests::{SEED, mixed, now_us};
@@ -30,13 +30,13 @@ use super::tenure::{Turn, tenure};
 use super::tenure_tests::doubled;
 use crate::bind::OwnerLock;
 use crate::bind::authority_tests::{owner_records, owner_setup};
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{ShardRecord, Suffix};
 use crate::host::Exit;
 use crate::net::ownership::Shard;
-use crate::storage::CaptureError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
 use crate::storage::store::Key;
+use crate::storage::{CaptureError, Crc32c};
 
 /// The bound of a case's tenure, from its first turn on.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -102,10 +102,8 @@ fn a_fill_span_prints_its_row_with_the_log_s_differences_and_both_samples() {
         JUDGED.replace("fill-latency-p99", "first-recovered-hit"),
     ];
     let lines = filled().lines("io2", &judged).unwrap();
-    let opening =
-        r#"{"certified":110,"durable":118,"head":120,"reserved":184,"session":7,"start":100}"#;
-    let closing =
-        r#"{"certified":122,"durable":125,"head":126,"reserved":190,"session":7,"start":100}"#;
+    let opening = r#"{"certified":110,"durable":118,"head":120,"open":true,"reserved":184,"session":7,"start":100}"#;
+    let closing = r#"{"certified":122,"durable":125,"head":126,"open":true,"reserved":190,"session":7,"start":100}"#;
     let moved = r#"{"certified":12,"durable":7,"head":6,"reserved":6}"#;
     let expected = [
         r#"MEASURE {"target": "io2.fill-latency-p99-duties-capture", "value": 1.912, "low": 1.801, "high": 2.033}"#
@@ -127,8 +125,8 @@ fn a_fill_span_prints_its_row_with_the_log_s_differences_and_both_samples() {
         json!({
             "gate": "passed",
             "moved": {"certified": 12, "reserved": 6, "head": 6, "durable": 7},
-            "opening": {"session": 7, "start": 100, "certified": 110, "reserved": 184, "head": 120, "durable": 118},
-            "closing": {"session": 7, "start": 100, "certified": 122, "reserved": 190, "head": 126, "durable": 125},
+            "opening": {"session": 7, "start": 100, "certified": 110, "reserved": 184, "head": 120, "durable": 118, "open": true},
+            "closing": {"session": 7, "start": 100, "certified": 122, "reserved": 190, "head": 126, "durable": 125, "open": true},
             "opening_held": 0,
             "closing_held": 0,
             "opened_us": 77,
@@ -399,8 +397,12 @@ fn unopened(span: &Filled) {
 }
 
 /// A span opens over no log but the one of its own tenure that stands open at that instant, though two captures follow one
-/// another. The case puts one that never opened in the storage's place from the second capture on. The duties can read
-/// their open as done over such a log, where the store refused its reservation.
+/// another. The case puts each other log in the storage's place from the second capture on:
+///
+/// - One that never opened. The duties can read their open as done over such a log, where the store refused its
+///   reservation.
+/// - The tenure's own behind its close, which keeps the tenure's session.
+/// - An open one of another session.
 ///
 /// The span then waits on, sends no request and ends as a cut that states no figure of a span. So does one that the hit
 /// span hands over to and no further turn reaches.
@@ -416,7 +418,22 @@ fn a_span_opens_over_no_log_but_the_open_one_of_its_tenure() {
         pace_ns: None,
         samples: 1 << 20,
     };
-    let places: [&dyn Fn(&mut SuffixLog); 1] = [&|log| *log = SuffixLog::default()];
+    let layout = Plan::new(&sized.0, &sized.1, 160, 1_024).unwrap().layout;
+    let another = |log: &mut SuffixLog| {
+        let suffix = Suffix {
+            session: log.recorded().session + 1,
+            ..sample((100, 100, 100, 164)).recorded
+        };
+        *log = SuffixLog::default();
+        let shard = Shard::new(1).unwrap();
+        let limits = (BOUNDS.limits, &layout);
+        assert!(log.open((Crc32c::detect(), shard), limits, suffix, 0));
+    };
+    let places: [&dyn Fn(&mut SuffixLog); 3] = [
+        &|log| *log = SuffixLog::default(),
+        &SuffixLog::close,
+        &another,
+    ];
     for (nth, place) in places.into_iter().enumerate() {
         let mut turns = 0;
         let span = played(&play, &mut |(turn, _), _, span| {

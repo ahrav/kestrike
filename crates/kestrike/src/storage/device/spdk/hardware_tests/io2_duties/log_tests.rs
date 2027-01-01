@@ -20,6 +20,7 @@ pub(super) fn sample((certified, durable, head, end): (u64, u64, u64, u64)) -> S
             certified,
             end,
         },
+        open: true,
         head,
         durable,
     }
@@ -58,6 +59,13 @@ fn a_sample_reads_each_end_of_the_storage_s_log_and_changes_none() {
     let held = storage.with_suffix(|_| Sample::read(&storage));
     assert_eq!(held, Ok(Err(CaptureError::Unavailable)));
     assert_eq!(Sample::read(&storage), Ok(stands));
+    // A close keeps the log's session and every end of it.
+    assert_eq!(storage.with_suffix(|log| log.close()), Ok(()));
+    let closed = Sample {
+        open: false,
+        ..stands
+    };
+    assert_eq!(Sample::read(&storage), Ok(closed));
 }
 
 /// A sample is tried again at each later turn whose try finds the mutex held, 1,024 of them. The try of the last one can
@@ -95,6 +103,7 @@ fn a_held_sample_is_tried_at_1024_later_turns_and_at_no_further_one() {
 /// - `unread`: one of the samples was not read.
 /// - `another`: the samples differ in the session or in the start, or both are of another tenure's log or of one that never
 ///   opened.
+/// - `closed`: the log admitted no record at one of the two instants, though it keeps its session and its ends.
 /// - `back`: one of the four ends reads lower at the close, though the certified end stands high enough.
 /// - `idle`: the closing certified end stands one block above the opening head, or the log did not move at all.
 #[test]
@@ -142,6 +151,13 @@ fn the_gate_passes_over_one_log_of_the_tenure_that_was_certified_two_blocks_past
     let unopened = (logged(opening, (0, 100)), logged(closing, (0, 100)));
     let none = gate(0, (Some(unopened.0), Some(unopened.1)));
     assert_eq!(none, Err("another"));
+
+    let closed = |sample: Sample| Sample {
+        open: false,
+        ..sample
+    };
+    assert_eq!(word(closed(opening), closing), Err("closed"));
+    assert_eq!(word(opening, closed(closing)), Err("closed"));
 
     for (higher, lower) in [
         ((123, 118, 120, 184), closing),
