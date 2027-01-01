@@ -3329,9 +3329,13 @@ fn a_reason_words_each_kind_of_refusal() {
     assert_eq!(fed, Err(Refusal::unfit()), "the line feed finds no room");
     assert_eq!(render(&word), Ok(quoted + "\n"));
     let zero = Value::Integer(json::Integer::from(0_u64));
-    let items = Value::Array(vec![zero; 200_000]);
+    let count = UNFIT_LIMIT / 64;
+    let items = Value::Array(vec![zero; count]);
     let rendered = limited(UNFIT_LIMIT / 64, || render(&items));
     assert_eq!(rendered, Err(Refusal::unfit()));
     let whole = render(&items).expect("the text fits with the limit lifted");
-    assert_eq!(whole.len(), "[\n 0\n]\n".len() + 199_999 * " 0,\n".len());
+    assert_eq!(
+        whole.len(),
+        "[\n 0\n]\n".len() + (count - 1) * " 0,\n".len()
+    );
 }

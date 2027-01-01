@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-late-terminal-leaves-recovery-unchanged",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-late-terminal-leaves-recovery-unchanged",
+      "--job",
+      "workspace",
+      "--record",
+      "a-late-terminal-counts-publishes-and-delivers-nothing"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/authority_tests.rs": "c68664b822ba81a4cfedea622a9949b471a1f4ecaefc9413d958e6d8b9bd612d",
+      "crates/kestrike/src/storage/volume/write.rs": "36668c298fb7100eee51c3d8f8255a1c870ef6575a691038ab4dccd506e58d33"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "a-late-terminal-counts-publishes-and-delivers-nothing: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::authority_tests::a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_nothing ... ok; storage::volume::authority_tests::a_read_terminal_after_a_withdrawal_delivers_no_chunk ... ok; control storage::volume::authority_tests::negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judgment ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:19:46Z",
+    "seconds": 24.965,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

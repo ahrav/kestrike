@@ -6065,8 +6065,9 @@ fn held_to_its_device(cleanup: Cleanup) {
         format!(
             "pre-push: 0123456789ab: the worktree {place} stays, since {since}; once no process of a \
              check runs in it, nothing is mounted in it or in the directory that Git keeps for it, \
-             and both are the directories that were made, remove it with git worktree remove \
-             --force --force -- {quoted}"
+             both are the directories that were made, and the worktree's .git and that directory's \
+             gitdir lead to each other, remove it with git worktree remove --force --force -- \
+             {quoted}"
         )
     };
     let made = super::super::devices::Made::at(tree.clone()).expect("the worktree's status");
@@ -6140,6 +6141,85 @@ fn a_base_s_worktree_with_an_entry_of_another_device_stays_and_the_checks_decide
     });
 }
 
+/// The one line that says why a worktree stays names an entry of it, and a name can hold a line feed
+/// or another control character: each stands in the line as its escape, whatever the reason.
+#[test]
+fn an_entry_s_name_leaves_the_reason_one_line() {
+    use super::super::devices::Stray;
+    let named = || std::path::PathBuf::from("tree/a\nb\tc");
+    let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    for stray in [
+        Stray::Crossed(named()),
+        Stray::Moved(named()),
+        Stray::Gone(named()),
+        Stray::Parted(named(), named()),
+        Stray::Unread(crate::ownership::PathError::new(&named(), denied)),
+    ] {
+        let reason = super::reason(&stray);
+        assert!(!reason.contains(char::is_control), "{reason}");
+        assert!(reason.contains("tree/a\\nb\\tc"), "{reason}");
+    }
+}
+
+/// A worktree whose `.git` leads to another directory than the one that Git keeps for it stays. Its
+/// line names the file and the path that it holds, says that the tool asked Git for no removal and
+/// made none itself, and names no command: the case refuses a printer that gives such
+/// a worktree the line of every other one, whose conditions all hold here. Both worktrees are
+/// left whole. With the file as Git wrote it, the same question lets the removal run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worktree_whose_file_leads_elsewhere_stays_with_no_command_that_removes_it() {
+    use crate::measurement_frame::tracked_tree::{commit, environ, git};
+    let scratch = crate::paths::tests::Scratch::new("pre-push-parted-line");
+    let [top, tree, other] = ["top", "tree", "other"].map(|name| scratch.0.join(name));
+    std::fs::create_dir(&top).expect("the repository's directory is made");
+    git(&top, &["init", "--quiet"]);
+    commit(&top, "a tip");
+    for place in [&tree, &other] {
+        let place = place.to_str().expect("a scratch path is UTF-8");
+        git(&top, &["worktree", "add", "--quiet", "--detach", place]);
+    }
+    let mut environ = environ();
+    crate::environ::set(&mut environ, "GIT_DIR", top.join(".git").into());
+    let made = super::super::devices::Made::at(tree.clone()).expect("the worktree's status");
+    let added = super::Worktree::new(made);
+    let read = added.registered().map(drop);
+    read.map_err(|unread| unread.to_string())
+        .expect("Git names the directory that it keeps");
+    let tip = crate::text::Text::from("0123456789abcdef");
+    let [link, theirs] = [&tree, &other].map(|worktree| worktree.join(".git"));
+    let own = std::fs::read(&link).expect("the worktree's file reads");
+    let named = std::fs::read_to_string(&theirs).expect("the other worktree's file reads");
+    std::fs::write(&link, &named).expect("the file leads to the other worktree's directory");
+    let named = tree.join(named.trim_start_matches("gitdir: ").trim_end());
+    let (remove, _) = removals(&environ, &added, &tip);
+    let (started, line) = remove();
+    assert_eq!(
+        (started, line),
+        (
+            true,
+            Some(format!(
+                "pre-push: 0123456789ab: the worktree {} stays, since {} no longer joins the \
+                 worktree to the directory that Git keeps for it and names {}; the tool asked Git \
+                 for no removal and made none itself: find out who wrote that file ahead of any \
+                 removal by hand",
+                tree.display(),
+                link.display(),
+                named.display()
+            ))
+        )
+    );
+    let whole = [&link, &theirs].map(|file| file.is_file());
+    assert_eq!(whole, [true, true], "a removal ran");
+    std::fs::write(&link, own).expect("the file is as Git wrote it");
+    let (remove, _) = removals(&environ, &added, &tip);
+    assert_eq!(remove(), (true, None));
+    assert_eq!(
+        [&tree, &other].map(|worktree| worktree.exists()),
+        [false, true]
+    );
+}
+
 /// The recursive removal of a worktree's directory asks nothing itself, so it takes nothing
 /// where the question ahead of Git's removal was not asked: run alone, it leaves the directory
 /// with its file.
@@ -6156,6 +6236,28 @@ fn the_recursive_removal_takes_nothing_where_no_question_passed() {
     let (_, clear) = removals(&environ, &added, &tip);
     clear().expect("nothing is removed");
     assert!(planted.is_file(), "the removal took a file");
+}
+
+/// A look at the worktree's name that fails behind a removal that Git refused shows no removal: it is
+/// the second removal's error, which the hook tells, and the directory stands. The way to the name is
+/// a link to itself here, which no user passes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_look_that_fails_behind_git_s_failed_removal_is_told() {
+    let scratch = crate::paths::tests::Scratch::new("pre-push-unseen");
+    let [way, aside] = ["way", "aside"].map(|name| scratch.0.join(name));
+    std::fs::create_dir_all(way.join("tree")).expect("the directory is made");
+    let made = super::super::devices::Made::at(way.join("tree")).expect("its status");
+    let added = super::Worktree::new(made);
+    let environ = crate::measurement_frame::tracked_tree::environ();
+    let tip = crate::text::Text::from("0123456789abcdef");
+    let (remove, clear) = removals(&environ, &added, &tip);
+    assert!(remove().1.is_some(), "the directory is no worktree of Git");
+    std::fs::rename(&way, &aside).expect("the way moves");
+    std::os::unix::fs::symlink(&way, &way).expect("a link takes its place");
+    let looped = clear().map_err(|error| error.raw_os_error());
+    assert_eq!(looped, Err(Some(libc::ELOOP)));
+    assert!(aside.join("tree").is_dir());
 }
 
 /// [`VALIDATOR`] names the root of the tool the contract row starts: the checkout this binary was
