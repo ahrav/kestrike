@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-owner-report-entry-fills-owner-fields-from-own-state-and-observed-the-omitted-count-holds-tail-members",
+  "kind": "contract-change",
+  "changed": "The invariant of owner-report-entry-fills-owner-fields-from-own-state-and-observed in verification/obligations.json, in the clause on what a warm load's retention account keeps. It read \"keeps the conversion's omitted count, the entries skipped for an absent pair or for fenced coverage\" and now reads \"keeps the conversion's omitted count, the entries skipped for an absent pair or for fenced coverage and the members of a shared tail page skipped for want of a readable place below the tail bound\". The clause named two kinds of omitted entry, and the code counts a third in the same total: the conversion of crates/kestrike/src/storage/volume/warm.rs raises its omitted count and its count of uncounted places together for a member of a shared tail page that carries a valid expiry pair, that no INVALIDATE covers and that has no readable place below the tail bound, the load adds both to its totals, and Retention::of of crates/kestrike/src/failover/report/observed.rs reports the first total as entries.retention.omitted. Every other word of the invariant stands. No code changes, and the record's tests list does not change.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-report-entry-fills-owner-fields-from-own-state-and-observed",
+    "reason": "The clause stayed true of the two kinds it named and did not name every kind the count holds, so a reader of the count could put each omission down to the expiry pair or to coverage. The unit sentence of entries.retention.omitted in crates/kestrike/src/failover/report/contract.json already names the member of a shared tail page, and the invariant now agrees with it. LIMITS: this change adds no case to the record; storage::volume::warm::tail_tests::a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish, a case of another record, reads the warm report's two counts rise together for two such members, and reads no report entry."
+  }
+}
