@@ -436,7 +436,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 let claims = self.bounds[index].claims.iter();
                 let mut captures = claims.filter(|of| of.label == label).map(|of| of.capture);
                 let landed_here = from.key.published_in(here) >= Some(at);
-                if captures.clone().next().is_none() || (landed_here && !dropped) {
+                if captures.clone().next().is_none() || landed_here {
                     broken = Some(Broken::Uncaptured);
                 } else if live_only {
                     broken = Some(Broken::LiveOnly);

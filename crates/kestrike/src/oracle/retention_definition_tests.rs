@@ -258,7 +258,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_117,
+        histories: 6_229,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -685,6 +685,13 @@ const NAMED: &[Named] = &[
     // A later cut that did capture the second landing is owed it all the same.
     ("A1w? 0<A T<0 T<0 D0 T A2? 1<A T<1", LOST, 8),
     ("A1w? 0<A T<0 T<0 D0 T 1<A T<1", PASS, 0),
+    // The drop frees the attempt above it and not the restore: the older cut captured
+    // nothing that landed there. In the last the restore supplies the hit.
+    ("A1w? 0<A 1<A T<0 D0 T<1 A2? rA", LIVE_ONLY, 8),
+    ("A1? 0<A 1<A T<0 D0 T<1 A2? rA", PASS, 0),
+    ("A1? 0<A 1<A T<0 D0 T<1 A2 rA", UNCAPTURED, 8),
+    ("A1? 0<A 1<A T<0 D0 T<1 A2? hA rA", UNCAPTURED, 9),
+    ("A1? 0<A 1<A T<0 D0 T<1 A2? rA hA", PASS, 0),
     // A tenure that dropped its cut beside an invalidation of unknown outcome.
     ("A1 0<A x1? T<0 D0", PASS, 0),
     // A refused load with damage on the unit that it names, recorded behind the capture and
@@ -870,11 +877,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 1_904,
+        histories: 1_933,
         parted: 0,
         bound: 503,
         bound_parted: 0,
-        told: 4_778,
+        told: 4_865,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
