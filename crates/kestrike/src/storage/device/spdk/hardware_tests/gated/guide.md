@@ -1225,7 +1225,8 @@ state of a fill under the event arm exits 2 ahead of its connection; under anoth
 fill reads none of those records and is the plain fill. The plain fill looks once more as it connects,
 since a start can publish its open between the two
 looks: where that look finds the arming, or such records, or a last start whose open record is missing or
-another than the one the fill admitted, the fill has sent no act and exits 1. The crash
+another than the one the fill admitted, or another last start than its first look read, as where a start
+opened between that look and the fill's admission, the fill has sent no act and exits 1. The crash
 exercise's `fill` prints `HELD`
 and `INSTANT` for its ten points, as "The point of a crash exercise's kill" states.
 
