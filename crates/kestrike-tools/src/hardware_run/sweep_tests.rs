@@ -887,6 +887,46 @@ fn a_custody_path_that_holds_a_line_feed_leaves_the_held_marker_s_line_whole() {
     assert_eq!((code.unwrap(), place.shown(&text, &[])), (4, line));
 }
 
+/// A marker of the running boot over a group whose recorded member's `stat` record is a directory
+/// holds the sweep: the read fails with an error that is no absence, so the member may live. The
+/// sweep leaves the marker, starts no role and names the record and the error in its line. A census
+/// that takes the failed read for an ended process removes the marker, and the sweep starts the
+/// host's role.
+#[test]
+fn a_marker_whose_member_s_record_cannot_be_read_holds_the_sweep() {
+    let place = Place::new();
+    let row = local(
+        r#"{"KESTRIKE_HARDWARE_ROLES": "clockbound-host/host", "KESTRIKE_EPISODE": "e1"}"#,
+        r#"["clockbound-host"]"#,
+        r#"{"clockbound-host/host": {"says": "host\n"}}"#,
+    );
+    place.lay(&row);
+    let marker = format!(
+        r#"{{"profile": "p", "role": "r", "episode": "e", "custody": "c", "pgid": 800,
+            "boot": "{BOOT}", "members": {{"800": 1}}}}"#
+    );
+    fs::create_dir(place.at("custody")).unwrap();
+    fs::write(place.at("custody/800.json"), marker).unwrap();
+    fs::create_dir_all(place.at("proc/800/stat")).unwrap();
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    assert!(
+        place.at("custody/800.json").exists(),
+        "the sweep's census removed the marker of a group whose member's record cannot be read"
+    );
+    assert!(
+        place.started(&[]).is_empty(),
+        "a role started on the held host"
+    );
+    let line = format!(
+        "custody held on this host: ['process group 800 of p/r (episode e): c; the census could \
+         not decide whether the group is gone, so {{root}}/custody/800.json is judged held: \
+         {{root}}/proc/800/stat cannot be read: {}']; contain the groups and remove their markers \
+         under {{root}}/custody before any role runs here\n",
+        io::Error::from_raw_os_error(libc::EISDIR)
+    );
+    assert_eq!((code.unwrap(), place.shown(&text, &[])), (4, line));
+}
+
 /// The two lines a sweep writes of a role whose supervisor a signal ended are each one line
 /// whatever the role's label and the custody directory hold. The label holds ESC, which the
 /// variable of the provisioned roles admits, and the place holds no boot identity, so the

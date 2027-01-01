@@ -673,4 +673,16 @@ fn the_holders_of_a_pipe_are_the_other_processes_that_hold_memory_and_a_descript
         matches!(&unlisted, CustodyError::Processes(error) if error.kind() == io::ErrorKind::NotFound),
         "{unlisted}"
     );
+    // A holder whose main thread has ended and whose task list fails to read with an error that
+    // is no absence may still hold memory, where the same holder with no task list, 14, holds
+    // none: the read is an error that names the list.
+    fs::remove_dir_all(table.join("18")).unwrap();
+    listed(table, 19, "Z", 19, "1", &["pipe:[77]"]);
+    fs::write(table.join("19/task"), "").unwrap();
+    let undecided = pipe_holders(table, &pipes).unwrap_err();
+    assert!(
+        matches!(&undecided, CustodyError::Unread(path, error)
+            if *path == table.join("19/task") && error.raw_os_error() == Some(libc::ENOTDIR)),
+        "{undecided}"
+    );
 }

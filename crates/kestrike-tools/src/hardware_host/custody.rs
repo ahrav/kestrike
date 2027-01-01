@@ -27,6 +27,10 @@ pub enum CustodyError {
     Listing(io::Error),
     /// The path of the process table is empty, or a listing of the table or a read in it failed.
     Processes(io::Error),
+    /// The read at this path, of a `stat` record or of a `task` list that a census of a group
+    /// needs, failed with this error, which is no absence: the census cannot tell whether the
+    /// process lives, or which group it is in.
+    Unread(PathBuf, io::Error),
     /// The fields after the command in a process's `stat` record contain invalid UTF-8.
     Undecodable(PathBuf),
     /// A member key of a marker holds more digits than an integer holds, or an entry name of the process
@@ -39,6 +43,7 @@ impl fmt::Display for CustodyError {
         match self {
             Self::Listing(error) => write!(f, "the custody directory cannot be listed: {error}"),
             Self::Processes(error) => write!(f, "the process table cannot be listed: {error}"),
+            Self::Unread(path, error) => write!(f, "{} cannot be read: {error}", path.display()),
             Self::Undecodable(path) => write!(f, "{} is no UTF-8", path.display()),
             Self::Number(text) => write!(f, "{} reads as no integer", text.repr()),
         }
@@ -74,7 +79,8 @@ fn is_identity(text: &Text) -> bool {
 /// truthy `durable` holds; with no current boot identity, or a recorded `boot` of another shape, it
 /// holds; a marker of another boot is removed; a `pgid` of null holds, as does a `pgid` that is no
 /// positive integer and `members` that are no map from a pid's digits to a positive start time; a group
-/// that still holds memory holds; every other marker is removed. A removal that fails is passed over.
+/// that still holds memory holds; a group of which the census could not decide holds; every other
+/// marker is removed. A removal that fails is passed over.
 /// `held_custody` returns an empty result for a missing `directory` and for a path that names another
 /// kind of entry.
 ///
@@ -85,6 +91,16 @@ fn is_identity(text: &Text) -> bool {
 /// does, `held_custody` attempts to remove the marker in two cases: the group has no live process, or
 /// the marker records members and the live process whose pid is the group's number is not one of
 /// them, by its pid or by its start time. `held_custody` treats the mismatch as PID reuse.
+///
+/// Each of those judgments rests on reads of the process table that tell an absent entry from every
+/// other error. A `stat` record or a `task` list that is absent, by `ENOENT` or `ESRCH`, is a process
+/// or a task that has ended. One that fails with another error leaves its process possibly alive
+/// and possibly a member of the group, so the census could not decide: unless a recorded member is
+/// shown alive, which holds the marker by the group's own line, the marker stays and its line reads
+/// `process group <pgid> of <place>; the census could not decide whether the group is gone, so
+/// <marker> is judged held: <path> cannot be read: <error>`, with the path of the first read that
+/// so failed. The markers behind such a marker are judged as ever. An operator who reads that line
+/// shows the group gone and removes the marker, or boots the host anew.
 ///
 /// The judgment admits work only under the host reservation: a caller takes [`reserve_host`] before
 /// this read and holds it, itself or through a child, while the cases it admits run, and reads an empty
@@ -158,7 +174,8 @@ fn held(
 /// The text by which one marker holds the host, or none for a marker of another boot or of a group that
 /// holds no memory, which is removed. The marker is read through [`marker_bytes`], so its open waits
 /// for no writer of a FIFO; a marker that gives no bytes, or bytes that are no record, holds the host
-/// as unreadable.
+/// as unreadable. A marker whose judgment [`still_held`] returns as [`CustodyError::Unread`] holds the
+/// host by a line that names that read, and is no error of `judged`.
 fn judged(
     marker: &Path,
     current: Option<&Text>,
@@ -242,11 +259,21 @@ fn judged(
     let Some(members) = members(&record)? else {
         return Ok(Some(text!(text, " (unreadable members)")));
     };
-    if !still_held(proc, &pgid, &members)? {
-        return Ok(None);
-    }
+    let undecided = match still_held(proc, &pgid, &members) {
+        Ok(true) => None,
+        Ok(false) => return Ok(None),
+        Err(unread @ CustodyError::Unread(..)) => Some(unread),
+        Err(error) => return Err(error),
+    };
     let mut line = text!("process group ", &pgid, " of ", &place);
-    if members.is_empty() {
+    if let Some(unread) = undecided {
+        line.push_text(&text!(
+            "; the census could not decide whether the group is gone, so ",
+            text,
+            " is judged held: ",
+            unread.to_string()
+        ));
+    } else if members.is_empty() {
         line.push_text(&text!(
             "; ",
             text,
@@ -368,20 +395,32 @@ fn members(record: &Object) -> Result<Option<Vec<(Integer, Integer)>>, CustodyEr
 /// recorded one. Linux keeps a pid number while a task uses it as a pid, a process group or a session,
 /// so a group whose leader ended lives on in its descendants; a process `pgid` with another start time
 /// reused the number. With no recorded member, any live member holds the group.
+///
+/// # Errors
+///
+/// [`CustodyError::Unread`] where no recorded member is shown alive and a read that the judgment
+/// rests on failed with an error that is no absence: the first such read among the recorded members'
+/// records and task lists, or else the one that ended [`group_census`]. A recorded member that is
+/// shown alive gives `true` whatever else did not read. Every other error of a read ends the
+/// judgment where it arises.
 fn still_held(
     proc: &Path,
     pgid: &Integer,
     recorded: &[(Integer, Integer)],
 ) -> Result<bool, CustodyError> {
+    let mut unread = None;
     for (pid, started) in recorded {
-        let entry = proc.join(pid.to_string());
-        if let Some(fields) = stat_fields(&entry.join("stat"))?
-            && fields.len() >= 20
-            && number(&fields[19])? == *started
-            && holds_memory(&entry, &fields)?
-        {
-            return Ok(true);
+        match shown_alive(&proc.join(pid.to_string()), started) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(error @ CustodyError::Unread(..)) => {
+                unread.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
         }
+    }
+    if let Some(unread) = unread {
+        return Err(unread);
     }
     let leader = match group_members(proc, pgid)? {
         Group::Empty => return Ok(false),
@@ -394,6 +433,21 @@ fn still_held(
         .find(|(pid, _)| pid == pgid)
         .map(|(_, started)| started);
     Ok(recorded_leader == Some(&leader))
+}
+
+/// Whether the process of the `/proc` entry `entry` started at `started`, as field 22 of its `stat`
+/// record says, and [`holds_memory`]. An absent record is a process that has ended.
+///
+/// # Errors
+///
+/// [`CustodyError::Unread`] for a record that fails to read with an error that is no absence, and
+/// the errors of [`holds_memory`].
+fn shown_alive(entry: &Path, started: &Integer) -> Result<bool, CustodyError> {
+    let record = entry.join("stat");
+    let Some(fields) = present_fields(&record).map_err(unread(&record))? else {
+        return Ok(false);
+    };
+    Ok(fields.len() >= 20 && number(&fields[19])? == *started && holds_memory(entry, &fields)?)
 }
 
 /// Whether an entry name of the process table is one or more digits of Unicode 13.0.
@@ -431,14 +485,17 @@ fn group_members(proc: &Path, pgid: &Integer) -> Result<Group, CustodyError> {
 
 /// Each process of the group `pgid` that [`holds_memory`], in the order of the listing, with its pid and its
 /// start time, field 22 of its `stat` record. A process that ends between the listing and its read is
-/// no member. `group_census` reads the entire listing and closes its descriptor before opening the
-/// first `stat` record.
+/// no member: its record is absent. `group_census` reads the entire listing and closes its descriptor
+/// before opening the first `stat` record.
 ///
 /// # Errors
 ///
-/// [`CustodyError::Processes`] for a listing that fails, [`CustodyError::Undecodable`] for invalid
-/// UTF-8 in the fields after the command, and [`CustodyError::Number`] for a group field, start
-/// time or entry name that reads as no integer.
+/// [`CustodyError::Processes`] for a listing that fails, [`CustodyError::Unread`] for a record of a
+/// listed process, or a task list or a task's record of a member, that fails with an error that is no
+/// absence, [`CustodyError::Undecodable`] for invalid UTF-8 in the fields after the command, and
+/// [`CustodyError::Number`] for a group field, start time or entry name that reads as no integer. A
+/// process whose record cannot be read can be a member, so the census gives no list that leaves it
+/// out.
 pub(crate) fn group_census(
     proc: &Path,
     pgid: &Integer,
@@ -446,10 +503,13 @@ pub(crate) fn group_census(
     let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut census = Vec::new();
     for name in names {
-        let Some((text, fields)) = member(proc, &name, pgid, 20)? else {
+        let entry = proc.join(&name);
+        let found =
+            member(proc, &name, pgid, 20, present_fields).map_err(unread(&entry.join("stat")))?;
+        let Some((text, fields)) = found else {
             continue;
         };
-        if holds_memory(&proc.join(&name), &fields)? {
+        if holds_memory(&entry, &fields)? {
             let started = number(&fields[19])?;
             census.push((pid(&text)?, started));
         }
@@ -460,20 +520,26 @@ pub(crate) fn group_census(
 /// `holds_memory` is whether the process of the `/proc` entry `entry`, whose `stat` record holds
 /// `fields`, has a task outside `Z` and `X`. Under SIGKILL the main thread reads `Z` while another
 /// task of the process still runs and the process keeps its memory, so each task under `task`
-/// counts; a `task` directory that cannot be listed reads as no task.
+/// counts; an absent `task` directory holds no task, and an absent record is a task that has ended.
 ///
 /// # Errors
 ///
-/// The errors of [`stat_fields`] for a task's record.
+/// [`CustodyError::Unread`] for a `task` directory that cannot be listed, or a task's record that
+/// cannot be read, with an error that is no absence: a task of the process may run.
+/// [`CustodyError::Undecodable`] for a task's record of invalid UTF-8 behind its command.
 pub(crate) fn holds_memory(entry: &Path, fields: &[Text]) -> Result<bool, CustodyError> {
     if !ended(&fields[0]) {
         return Ok(true);
     }
-    let Ok(tasks) = listed(&entry.join("task")) else {
-        return Ok(false);
+    let tasks = entry.join("task");
+    let names = match listed(&tasks) {
+        Ok(names) => names,
+        Err(error) if absent(&error) => return Ok(false),
+        Err(error) => return Err(CustodyError::Unread(tasks, error)),
     };
-    for task in tasks {
-        if let Some(task) = stat_fields(&entry.join("task").join(task).join("stat"))?
+    for name in names {
+        let record = tasks.join(name).join("stat");
+        if let Some(task) = present_fields(&record).map_err(unread(&record))?
             && task.first().is_some_and(|state| !ended(state))
         {
             return Ok(true);
@@ -482,17 +548,27 @@ pub(crate) fn holds_memory(entry: &Path, fields: &[Text]) -> Result<bool, Custod
     Ok(false)
 }
 
+/// The name of the process-table entry `name` as text with the fields of its `stat` record, where
+/// the name reads as a pid and the record holds `least` fields or more, three at the least, the third
+/// of them `pgid`; none for every other entry. `read` reads the record: [`present_fields`], which
+/// returns an error that is no absence, or [`stat_fields`], which reads every failed read as an
+/// absent record.
+///
+/// # Errors
+///
+/// The errors of `read`, and [`CustodyError::Number`] for a group field that reads as no integer.
 pub(super) fn member(
     proc: &Path,
     name: &OsStr,
     pgid: &Integer,
     least: usize,
+    read: fn(&Path) -> Result<Option<Vec<Text>>, CustodyError>,
 ) -> Result<Option<(Text, Vec<Text>)>, CustodyError> {
     let text = Text::from_os(name);
     if !is_pid_name(&text) {
         return Ok(None);
     }
-    let Some(fields) = stat_fields(&proc.join(name).join("stat"))? else {
+    let Some(fields) = read(&proc.join(name).join("stat"))? else {
         return Ok(None);
     };
     Ok((fields.len() >= least.max(3) && number(&fields[2])? == *pgid).then_some((text, fields)))
@@ -529,7 +605,7 @@ pub(crate) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError
 }
 
 /// `present_fields` returns the fields of the record at `path` as [`stat_fields`] splits them, and none
-/// where `read_closed` fails with `NotFound` or `ESRCH`.
+/// where `read_closed` fails with an error that is [`absent`].
 ///
 /// # Errors
 ///
@@ -538,13 +614,24 @@ pub(crate) fn stat_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError
 pub(super) fn present_fields(path: &Path) -> Result<Option<Vec<Text>>, CustodyError> {
     match read_closed(path) {
         Ok(bytes) => decoded_fields(path, bytes).map(Some),
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(libc::ESRCH) =>
-        {
-            Ok(None)
-        }
+        Err(error) if absent(&error) => Ok(None),
         Err(error) => Err(CustodyError::Processes(error)),
+    }
+}
+
+/// Whether `error` says that no entry stands at the path: `NotFound`, or `ESRCH`, which the read of
+/// a record gives once its process has been reaped. Every other error leaves open what stands there.
+fn absent(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// The error of a census's read at `path` as the census returns it: the error of a read that failed
+/// with no absence, which [`present_fields`] gives as [`CustodyError::Processes`], names `path` as
+/// [`CustodyError::Unread`], and every other error stands as it is.
+fn unread(path: &Path) -> impl Fn(CustodyError) -> CustodyError + '_ {
+    move |error| match error {
+        CustodyError::Processes(error) => CustodyError::Unread(path.to_owned(), error),
+        other => other,
     }
 }
 

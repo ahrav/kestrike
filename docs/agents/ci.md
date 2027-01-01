@@ -4046,6 +4046,23 @@ holds a host, also take its runner offline: a revision from before
 `hardware.yml` reads no marker, and one from before the FIS marker removes it
 after a reboot.
 
+A sweep and the FIS controller write the line of each marker that holds the
+host and start nothing there. The lane removes a process group's marker only
+on reads of the process table that tell an absent process from every other
+error: a `stat` record or a `task` list that is absent is a process or a task
+that has ended, and one that fails with any other error decides nothing. Where
+no recorded member of the group is shown alive and such a read failed, the
+marker stays and its line reads
+`process group <pgid> of <profile>/<role> (episode <episode>): <custody>; the census could not decide whether the group is gone, so <marker> is judged held: <path> cannot be read: <error>`,
+with the path of the first read that so failed. A process whose group cannot be
+read can be a member, so a record of any process of the table can hold every
+group's marker that way. Whoever reads the line does what a held group's
+marker asks: show that no process of the group `<pgid>` is left and remove
+the marker's file, or boot the host anew, since the census drops a marker of
+another boot. The census of a case's start, of its stop and of its kill meets
+the same reads and ends with the same error in place of a list that leaves a
+process out; the markers that stand then are the ones the step had written.
+
 Where a ready case of the lane outlives its grace behind SIGTERM, the marker
 `device-<episode>-<pgid>.json` holds the host. A close that meets an error
 between its SIGTERM and the end of the grace does not know the outcome of the

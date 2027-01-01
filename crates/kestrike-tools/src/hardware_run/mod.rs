@@ -10,7 +10,16 @@
 //! The caller reserves waits for the case process and any-child waits for the [`Lane`] from the start
 //! through the ending step, and `SIGCHLD` keeps `SIG_DFL` or a handler with `SA_NOCLDWAIT` clear.
 //! Under that rule the leader's PID names its group at each read and each signal. The lane's censuses
-//! read the mounted `/proc` and see a member only where that mount lists it. After a reap, the
+//! read the mounted `/proc` and see a member only where that mount lists it. The census of a
+//! group's members, which a marker's write, the stop proof's list of dumped members, the wait
+//! behind a kill and a sweep's judgment of a marker take, tells an absent `stat` record or `task`
+//! list from one that fails to read with another error: the first is a process or a task that has
+//! ended, and the second ends the census with an error that names the path, since the process may
+//! be a member. The stop proof's walk for running members still reads such a record as a process
+//! gone. A sweep holds the host by the marker of a group whose census so ended, with the line
+//! `process group <pgid> of <place>; the census could not decide whether the group is gone, so
+//! <marker> is judged held: <path> cannot be read: <error>`, and whoever reads that line shows the
+//! group gone and removes the marker, or boots the host anew. After a reap, the
 //! ending step probes the kernel for the group and fails where a member stands in it. The caller's
 //! process may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a
 //! write of the observer log past the soft file size limit fails as an observer failure.

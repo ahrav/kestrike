@@ -1395,6 +1395,47 @@ fn a_census_that_meets_a_start_time_of_no_integer_is_an_error_that_writes_nothin
     assert!(!scratch.0.join("custody").exists(), "no marker is written");
 }
 
+/// A record of the table that fails to read with an error that is no absence, a directory at its name
+/// here, can be a member's, so the census gives no list that leaves it out: `mark_custody` returns
+/// the error with the record's path, writes no marker and leaves the entry's custody, and
+/// `group_dumping` returns the same error. With no record at that name the process has ended, and
+/// the marker records the group's one live member.
+#[test]
+fn a_census_that_meets_a_record_it_cannot_read_is_an_error_that_writes_nothing() {
+    let scratch = Scratch::new("stop-census-unread");
+    let proc = scratch.0.join("proc");
+    full(&proc, 7, "T", 7, 100);
+    let record = proc.join("8/stat");
+    fs::create_dir_all(&record).expect("a directory as the record");
+    let held = custody(&scratch, &boot(&scratch), &proc);
+    let mut case = case(Some("held: x"));
+    let before = case.clone();
+    let unread = |error: &CustodyError| {
+        matches!(error, CustodyError::Unread(path, error)
+            if *path == record && error.raw_os_error() == Some(libc::EISDIR))
+    };
+    let failed = held.mark_custody(7, &mut case, None);
+    assert!(
+        matches!(&failed, Err(StopError::Processes(error)) if unread(error)),
+        "{failed:?}"
+    );
+    assert_eq!(case, before, "the entry's custody stands");
+    assert!(!scratch.0.join("custody").exists(), "no marker is written");
+    let dumped = group_dumping(7, &proc);
+    assert!(matches!(&dumped, Err(error) if unread(error)), "{dumped:?}");
+    fs::remove_dir(&record).expect("the record's directory is removed");
+    assert_eq!(
+        held.mark_custody(7, &mut case, None).expect("marked"),
+        Marked::Written
+    );
+    let mut members = Object::new();
+    members.insert("7", Value::Integer(Integer::from(100_u64)));
+    assert_eq!(
+        marker(&scratch, 7).get("members"),
+        Some(&Value::Object(members))
+    );
+}
+
 #[test]
 fn an_ended_leader_whose_tasks_cannot_be_read_is_an_error() {
     let scratch = Scratch::new("stop-unread-tasks");

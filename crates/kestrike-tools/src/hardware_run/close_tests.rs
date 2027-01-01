@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::hardware_host::{group_alive, group_running};
+use crate::hardware_host::{CustodyError, StopError, group_alive, group_running};
 use crate::hardware_run::ask;
 use crate::hardware_run::lane::tests::{BOOT, Place, entry, role};
 use crate::hardware_run::recorded::{Family, SCRIPTS, admitted};
@@ -1601,5 +1601,94 @@ fn an_error_behind_the_sigterm_lays_the_device_marker_and_returns_the_first_erro
         Some(&Value::String(Text::from(sentence.as_str())))
     );
     assert_eq!(entry.get("grace"), None);
+    drop(cleanup);
+}
+
+/// A ready case outlives its grace, so the lane holds the host by the device marker, and the
+/// census behind the group's SIGSTOP meets a record of the built process table that fails to
+/// read with an error that is no absence, a directory at its name: that process may be a member,
+/// so the census gives no list and the stop is not proved. The close returns the error and asks
+/// no controller, so no SIGKILL follows. The device's marker and its row stand beside the
+/// group's marker, and the ending step's hold, which meets the same record, leaves all three.
+#[test]
+fn a_census_that_cannot_read_a_record_behind_the_stop_leaves_both_markers_and_sends_no_kill() {
+    if !isolated(
+        "a_census_that_cannot_read_a_record_behind_the_stop_leaves_both_markers_and_sends_no_kill",
+    ) {
+        return;
+    }
+    let place = Place::new("close-census-unread");
+    let token = Token::new(KEY);
+    mode(&token, "slow");
+    let mut entry = entry();
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(true));
+    manifest.insert("grace", Value::Float(0.125));
+    manifest.insert("restoration", Value::Null);
+    let case = Case::new(&manifest).unwrap();
+    let replying = Token::new(KEY);
+    let interrupt = Interrupt::new();
+    let clocks = Clock {
+        now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
+        before_read: None,
+        token: &token,
+        interrupt: &interrupt,
+        stop: true,
+        synthetic: true,
+        replying: &replying,
+        after_request: std::cell::Cell::new(None),
+        failing: std::cell::Cell::new(None),
+    };
+    let ready = role("owner", r#"{"ready":"READY"}"#);
+    let table = place.proc.as_path();
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new_over(&host, table, ready, &interrupt, clocks).unwrap();
+    let start = Start {
+        argv: &args(),
+        environ: &vec![(KEY.into(), token.place().into())],
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+    let pid = handle.pid();
+    let cleanup = Cleanup::new(pid);
+    assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))));
+    let record = table.join(format!("{}/stat", pid + 1));
+    fs::create_dir_all(&record).unwrap();
+    let unread = |error: &CustodyError| {
+        matches!(error, CustodyError::Unread(path, error)
+            if *path == record && error.raw_os_error() == Some(libc::EISDIR))
+    };
+    let cmd = controller(&replying, "ack");
+    let failed = lane
+        .close(&case, &mut entry, &handle, Some(&cmd), 5.0)
+        .unwrap_err();
+    assert!(
+        matches!(&failed, Error::Processes(error) if unread(error)),
+        "{failed}"
+    );
+    assert!(!replying.taken(), "the close asked the controller");
+    let members = crate::hardware_run::kill::members_of(table, pid);
+    assert!(
+        matches!(&members, Err(Error::Processes(error)) if unread(error)),
+        "{members:?}"
+    );
+    let ending = lane.end(&mut handle, &mut entry);
+    assert!(
+        matches!(&ending, Err(Error::Custody(StopError::Processes(error))) if unread(error)),
+        "{ending:?}"
+    );
+    until(|| status_of(pid) == 'T');
+    let custody = device_custody(&format!("{UNPROVEN}no mappings file names its port"));
+    assert_eq!(lane.held(), [(0, Text::from(custody.as_str()))]);
+    assert_eq!(
+        place.markers(),
+        [format!("{pid}.json"), format!("device-e1-{pid}.json")]
+    );
+    assert_eq!(device_marker(&place, pid), Some(device_record(&custody)));
     drop(cleanup);
 }

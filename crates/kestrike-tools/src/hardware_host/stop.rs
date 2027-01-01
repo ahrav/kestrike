@@ -2,8 +2,10 @@
 //! given until no member runs or the limit has passed. Each signal goes to the group of a child
 //! that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
-//! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
-//! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
+//! and take. [`group_running`] reads an absent or unreadable record as a process gone. The census
+//! of [`Custody::mark_custody`] and of [`group_dumping`] reads an absent record as a process gone
+//! and returns an unreadable one as an error, so neither writes or reports a list that leaves a
+//! possible member out; [`group_alive`] reads an absent record as a process gone and
 //! returns an unreadable one as an error where no member proved the group alive. A caller that stops a
 //! live group passes a procfs mount for its own PID namespace that exposes every member of the group to
 //! the caller. A hidden member can make a running group appear stopped or a live group appear gone.
@@ -407,7 +409,7 @@ fn group(proc: &Path, pgid: &Integer) -> Result<Vec<(Text, PathBuf, Vec<Text>)>,
     let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut members = Vec::new();
     for name in names {
-        if let Some((text, fields)) = member(proc, &name, pgid, 3)? {
+        if let Some((text, fields)) = member(proc, &name, pgid, 3, stat_fields)? {
             members.push((text, proc.join(&name), fields));
         }
     }
@@ -568,6 +570,7 @@ impl Custody {
     /// entry lacks `id`: behind a successful census and before any write, or behind a process-table
     /// listing failure when `custody` is `Some` and the entry holds no `custody`. It returns
     /// [`StopError::Processes`] for an empty process table path, and where the census meets a record
+    /// or a task list that fails to read with an error that is no absence, a record
     /// of invalid UTF-8 after its command or a malformed integer field, before any write. `Entry` behind
     /// a failed write leaves the custody directory as the write left it, with `<pgid>.json` possibly
     /// cut short.

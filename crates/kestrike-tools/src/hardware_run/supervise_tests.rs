@@ -1431,6 +1431,62 @@ fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
     assert_eq!(place.markers(), [sentinel], "the sentinel guards the host");
 }
 
+/// A record of the process table that fails to read with an error that is no absence, a directory
+/// at its name in the built table, ends the census of the case's start: the process may be a
+/// member, so the group's marker is not written with a list that leaves it out. The sentinel
+/// stays and guards the host, and the case goes to the ending step, whose hold stops the group,
+/// meets the same record and sends no kill.
+#[test]
+fn a_start_whose_census_cannot_read_a_record_keeps_the_sentinel_and_writes_no_group_marker() {
+    let place = Place::new("run-census-unread");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let host = place.host(place.observer.as_os_str());
+    let record = place.proc.join("7/stat");
+    fs::create_dir_all(&record).expect("a record that is no file");
+    let mut lane = match Lane::new_over(&host, &place.proc, role("owner", "{}"), &interrupt, System)
+    {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made: {error}"),
+    };
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let unread = |error: &crate::hardware_host::StopError| {
+        matches!(error, crate::hardware_host::StopError::Processes(
+            crate::hardware_host::CustodyError::Unread(path, error),
+        ) if *path == record && error.raw_os_error() == Some(libc::EISDIR))
+    };
+    assert!(
+        matches!(reaped.0.ended(), Err(Error::Custody(error)) if unread(error)),
+        "{:?}",
+        reaped.0.ended()
+    );
+    let sentinel = format!("starting-{}.json", std::process::id());
+    assert_eq!(
+        place.markers(),
+        std::slice::from_ref(&sentinel),
+        "the sentinel stays, and no marker of the group is written"
+    );
+    assert!(run.armed(), "the role arms its parent-death signal");
+    let ending = lane.end(&mut reaped.0, &mut entry);
+    assert!(
+        matches!(&ending, Err(Error::Custody(error)) if unread(error)),
+        "{ending:?}"
+    );
+    let pid = reaped.0.pid();
+    let begun = Instant::now();
+    while state(pid) != "T" && begun.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        state(pid),
+        "T",
+        "the ending step's hold stopped the group and sent no kill"
+    );
+    assert!(lane.held().is_empty());
+    assert_eq!(place.markers(), [sentinel], "the sentinel guards the host");
+}
+
 #[test]
 fn a_start_that_start_leader_refuses_removes_the_sentinel() {
     let place = Place::new("run-unopened");

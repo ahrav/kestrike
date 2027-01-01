@@ -584,43 +584,159 @@ fn a_marker_with_no_group_names_its_release_condition() {
     }
 }
 
-/// A `stat` record that fails to read for a reason other than an absent process, a directory at its
-/// name here, counts as no process: a marker whose one live member's record so fails is removed, while
-/// the same member with a readable record holds it.
+/// The line of a marker whose census could not decide: the group and its place, the marker, and the
+/// read of `path` that failed with `errno`, as the standard library prints that error.
+fn undecided(one: &One, pgid: u32, path: &Path, errno: i32) -> Text {
+    Text::from(format!(
+        "process group {pgid} of p/r (episode e): c; the census could not decide whether the group is \
+         gone, so {} is judged held: {} cannot be read: {}",
+        one.marker(),
+        path.display(),
+        io::Error::from_raw_os_error(errno)
+    ))
+}
+
+/// A marker of the running boot whose one recorded member's `stat` record fails to read with an error
+/// that is no absence, a directory at its name here, stays, and its line names the record and the
+/// error: the member may live, so the group is not shown gone. A census that takes the failed read
+/// for an ended process removes the marker.
 #[test]
-fn a_stat_record_that_fails_to_read_counts_as_no_process() {
-    for readable in [false, true] {
-        let one = One::new("custody-stat-error", &group(800, r#""800": 1"#));
-        if readable {
-            stat(&one.proc(), 800, "live", "S", 800, 1);
-        } else {
-            fs::create_dir_all(one.proc().join("800/stat")).expect("made");
+fn a_member_record_that_fails_with_no_absence_keeps_the_marker_and_names_the_read() {
+    let one = One::new("custody-stat-error", &group(800, r#""800": 1"#));
+    let record = one.proc().join("800/stat");
+    fs::create_dir_all(&record).expect("made");
+    let judged = one.judged().expect("judged");
+    assert!(
+        one.stands(),
+        "the marker of a group whose member's record cannot be read is removed"
+    );
+    assert_eq!(judged, [undecided(&one, 800, &record, libc::EISDIR)]);
+}
+
+/// A recorded member whose main thread has ended and whose `task` entry cannot be listed, a regular
+/// file at its name here, keeps the marker, and the line names the task list and the error: another
+/// task of the process may run. The same leader with no `task` entry counts as ended.
+#[test]
+fn a_task_list_that_fails_with_no_absence_keeps_the_marker_and_names_the_read() {
+    let one = One::new("custody-task-error", &group(300, r#""300": 8000"#));
+    threaded(&one.proc(), "300", "z", "Z", 300, 8000, 2);
+    let tasks = one.proc().join("300/task");
+    fs::write(&tasks, "").expect("written");
+    let judged = one.judged().expect("judged");
+    assert!(
+        one.stands(),
+        "the marker of a group whose member's task list cannot be read is removed"
+    );
+    assert_eq!(judged, [undecided(&one, 300, &tasks, libc::ENOTDIR)]);
+}
+
+/// A task's record that fails to read with an error that is no absence, a directory at its name
+/// beneath a main thread that has ended, keeps the marker as the task list does.
+#[test]
+fn a_task_record_that_fails_with_no_absence_keeps_the_marker_and_names_the_read() {
+    let one = One::new("custody-task-record-error", &group(300, r#""300": 8000"#));
+    threaded(&one.proc(), "300", "z", "Z", 300, 8000, 2);
+    let record = one.proc().join("300/task/301/stat");
+    fs::create_dir_all(&record).expect("made");
+    let judged = one.judged().expect("judged");
+    assert!(one.stands(), "the marker is removed");
+    assert_eq!(judged, [undecided(&one, 300, &record, libc::EISDIR)]);
+}
+
+/// The twins of the three cases above keep their judgment, and each marker is removed: a recorded
+/// member with no entry in the table, one whose entry holds no `stat` record, one whose pid another
+/// process took, by its start time, and a leader that has ended with no `task` entry.
+#[test]
+fn an_absent_member_and_a_member_of_another_start_time_are_gone() {
+    for twin in [
+        "no entry",
+        "no record",
+        "another start time",
+        "no task list",
+    ] {
+        let one = One::new("custody-twins", &group(800, r#""800": 1"#));
+        match twin {
+            "no entry" => {}
+            "no record" => fs::create_dir(one.proc().join("800")).expect("made"),
+            "another start time" => stat(&one.proc(), 800, "new", "S", 800, 2),
+            _ => stat(&one.proc(), 800, "z", "Z", 800, 1),
         }
-        let judged = one.judged().expect("judged");
-        assert_eq!(judged.len(), usize::from(readable), "readable {readable}");
-        assert_eq!(one.stands(), readable, "readable {readable}");
+        assert!(one.judged().expect("judged").is_empty(), "{twin}");
+        assert!(!one.stands(), "{twin}");
     }
 }
 
-/// The read of the recorded members goes on past a record that fails to read: with members 800 and
-/// 801, a directory at 800's `stat` and a live 801 of its start time that left for group 900, the
-/// marker holds through 801; without 801's record it is removed.
+/// A recorded member that is shown alive holds the marker by the group's own line, whatever else did
+/// not read: with members 800 and 801, a directory at 800's `stat` and a live 801 of its start time
+/// that left for group 900, the marker holds through 801. Without 801's record the census could not
+/// decide, and the line names 800's record.
 #[test]
-fn a_failed_member_record_is_passed_over() {
+fn a_recorded_member_shown_alive_holds_the_marker_beside_a_record_that_did_not_read() {
     for later in [true, false] {
         let one = One::new("custody-member-error", &group(800, r#""800": 1, "801": 2"#));
-        fs::create_dir_all(one.proc().join("800/stat")).expect("made");
+        let record = one.proc().join("800/stat");
+        fs::create_dir_all(&record).expect("made");
         if later {
             stat(&one.proc(), 801, "moved", "S", 900, 2);
         }
-        let expected: &[Text] = if later {
-            &[Text::from("process group 800 of p/r (episode e): c")]
+        let expected = if later {
+            Text::from("process group 800 of p/r (episode e): c")
         } else {
-            &[]
+            undecided(&one, 800, &record, libc::EISDIR)
         };
-        assert_eq!(one.judged().expect("judged"), expected, "801 lives {later}");
-        assert_eq!(one.stands(), later, "801 lives {later}");
+        assert_eq!(
+            one.judged().expect("judged"),
+            [expected],
+            "801 lives {later}"
+        );
+        assert!(one.stands(), "801 lives {later}");
     }
+}
+
+/// Where the group of a process cannot be read, that process can be a member: the recorded member
+/// 800 is gone, and a directory stands at the `stat` of the table's entry 900, so the census could
+/// not decide and the marker stays. With entry 900 readable in another group the marker is removed.
+#[test]
+fn a_process_whose_group_cannot_be_read_leaves_the_judgment_undecided() {
+    for readable in [false, true] {
+        let one = One::new("custody-group-error", &group(800, r#""800": 1"#));
+        let record = one.proc().join("900/stat");
+        if readable {
+            stat(&one.proc(), 900, "other", "S", 900, 3);
+        } else {
+            fs::create_dir_all(&record).expect("made");
+        }
+        let expected: &[Text] = if readable {
+            &[]
+        } else {
+            &[undecided(&one, 800, &record, libc::EISDIR)]
+        };
+        assert_eq!(
+            one.judged().expect("judged"),
+            expected,
+            "readable {readable}"
+        );
+        assert_eq!(one.stands(), !readable, "readable {readable}");
+    }
+}
+
+/// A marker whose census could not decide does not end the judging of the markers behind it: behind
+/// `m.json`, whose member's record is a directory, the marker `n.json` of another boot is removed and
+/// `o.json` holds by its live recorded member.
+#[test]
+fn a_marker_whose_census_could_not_decide_leaves_the_markers_behind_it_judged() {
+    let one = One::new("custody-behind", &group(800, r#""800": 1"#));
+    let record = one.proc().join("800/stat");
+    fs::create_dir_all(&record).expect("made");
+    stat(&one.proc(), 700, "live", "S", 700, 4);
+    let custody = one.scratch.0.join("custody");
+    let other = format!(r#"{{{WHERE}, "pgid": 800, "boot": "{OTHER}"}}"#);
+    fs::write(custody.join("n.json"), other).expect("written");
+    fs::write(custody.join("o.json"), group(700, r#""700": 4"#)).expect("written");
+    let judged = one.judged().expect("judged");
+    assert_eq!(left(&custody), ["m.json", "o.json"]);
+    let live = Text::from("process group 700 of p/r (episode e): c");
+    assert_eq!(judged, [undecided(&one, 800, &record, libc::EISDIR), live]);
 }
 
 /// A process-table entry named with a digit Unicode assigned after 13.0, U+11F51, is no process and

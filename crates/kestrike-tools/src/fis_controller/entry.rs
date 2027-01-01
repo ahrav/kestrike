@@ -222,9 +222,9 @@ fn stopped(stopped: Stopped) -> Ended {
 
 fn custody_failure(error: &CustodyError) -> Ended {
     let class = match error {
-        CustodyError::Listing(cause) | CustodyError::Processes(cause) => {
-            cause.raw_os_error().map_or("OSError", os_error_class)
-        }
+        CustodyError::Listing(cause)
+        | CustodyError::Processes(cause)
+        | CustodyError::Unread(_, cause) => cause.raw_os_error().map_or("OSError", os_error_class),
         CustodyError::Undecodable(_) => "UnicodeDecodeError",
         CustodyError::Number(_) => "ValueError",
     };

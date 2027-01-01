@@ -28,8 +28,13 @@
 //!   another thread of the caller.
 //! - [`held_custody`] removes a marker only when it names another boot, or a group none of whose
 //!   processes reads as holding memory: a process counts as ended once its leader and each task
-//!   listed under its `task` directory read as a zombie or a dead task, and a `stat` record that
-//!   cannot be read counts as no process.
+//!   listed under its `task` directory read as a zombie or a dead task, and a `stat` record or a
+//!   `task` directory that is absent counts as no process and no task. A record or a `task`
+//!   directory that fails to read with any other error decides nothing: unless a recorded member
+//!   is shown alive, the marker stays, the markers behind it are judged as ever, and its line reads
+//!   `process group <pgid> of <place>; the census could not decide whether the group is gone, so
+//!   <marker> is judged held: <path> cannot be read: <error>`. Whoever reads that line shows the
+//!   group gone and removes the marker, or boots the host anew.
 //!   When the marker records members and no recorded member survives, [`held_custody`] removes the
 //!   marker if the live group leader's PID and start time match no recorded pair.
 //! - [`write_custody_marker`] writes one marker in place at its name and refuses an entry there that
