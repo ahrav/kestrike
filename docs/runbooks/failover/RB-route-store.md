@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. A log failure escalated alongside a restore, or a disagreeing document escalated without opening a log step, has its own source on the escalation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -286,6 +286,20 @@ shard record's `pages:`.
   `entries.coverage.saturated` reads how many of the shard's pages are saturated. A report whose gauge reads
   unavailable ends the firing while the page stays saturated, so a later tenure can raise the row again for the
   same pages. A repeat of either row for pages already escalated joins that escalation.
+- **A miss behind a warm load.** Read `entries.retention.omitted` in the entry of the tenure that ran the warm
+  load. It counts the entries that the load's conversion skipped: for a missing expiry pair, for an exclusion by
+  the tenure's fenced coverage, or for an unusable place on a shared tail page. Saturated pages can account for
+  none of that count, for a part of it or for all of it. An entry that the coverage excludes counts here even
+  where its deadline had passed. Entries skipped for their deadline alone are counted in
+  `entries.retention.expired`; where that field is null, `entries.retention.omitted` holds them too. A missing
+  account or a null count is unknown, and not zero. A known count reads 0 where the conversion ended early, and
+  a finished conversion does not show that the load committed. Send the coverage escalation at once; nothing
+  here holds it back. The count names no key. To say that saturation caused the miss of a given key, show three
+  things: that the load committed, that its input held a version of the key that would otherwise serve the GET,
+  and that its fence marked the key's page saturated. Record the key's reference, the page, the shard's page
+  count and where you read the fence. Where the page was not saturated then, record `not saturated at load`, and
+  escalate the miss by itself if nothing else explains it. Where you cannot show one of the three, record
+  `unknown`. A gauge read later does not show that the page was saturated at the load.
 - **The act.** Escalate to `{escalation_owner}` at once, with the gauges of the first report and the service
   owner's act. One act delays a page's saturation: fewer INVALIDATEs from the service, since an INVALIDATE
   alone adds an entry. It is the service owner's act, and the escalation names it. Then add the time left and
