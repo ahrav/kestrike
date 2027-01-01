@@ -112,7 +112,7 @@ use std::path::Path;
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
-use super::reader::{Finished, ended};
+use super::reader::{Finished, admitted};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
@@ -210,13 +210,9 @@ impl Record {
     /// name; `InvalidData` for a record whose file has more than one link; the error of [`appending`]; and
     /// the error of [`unterminated`].
     pub(super) fn open(state: &Path, volume: VolumeId) -> io::Result<Option<Self>> {
-        let state = HeldDirectory::open(state)?;
-        let locked = state.readable()?;
-        match locked.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            Err(std::fs::TryLockError::Error(error)) => return Err(error),
-        }
+        let Some((state, locked)) = locked(state)? else {
+            return Ok(None);
+        };
         let name = OsStr::new(RECORD_NAME);
         // The record is made only where none stands, by a create that fails where an entry stands by then.
         let create = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
@@ -389,14 +385,17 @@ impl Record {
         self.append("end", incarnation, at_us, fields.as_bytes())
     }
 
-    /// The record's newest end, read through the record's own descriptor (`reader::ended`): the file that
-    /// the supervisor's lock holds one writer of (ONE-SUPERVISOR) and that a reset empties in place.
+    /// The record's newest end for the admission of this supervision's first start, by the one read that
+    /// admits a start (`reader::admitted`), through the record's own descriptor: the file that the
+    /// supervisor's lock holds one writer of (ONE-SUPERVISOR), that the open held to the state directory's
+    /// mount and that a reset empties in place. `named` is the path the caller names the state directory
+    /// by.
     ///
     /// # Errors
     ///
-    /// As `reader::ended`.
-    pub(super) fn newest_end(&self) -> io::Result<Option<Finished>> {
-        ended(&self.file)
+    /// As `reader::admitted`.
+    pub(super) fn newest_end(&self, named: &Path) -> io::Result<Option<Finished>> {
+        admitted(&self.state, named, &self.file)
     }
 
     /// The `line` line of `text`, a line of the standard output of the child of `incarnation` that is no open
@@ -481,6 +480,55 @@ pub(super) fn replaced(state: &HeldDirectory, name: &OsStr, whole: &[u8]) -> io:
         Err(error) => return Err(error),
     }
     Mappings::write_private_in(state, name, whole)
+}
+
+/// The state directory `state`, held, and a readable descriptor of it under the supervisor's exclusive
+/// lock, taken without waiting (ONE-SUPERVISOR); `None` where another process holds the lock.
+///
+/// # Errors
+///
+/// The error of the directory's two opens and of the lock, other than that another process holds it.
+fn locked(state: &Path) -> io::Result<Option<(HeldDirectory, File)>> {
+    let state = HeldDirectory::open(state)?;
+    let locked = state.readable()?;
+    match locked.try_lock() {
+        Ok(()) => Ok(Some((state, locked))),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// The supervisor's lock of a state directory in the hand of a start that no supervisor made
+/// (ONE-SUPERVISOR): while the value lives no supervisor opens the directory's record, so no child's end
+/// is appended to it.
+#[derive(Debug)]
+pub struct Alone {
+    _locked: File,
+}
+
+/// Takes the supervisor's lock of `state` for a start that no supervisor made, without waiting, and reads
+/// the record's newest end under it by the one read that admits a start (`reader::admitted`; RESET-AHEAD
+/// of `shell`): the hold of the lock with that end, which is `None` for a state directory with no record
+/// and for a record with no whole end. `Ok(None)` where another process holds the lock, a supervisor of
+/// the directory, whose record can gain an end behind any read; nothing is read then. The caller keeps
+/// the hold until it has the directory's owner lock, so no supervisor's child ends between this read and
+/// that lock. The record is opened for reading, held to the state directory's mount, and is not made
+/// where it is absent.
+///
+/// # Errors
+///
+/// As [`locked`]; each refusal of `HeldDirectory::regular_placed` for the record's name, other than an
+/// absent entry; and as `reader::admitted`.
+pub fn alone(state: &Path) -> io::Result<Option<(Alone, Option<Finished>)>> {
+    let Some((held, locked)) = locked(state)? else {
+        return Ok(None);
+    };
+    let ended = match held.regular_placed(OsStr::new(RECORD_NAME), false) {
+        Ok(record) => admitted(&held, state, &record)?,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    Ok(Some((Alone { _locked: locked }, ended)))
 }
 
 /// Whether `file`, the record under its supervisor's lock, ends in a part of a line: it holds bytes and the

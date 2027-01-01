@@ -59,7 +59,7 @@
 //!   run that names the values and no descriptor by no supervisor: each ends with the status of a
 //!   refusal and one line that says so, right behind the admission of the configuration's places, ahead
 //!   of its key file and its plan. A run that names neither was started by no supervisor and is held to
-//!   none of the five.
+//!   none of the five: it holds its own start to a reset under the supervisor's lock (`unreset`).
 //! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
 //!   storage, its first budgeted allocation. A failed reading, or a reading below `Plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
@@ -129,7 +129,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use kestrike::bind::supervise::{Waited, frames, newest};
+use kestrike::bind::supervise::{Alone, Waited, alone, frames};
 use kestrike::bind::{
     self, BootMarkRefusal, Custody, DEVICE_LOCKS, FreshRecords, HeldStart, Host, KEPT_ACT,
     Mappings, Metadata, NodePages, NvmeBinding, OwnerBudgets, OwnerLock, Seat, Seating, Unguarded,
@@ -547,16 +547,24 @@ pub(crate) fn on<S: Store + Send>(
 }
 
 /// Holds a start over `state` that no supervisor made to the rule a supervisor's start keeps (RESET-AHEAD
-/// of the supervisor's shell): the end and the line of a run that starts nothing, where the supervisor's
-/// record of the state directory shows a child's exit with the status of a cycle's end as its newest
-/// end, which a `reset` empties. A state directory with no record, a record with no whole end and one
-/// whose newest end is any other exit or a signal's hold no start. The read takes no lock and opens the
-/// record for reading alone (`newest`). A record that does not read ends the start short: nothing then
-/// shows that the cycle it would serve in is open.
-fn unreset(state: &Path) -> Result<(), (End, String)> {
-    let ended = match newest(state) {
-        Ok(reading) => reading.end,
-        Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+/// of the supervisor's shell), under the supervisor's lock of the state directory, which it takes without
+/// waiting (`alone`): the hold of that lock, or the end and the line of a run that starts nothing. Where
+/// a supervisor holds the lock, the run is refused at once, with nothing read: that supervisor's record
+/// can gain an end behind any read. Where the record, read under the lock by the one read that admits
+/// a start, shows a child's exit with the status of a cycle's end as its newest end, which a `reset`
+/// empties, the run ends with that status. A state directory with no record, a record with no whole end
+/// and one whose newest end is any other exit or a signal's hold no start. A record that does not read,
+/// one that another user owns or can write among them, ends the start short: nothing then shows that
+/// the cycle it would serve in is open. The caller keeps the hold until it has the owner lock, so no
+/// supervisor's child ends between the read and that lock.
+fn unreset(state: &Path) -> Result<Alone, (End, String)> {
+    let (held, ended) = match alone(state) {
+        Ok(Some(read)) => read,
+        Ok(None) => {
+            let line = "refused: a supervisor holds the state directory's lock, and a run that no \
+                        supervisor started starts beside none";
+            return Err((End::Failed, line.to_owned()));
+        }
         Err(error) => {
             let line = format!("the supervisor's record: {error}");
             return Err((End::Failed, line));
@@ -571,7 +579,7 @@ fn unreset(state: &Path) -> Result<(), (End, String)> {
             );
             Err((End::Cycle, line))
         }
-        _ => Ok(()),
+        _ => Ok(held),
     }
 }
 
@@ -829,6 +837,9 @@ struct Planned<'p> {
     stop: &'p LabStop,
     /// The write end of the supervisor's status pipe, where the command line named one.
     status: Option<&'p File>,
+    /// The supervisor's lock of the state directory, which a run that no supervisor started holds from
+    /// ahead of its read of the record to its owner lock (`unreset`); empty for a supervised run.
+    alone: &'p Cell<Option<Alone>>,
     ahead: &'p MarkAhead,
 }
 
@@ -909,6 +920,7 @@ impl<S: Store + Send> Start<'_, S> {
         (words, keys, status): (&Words, &PrincipalKeys, Option<&File>),
         config: &Config,
         (here, (others, standing)): (BuiltHere, (CpuSet, u32)),
+        alone: &Cell<Option<Alone>>,
     ) -> u8 {
         let mapped = match self.mapped_as_handed(config, words.handed.as_ref()) {
             Ok(entry) => entry,
@@ -987,6 +999,8 @@ impl<S: Store + Send> Start<'_, S> {
         };
         let counted = Cell::new(false);
         let ready = readied(&several, site, |lock| {
+            // The root's owner lock is held: a run that no supervisor started gives the supervisor's back.
+            drop(alone.take());
             quiet_boot(host, lock, shown, &MarkAhead::Untaken, pool)?;
             counted.set(true);
             Ok(())
@@ -1128,12 +1142,16 @@ impl<S: Store + Send> Start<'_, S> {
             return self.ended(End::Refused, refused);
         }
         // A run that names no status descriptor was started by no supervisor, so nothing read the record
-        // for it: it holds its own start to a reset.
-        if status.is_none()
-            && let Err((end, line)) = unreset(&config.state)
-        {
-            return self.ended(end, line);
-        }
+        // for it: it holds its own start to a reset, under the supervisor's lock, which it keeps to its
+        // owner lock.
+        let alone = match status {
+            Some(_) => None,
+            None => match unreset(&config.state) {
+                Ok(held) => Some(held),
+                Err((end, line)) => return self.ended(end, line),
+            },
+        };
+        let alone = Cell::new(alone);
         let keys = match PrincipalKeys::of(&config) {
             Ok(keys) => keys,
             Err(refused) => {
@@ -1151,7 +1169,12 @@ impl<S: Store + Send> Start<'_, S> {
             Err(failed) => return self.ended(End::Failed, failed),
         };
         if config.owners != kestrike::host::config::OWNERS {
-            return self.of_ranges((&words, &keys, status.as_ref()), &config, (here, cpus));
+            return self.of_ranges(
+                (&words, &keys, status.as_ref()),
+                &config,
+                (here, cpus),
+                &alone,
+            );
         }
         let (mapped, plan, store) = match self.plan(&config, cpus.0, words.handed.as_ref()) {
             Ok(planned) => planned,
@@ -1254,6 +1277,7 @@ impl<S: Store + Send> Start<'_, S> {
             cpus: (seated.recovery, seated.processor),
             stop: &stop,
             status: status.as_ref(),
+            alone: &alone,
             ahead: &ahead,
         };
         let status = over(self.started(&planned, store, &lines), lines);
@@ -1274,6 +1298,7 @@ impl<S: Store + Send> Start<'_, S> {
             cpus: (cpus, _),
             stop,
             status,
+            alone,
             ahead,
         } = *planned;
         let failed = |what: String| (End::Failed, what, false);
@@ -1285,6 +1310,8 @@ impl<S: Store + Send> Start<'_, S> {
             }
             Err(error) => return failed(format!("the state directory's lock: {error}")),
         };
+        // The owner lock is held: a run that no supervisor started gives the supervisor's lock back.
+        drop(alone.take());
         let identity = (self.identity)();
         let boot = identity.as_ref().map(|(_, boot)| boot.as_str());
         let (host, metadata) = (self.host, self.metadata);

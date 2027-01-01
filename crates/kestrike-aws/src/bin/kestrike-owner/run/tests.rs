@@ -32,7 +32,7 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -101,8 +101,9 @@ const USAGE: &str = concat!(
     "exit status:\n",
     "  0  the incarnation ended stopped, as a stop request ends a tenure or a park; a stop request inside ",
     "a bring-up ends it held, with status 4\n",
-    "  1  the start ended short behind an accepted configuration and key file: the run's line says where, ",
-    "and says what the next start does where a device was left in reach of memory\n",
+    "  1  the start ended short behind an accepted configuration, and behind its key file where a ",
+    "supervisor started the run: the run's line says where, and says what the next start does where a ",
+    "device was left in reach of memory\n",
     "  2  the command line, the configuration, the key file or a value the start is planned from is ",
     "refused, the run names a status descriptor without the values a supervisor hands its child or the ",
     "values without a descriptor, the configuration or the mappings name another value than the ",
@@ -432,6 +433,18 @@ pub(super) const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
 const UNREAD: DmaObserved = posture(None, Some(false));
 
 fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
+    ran_told(line, boot, observed, &|_| {})
+}
+
+/// [`ran_on`], with `at` called at two places of the run by their names: `plan`, where the run reads the
+/// mappings for its plan, ahead of its owner lock, and `posture`, where it reads the host's posture,
+/// behind that lock.
+fn ran_told(
+    line: &[&str],
+    boot: Option<&str>,
+    observed: DmaObserved,
+    at: &(dyn Fn(&'static str) + Sync),
+) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     let run = || {
         let before = CpuSet::current().expect("the thread's affinity mask");
@@ -446,11 +459,15 @@ fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
             identity: &identity,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
-            mapped: &|config| mapped(&config.state),
+            mapped: &|config| {
+                at("plan");
+                mapped(&config.state)
+            },
             store: &opened,
             memory: &|| Ok(BUDGETS),
             entered: &|_, _, _, sample| seated(sample),
             posture: &|| {
+                at("posture");
                 readings.set(readings.get() + 1);
                 observed
             },
@@ -824,7 +841,10 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
 /// an end of another exit, a refusal's exit, an end by the signal whose number is the cycle's status, a
 /// cycle's end behind which a later end stands, and a cycle's end that a write left in part. A record that
 /// stands and does not read, as a directory at its name, ends the run with status 1 and the record's
-/// line, with no lock taken. A supervised start is of one form, a status
+/// line, with no lock taken, and so does a record that decides nothing by the rule of an admission: one
+/// of an end the run would go on behind, which its group can write. The run reads under the supervisor's
+/// lock of the state directory: beside a holder of that lock it ends with status 1 and the lock's line,
+/// with nothing read, and its own end gives the lock back. A supervised start is of one form, a status
 /// descriptor with the five handed values: a run that names a descriptor and none of the values, as a
 /// supervisor of an older build starts its child, and one that names the values and no descriptor each
 /// end with status 2 and the line that says so, ahead of the key file, over the cycle's record as
@@ -832,8 +852,10 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
 /// it reads none and goes on over the cycle's record. A run that read no record would take the lock
 /// over the cycle's end; one that refused behind every end its supervisor starts no child behind would
 /// end the refusal's row with status 9; one that read a wait's number whatever its kind would end the
-/// signal's row so; and one that took a status descriptor as the sign of a supervisor's read would go on
-/// over the cycle's record under a descriptor alone.
+/// signal's row so; one that took a status descriptor as the sign of a supervisor's read would go on
+/// over the cycle's record under a descriptor alone; one that read the record as the display reads it
+/// would go on behind the group's record; and one that read with no lock would go on beside the
+/// supervisor.
 #[test]
 fn a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_and_ends_with_status_9()
  {
@@ -876,6 +898,30 @@ fn a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_an
         private(&record, &bytes);
         assert_eq!(ran(&alone), today, "{row}");
     }
+    // The rule of an admission: a record that its group can write decides nothing, whatever end it holds.
+    private(&record, &format!("end {head} exit=4 label=held\n"));
+    let mode = |bits: u32| {
+        let mode = std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(&record, mode).expect("the record's mode");
+    };
+    mode(0o660);
+    let (status, lines) = kept(dirs, &alone);
+    assert!(
+        status == 1 && lines.starts_with(unread) && lines.contains("with mode 0660 and 1 links"),
+        "{status}: {lines}"
+    );
+    mode(0o600);
+    // Beside a holder of the supervisor's lock the run reads nothing, and its own end gives the lock back.
+    let supervisor = std::fs::File::open(&state).expect("the state directory");
+    supervisor.try_lock().expect("the supervisor's lock");
+    let beside = "kestrike-owner: run: refused: a supervisor holds the state directory's lock, and a run \
+                  that no supervisor started starts beside none\n";
+    assert_eq!(kept(dirs, &alone), (1, beside.to_owned()));
+    drop(supervisor);
+    assert_eq!(ran(&alone), today, "a hold's record");
+    let free = std::fs::File::open(&state).expect("the state directory");
+    free.try_lock().expect("the run gave the lock back");
+    drop(free);
     // One form of a supervised start, over the cycle's record.
     private(&record, &cycle);
     let (_read, theirs) = frames::pipe().expect("a status pipe");
@@ -900,6 +946,59 @@ fn a_run_alone_behind_a_cycle_s_end_in_the_supervisor_s_record_starts_nothing_an
     assert_eq!(kept(dirs, &unpiped), (2, lone.to_owned()));
     let supervised = [&unpiped[..], &descriptor[..]].concat();
     assert_eq!(ran(&supervised), today, "a supervised run reads no record");
+    removed([files, state]);
+}
+
+/// A run that no supervisor started keeps the supervisor's lock of its state directory from ahead of its
+/// read of the record to its owner lock, and no longer (`unreset`). The case asks for that lock from a
+/// descriptor of its own at two places of one run: where the run reads the mappings for its plan, ahead
+/// of its owner lock, the lock is held, and where it reads the host's posture, behind its owner lock, the
+/// lock is free. A supervised run, which names a status descriptor and the five handed values, takes no
+/// lock of a supervisor: its own supervisor holds that lock for its whole life. A run that gave the lock
+/// back with its read would show it free at its plan, where a supervisor could start, and its child end
+/// a cycle, ahead of the run's owner lock; one that kept it for its life would show it held behind the
+/// owner lock; and a supervised run that took it would show it held at its plan.
+#[test]
+fn a_run_alone_keeps_the_supervisor_s_lock_from_its_read_of_the_record_to_its_owner_lock() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-alone-lock");
+    let held = Mutex::new(Vec::new());
+    let asked = |place: &'static str| {
+        let directory = std::fs::File::open(&state).expect("the state directory");
+        let taken = match directory.try_lock() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(error)) => panic!("the lock at {place}: {error}"),
+        };
+        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.push((place, taken));
+    };
+    let places = |line: &[&str]| {
+        let ran = ran_told(line, Some(BOOT), UNCONTAINED, &asked);
+        assert_eq!(ran.status, 1, "{}", ran.err);
+        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *held)
+    };
+    let alone = line(&config, "1", "none");
+    assert_eq!(places(&alone), [("plan", true), ("posture", false)]);
+    let (_read, theirs) = frames::pipe().expect("a status pipe");
+    let (directory, number) = (state.display().to_string(), theirs.as_raw_fd().to_string());
+    let handed = [
+        "--state",
+        directory.as_str(),
+        "--volume",
+        "vol-0123456789abcdef0",
+        "--host",
+        "7",
+        "--attachment",
+        INSTANCE,
+        "--owners",
+        "1",
+        "--status-fd",
+        number.as_str(),
+    ];
+    let supervised = [&alone[..], &handed[..]].concat();
+    assert_eq!(places(&supervised), [("plan", false), ("posture", false)]);
     removed([files, state]);
 }
 

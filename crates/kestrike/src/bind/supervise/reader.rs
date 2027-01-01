@@ -54,7 +54,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use super::super::binder::{Trusted, escaped_path, owned};
@@ -67,6 +67,8 @@ use crate::version::{DIGEST, digest};
 
 /// The most of a record's end that [`newest`] and [`recorded`] read, 16 MiB.
 const TAIL_BYTES: u64 = 1 << 24;
+/// The bytes of one piece of the walk that reads a record's newest end for an admission ([`ended`]).
+pub(super) const PIECE_BYTES: u64 = TAIL_BYTES;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
 /// The prefix of a custody line's text. A `line` line with it that names the newest start sets
@@ -574,17 +576,95 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
-/// The newest end of `record`, the descriptor a supervisor appends to its record through
-/// (NEWEST-BY-ORDER, WHOLE-LINES-ONLY), read as [`newest`] reads a record: its last [`TAIL_BYTES`] at the
-/// most, from behind the first line of a tail that begins behind the record's first byte. `None` for a
-/// record with no whole `end` line in those bytes, as a reset leaves one. The descriptor appends, so the
-/// place this read leaves it at moves no write.
+/// The newest end of a supervisor's record for the admission of a start, the one read that a start is
+/// held or let go by (ADMISSION-READ): `record` is a descriptor of the record that its caller opened held
+/// to the mount of `state`, the state directory (`HeldDirectory::regular_placed`), and `named` the path
+/// the caller names that directory by. Ahead of any byte, the opened file is held to the rule that
+/// [`newest_run`] holds the record to, and to one link: root or the directory's owner owns it, neither
+/// its group nor others can write it, and no second name holds its bytes. A start is not let go by
+/// bytes that another user could have written. The check reads the opened file's owner, mode and count
+/// of links at that look, and no more. The end is then read by [`ended`]. [`newest`] holds no such
+/// rule: it reads for display.
 ///
 /// # Errors
 ///
-/// The error of the read of the file's length, of the seek and of the read.
+/// The error of the read of the file's or the directory's metadata; `InvalidData` with one line that
+/// names the record's path under `named`, its owner, its mode and its links, for a record that fails
+/// the rule; and as [`ended`].
+pub(super) fn admitted(
+    state: &HeldDirectory,
+    named: &Path,
+    record: &File,
+) -> io::Result<Option<Finished>> {
+    let entry = record.metadata()?;
+    if !owned(&entry, Trusted::of_held(state)?) || entry.nlink() != 1 {
+        let (owner, mode, links) = (entry.uid(), entry.mode() & 0o7777, entry.nlink());
+        let path = named.join(RECORD_NAME);
+        let path = escaped_path(&path);
+        let exposed = format!(
+            "\"{path}\" is user {owner}'s, with mode {mode:04o} and {links} links: a start reads the end of \
+             a record of one link that root or its state directory's owner owns and no other user can write"
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
+    }
+    ended(record)
+}
+
+/// The newest whole `end` line of `record`, a descriptor of a supervisor's record (NEWEST-BY-ORDER,
+/// WHOLE-LINES-ONLY). [`newest`] speaks for the record's last [`TAIL_BYTES`] alone; this read walks the
+/// record back from its end in pieces of [`PIECE_BYTES`], until a piece holds a whole `end` line or the
+/// record's first byte is read. So a record whose last piece holds no end is not read as a record with
+/// no end: the lines behind an end, however many, leave it the newest. `None` for a record with no
+/// whole `end` line, as a reset leaves one. The walk holds one piece and the part of a line that
+/// crosses the piece's front, and it reads by offsets, so it moves no place of the descriptor.
+///
+/// # Errors
+///
+/// The error of the read of the file's length and of each read.
 pub(super) fn ended(record: &File) -> io::Result<Option<Finished>> {
-    last(record, TAIL_BYTES).map(|tail| read(&tail).end)
+    walked(record, PIECE_BYTES)
+}
+
+/// [`ended`] in pieces of `piece` bytes.
+pub(super) fn walked(record: &File, piece: u64) -> io::Result<Option<Finished>> {
+    let mut to = record.metadata()?.len();
+    // The front of the piece behind: the end of a line whose first byte stands ahead of that piece.
+    let mut front = Vec::new();
+    loop {
+        let from = to.saturating_sub(piece);
+        let want = usize::try_from(to - from).map_err(io::Error::other)?;
+        let mut bytes = vec![0; want];
+        let mut filled = 0;
+        while filled < want {
+            match record.read_at(&mut bytes[filled..], from + filled as u64)? {
+                0 => break,
+                read => filled += read,
+            }
+        }
+        bytes.truncate(filled);
+        // A read that came short read a record that was cut under the walk: its bytes end the record, and
+        // the front of the piece behind is no part of it.
+        if filled == want {
+            bytes.extend_from_slice(&front);
+        }
+        // The lines that begin in these bytes: from the record's first byte, or from behind the first line
+        // feed, ahead of which stands the end of a line of the piece ahead.
+        let begin = match from {
+            0 => 0,
+            _ => {
+                let feed = bytes.iter().position(|byte| *byte == b'\n');
+                feed.map_or(bytes.len(), |feed| feed + 1)
+            }
+        };
+        if let Some(end) = read(&bytes[begin..]).end {
+            return Ok(Some(end));
+        }
+        if from == 0 {
+            return Ok(None);
+        }
+        bytes.truncate(begin);
+        (front, to) = (bytes, from);
+    }
 }
 
 /// The newest child of the record in `state`, a hold of the state directory that `named` names. `None` for
@@ -617,7 +697,7 @@ pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Opti
         let exposed = Exposed { path, owner, mode };
         return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
     }
-    let (mut runs, newest) = children(&last(&record, TAIL_BYTES)?);
+    let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }
 
@@ -652,14 +732,14 @@ impl std::error::Error for Exposed {}
 /// begins at a line's first byte, and a tail that holds no line feed gives nothing.
 fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     last(
-        &HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
+        HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
         bound,
     )
 }
 
 /// [`tail`] over the opened `record`: one read of its last `bound` bytes and of no byte ahead of them, so
 /// the read does not tell a first line that is whole from one that is cut.
-fn last(mut record: &File, bound: u64) -> io::Result<Vec<u8>> {
+fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
     let from = record.metadata()?.len().saturating_sub(bound);
     record.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();

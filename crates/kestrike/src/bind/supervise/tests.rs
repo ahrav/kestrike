@@ -45,7 +45,7 @@ use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
 use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
-use super::reader::Exposed;
+use super::reader::{Exposed, PIECE_BYTES};
 use super::record::{Record, emptied_in_place, label_form, reset_files};
 use super::report::REPORT_NAME;
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
@@ -1205,9 +1205,12 @@ fn cycle_ended(stage: &Stage) -> Vec<u8> {
 /// RESET-AHEAD: a supervision whose record's newest end is the exit the table reads as one behind which
 /// the next start follows a reset starts no child. It ends as unreset with that code, ahead of its one
 /// read of the host key, which would say a line, and it leaves the record's bytes as they stood: a
-/// second such start reads the same end and ends the same. A shell that began with no last end, as one
-/// that reads nothing of its record does, would ask for its first child's words and end on the stop
-/// request, and one that wrote a line of its refusal would change the record's bytes.
+/// second such start reads the same end and ends the same. The end holds the start behind more lines
+/// than one piece of the read holds as well, which the case appends as a child's lines. A shell that
+/// began with no last end, as one that reads nothing of its record does, would ask for its first
+/// child's words and end on the stop request; one that wrote a line of its refusal would change the
+/// record's bytes; and one that read the record's last piece alone would find no end behind those
+/// lines and start a child.
 #[test]
 fn a_start_behind_a_cycle_s_end_starts_no_child_and_leaves_the_record_as_it_stood() {
     exact_child::run(
@@ -1227,6 +1230,18 @@ fn a_start_behind_a_cycle_s_end_starts_no_child_and_leaves_the_record_as_it_stoo
                 let record = fs::read(stage.state.join(RECORD_NAME)).unwrap();
                 assert_eq!(record, cycle, "refusal {refusal} leaves the record's bytes");
             }
+            let said = "line volume=vol-0a incarnation=1 at_us=9 text=a line of the child\n";
+            let lines = said.repeat(PIECE_BYTES as usize / said.len() + 2);
+            let mut long = cycle.clone();
+            long.extend_from_slice(lines.as_bytes());
+            fs::write(stage.state.join(RECORD_NAME), &long).unwrap();
+            let (ended, _, asked) = first_start(&stage, &exited);
+            assert!(
+                matches!(ended, Ok(Stopped::Unreset(9))),
+                "behind {} bytes of lines: {ended:?}",
+                lines.len()
+            );
+            assert_eq!(asked, 0, "no child behind the lines");
             assert_eq!(stage.starts().len(), 1, "the cycle's one child");
             assert_eq!(no_child_stands(&stage), Ok(()));
         },
@@ -1311,6 +1326,42 @@ fn a_start_behind_any_other_end_a_part_of_a_line_or_no_end_goes_on() {
                 assert_eq!(started.count(), 1, "{row}: {written:?}");
                 assert_eq!(no_child_stands(&stage), Ok(()), "{row}");
             }
+        },
+    );
+}
+
+/// ADMISSION-READ on the supervisor's road: a record that its group can write decides no start. The
+/// record holds one end behind which a start goes on, an exit the table starts a child behind, and its
+/// mode lets its group write it: the supervision ends short with the record's refusal, whose line names
+/// the mode, asks for no child's words and leaves the record's bytes. With the mode put back the same
+/// record lets the start go on. A shell that read its record by the display's rule would start a child
+/// behind bytes another user could have written.
+#[test]
+fn a_start_over_a_record_that_its_group_can_write_starts_no_child() {
+    use std::os::unix::fs::PermissionsExt;
+    exact_child::run(
+        "bind::supervise::tests::a_start_over_a_record_that_its_group_can_write_starts_no_child",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-exposed-start");
+            let path = stage.state.join(RECORD_NAME);
+            let held = "end volume=vol-0a incarnation=4 at_us=7 exit=4 label=held\n";
+            fs::write(&path, held).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+            let (ended, _, asked) = first_start(&stage, &exited);
+            let Err(Failed::Record(refused)) = &ended else {
+                panic!("a refusal of the record: {ended:?}");
+            };
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+            let line = refused.to_string();
+            assert!(line.contains("with mode 0660 and 1 links"), "{line}");
+            assert_eq!(asked, 0, "a refused record asks for no child's words");
+            assert_eq!(fs::read(&path).unwrap(), held.as_bytes());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let (ended, _, asked) = first_start(&stage, &exited);
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(asked, 1, "the owner's own record lets the start go on");
+            assert_eq!(no_child_stands(&stage), Ok(()));
         },
     );
 }

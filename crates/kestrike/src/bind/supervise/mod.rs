@@ -77,7 +77,8 @@ pub use reader::{
     recorded, runs,
 };
 pub use record::{
-    LABELS, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, TAKEOVERS, Waited, takeover_word, word,
+    Alone, LABELS, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, TAKEOVERS, Waited, alone,
+    takeover_word, word,
 };
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use report::REPORT_NAME;

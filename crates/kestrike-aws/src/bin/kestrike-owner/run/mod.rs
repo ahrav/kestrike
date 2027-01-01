@@ -19,7 +19,11 @@
 //!    both values, and where the mappings record another volume, right behind their read, ahead of
 //!    the table's open. The descriptor and the five values stand together or not at all: a run that
 //!    names one without the other, as a supervisor of a build ahead of the values starts its child,
-//!    ends right behind that admission with status 2 and one line that says so.
+//!    ends right behind that admission with status 2 and one line that says so. A run that names
+//!    neither was started by no supervisor: right behind that admission it takes the supervisor's lock
+//!    of the state directory without waiting, reads the supervisor's record under it and ends with
+//!    status 9 behind a cycle's end that no reset has emptied, and it keeps that lock to its owner
+//!    lock (`unreset` of `start`).
 //! 2. The configuration at `FILE` is loaded and its places are admitted, as for `init` and `reset`
 //!    (`lab_provision`): its state directory is private to its user, and neither the configuration nor the key
 //!    file stands under a name that a record write, the owner lock's sweep or the mark of the boot takes. Then

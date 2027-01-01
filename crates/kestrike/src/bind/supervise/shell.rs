@@ -152,7 +152,10 @@
 //! - RESET-AHEAD: no child starts behind an end that the caller's table reads as one behind which the next
 //!   start follows a reset ([`Exited::reset`]), until a reset has emptied the record. Behind the
 //!   supervisor's lock, ahead of the one read of `keyed` and of the first start, the shell reads its
-//!   record's newest end through the record's own descriptor (`Record::newest_end`). Where that end is
+//!   record's newest end through the record's own descriptor (`Record::newest_end`), by the one read
+//!   that admits a start (`reader::admitted`): that read takes no record that another user owns or can
+//!   write or that has a second name, and it walks the record back to its newest whole end, however
+//!   many lines stand behind that end. Where that end is
 //!   an exit whose code the table reads so, the shell starts nothing, writes nothing into the record
 //!   and returns [`Stopped::Unreset`] with the code: the record is the list of what children did, and a
 //!   start that starts none adds nothing to it. A reset empties the record in place (`record`), so the
@@ -162,7 +165,10 @@
 //!   LAST-END holds the same end. The rule holds an end that the record states: it does not hold one
 //!   whose line no supervisor wrote, as where the supervisor was killed between its child's exit and
 //!   the append, nor one whose line a loss of power took ahead of the record's write-back, since the
-//!   record is written with no sync (`record`).
+//!   record is written with no sync (`record`). A start that no supervisor made keeps the rule by the
+//!   same read, under this shell's lock, which it takes without waiting and keeps until it has the
+//!   owner lock (`record::alone`): beside a supervisor it is given nothing, and while it holds the lock
+//!   no supervisor appends an end behind its read.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -473,7 +479,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     };
     // RESET-AHEAD: the record's newest end is read under the supervisor's lock, ahead of the one read of
     // `keyed` and of every start.
-    let ended = record.newest_end().map_err(Failed::Record)?;
+    let ended = record.newest_end(state).map_err(Failed::Record)?;
     if let Some(Waited::Exit(code)) = ended.map(|end| end.waited)
         && (program.exited)(code, None).reset
     {

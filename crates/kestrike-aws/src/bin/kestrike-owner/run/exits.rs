@@ -79,8 +79,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Failed,
         End::Failed.status(),
-        "the start ended short behind an accepted configuration and key file: the run's line says where, and \
-         says what the next start does where a device was left in reach of memory",
+        "the start ended short behind an accepted configuration, and behind its key file where a supervisor \
+         started the run: the run's line says where, and says what the next start does where a device was \
+         left in reach of memory",
     ),
     (
         End::Refused,
@@ -204,8 +205,9 @@ impl End {
 ///   behind a cycle's end follows a reset. Every other end is followed by the next start.
 /// - The end of a store cycle alone holds a later start as well: a supervisor that finds it as its
 ///   record's newest end starts no child until a reset has emptied the record
-///   (RESET-AHEAD of the supervisor's shell). A refusal holds none: its operator's correction changes
-///   the file, the key or the host, and nothing in the state directory.
+///   (RESET-AHEAD of the supervisor's shell). A refusal holds none, since it asks for no reset: its
+///   operator's correction changes the file, the key, the host or, behind a volume bound anew, the
+///   mappings of the state directory, and empties no record.
 pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let listed = ENDS
         .iter()

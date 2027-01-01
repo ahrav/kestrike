@@ -4,10 +4,10 @@
 
 use std::fs;
 
-use super::reader::within;
+use super::reader::{walked, within};
 use super::record::Record;
 use super::{
-    EndLabel, Finished, Kept, RECORD_NAME, Reading, Run, Started, Waited, newest, read, runs,
+    EndLabel, Finished, Kept, RECORD_NAME, Reading, Run, Started, Waited, alone, newest, read, runs,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{NamedCheckpoint, VolumeId};
@@ -852,4 +852,125 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
     let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
     assert_eq!(runs(short.as_bytes()), []);
     assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);
+}
+
+/// ADMISSION-READ: the walk that reads a record's newest end for a start gives, in pieces of every size
+/// from one byte to one more than the record, the end that a read of the whole record gives, which each
+/// row states by hand. The rows: a cycle's end with more lines behind it than a short piece holds; a
+/// later end that stands nearer the record's end than the cycle's; a cycle's end behind which a part of
+/// an end stands with no line feed; a `line` whose text holds the words of an end, behind the cycle's
+/// end; a record with no end; and an empty record. Every place of a piece's front is tried, a place
+/// inside the end's own line among them. A walk that answered from its last piece alone, as the read of
+/// a record's last bytes does, would give no end for the first row in each piece shorter than the lines
+/// behind the end; one that dropped the line that crosses a piece's front would lose the end where the
+/// front falls inside it; and one that read that line from its part in one piece would take the `line`
+/// row's text as an end.
+#[test]
+fn the_walk_for_an_admission_gives_the_newest_whole_end_in_pieces_of_every_size() {
+    let state = crate::scratch::own_dir(&temp_base(), "supervise-walk", 0o700);
+    let cycle = "end volume=vol-0a incarnation=7 at_us=120 exit=9 label=fault\n";
+    let later = "end volume=vol-0a incarnation=8 at_us=131 exit=3 label=rerun\n";
+    let said = "line volume=vol-0a incarnation=8 at_us=125 text=a line of the child\n";
+    let started = "start volume=vol-0a incarnation=8 at_us=124 pid=45 started=none command=run\n";
+    let quoted = format!("line volume=vol-0a incarnation=8 at_us=126 text={later}");
+    let ended = end(7, 120, Waited::Exit(9), Some(Ended::Fault));
+    let rerun = end(8, 131, Waited::Exit(3), Some(Ended::Rerun));
+    let rows = [
+        (
+            "lines behind the end",
+            [cycle, started, &said.repeat(12)].concat(),
+            Some(ended.clone()),
+        ),
+        (
+            "a later end",
+            [cycle, started, said, later, said].concat(),
+            Some(rerun),
+        ),
+        (
+            "a part of an end",
+            [cycle, started, later.trim_end()].concat(),
+            Some(ended.clone()),
+        ),
+        (
+            "an end in a line's text",
+            [cycle, started, &quoted, said].concat(),
+            Some(ended),
+        ),
+        ("no end", [started, &said.repeat(3)].concat(), None),
+        ("an empty record", String::new(), None),
+    ];
+    let path = state.join(RECORD_NAME);
+    for (row, bytes, newest_end) in rows {
+        assert_eq!(
+            read(bytes.as_bytes()).end,
+            newest_end,
+            "{row}: the whole record"
+        );
+        fs::write(&path, &bytes).unwrap();
+        let record = fs::File::open(&path).unwrap();
+        for piece in 1..=bytes.len() as u64 + 1 {
+            let walk = walked(&record, piece).unwrap();
+            assert_eq!(walk, newest_end, "{row}: pieces of {piece} bytes");
+        }
+    }
+    fs::remove_dir_all(&state).unwrap();
+}
+
+/// A start that no supervisor made takes the supervisor's lock and reads the record under it (`alone`).
+/// Beside a holder of that lock it is given nothing, with no read: the record under that holder is one
+/// that another user can write, which a read would refuse. With the lock free it reads the newest end by
+/// the rule of an admission: no end for a state directory with no record, the cycle's end of a record
+/// that holds one, and a refusal for a record that its group can write or that has a second name, whose
+/// one line names the record, its mode and its links. While its hold lives no supervisor opens the
+/// record, so no end is appended behind the read; the supervisor opens it once the hold is dropped. A
+/// start that read with no lock would be given the end beside the supervisor, one that read by the
+/// display's rule would take the group's record, and one that let the lock go with its read would let
+/// the supervisor in.
+#[test]
+fn a_start_alone_reads_the_record_s_end_under_the_supervisor_s_lock_by_the_rule_of_an_admission() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = crate::scratch::own_dir(&temp_base(), "supervise-alone", 0o700);
+    let path = state.join(RECORD_NAME);
+    let (_, ended) = alone(&state).unwrap().expect("a free lock");
+    assert_eq!(ended, None, "a state directory with no record");
+    assert!(!path.exists(), "the read makes no record");
+    let supervisor = Record::open(&state, volume())
+        .unwrap()
+        .expect("a free lock");
+    let held = "end volume=vol-0a incarnation=7 at_us=120 exit=4 label=held\n";
+    fs::write(&path, held).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
+    assert!(alone(&state).unwrap().is_none(), "beside a supervisor");
+    drop(supervisor);
+    let exposed = alone(&state).expect_err("a record its group can write");
+    assert_eq!(exposed.kind(), std::io::ErrorKind::InvalidData, "{exposed}");
+    let line = exposed.to_string();
+    assert!(
+        line.contains("/supervisor\" is user ") && line.contains("with mode 0660 and 1 links"),
+        "{line}"
+    );
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let second = state.join("second-name");
+    fs::hard_link(&path, &second).unwrap();
+    let linked = alone(&state)
+        .expect_err("a record with a second name")
+        .to_string();
+    assert!(linked.contains("with mode 0600 and 2 links"), "{linked}");
+    fs::remove_file(&second).unwrap();
+    let cycle = "end volume=vol-0a incarnation=8 at_us=131 exit=9 label=fault\n";
+    fs::write(&path, [held, cycle].concat()).unwrap();
+    let (hold, ended) = alone(&state).unwrap().expect("a free lock");
+    assert_eq!(
+        ended,
+        Some(end(8, 131, Waited::Exit(9), Some(Ended::Fault)))
+    );
+    let shut = Record::open(&state, volume()).unwrap();
+    assert!(
+        shut.is_none(),
+        "no supervisor opens the record under the hold"
+    );
+    drop(hold);
+    let opened = Record::open(&state, volume()).unwrap();
+    assert!(opened.is_some(), "the hold's end frees the lock");
+    fs::remove_dir_all(&state).unwrap();
 }
