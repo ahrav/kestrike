@@ -7,7 +7,6 @@ use serde_json::{Map, Value, json};
 
 use crate::health::{Health, Phase};
 
-pub const SHARE_FLOOR: f64 = 0.9;
 /// The reason of a record whose current root has an alarm. The watch opens an alert for it.
 pub const ALARM: &str = "alarm";
 /// The most bytes of a record's text one reason quotes.
@@ -178,10 +177,16 @@ pub fn judge(health: &Health, now: u64) -> Verdict {
         Some(name @ ("backlog" | "failed")) => warning.push(outcome(name)),
         Some(name) => critical.push(outcome(name)),
     }
-    if let Some(share) = stint_share
-        && share < SHARE_FLOOR
+    // The two counts decide, since their quotient can round up to the floor.
+    if let (Some(share), Some(cpu), Some(capacity)) = (
+        stint_share,
+        health.stint_cpu_usec,
+        health.stint_capacity_usec,
+    ) && 10 * u128::from(cpu) < 9 * u128::from(capacity)
     {
-        warning.push(format!("share {share:.4} below {SHARE_FLOOR}"));
+        warning.push(format!(
+            "share {share:.4} below 0.9: {cpu} of {capacity} CPU microseconds"
+        ));
     }
     for (name, error) in [
         ("assignment", &health.assignment_error),
@@ -513,6 +518,23 @@ mod tests {
             (&json!(0), &json!(false))
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// The warning on a stint's share is exact at its floor. Two counts of 1,024 CPUs over about ninety
+    /// days stand here, each inside the bounds of a stint: the first is nine tenths of its capacity,
+    /// and the second adds two microseconds of the clock, 2,048 of capacity, and 1,843 of CPU time, a
+    /// fifth of one short of nine tenths. Both counts and nine tenths round to one `f64`.
+    #[test]
+    fn a_measured_share_just_below_nine_tenths_still_warns() {
+        let (cpu, capacity) = (7_200_000_000_000_000_u64, 8_000_000_000_000_000_u64);
+        for (cpu, capacity, code) in [(cpu, capacity, 0), (cpu + 1_843, capacity + 2_048, 1)] {
+            assert_eq!(10 * cpu < 9 * capacity, code == 1, "{cpu} of {capacity}");
+            let mut health = healthy();
+            health.stint_cpu_usec = Some(cpu);
+            health.stint_capacity_usec = Some(capacity);
+            let verdict = judge(&health, 1_100);
+            assert_eq!(verdict.code, code, "{:#}", verdict.report);
+        }
     }
 
     #[test]

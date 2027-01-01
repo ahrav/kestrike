@@ -2364,7 +2364,7 @@ than 1 MiB or does not parse.
 | Exit | When |
 | --- | --- |
 | 2 | `format` is not 1, `alarm` is set, `sweep_overdue` is set, the phase is `waiting`, `held`, `full`, `blocked`, `stopped`, missing or unrecognized, confirmation is `held` or an unrecognized value, a record that names a root lacks `alarm` or `confirmation`, `held_roots` is above 0, the record is older than two stint lengths, its age is unknown or in the future, or its stint length is outside 1 to 4294967295, or no record reads |
-| 1 | confirmation is `backlog` or `failed`, the stint's share is below 0.9, or an assignment, upload, fetch or cleanup error is recorded |
+| 1 | confirmation is `backlog` or `failed`, the stint's `stint_cpu_usec` is less than nine tenths of its `stint_capacity_usec`, or an assignment, upload, fetch or cleanup error is recorded |
 | 0 | otherwise |
 
 Where standard output refuses the record, `status` writes
