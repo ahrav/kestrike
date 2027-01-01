@@ -4,18 +4,20 @@
 //! the suffix entry, which stands from that commit until the submitting turn returned, and in one case from the
 //! second try behind that commit, so that the step's first apply lands and its second loses. Two cases hand the
 //! duties a step's completion themselves, behind ends they committed to the record. One case holds an INVALIDATE
-//! on the turn that sends the step, so the step shares its lane job with a page write. Two cases take no mutex: in
-//! one the apply of the step's continuation lands above the log's durable prefix, where the log's certified end
-//! stops, and in one the store commits the step's write and the lane reads its outcome as unknown, so the step
-//! makes no apply. The property each case holds: the ends the store committed stand in the log on the turn that
-//! adopts the step that left them unlanded, on the first turn whose try lands where the case holds the mutex
-//! across that turn as well, or, behind a step that returned no committed read, on the turn that adopts the view
-//! behind it; and the sample's own writes are made by a step that goes out with no step period between and where
-//! the log shows no need as well, on the first turn that comes to its step with the lane idle: one turn behind the
-//! adoption, that turn itself where the step period has passed, and the turn behind a view that went out ahead of
-//! the step; and the next PUT's reservation reads room in the log there. A certified end above the log's durable
-//! prefix stays owed until its block is written, and a poisoned mutex ends the debt. A control holds that an end
-//! the store did not commit moves no end of the log.
+//! on the turn that sends the step, so the step shares its lane job with a page write. One case holds the mutex
+//! across the turn that sends the step behind a lost sample as well, so that step loses its sample too. Two cases
+//! take no mutex: in one the apply of the step's continuation lands above the log's durable prefix, where the log's
+//! certified end stops, and in one the store commits the step's write and the lane reads its outcome as unknown, so
+//! the step makes no apply. The property each case holds: the ends the store committed stand in the log on the
+//! turn that adopts the step that left them unlanded, on the first turn whose try lands where the case holds the
+//! mutex across that turn as well, or, behind a step that returned no committed read, on the turn that adopts the
+//! view behind it; and the sample's own writes are made by a step that goes out with no step period between and
+//! where the log shows no need as well, on the first turn that comes to its step with the lane idle: one turn
+//! behind the adoption, that turn itself where the step period has passed, and the turn behind a view that went
+//! out ahead of the step, and a step that loses its own sample is followed by the same rule; and the next PUT's
+//! reservation reads room in the log there. A certified end above the log's durable prefix stays owed until its
+//! block is written, and a poisoned mutex ends the debt. A control holds that an end the store did not commit moves
+//! no end of the log.
 
 use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::*;
@@ -728,6 +730,10 @@ enum Schedule {
     /// The step period is one microsecond from the lost step on, so it has passed by the adopting turn's sample,
     /// and no view falls due on the turns the case reads.
     PeriodPassed,
+    /// The step period never ends, the case moves the view's deadline behind the turns it reads, so no view falls
+    /// due on them, and it holds the capture mutex across the turn behind the adoption as well, so the step that
+    /// turn sends loses its sample too.
+    HeldAgain,
 }
 
 /// What a case of [`sample_lost`] read. Each turn is counted from the one that submitted the lost step, so that
@@ -740,12 +746,17 @@ struct Sampled {
     lost: u64,
     /// The log's inheritance flag and its capacity ahead of the lost step.
     before: Option<(bool, u64)>,
-    /// The turns on which a view went out, up to the turn that sent the next step.
+    /// The turns on which a view went out, up to the turn that sent the last step the case reads.
     viewed: Vec<u32>,
-    /// The turn that sent the next step.
+    /// Under [`Schedule::HeldAgain`], the turn that sent a step with the capture mutex held by the case, and the
+    /// flag and the capacity behind that turn.
+    held: Option<(u32, Option<(bool, u64)>)>,
+    /// The turn that sent the next step with the capture mutex free.
     stepped: Option<u32>,
     /// The flag and the capacity behind that turn.
     after: Option<(bool, u64)>,
+    /// The rise of the lane's count of lost samples from the lost step to that turn.
+    counted: u64,
 }
 
 /// A lost sample where the log shows no need. The warm tenure's log opens at 23 over a record that names its
@@ -754,8 +765,8 @@ struct Sampled {
 /// that Publish runs with the capture mutex held, so its sample loses its try and makes none of its writes: the
 /// flag stays set, under which `storage/publication.rs` refuses a fill whose pool holds more slots than the
 /// layout's entry cap, and the capacity stays 44. The log shows no need: no extension, no certification, no
-/// signal. The case reads the turns behind the lost step under `schedule`, to the one that sends a step again,
-/// whose sample clears the flag and raises the capacity to 45, the floor 23 plus 22.
+/// signal. The case reads the turns behind the lost step under `schedule`, to the one that sends a step with the
+/// capture mutex free, whose sample clears the flag and raises the capacity to 45, the floor 23 plus 22.
 fn sample_lost(schedule: Schedule) -> Sampled {
     let mut read = Sampled::default();
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -784,10 +795,16 @@ fn sample_lost(schedule: Schedule) -> Sampled {
                     duties.view_at = 0;
                 }
                 let (at, views) = (duties.step_at, duties.views);
+                let again = schedule == Schedule::HeldAgain && behind == Some(2);
                 let exit = match published && lost_at.is_none() {
                     true => {
                         if schedule == Schedule::PeriodPassed {
                             duties.periods = duties.periods.with_step(NonZeroU64::MIN);
+                        }
+                        if schedule == Schedule::HeldAgain {
+                            // This schedule reads two turns more, which reach the turn on which the next view
+                            // falls due: the case moves that deadline behind them.
+                            duties.view_at = duties.view_at.max(now + 5 * ROUND_US);
                         }
                         read.before = flag_and_capacity(storage);
                         lost = owner.report().lane_lost.sample;
@@ -802,6 +819,9 @@ fn sample_lost(schedule: Schedule) -> Sampled {
                         (lost_at, read.needs) = (Some(turn), Some((need, duties.stepping)));
                         exit
                     }
+                    false if again => storage
+                        .with_suffix(|_| duties.turn(owner, now))
+                        .expect("the capture mutex"),
                     false => duties.turn(owner, now),
                 };
                 if let Some(behind) = behind {
@@ -812,8 +832,13 @@ fn sample_lost(schedule: Schedule) -> Sampled {
                         read.viewed.push(behind);
                     }
                     if duties.stepping && duties.step_at != at {
-                        read.stepped = Some(behind);
-                        read.after = flag_and_capacity(storage);
+                        let sent = flag_and_capacity(storage);
+                        if again {
+                            read.held = Some((behind, sent));
+                        } else {
+                            (read.stepped, read.after) = (Some(behind), sent);
+                            read.counted = owner.report().lane_lost.sample - lost;
+                        }
                     }
                 }
                 let ended = read.stepped.is_some() || turn > 6_000;
@@ -878,6 +903,36 @@ fn a_step_behind_a_lost_sample_goes_out_on_the_adopting_turn_where_the_step_peri
         (&[][..], Some(1)),
         "no view goes out ahead of it, and the turn that adopts the lost step sends a step again, its period \
          having passed"
+    );
+    assert_eq!(
+        read.after,
+        Some((false, 45)),
+        "that step's sample clears the inheritance flag and raises the capacity to the settled floor's"
+    );
+}
+
+/// A run of lost samples. The history is the one of the lost sample with the step period unpassed and no view due,
+/// and the case holds the capture mutex across the turn behind the lost step's adoption as well: the step that
+/// turn sends loses its sample too and makes none of its writes, so behind it the log still inherits at the
+/// capacity 44. That step is followed as the first lost one is. The turn that adopts it sends no step, its period
+/// being unpassed, and the turn behind that one, turn 4, sends a third step with the mutex free, whose sample
+/// lands, clears the flag and raises the capacity to 45. The lane counts the two lost samples. Duties that go
+/// again for the first lost sample of a run alone send no third step ahead of the step period's end, which never
+/// comes here.
+#[test]
+fn a_step_behind_a_lost_sample_that_loses_its_own_sample_is_followed_by_a_further_step() {
+    let read = sample_lost(Schedule::HeldAgain);
+    assert_eq!(
+        read.held,
+        Some((2, Some((true, 44)))),
+        "premise: the step that goes out one turn behind the lost step's adoption, under the held mutex, loses \
+         its sample as well: behind it the log inherits and holds the capacity 44"
+    );
+    assert_eq!(
+        (read.viewed.as_slice(), read.stepped, read.counted),
+        (&[][..], Some(4), 2),
+        "no view goes out on the turns behind the lost step, one turn behind the adoption of the second lost \
+         step a third step goes out, and the lane counts two lost samples"
     );
     assert_eq!(
         read.after,
